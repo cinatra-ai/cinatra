@@ -201,6 +201,11 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     justification:
       "Retroactive dormant-content purge (cinatra#1037 P5.6 PR2 CUTOVER): NULLs the durable content of backfilled DORMANT mirror turns older than the cutover-marker cutoff, so the structured store retains content only for post-cutover-active threads. Runs from the Migrate+Verify cutover cleanup (never request-time); uses the sync leaf primitives because it composes a single cutoff-bounded transactional statement against the assistant_turns mirror. Migratable to async pooled access when the sync-table access pattern is converted.",
   },
+  "src/lib/agent-run-conversation-path.ts": {
+    class: "migratable-request-path",
+    justification:
+      "cinatra#7650: the notification of a waiting run asks which conversation shows the schedule card that the run was confirmed on. One READ (readConfirmedProposalThread) picks the person's own conversations that name a schedule card. It stands beside assistant-thread-store.ts and not in it, because that store is loaded on every page; same tables, same best-effort notification path, same migration path.",
+  },
   "src/lib/assistant-thread-store.ts": {
     class: "migratable-request-path",
     justification:

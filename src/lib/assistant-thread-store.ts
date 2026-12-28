@@ -267,7 +267,7 @@ export function mapAssistantTurnRow(row: Record<string, unknown>): AssistantTurn
 // Sync store operations
 // ---------------------------------------------------------------------------
 
-function schemaIdent(): string {
+export function schemaIdent(): string {
   return postgresSchema.replaceAll('"', '""');
 }
 
@@ -1441,7 +1441,7 @@ export function findAssistantTurnByRunId(runId: string): AssistantTurn | null {
  * does not depend on — the same call `packages/notifications` makes for the
  * agent-run path builder. A unit test pins the output against the codec's.
  */
-function buildChatThreadPath(thread: {
+export function buildChatThreadPath(thread: {
   id: string;
   assistantPackage: string | null;
   instanceId: string | null;
@@ -1499,7 +1499,7 @@ function buildChatThreadPath(thread: {
  * NEVER THROWS. A store that cannot answer means no injection and no
  * conversation link — never a card written into a turn chosen by a guess.
  */
-function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null {
+export function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null {
   const id = typeof agentRunId === "string" ? agentRunId.trim() : "";
   if (!id || id.length > 128) return null;
   try {
@@ -1550,20 +1550,6 @@ export function findAssistantTurnForAgentRun(
 ): AssistantTurn | null {
   const row = readAgentRunTurnRow(agentRunId);
   return row ? mapAssistantTurnRow(row) : null;
-}
-
-export function findChatConversationPathForAgentRun(
-  agentRunId: string,
-): string | null {
-  const row = readAgentRunTurnRow(agentRunId);
-  if (!row) return null;
-  return buildChatThreadPath({
-    id: String(row.thread_row_id),
-    assistantPackage:
-      typeof row.assistant_package === "string" ? row.assistant_package : null,
-    instanceId: typeof row.instance_id === "string" ? row.instance_id : null,
-    titleSlug: typeof row.title_slug === "string" ? row.title_slug : null,
-  });
 }
 
 /**
@@ -1895,7 +1881,7 @@ export type ProjectedAssistantTurn = {
   dataParts?: Array<Record<string, unknown>>;
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -2208,7 +2194,7 @@ function lifecycleViewRefsOf(dataParts: unknown): Set<string> {
  * card is slotted has NO `dataParts` key while the reader is looking straight at
  * that card. Every reader below asks BOTH places.
  */
-function slottedViewsOf(parts: unknown): Array<Record<string, unknown>> {
+export function slottedViewsOf(parts: unknown): Array<Record<string, unknown>> {
   const views: Array<Record<string, unknown>> = [];
   if (!Array.isArray(parts)) return views;
   for (const raw of parts) {

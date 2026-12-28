@@ -33,14 +33,26 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { findChatConversationPathForAgentRun } from "@/lib/agent-run-conversation-path";
+import { reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
+import { db } from "@cinatra-ai/agents/db";
+import { spendProposalWithinTx } from "../../../packages/agents/src/trigger-schedule-proposal-store";
 import { encodeScheduleRunRef, decodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { lifecycleRunOutbox } from "@/lib/lifecycle/lifecycle-run-outbox";
 import { setLifecyclePartOutbox } from "@cinatra-ai/agents/lifecycle-part-outbox";
 import { stateRunScheduleMoment } from "@cinatra-ai/agents/lifecycle-coordinator";
+
+// The real store, watched: one case counts how many chats a lookup rebuilds.
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const real = await importOriginal<Record<string, unknown>>();
+  return { ...real, runPostgresQueriesSync: vi.fn(real.runPostgresQueriesSync as typeof runPostgresQueriesSync) };
+});
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 // The CI placeholder DSN names `unused` in every field, so a connection string
@@ -329,5 +341,251 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     await stateRunScheduleMoment(input);
 
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
+  });
+});
+
+describeDb("a run confirmed on a schedule card returns to the chat that shows the card", () => {
+  const userId = "reader-x7650";
+  const RUN = "run-x7650";
+  const pathOf = (threadId: string) => `/chat/cinatra-ai/cinatra-assistant/${threadId}`;
+
+  beforeEach(async () => {
+    await admin.query(`DELETE FROM ${TURNS}`);
+    await admin.query(`DELETE FROM ${THREADS}`);
+    await admin.query(`DELETE FROM "${q(TEST_SCHEMA)}"."trigger_schedule_proposal_consumes"`);
+    await admin.query(`DELETE FROM "${q(TEST_SCHEMA)}"."trigger_schedule_install_outbox"`);
+  });
+
+  type MintOptions = { expired?: boolean; original?: boolean; userId?: string; orgId?: string };
+  function mint(nonce: string, opts: MintOptions = {}) {
+    return mintTriggerScheduleProposalToken({
+      templateId: TEMPLATE_ID,
+      orgId: opts.orgId ?? ORG_ID,
+      userId: opts.userId ?? userId,
+      schedule: opts.original
+        ? { kind: "scheduled", runAt: "2035-01-01T09:00", timezone: "UTC" }
+        : { kind: "immediate" },
+    }, { nonce, nowSeconds: opts.expired ? 1 : undefined })!;
+  }
+
+  const view = (ref: string) => ({ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref });
+
+  /** A chat with what the person wrote; `minutesOld` says when it last changed. */
+  async function chat(threadId: string, { org = ORG_ID, owner = userId, minutesOld = 0, saved = true } = {}) {
+    await admin.query(
+      `INSERT INTO ${THREADS} (id, org_id, owner_user_id, updated_at)
+       VALUES ($1, $2, $3, now() - make_interval(mins => $4))`,
+      [threadId, org, owner, minutesOld],
+    );
+    if (saved) await savedMessage(threadId, 0, { id: "asked", role: "user", content: "Plan it." });
+    return threadId;
+  }
+
+  /** A message as the chat page saves it. */
+  async function savedMessage(threadId: string, ordinal: number, message: Record<string, unknown>) {
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal)
+       VALUES ('legacy:' || $1 || ':' || $3::int, $1, $2, 'completed', $4::jsonb, $3::int)`,
+      [threadId, message.role, ordinal, JSON.stringify(message)],
+    );
+  }
+
+  /** The page's save of an answer with a card: at the call that made it, and in no other place. */
+  const savedCard = (threadId: string, ref: string, ordinal = 1) =>
+    savedMessage(threadId, ordinal, {
+      id: "answered",
+      role: "assistant",
+      content: "",
+      parts: [{ kind: "tool_call", id: "call-1", name: "schedule_proposal_render", views: [view(ref)] }],
+    });
+
+  /** The server's own record of an answer with a card. */
+  async function serverCard(threadId: string, ref: string, n = 1) {
+    const call = `call-${n}`;
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, content)
+       VALUES ($1 || '-' || $2, $1, 'stream-' || $1 || '-' || $2, 'assistant', 'completed', $3::jsonb)`,
+      [threadId, call, JSON.stringify({
+        format: "assistant-turn-v1",
+        role: "assistant",
+        content: "",
+        parts: [{ type: "tool_call", id: call, name: "schedule_proposal_render" }],
+        dataParts: [view(ref)],
+        dataPartSlots: [call],
+      })],
+    );
+  }
+
+  /** What Confirm stores, with the write Confirm itself uses. */
+  async function confirm(card: ReturnType<typeof mint>) {
+    await seedWaitingRun(RUN);
+    await db.transaction((tx) => spendProposalWithinTx(tx, {
+      consumeKey: card.consumeKey,
+      runId: RUN,
+      orgId: ORG_ID,
+      templateId: TEMPLATE_ID,
+      consumedBy: userId,
+      install: { triggerType: "immediate", scheduledAt: null, cronExpression: null, timezone: "UTC" },
+    }));
+  }
+
+  /** The cards of the chat, rebuilt from the store: beside an answer, and at the call that made them. */
+  function cardsOf(threadId: string): unknown[] {
+    type Message = { dataParts?: unknown[]; parts?: Array<{ kind: string; views?: unknown[] }> };
+    const messages = (reconstructThreadPayload(threadId)?.messages ?? []) as Message[];
+    return messages.flatMap((message) => [
+      ...(message.dataParts ?? []),
+      ...(message.parts ?? []).flatMap((part) => (part.kind === "tool_call" ? part.views ?? [] : [])),
+    ]);
+  }
+
+  it.each([
+    ["the server recorded", serverCard],
+    ["only the page saved, at the call that made it", savedCard],
+    ["only the page saved, beside the answer", (threadId: string, ref: string) =>
+      savedMessage(threadId, 1, { id: "answered", role: "assistant", content: "", dataParts: [view(ref)] })],
+  ])("finds the chat by a card that %s", async (_name, put) => {
+    const card = mint("shown");
+    await chat("chat-shown");
+    await put("chat-shown", card.token);
+    await confirm(card);
+    expect(cardsOf("chat-shown")).toEqual([view(card.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shown"));
+  });
+
+  it.each([
+    ["changed in a later answer", { original: true }, true],
+    ["changed on the card itself", { original: true }, false],
+    ["expired since", { expired: true }, false],
+  ])("finds the chat of a proposal that has %s", async (_name, first, again) => {
+    const shown = mint("same-proposal", first);
+    const confirmed = mint("same-proposal");
+    expect(confirmed.token).not.toBe(shown.token);
+    await chat("chat-changed");
+    await serverCard("chat-changed", shown.token);
+    if (again) await serverCard("chat-changed", confirmed.token, 2);
+    await confirm(confirmed);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-changed"));
+  });
+
+  it("finds a chat that was started in another organization", async () => {
+    const card = mint("switched");
+    await chat("chat-switched", { org: "org-first" });
+    await serverCard("chat-switched", card.token);
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-switched"));
+  });
+
+  it("names no chat that was never saved and cannot be opened", async () => {
+    const card = mint("not-saved");
+    await chat("chat-not-saved", { saved: false });
+    await serverCard("chat-not-saved", card.token);
+    await confirm(card);
+    expect(reconstructThreadPayload("chat-not-saved")).toBeNull();
+    expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
+  });
+
+  it("names no chat whose card was replaced by an edit or a new answer", async () => {
+    const card = mint("replaced");
+    await chat("chat-replaced");
+    await serverCard("chat-replaced", card.token);
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-replaced"));
+    await admin.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE run_id IS NOT NULL`);
+    expect(cardsOf("chat-replaced")).toEqual([]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
+  });
+
+  it("passes over a newer chat whose card has a version that the chat cannot show", async () => {
+    const card = mint("other-version");
+    await chat("chat-shows-it", { minutesOld: 1 });
+    await savedCard("chat-shows-it", card.token);
+    await chat("chat-cannot-show-it");
+    await savedMessage("chat-cannot-show-it", 1, {
+      id: "answered", role: "assistant", content: "", dataParts: [{ ...view(card.token), schemaVersion: 99 }],
+    });
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shows-it"));
+  });
+
+  it.each([
+    ["beside the text", (ref: string) => ({ dataParts: [view(ref)] })],
+    ["at a call", (ref: string) => ({ parts: [{ kind: "tool_call", id: "call-1", name: "schedule_proposal_render", views: [view(ref)] }] })],
+  ])("passes over a newer chat that has the card only in the person's own message, %s", async (_name, place) => {
+    const card = mint("own-message");
+    await chat("chat-shows-it", { minutesOld: 1 });
+    await savedCard("chat-shows-it", card.token);
+    await chat("chat-own-message");
+    await savedMessage("chat-own-message", 1, { id: "asked-again", role: "user", content: "Again.", ...place(card.token) });
+    await savedCard("chat-own-message", mint("another-card").token, 2);
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shows-it"));
+  });
+
+  it.each([
+    ["beside it is found", true],
+    ["at its call is not found", false],
+  ])("an answer that ended in an error: the card %s", async (_name, beside) => {
+    const card = mint("failed-answer");
+    const call = { kind: "tool_call", id: "call-1", name: "schedule_proposal_render" };
+    await chat("chat-failed-answer");
+    await savedMessage("chat-failed-answer", 1, {
+      id: "answered", role: "assistant", content: "", error: "The answer stopped.",
+      ...(beside ? { parts: [call], dataParts: [view(card.token)] } : { parts: [{ ...call, views: [view(card.token)] }] }),
+    });
+    await confirm(card);
+    expect(cardsOf("chat-failed-answer")).toEqual([view(card.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(beside ? pathOf("chat-failed-answer") : null);
+  });
+
+  it.each([
+    ["person", { userId: "somebody-else" }],
+    ["organization", { orgId: "org-other" }],
+  ])("names no chat whose card was made for another %s", async (_name, other) => {
+    const card = mint("made-for");
+    const foreign = mint("made-for", other);
+    expect(foreign.consumeKey).toBe(card.consumeKey);
+    await chat("chat-foreign-card");
+    await savedCard("chat-foreign-card", foreign.token);
+    await confirm(card);
+    expect(cardsOf("chat-foreign-card")).toEqual([view(foreign.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
+  });
+
+  it("names no chat of another person", async () => {
+    const card = mint("shared");
+    await chat("chat-shared", { owner: "somebody-else" });
+    await serverCard("chat-shared", card.token);
+    await confirm(card);
+    expect(cardsOf("chat-shared")).toEqual([view(card.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
+  });
+
+  it("rebuilds only the person's chats with a schedule card, newest first, up to the first hit", async () => {
+    const card = mint("among-many");
+    await chat("chat-hit", { minutesOld: 10 });
+    await savedCard("chat-hit", card.token);
+    for (const n of [1, 2, 3]) {
+      await chat(`chat-newer-${n}`, { minutesOld: n });
+      await serverCard(`chat-newer-${n}`, mint(`other-${n}`).token);
+      await chat(`chat-older-${n}`, { minutesOld: 10 + n });
+      await savedCard(`chat-older-${n}`, card.token);
+      await chat(`chat-without-card-${n}`);
+      await savedMessage(`chat-without-card-${n}`, 1, {
+        id: "answered", role: "assistant", content: "A trigger schedule proposal, or trigger_schedule_proposal.",
+      });
+      await chat(`chat-of-another-${n}`, { owner: "somebody-else" });
+      await serverCard(`chat-of-another-${n}`, card.token);
+    }
+    await confirm(card);
+
+    const store = vi.mocked(runPostgresQueriesSync);
+    store.mockClear();
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-hit"));
+    const rebuilt = store.mock.calls
+      .map(([call]) => call)
+      .filter((call) => call.queries[0]!.text.startsWith("SET TRANSACTION"))
+      .map((call) => call.queries[1]!.values![0]);
+    expect(rebuilt).toEqual(["chat-newer-1", "chat-newer-2", "chat-newer-3", "chat-hit"]);
   });
 });
