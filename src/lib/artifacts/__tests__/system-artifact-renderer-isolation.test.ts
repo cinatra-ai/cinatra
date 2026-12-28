@@ -21,9 +21,9 @@ import { describe, expect, it, vi } from "vitest";
 // `guardedOptional` (non-system) artifact renderer, both declaring `image/*`.
 vi.mock("@/lib/generated/artifact-renderers", () => ({
   GENERATED_ARTIFACT_RENDERERS: {
-    "@cinatra-ai/image-artifact::detail": {
+    "@example/picture-artifact::detail": {
       resolution: "required",
-      packageName: "@cinatra-ai/image-artifact",
+      packageName: "@example/picture-artifact",
       slot: "detail",
       representations: ["image/*"],
       propsApiVersion: 1,
@@ -46,7 +46,7 @@ import {
   systemRepresentationProviderSpecs,
 } from "@/lib/artifacts/system-artifact-renderer-registrar";
 
-const SYSTEM = "@cinatra-ai/image-artifact";
+const SYSTEM = "@example/picture-artifact";
 const NON_SYSTEM = "@vendor/marketplace-artifact";
 
 describe("registrar projects ONLY resolution:required entries as system bases", () => {
