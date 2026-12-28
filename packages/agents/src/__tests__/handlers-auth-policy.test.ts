@@ -387,6 +387,9 @@ describe("handlers enforce run access via request.actor", { timeout: 30000 }, ()
     const opCalls = authPolicyMock.enforceRunAccess.mock.calls.map((c) => c[2]);
     expect(opCalls).toContain("execute");
     expect(opCalls).toContain("approveHitl");
+    // The values come from a tool call, so they are not named as a person's own answer (cinatra#7458).
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    expect(vi.mocked(approveReviewTaskInternal).mock.calls).toEqual([["setup-run-1", ACTOR.userId, { foo: "bar" }]]);
   });
 
   // -------------------------------------------------------------------------

@@ -1,19 +1,30 @@
 /**
  * cinatra#7458 — the rule that says which setup form a run is asked next stood inside the setup step. It is one function
  * now, which the resume uses too. The setup step must draw the same form as before, field for field: `before` below is
- * the earlier text of the step, and both answer the same for every schema and every run of this grid.
+ * the earlier text of the step, with its rule for an answered field written out here, so that it shares nothing with the
+ * function. Both answer the same for every schema and every run of this grid.
  */
 import { describe, expect, it } from "vitest";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "../agent-builder-ids";
-import { isEmptyDeclaredValue, setupFieldIsAlreadyAnswered, setupFormFields } from "../input-schema-resolver";
+import { isEmptyDeclaredValue, setupFormFields } from "../input-schema-resolver";
 
 type Schema = { properties: Record<string, Record<string, unknown>>; required: string[] };
+
+/** Whether a required field needs no question: it is there, and it has a default or a value with content. */
+function answered(fieldSchema: Record<string, unknown>, inputParams: Record<string, unknown>, fieldName: string): boolean {
+  if (!(fieldName in inputParams)) return false;
+  if ("default" in fieldSchema) return true;
+  const value = inputParams[fieldName];
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") return /\S/.test(value);
+  return typeof value !== "object" || Object.keys(value).length > 0;
+}
 
 function before({ properties, required: requiredFields }: Schema, inputParams: Record<string, unknown>) {
   const pendingFields = requiredFields.filter((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};
     if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (setupFieldIsAlreadyAnswered(fieldSchema, inputParams, fieldName)) return false;
+    if (answered(fieldSchema, inputParams, fieldName)) return false;
     return true;
   });
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
