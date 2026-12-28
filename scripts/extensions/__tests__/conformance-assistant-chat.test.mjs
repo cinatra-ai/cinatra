@@ -75,7 +75,7 @@ describe("the manifest", () => {
   it("refuses a renderer component, and passes a renderer without one", () => {
     const renderer = { id: "@example-org/helper-connector:card", kind: "cta" };
     expect(judge({ ...MODEL, fieldRenderers: [{ ...renderer, component: { entry: "./card.tsx" } }] })).toEqual([[FIELD, "package.json"]]);
-    expect(judge({ ...MODEL, fieldRenderers: [renderer], views: {} })).toEqual([[FIELD, "package.json"]]);
+    expect(judge({ ...MODEL, fieldRenderers: [renderer] })).toEqual([]);
   });
 });
 
@@ -97,6 +97,12 @@ describe("the capability ids in the code", () => {
     ["a default value beside a var of the function's body", 'const ID = "chat-user-context";\nexport function add(ctx, x = ctx.capabilities.registerProvider(ID, {})) { var ID; return x; }'],
     ["the SDK's constant in a default value beside such a var", `import { ${NAME} as ID } from ${SDK};\nexport const add = (ctx, x = ctx.capabilities.registerProvider(ID, {})) => { if (x) { var ID = x; } return ID; };`],
     ["a const beside a var of a namespace", 'const ID = "chat-user-context";\nnamespace Names { var ID = "email-send"; }\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const outside the function expression that has its name", 'const ID = "chat-user-context";\nexport const own = function ID() {};\nexport const Own = class ID {};\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const beside a function expression of its name in the same call", 'const ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, function ID() {});'],
+    ["a const beside a namespace of types", 'const ID = "chat-user-context";\nnamespace ID { export type Kind = "a"; export interface Row { kind: Kind } export namespace More { export type B = 1; } }\nctx.capabilities.registerProvider(ID, {});'],
+    ["the SDK's constant beside a dotted namespace of types", `import { ${NAME} as ID } from ${SDK};\nnamespace ID.More { export type B = 1; }\nctx.capabilities.registerProvider(ID, {});`],
+    ["a const beside a declared module of its name", 'const request = "chat-user-context";\ndeclare module "request" { export const a: number; }\nctx.capabilities.registerProvider(request, {});'],
+    ["a const beside a name inside a namespace", 'const ID = "chat-user-context";\nnamespace Own { import ID = Names.id; export const a = ID; }\nctx.capabilities.registerProvider(ID, {});'],
     ["a const beside a var of a static block", 'const ID = "chat-user-context";\nclass Add { static { var ID; } run(ctx) { ctx.capabilities.registerProvider(ID, {}); } }'],
     ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
     ["the SDK's constant under another name", `import { ${NAME} as ID } from ${SDK};\nctx.capabilities.registerProvider(ID, {});`],
@@ -126,6 +132,12 @@ describe("the capability ids in the code", () => {
     ["a constant of a package with a similar name", `import { ${NAME} } from "@cinatra-ai/sdk-extensions-more";\nctx.capabilities.registerProvider(${NAME}, {});`],
     ["a var of the function's body that has the name of a const", 'const ID = "chat-user-context";\nexport function add(ctx) { if (ctx) { var ID = "email-send"; } ctx.capabilities.registerProvider(ID, {}); }'],
     ["a parameter with a default value that uses its name", 'const ID = "chat-user-context";\nexport function add(ctx, ID, x = ctx.capabilities.registerProvider(ID, {})) { return x; }'],
+    ["the name of a function expression, inside it", 'const ID = "chat-user-context";\nexport const add = function ID(ctx, x = ctx.capabilities.registerProvider(ID, {})) { ctx.capabilities.registerProvider(ID, {}); return x; };'],
+    ["the name of a class expression, inside it", 'const ID = "chat-user-context";\nexport const Add = class ID { run(ctx) { ctx.capabilities.registerProvider(ID, {}); } };'],
+    ["a nearer function, class, enum or namespace that has the name of a const", ["function ID() {}", "class ID {}", "enum ID { A }", "namespace ID { export const a = 1; }"].map((own, i) => `export function add${i}(ctx) { ${own} ctx.capabilities.registerProvider(ID, {}); }`).join("\n") + '\nconst ID = "chat-user-context";'],
+    ["a function in another case of the same switch", 'const ID = "chat-user-context";\nexport function add(ctx) { switch (ctx.kind) { case 1: function ID() {} break; default: ctx.capabilities.registerProvider(ID, {}); } }\nexport function more(ctx) { switch (ctx.kind) { default: function ID() {} break; case 1: ctx.capabilities.registerProvider(ID, {}); } }'],
+    ["a nearer namespace with a value in a namespace of its own", 'const ID = "chat-user-context";\nnamespace Own { namespace ID.More { export const a = 1; } ctx.capabilities.registerProvider(ID, {}); }'],
+    ["a name that a namespace takes from another", 'const ID = "chat-user-context";\nnamespace Own { import ID = Names.id; ctx.capabilities.registerProvider(ID, {}); }'],
     // Not read yet.
     ["a member of the SDK", `import * as sdk from ${SDK};\nctx.capabilities.registerProvider(sdk.${NAME}, {});\nctx.capabilities.registerProvider(sdk["${NAME}"], {});`],
     ["the constant taken out of an object", `const { ${NAME}: id } = await import(${SDK});\nctx.capabilities.registerProvider(id, {});`],
@@ -145,6 +157,7 @@ describe("the capability ids in the code", () => {
     expect(lineOf(other, "", FAULT, other)).toEqual(["3"]);
     expect(lineOf(other, FAULT, other, FAULT)).toEqual(["2"]);
     expect(lineOf("ctx.capabilities", '  .registerProvider("chat-user-context", {});')).toEqual(["2"]);
+    expect(lineOf("ctx.capabilities", '  .registerProvider("email-send", {})', '  .registerProvider("chat-user-context", {})', '  .registerProvider("chat-user-context", {});')).toEqual(["3"]);
   });
 
   it("reads the constant under the name and the id the SDK has", () => {
@@ -215,13 +228,6 @@ describe("the files", () => {
   it("a code file that does not parse is an error, never a pass", () => {
     expect(() => findings(MODEL, { "src/broken.ts": "const = ;" })).toThrow(rules.ScannerError);
   });
-  it.each(["enum Kind { A }", 'import type { A } from "./a";', "export const id = make()!;", "interface A { b: 1 }"])("the type syntax %s in a JavaScript file is an error", (text) => {
-    expect(() => findings(MODEL, { "src/ids.mjs": text })).toThrow(/is no valid JavaScript/);
-    expect(judge(MODEL, { "src/ids.ts": text })).toEqual([]);
-    // Only the rule for assistants asks this.
-    expect(() => rules.objectWriteLines("src/ids.mjs", `${text}\nprovider.saveObject({});`)).not.toThrow();
-    expect(judge({}, { "src/ids.mjs": text })).toEqual([]);
-  });
   it("reads valid JavaScript with an import, a type in a comment, a chain of comparisons and an element", () => {
     const text = 'import data from "./data.json" with { type: "json" };\n/** @type {string} */\nexport const kind = data.kind;\nexport const both = (a, b, c) => a < b > (c);\nexport const Box = () => <div>{kind}</div>;\n';
     for (const path of ["src/a.jsx", "src/a.js"]) {
@@ -229,10 +235,11 @@ describe("the files", () => {
       expect(judge(MODEL, { [path]: text + OWN_TEXT })).toEqual([[PROVIDER, path]]);
     }
   });
-  it.each(["src/ids.mjs", "src/ids.js", "src/ids.cjs", "src/ids.jsx"])("type syntax in the JavaScript file %s is an error, never a pass", (path) => {
-    expect(() => findings(MODEL, { [path]: 'export const id: string = "email-send";' })).toThrow(/is no valid JavaScript .* at 1:\d+\)/);
-    expect(judge(MODEL, { [path]: OWN_TEXT })).toEqual([[PROVIDER, path]]);
-    expect(judge(MODEL, { "src/ids.ts": 'export const id: string = "email-send";' })).toEqual([]);
+  it.each(["src/ids.mjs", "src/ids.js", "src/ids.cjs", "src/ids.jsx"])("judges %s as it is written, also with syntax that Node refuses", (path) => {
+    for (const text of ['export const id: string = "email-send";\n', "enum Kind { A }\n", "const kind;\n"]) {
+      expect(judge(MODEL, { [path]: text }), text).toEqual([]);
+      expect(judge(MODEL, { [path]: text + OWN_TEXT }), text).toEqual([[PROVIDER, path]]);
+    }
   });
 });
 
@@ -240,6 +247,8 @@ describe("the rule about saving objects reads a var the same way", () => {
   const lines = (own) => rules.objectWriteLines("src/a.ts", `const request = { title: "x" };\nexport function save(p, x = p.saveObject(request)) { ${own} return x; }`);
   it("a var of the function's body does not hide the constant a default value uses", () => {
     expect(lines("var request;")).toEqual(lines(""));
+    const beside = (more) => rules.objectWriteLines("src/a.ts", `const request = { title: "x" };\n${more}\nown.saveObject(request);`);
+    expect(beside('declare module "request" { interface A { b: 1 } }')).toEqual(beside(""));
   });
 });
 
