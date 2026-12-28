@@ -50,7 +50,8 @@ in the root flow and in every flow a node holds (`subflow`, `subflows`, `flow`),
 any depth. Nodes, edges, the ends of an edge and held flows are read in every form
 the loader follows: `{ "$component_ref": id }`, the bare id, an entry of
 `$referenced_components` that is itself a reference, the component written in place,
-and lists of these at any depth. A name is looked up in the nearest
+and lists of these at any depth. Every member of a list is read; an edge whose ends
+are lists leads from each member to each. A name is looked up in the nearest
 `$referenced_components` that has it: that of the node, edge or flow itself first,
 then those of the flows and nodes around it. Such a step can be reached more than once when:
 
@@ -113,6 +114,9 @@ Not read, and so not caught:
 - one item split over separate steps, over two nodes that hold the same flow, or
   filed by an agent as several items;
 - a flow that a tool holds: the tool of an agent or of a `ToolNode`;
+- a flow that holds itself: it is read once, and holding itself does not count as a
+  way back;
+- a step that no `nodes` list names;
 - two steps whose node ids are chosen so that their printed names are the same (an
   id with `/` or `[0]` in it): they share one entry under `returns`;
 - a publish step that names no whole revision of an item (next stage).

@@ -226,6 +226,10 @@ describe("a flow that comes back to a review or publish step", () => {
       return `to-${id}`;
     },
     "a list in a list": (id) => [[id]],
+    "one of several": (id, refs) => {
+      refs.beside = { component_type: "Flow", id: "beside", nodes: [] };
+      return ["beside", id, "beside"];
+    },
   };
   const inChild = (key, value, kind = "FlowNode") => {
     const doc = graph({ child: { component_type: kind, [key]: value } }, []);
@@ -271,7 +275,48 @@ describe("a flow that comes back to a review or publish step", () => {
   };
   const REFERENCES = Object.entries(PLACES).flatMap(([place, [build, step]]) => Object.entries(FORMS).map(([form, write]) => [place, form, build, write, step]));
   it.each(REFERENCES)("reads %s written as %s", (_place, _form, build, write, step) => {
-    expect(refused(check({ doc: build(write) }))).toContain(returned(step));
+    // A flow that is one of several is named by its place in the list.
+    const name = write === FORMS["one of several"] ? step.replace(/^child(\[0\])?/, "child[1]") : step;
+    expect(refused(check({ doc: build(write) }))).toContain(returned(name));
+  });
+
+  it("follows every end of an edge that ends in a list", () => {
+    const doc = graph({ review: REVIEW, branch: BRANCH, end: STEP }, [["review", "branch"], ["branch", "end"]]);
+    doc.control_flow_connections[1].to_node = [{ $component_ref: "end" }, { $component_ref: "review" }];
+    expect(refused(check({ doc }))).toContain(returned("review"));
+  });
+
+  it("knows a node by its id where it is listed under another name", () => {
+    for (const own of [false, true]) {
+      const doc = graph({ review: { ...REVIEW, id: "r1" }, more: { ...BRANCH, id: "m1" } }, [["review", "more"], ["more", "review"]]);
+      for (const edge of doc.control_flow_connections) {
+        const [from, to] = [edge.from_node, edge.to_node].map((end) => ({ ...doc.$referenced_components[end.$component_ref] }));
+        // The ends are copies written in place, or entries of the edge's own registry.
+        Object.assign(edge, own ? { from_node: "from", to_node: "to", $referenced_components: { from, to } } : { from_node: from, to_node: to });
+      }
+      expect(refused(check({ doc }))).toContain(returned("review"));
+    }
+  });
+
+  it("takes two components without an id for two nodes", () => {
+    const doc = graph({ review: REVIEW, a: STEP, b: STEP }, [["review", "a"], ["a", "b"]]);
+    for (const node of Object.values(doc.$referenced_components)) delete node.id;
+    doc.nodes = ["review"];
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("reads no component that nothing uses", () => {
+    const unused = () => ({ loop: around(REVIEW), each: { component_type: "MapNode", subflow: around(PUBLISH) } });
+    const doc = graph({ make: STEP, child: { component_type: "FlowNode", subflow: graph({ review: REVIEW }, []) } }, [["make", "child"]]);
+    Object.assign(doc.$referenced_components, unused());
+    Object.assign(doc.$referenced_components.child.subflow.$referenced_components, unused());
+    doc.$referenced_components.child.$referenced_components = unused();
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+    // The same flow is refused as soon as a step uses one of them.
+    doc.nodes.push("each");
+    expect(refused(check({ doc }))).toContain(returned("each/step"));
   });
 
   it("reads a flow written as bare ids at every level, and a name from the flow around", () => {
@@ -318,7 +363,7 @@ describe("a flow that comes back to a review or publish step", () => {
     expect(refused(check({ doc }))).toContain(returned("child/step"));
   });
 
-  it("ends on entries that refer to each other, and reads no name that nothing holds", () => {
+  it("ends on entries that refer to each other, and accepts a name that no flow has", () => {
     const doc = graph({ make: STEP }, []);
     Object.assign(doc.$referenced_components, { a: { $component_ref: "b" }, b: { $component_ref: "a" } });
     doc.nodes = ["a", "nowhere", { $component_ref: 1 }, "make"];

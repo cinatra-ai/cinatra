@@ -201,11 +201,19 @@ export function returnedSteps(doc) {
   const visit = (flow, outer, prefix, again, open) => {
     if (!isPlainObject(flow) || flow.component_type !== "Flow" || open.includes(flow)) return;
     const scopes = scopesOf(flow, outer);
-    const endOf = (v, edge) => held(v, scopesOf(edge, scopes))[0]?.id ?? refOf(v);
+    const nodes = held(flow.nodes, scopes);
+    // The name a component is listed by under `nodes`: the same object, else the same `id` (a copy written in place).
+    const sameId = (n, h) => typeof h.component.id === "string" && n.component.id === h.component.id;
+    const listedAs = (h) => (nodes.find((n) => n.component === h.component) ?? nodes.find((n) => sameId(n, h)) ?? h).id;
+    // Every node an end names: an end may be a list. A name that no scope has stays as written.
+    const endsOf = (v, edge) =>
+      [v].flat(Infinity).flatMap((end) => {
+        const found = held(end, scopesOf(edge, scopes)).map(listedAs);
+        return found.length ? found : [refOf(end)];
+      }).filter((id) => typeof id === "string");
     const next = new Map();
     for (const { component: edge } of held(flow.control_flow_connections, scopes)) {
-      const from = endOf(edge.from_node, edge);
-      next.set(from, [...(next.get(from) ?? []), endOf(edge.to_node, edge)]);
+      for (const from of endsOf(edge.from_node, edge)) next.set(from, [...(next.get(from) ?? []), ...endsOf(edge.to_node, edge)]);
     }
     const onLoop = (id) => {
       const seen = new Set();
@@ -219,13 +227,13 @@ export function returnedSteps(doc) {
       }
       return false;
     };
-    for (const { id, component: node } of held(flow.nodes, scopes)) {
+    for (const { id, component: node } of nodes) {
       const repeated = again || onLoop(id);
       const path = `${prefix}${id}`;
       if (repeated && isReviewOrPublishStep(node)) out.add(path);
       const own = scopesOf(node, scopes);
       const flows = [
-        ...[node.subflow, node.flow].flatMap((f) => held(f, own)).map((f) => ["", f.component]),
+        ...[node.subflow, node.flow].flatMap((f) => held(f, own).map((h, n, all) => [all.length > 1 ? `[${n}]` : "", h.component])),
         ...held(node.subflows, own).map((f, n) => [`[${n}]`, f.component]),
       ];
       for (const [part, f] of flows) visit(f, own, `${path}${part}/`, repeated || MAP_KINDS.has(node.component_type), [...open, flow]);
