@@ -417,8 +417,8 @@ export async function callHostPrimitive(
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
-    // A failure is no value: its words are the error, as when the tool throws them. Only a tool of the host may answer
-    // with an error and data; its callers read the data.
+    // A failure is no value: its words are the error, as when the tool throws them. Only a tool served as the
+    // host's may answer with an error and data; its callers read the data.
     if (result?.isError === true && (result.structuredContent === undefined || !isHostTool(captured.planned.dispatchTarget))) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
       throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
@@ -504,7 +504,7 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
     ? captured.handler(accepted.value, makeMinimalExtra())
     : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
   )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
-  // A failure has no outputs for the flow: it fails the step, it is no answer. Only the data of a host's tool goes on.
+  // A failure has no outputs for the flow: it fails the step, it is no answer. Only the data of a tool served as the host's goes on.
   if (result?.isError === true && (result.structuredContent === undefined || !isHostTool(owner))) {
     throw new Error("the tool answered with an error");
   }
@@ -521,7 +521,8 @@ async function acceptedBySchema(schema: unknown, value: unknown): Promise<{ valu
   return answer.issues ? null : { value: answer.value };
 }
 
-/** Whether a tool is the host's own; a registration whose owner is not known is not. */
+/** Whether a tool is served as the host's: its own tools and those of a connector's MCP module, which carry no owner of
+ * their own. A tool registered through `register(ctx)` is not, nor is one whose owner is not known. */
 function isHostTool(target: PlannedPrimitive["dispatchTarget"]): boolean {
   return target?.kind === "host";
 }
