@@ -147,3 +147,15 @@ export async function setAgentRunConnectorInstanceBinding(
     throw new Error(`setAgentRunConnectorInstanceBinding: run ${runId} is missing or already bound to another connector instance.`);
   }
 }
+
+/**
+ * cinatra#8217 — keep the offer of tools of a run. Called by the dispatcher at
+ * the start, and by the llm-bridge for a run that keeps none yet. WRITE-ONCE: a
+ * run that keeps an offer already goes on with it. Never part of any run-creation input, so no other run inherits it.
+ */
+export async function setAgentRunToolOffer(runId: string, offer: { tools: string[] | null }): Promise<void> {
+  await db
+    .update(agentRuns)
+    .set({ toolOffer: JSON.stringify({ tools: offer.tools }) })
+    .where(and(eq(agentRuns.id, runId), isNull(agentRuns.toolOffer)));
+}

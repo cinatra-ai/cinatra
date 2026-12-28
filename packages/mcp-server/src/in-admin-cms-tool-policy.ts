@@ -64,7 +64,7 @@
 // `relayAgentPackage` bindings — the same manifest-driven source
 // (`cinatra.widgetStream.relayAgentPackage`) the widget-stream relay already
 // uses (see src/lib/widget-stream-agents.server.ts,
-// `isInAdminCmsContentEditorPackage`), and the tool list from those agents'
+// `resolveRunToolOffer`), and the tool list from those agents'
 // declarations (`inAdminCmsContentEditorDeclaredTools`, same file). The host
 // passes both into {@link resolveAgentRunCinatraMcpAllowedTools}.
 // ---------------------------------------------------------------------------

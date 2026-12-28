@@ -138,6 +138,10 @@ vi.mock("@cinatra-ai/llm", () => ({
   PreferredProviderUnavailableError: class extends Error {},
   uploadFile: vi.fn(),
 }));
+vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@cinatra-ai/agents/store")>()),
+  setAgentRunToolOffer: async () => undefined,
+}));
 vi.mock("@/lib/agent-run-context-durable", () => ({
   writeDurableRunContextBinding: writeDurableRunContextBindingMock,
   clearDurableRunContextBindings: clearDurableRunContextBindingsMock,

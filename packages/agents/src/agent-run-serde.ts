@@ -229,6 +229,8 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // cinatra#4220 — the dispatch-derived connector-instance binding, parsed
     // fail-closed (null when absent or malformed).
     connectorInstanceBinding: parseConnectorInstanceBinding(row.connectorInstanceBinding ?? null),
+    // cinatra#8217 — the offer of tools the run keeps from its start.
+    toolOffer: parseToolOffer(row.toolOffer ?? null),
     // The lifecycle MOMENT TRIPLE (cinatra#2928). Surfaced as written: a run at
     // no moment reads all three as null, which is what every row created before
     // the columns existed reads too. Nothing here interprets the values — the
@@ -264,6 +266,20 @@ export function deserializeRun(row: typeof agentRuns.$inferSelect): AgentRunReco
     // authority on which scopes a run may read assignments from.
     assignmentScopeSnapshot: row.assignmentScopeSnapshot ?? null,
   };
+}
+
+/** cinatra#8217 — parse of agent_runs.tool_offer: null when the run keeps none.
+ * A stored value of any other shape is an offer of no tool. */
+export function parseToolOffer(raw: string | null): { tools: string[] | null } | null {
+  if (raw === null) return null;
+  try {
+    const { tools } = JSON.parse(raw) as { tools?: unknown };
+    if (tools === null) return { tools };
+    if (Array.isArray(tools) && tools.every((tool) => typeof tool === "string")) return { tools };
+  } catch {
+    // falls through to the offer of no tool
+  }
+  return { tools: [] };
 }
 
 /** cinatra#4220 — fail-closed parse of agent_runs.connector_instance_binding.

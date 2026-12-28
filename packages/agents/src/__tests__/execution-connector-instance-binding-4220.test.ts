@@ -117,6 +117,14 @@ vi.mock("../input-schema-resolver", async (orig) => ({
   assertUnsatisfiableHiddenInputs: vi.fn(async () => undefined),
 }));
 
+const { resolveOfferSpy, setOfferSpy } = vi.hoisted(() => ({
+  resolveOfferSpy: vi.fn(async (): Promise<{ tools: string[] | null } | null> => null),
+  setOfferSpy: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/widget-stream-agents.server", async (orig) => ({
+  ...(await orig<typeof import("@/lib/widget-stream-agents.server")>()),
+  resolveRunToolOffer: resolveOfferSpy,
+}));
 const { deriveSpy, setBindingSpy } = vi.hoisted(() => ({
   deriveSpy: vi.fn(),
   setBindingSpy: vi.fn(async () => undefined),
@@ -133,6 +141,7 @@ vi.mock("@/lib/connector-instance-write-authority", async (orig) => {
 });
 vi.mock("../run-token-store", () => ({
   setAgentRunConnectorInstanceBinding: setBindingSpy,
+  setAgentRunToolOffer: setOfferSpy,
   setAgentRunTokenHash: vi.fn(async () => undefined),
   readAgentRunByTokenHash: vi.fn(async () => null),
   readAgentRunTokenHashById: vi.fn(async () => null),
@@ -264,5 +273,27 @@ describe("cinatra#4220 — dispatch derives the run's connector-instance binding
     expect(failed).toHaveLength(1);
     expect(failed[0][0]).toBe(RUN_ID);
     expect(failed[0][3]).toEqual({ error: "connector instance write denied: instance_org_mismatch" });
+  });
+});
+
+describe("cinatra#8217 — dispatch settles the run's offer of tools", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate());
+    storeMock.readAgentRunById.mockResolvedValue(makeRun());
+  });
+
+  it.each([[["a_read"]], [null]])("keeps the offer of the run's agent before the runtime is contacted: %j", async (tools) => {
+    resolveOfferSpy.mockResolvedValueOnce({ tools });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-offer");
+    expect(resolveOfferSpy).toHaveBeenCalledExactlyOnceWith("@cinatra/test-agent");
+    expect(setOfferSpy).toHaveBeenCalledExactlyOnceWith(RUN_ID, { tools });
+    expect(setOfferSpy.mock.invocationCallOrder[0]).toBeLessThan(fetchSpy.mock.invocationCallOrder[0]!);
+  });
+
+  it("keeps nothing when there is no answer, and the run goes on", async () => {
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-no-offer");
+    expect(setOfferSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalled();
   });
 });

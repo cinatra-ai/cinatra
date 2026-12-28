@@ -521,6 +521,10 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // write-once; never a run-creation input. Signed into the run's MCP actor
   // token as its pin. Migration core__0122 + agentRunConnectorInstanceBindingSchemaQueries.
   connectorInstanceBinding: text("connector_instance_binding"),
+  // cinatra#8217: the offer of Cinatra tools for this run, JSON-as-text {tools},
+  // where null is an offer that is not limited. Set by
+  // setAgentRunToolOffer alone; write-once; never a run-creation input. DDL: agentRunToolOfferSchemaQueries.
+  toolOffer: text("tool_offer"),
   // dependent_install_id: the installed_extension row id a run executes AS
   // (cinatra#1392 Gap 2). Threaded onto the signed run lineage (ActorContext)
   // so the A2A dispatch seam resolves edge-bound serving against a TRUSTED

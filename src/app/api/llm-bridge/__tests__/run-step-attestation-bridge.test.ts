@@ -147,6 +147,7 @@ vi.mock("@cinatra-ai/llm", () => ({
   uploadFile: vi.fn(),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
+  setAgentRunToolOffer: async () => undefined,
   verifyRunExecutedSource: verifyRunExecutedSourceMock,
   // The bound source's step-tool policy, read with the proof that the verified
   // source is still current, and its trusted reader (their own refusals are

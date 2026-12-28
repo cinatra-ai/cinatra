@@ -5637,6 +5637,14 @@ async function runAgentBuilderExecutionJobInner(
           await setAgentRunConnectorInstanceBinding(runId, binding);
         }
       }
+      // cinatra#8217 — the offer of tools for this run, settled here once. No
+      // answer stores nothing.
+      const { resolveRunToolOffer } = await import("@/lib/widget-stream-agents.server");
+      const toolOffer = await resolveRunToolOffer(template.packageName);
+      if (toolOffer) {
+        const { setAgentRunToolOffer } = await import("./run-token-store");
+        await setAgentRunToolOffer(runId, toolOffer);
+      }
       // WayFlow A2AServer: one agent per container instance — served at root.
       // wayflowUrl already points to the container running `slug` (per-slug
       // routing handled above).

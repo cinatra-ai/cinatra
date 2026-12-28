@@ -4,11 +4,9 @@ import { describe, it, expect, vi } from "vitest";
 // `relayAgentPackage` bindings (core→extension instance-coupling ban: no
 // extension package is named in host code), derived from the widget-stream
 // UNION (widget-stream runtime trust, slice 2): the generated build-time map ∪
-// the approved-and-serve-time-verified runtime metadata grants — NEVER the raw
-// on-disk manifest. This proves: build membership is unchanged; an approved +
-// fully-verified runtime grant contributes its relay target; an unapproved /
-// hash-drifted / unverifiable one contributes nothing; a runtime-arm failure
-// leaves the build-time set undisturbed (fail closed on the runtime arm only).
+// the relay agents that the recorded metadata grants name (cinatra#8217) — NEVER
+// the raw on-disk manifest. This proves which agents get their declared tools as
+// the offer for a run, and which get an offer that is not limited (`tools: null`).
 
 vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
@@ -50,8 +48,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 
 import {
-  inAdminCmsContentEditorAgentPackages,
-  isInAdminCmsContentEditorPackage,
+  resolveRunToolOffer,
   type WidgetStreamRuntimeResolveDeps,
 } from "@/lib/widget-stream-agents.server";
 import {
@@ -139,6 +136,7 @@ function depsFor(input: {
   return {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
+        if (text.includes("SELECT canon_json")) return input.rows as T[];
         if (text.includes("ORDER BY agent_slug")) {
           return input.rows.filter((r) => r.org_id === null && r.status === "approved") as T[];
         }
@@ -182,90 +180,42 @@ function depsFor(input: {
   };
 }
 
-describe("in-admin CMS content-editor package resolution (#1214, union-derived)", () => {
-  it("derives the build-time set from the generated relayAgentPackage bindings", async () => {
-    const set = await inAdminCmsContentEditorAgentPackages(depsFor({ rows: [] }));
-    expect([...set].sort()).toEqual([
-      "@cinatra-ai/drupal-agent",
-      "@cinatra-ai/wordpress-agent",
-    ]);
-    // The relay-less widget-stream entry contributes no content-editor package.
-    expect(set.has("@cinatra-ai/acme-connector")).toBe(false);
-  });
+describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
+  const limited = async (pkg: string, deps: WidgetStreamRuntimeResolveDeps) =>
+    Array.isArray((await resolveRunToolOffer(pkg, deps))?.tools);
 
-  it("recognises the build relay-target agent packages as content editors", async () => {
-    const deps = depsFor({ rows: [] });
-    expect(await isInAdminCmsContentEditorPackage("@cinatra-ai/wordpress-agent", deps)).toBe(
-      true,
-    );
-    expect(await isInAdminCmsContentEditorPackage("@cinatra-ai/drupal-agent", deps)).toBe(true);
-  });
-
-  it("includes an APPROVED + fully-serve-time-verified runtime relay target", async () => {
-    const deps = depsFor({ rows: [approvedRow()] });
-    const set = await inAdminCmsContentEditorAgentPackages(deps);
-    expect(set.has(RUNTIME_RELAY)).toBe(true);
-    expect(await isInAdminCmsContentEditorPackage(RUNTIME_RELAY, deps)).toBe(true);
-  });
-
-  it("excludes an unapproved (pending/revoked) runtime relay target", async () => {
-    for (const status of ["pending", "revoked"]) {
-      const deps = depsFor({ rows: [approvedRow(runtimeClaim(), { status })] });
-      expect(await isInAdminCmsContentEditorPackage(RUNTIME_RELAY, deps)).toBe(false);
+  it("a build-time relay agent gets the declared tools", async () => {
+    const unreadable = depsFor({ rows: [] });
+    unreadable.metadataGrantDeps = { query: async () => { throw new Error("db down"); } };
+    for (const deps of [depsFor({ rows: [] }), unreadable]) {
+      expect(await limited("@cinatra-ai/wordpress-agent", deps)).toBe(true);
+      expect(await limited("@cinatra-ai/drupal-agent", deps)).toBe(true);
     }
   });
 
-  it("excludes a runtime grant that fails serve-time verification (hash drift / de-signed / lost conjunction)", async () => {
-    const drifted = runtimeCanon();
-    drifted.label = "NewCMS EDITED";
-    expect(
-      await isInAdminCmsContentEditorPackage(
-        RUNTIME_RELAY,
-        depsFor({ rows: [approvedRow()], claims: [runtimeClaim(drifted)] }),
-      ),
-    ).toBe(false);
-    expect(
-      await isInAdminCmsContentEditorPackage(
-        RUNTIME_RELAY,
-        depsFor({ rows: [approvedRow()], signed: new Set([RUNTIME_RELAY]) }),
-      ),
-    ).toBe(false);
-    expect(
-      await isInAdminCmsContentEditorPackage(
-        RUNTIME_RELAY,
-        depsFor({ rows: [approvedRow()], owner: "@cinatra-ai/other-connector" }),
-      ),
-    ).toBe(false);
+  it("a relay agent that a recorded entry names gets the declared tools", async () => {
+    const other = runtimeCanon();
+    other.label = "NewCMS EDITED";
+    const recorded = [
+      ...["approved", "pending", "revoked"].flatMap((status) => [
+        depsFor({ rows: [approvedRow(runtimeClaim(), { status })] }),
+        depsFor({ rows: [approvedRow(runtimeClaim(), { status, org_id: "org-1" })] }),
+      ]),
+      depsFor({ rows: [approvedRow()], claims: [runtimeClaim(other)] }),
+    ];
+    for (const deps of recorded) expect(await limited(RUNTIME_RELAY, deps)).toBe(true);
   });
 
-  it("a build-colliding runtime row contributes nothing (build wins)", async () => {
-    const canon = runtimeCanon();
-    canon.agentSlug = "wordpress-content-editor"; // collides with the build map
-    canon.skillCapability = "widget-chat.wordpress-content-editor"; // own-namespace rule
-    canon.relayAgentPackage = "@cinatra-ai/evil-agent";
-    const claim = runtimeClaim(canon);
-    const deps = depsFor({ rows: [approvedRow(claim)], claims: [claim] });
-    const set = await inAdminCmsContentEditorAgentPackages(deps);
-    expect(set.has("@cinatra-ai/evil-agent")).toBe(false);
-    expect(set.has("@cinatra-ai/wordpress-agent")).toBe(true); // the build binding
-  });
-
-  it("a runtime-arm enumeration failure leaves the build-time set undisturbed", async () => {
+  it("gives no answer when the entries give none", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const deps = depsFor({ rows: [] });
-    deps.metadataGrantDeps = {
-      query: async () => {
-        throw new Error("db down");
-      },
-    };
-    const set = await inAdminCmsContentEditorAgentPackages(deps);
-    expect([...set].sort()).toEqual([
-      "@cinatra-ai/drupal-agent",
-      "@cinatra-ai/wordpress-agent",
-    ]);
+    deps.metadataGrantDeps = { query: async () => { throw new Error("db down"); } };
+    expect(await resolveRunToolOffer(RUNTIME_RELAY, deps)).toBeNull();
+    expect(await resolveRunToolOffer(RUNTIME_RELAY, depsFor({ rows: [approvedRow(runtimeClaim(), { canon_json: "{" })] }))).toBeNull();
   });
 
-  it("fails closed for any other / absent / malformed package", async () => {
-    const deps = depsFor({ rows: [] });
+  it("does not limit the offer for any other / absent package", async () => {
+    const deps = depsFor({ rows: [approvedRow()] });
     for (const pkg of [
       "@cinatra-ai/apollo-prospecting-agent",
       "@cinatra-ai/wordpress-mcp-connector", // the connector, not the relay agent
@@ -275,7 +225,7 @@ describe("in-admin CMS content-editor package resolution (#1214, union-derived)"
       null,
       undefined,
     ]) {
-      expect(await isInAdminCmsContentEditorPackage(pkg, deps)).toBe(false);
+      expect(await resolveRunToolOffer(pkg, deps)).toEqual({ tools: null });
     }
   });
 });
