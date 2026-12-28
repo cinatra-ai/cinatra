@@ -98,7 +98,8 @@ describe("a file whose path differs from an expected one only in capitals", () =
   });
 
   // Correct packages, and names that are not read yet. Each stands beside a file
-  // that is reported, so a rule that reads nothing fails here.
+  // that is reported, so a rule that reads nothing fails here. The package has no
+  // README and no configuration of its own: an exact name would hide a finding.
   it.each([
     ["a folder in other capitals", "agent", {}, ["Skills/made-up/SKILL.md", "Src/notes.md", "Cinatra/flow.json", "src/Components/ui/button.ts"]],
     ["an old agent definition in another kind of package", "skill", {}, ["Agent.json", "cinatra/Agent.json"]],
@@ -114,9 +115,11 @@ describe("a file whose path differs from an expected one only in capitals", () =
     ["another name", "skill", { logo: "./assets/logo.svg" }, ["assets/Logo-dark.svg", "Logo.svg", "docs/README.MD", "License.md"]],
     ["a logo outside the package", "skill", { logo: "../assets/logo.svg" }, ["assets/Logo.svg"]],
   ])("passes %s", (_, kind, cinatra, paths) => {
-    const files = packageOf(kind, { cinatra, files: Object.fromEntries(paths.map((path) => [path, "{}"])) });
-    expect(named(inList(files))).toEqual([]);
-    expect(named(inList({ ...files, "cinatra/OAS.json": "{}" }))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
+    for (const some of [paths, ...paths.map((path) => [path])]) {
+      const files = packageOf(kind, { cinatra, files: { "README.md": null, "cinatra/config.json": null, ...Object.fromEntries(some.map((path) => [path, "{}"])) } });
+      expect(named(inList(files)), some.join()).toEqual([]);
+      expect(named(inList({ ...files, "cinatra/OAS.json": "{}" })), some.join()).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
+    }
   });
 
   it("passes a file that an import or an export of the package names in other capitals", () => {
@@ -136,11 +139,12 @@ describe("a file whose path differs from an expected one only in capitals", () =
 
   it("answers a package.json in other capitals with that finding alone", () => {
     const { "package.json": manifest, ...rest } = packageOf("connector");
-    const misnamed = { ...rest, "Package.json": manifest, "src/Setup-page.tsx": code };
+    const misnamed = { ...rest, "Package.json": manifest, "cinatra/OAS.json": "{}" };
     expect(() => inList(misnamed)).not.toThrow();
     expect(inList(misnamed).map((f) => [f.rule, f.file, f.item])).toEqual([[RULE, "Package.json", "package.json"]]);
     expect(() => inList(rest)).toThrow("holds no package.json");
-    expect(named(inList({ ...misnamed, "package.json": manifest, "src/Setup-page.tsx": code }))).toEqual([]);
+    // With the manifest under its name the other file is the finding.
+    expect(named(inList({ ...misnamed, "package.json": manifest }))).toEqual([["cinatra/OAS.json", "cinatra/oas.json"]]);
   });
 
   it("reports every spelling, and says which name is expected", () => {
