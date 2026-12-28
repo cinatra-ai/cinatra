@@ -478,7 +478,7 @@ let lastParsed = { file: null, text: null, sf: null };
 
 /** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
  *  file's tree is kept, so the readings of one file share one parse. */
-function parseSource(file, text) {
+export function parseSource(file, text) {
   if (lastParsed.file !== file || lastParsed.text !== text) {
     lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file)) };
   }

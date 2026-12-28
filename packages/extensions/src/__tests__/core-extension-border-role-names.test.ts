@@ -14,6 +14,7 @@ type Gate = {
   PRODUCT_ROOTS: string[];
   keyOf: (f: Finding) => string;
   occurrenceDetail: (counts: Map<string, number>, rule: string, detail: string) => string;
+  parseSource: (file: string, text: string) => Source;
   walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   loadPackUniverse: (repoRoot: string) => { pinnedPacks: Set<string> };
   scanRepository: (input: Record<string, unknown>) => { findings: Finding[]; violations: Finding[]; stale: string[] };
@@ -151,12 +152,10 @@ describe("the recorded places", () => {
 
   it("are exactly the places in the product code, each with the issue that removes it", async () => {
     const { scanRoleNames } = (await load("lib", "role-names.mjs")) as Reader;
-    const { default: ts } = await import("typescript");
     const { pinnedPacks } = gate.loadPackUniverse(ROOT);
     const places = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(ROOT, root), [], ROOT)).flatMap((abs) => {
       const file = path.relative(ROOT, abs).split(path.sep).join("/");
-      const source = ts.createSourceFile(file, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true);
-      return scanRoleNames(source, { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail });
+      return scanRoleNames(gate.parseSource(file, readFileSync(abs, "utf8")), { packs: pinnedPacks, occurrenceDetail: gate.occurrenceDetail });
     });
     const ledger = JSON.parse(readFileSync(path.join(ROOT, "scripts", "ci", "core-extension-border-baseline.json"), "utf8")) as { entries: Entry[] };
     const entries = ledger.entries.filter((e) => e.rule === RULE);

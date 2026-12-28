@@ -43,7 +43,7 @@ function plain(node) {
 }
 
 /** The string members of a type: the type itself, or a member of a union. */
-function stringMembers(type) {
+export function stringMembers(type) {
   if (ts.isParenthesizedTypeNode(type)) return stringMembers(type.type);
   if (ts.isUnionTypeNode(type)) return type.types.flatMap(stringMembers);
   return ts.isLiteralTypeNode(type) && ts.isStringLiteralLike(type.literal) ? [type.literal] : [];
