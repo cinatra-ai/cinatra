@@ -10037,7 +10037,7 @@ describe("core/extension border — more vendor name positions", () => {
       `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
     ]]),
     ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
-    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
+    ["a schema in parentheses", "schema", ['const s = (z.string()).default("quill")']],
     ["a constant list", "list KINDS", [
       'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
     ]],
@@ -10116,7 +10116,7 @@ describe("core/extension border — more vendor name positions", () => {
     ["a list or an object", false, ['run(["quill"])', 'run({ kind: "quill" })']],
     ["a string that is not written out", false, ["run(`quill-${other}`)", 'run("quill" + suffix)', 'run(prefix + "quill")', 'run("quill" + "-next")', "run(quill)", "run(QUILL)"]],
     ["a text or a web link", false, ['run("use quill")', 'run("https://quill.example")', 'run("//cdn.quill.example/x.js")']],
-    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")', 'require("./quill").run()']],
+    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")', 'module.require("./quill")', 'module.require.resolve("./quill")', 'require("./quill").run()']],
     ["a call behind a loaded module", true, [
       'require("./parts").run("quill")', 'require("./quill").run("quill")', '(await import("./parts")).run("quill")',
       'import("./parts").then((parts) => parts.run("quill"))', 'require.run("quill")', 'require.resolve.run("quill")', 'require.resolve("./parts").run("quill")',
@@ -10131,6 +10131,29 @@ describe("core/extension border — more vendor name positions", () => {
       expect(args(text, path), text).toEqual(read ? ["quill of run carries quill"] : []);
       expect(args(text.replaceAll("quill", "neutral"), path), text).toEqual([]);
     }
+  });
+
+  // Every part of a call that a rule looks at, in every wrapper that changes nothing at run time.
+  it.each<[string, (code: string) => string]>([
+    ["parentheses", (code) => `(${code})`], ["as", (code) => `(${code} as Any)`], ["satisfies", (code) => `(${code} satisfies Any)`],
+    ["a non-null mark", (code) => `${code}!`], ["an angle bracket assertion", (code) => `(<Any>${code})`],
+  ])("reads through %s", (_wrapper, wrap) => {
+    for (const text of [
+      `${wrap("require")}("./quill")`, `${wrap("require")}.resolve("./quill")`, `${wrap("require.resolve")}("./quill")`,
+      `${wrap("module")}.require("./quill")`, `${wrap("module.require")}("./quill")`, `${wrap("module.require")}.resolve("./quill")`,
+      `${wrap("z")}.string().describe("quill")`, `${wrap("z.string()")}.describe("quill")`, `${wrap("z.string().describe")}("quill")`,
+    ]) expect(args(text), text).toEqual([]);
+    for (const text of [`${wrap("z")}.literal("quill")`, `${wrap("z.string()")}.default("quill")`, `${wrap("z.literal")}("quill")`]) {
+      expect([args(text), values(text)], text).toEqual([[], ["schema value quill carries quill"]]);
+    }
+    for (const text of [
+      `${wrap("run")}("quill")`, `${wrap("port")}.run("quill")`, `${wrap("port.run")}("quill")`, `run(${wrap('"quill"')})`,
+      `${wrap('require("./parts")')}.run("quill")`, `${wrap("z.string()")}.run("quill")`,
+    ]) expect(args(text), text).toEqual(["quill of run carries quill"]);
+    for (const callee of [wrap("useCallback"), `${wrap("React")}.useCallback`, wrap("React.useCallback")]) {
+      expect(functions(`const quillRun = ${callee}(() => 1, [])`, file), callee).toEqual(["quillRun carries quill"]);
+    }
+    expect(functions(`const quillRun = ${wrap("cache")}.useCallback(() => 1, [])`, file)).toEqual([]);
   });
 
   it("reads a member that shares its name with the module loader", () => {

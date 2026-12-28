@@ -347,7 +347,7 @@ import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs"
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
-import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
+import { isModuleLoaderCall, moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
@@ -5958,7 +5958,9 @@ function holdsFunction(node) {
     return fallback && (holdsFunction(n.left) || holdsFunction(n.right));
   }
   if (!ts.isCallExpression(n)) return false;
-  return ["useCallback", "React.useCallback"].includes(n.expression.getText()) && holdsFunction(n.arguments[0]);
+  let callee = unwrap(n.expression);
+  if (ts.isPropertyAccessExpression(callee) && unwrap(callee.expression).getText() === "React") callee = callee.name;
+  return ts.isIdentifier(callee) && callee.text === "useCallback" && holdsFunction(n.arguments[0]);
 }
 
 /** One finding per name of a function that the file declares at any depth and does not export under
@@ -6018,6 +6020,15 @@ function isJsonSchema(object) {
   return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
 }
 
+/** The method this call names on a schema that starts with `z`, or null. */
+function schemaMethod(call) {
+  const callee = ts.isCallExpression(call) ? unwrap(call.expression) : null;
+  if (!callee || !ts.isPropertyAccessExpression(callee)) return null;
+  let root = unwrap(callee.expression);
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = unwrap(root.expression);
+  return ts.isIdentifier(root) && root.text === "z" ? callee.name.text : null;
+}
+
 /** One finding per name in a string that a schema or a top-level constant list permits. A schema that
  *  takes its list by name is covered at the list. */
 function permittedValueFindings(file, sf, combined, baselineKeys) {
@@ -6038,14 +6049,10 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
     for (const member of listMembers(decl.initializer)) add(`list ${decl.name.text}`, member);
   }
   const visit = (n) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length) {
-      let root = n.expression.expression;
-      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-      if (ts.isIdentifier(root) && root.text === "z") {
-        const method = n.expression.name.text;
-        if (method === "literal" || method === "default") add("schema", n.arguments[0]);
-        if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
-      }
+    const method = schemaMethod(n);
+    if (method !== null && n.arguments.length) {
+      if (method === "literal" || method === "default") add("schema", n.arguments[0]);
+      if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
     } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
       for (const member of listMembers(n.initializer)) add("schema", member);
     }
@@ -6055,21 +6062,12 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
-/** Is the first argument of this call no name that core hands over? It is the address of `import(…)`,
- *  `require(…)` or `require.resolve(…)`, the value of a `z` schema's `literal` or `default`, which the
- *  permitted value rule reads, or the text of its `describe`. */
+/** Is the first argument of this call no name that core hands over? It is the address of `import(…)`
+ *  or of a loader call, which the import rule reads, the value of a `z` schema's `literal` or
+ *  `default`, which the permitted value rule reads, or the text of its `describe`. */
 function firstArgumentIsExempt(call) {
-  if (!ts.isCallExpression(call)) return false;
-  const callee = call.expression;
-  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
-  if (ts.isIdentifier(callee)) return callee.text === "require";
-  if (!ts.isPropertyAccessExpression(callee)) return false;
-  const method = callee.name.text;
-  let root = callee.expression;
-  if (method === "resolve") return ts.isIdentifier(root) && root.text === "require";
-  if (!["literal", "default", "describe"].includes(method)) return false;
-  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-  return ts.isIdentifier(root) && root.text === "z";
+  return call.expression.kind === ts.SyntaxKind.ImportKeyword || isModuleLoaderCall(call, { ts, unwrap }) ||
+    ["literal", "default", "describe"].includes(schemaMethod(call));
 }
 
 /** One finding per called name and plain string argument of a file, for calls and `new`. */

@@ -2084,11 +2084,12 @@ list stands. A `const` counts as in the rule above.
 | A template with a substitution, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | `.describe("…")` and other texts of a schema | no |
-| A schema in parentheses, as in `(z.string()).default("quill")` | no |
+| A schema in parentheses, as in `(z.string()).default("quill")` | yes |
 | A schema in a `.json` file | no |
 
-Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
-list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of a schema that starts with
+`z.` change nothing. A value gives one place per list and file, and one per file for all its schemas,
+with the whole word and ledger rules above.
 Limit: lists between a keyword and its object do not count, so the object in
 `items: [[{ enum: ["quill"] }]]` is read as if it stood directly under `items`.
 
@@ -2107,16 +2108,16 @@ In the same product code roots, the gate reads the plain strings that core hands
 | A string in a list or an object that is handed over | no |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
-| The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")` | no, that is an import |
+| The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
 | A call behind a loaded module, such as `require("./parts").getSurface("quill")` | yes |
 | The first argument of `literal` and `default` on a schema that starts with `z.` | no, the permitted value rule reads it |
 | The first argument of `describe` on such a schema | no, that is a text |
 | Any other call on such a schema, such as `z.string().startsWith("quill")` | yes |
 | A tagged template and an attribute of a component | no |
 
-Parentheses, `as`, `satisfies` and `!` around a value change nothing. Each value gives one place per
-called name and file, with the whole word and ledger rules above. Control characters are left out of
-the recorded name.
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
+Each value gives one place per called name and file, with the whole word and ledger rules above.
+Control characters are left out of the recorded name.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
