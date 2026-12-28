@@ -273,8 +273,9 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
       "waived reviews": decision?.waiver?.waiverId,
       skills: (await db.query(
         `SELECT skill_id, skill_revision_id FROM ${schema}.run_selected_skill_revisions WHERE run_id = $1`, [runId])).rows,
-      // The run of a shared schedule takes nothing from the person, so the person is compared for the personal area only.
+      // Only the personal area compares the person here. For a shared scope the person is checked apart, below.
       context: scope === "personal" ? context : { ...context, originatingHumanUserId: undefined },
+      person: context.originatingHumanUserId,
       "co-owners": await resolveRunCoOwnerUserIds(runId),
     };
   };
@@ -336,13 +337,14 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
       { runId: first, triggerType: "recurring", cronExpression: "0 * * * *", timezone: "UTC" });
     if (!saved.ok) throw new Error(saved.error);
     const scheduleId = saved.jobSchedulerId!;
-    const job = clock.schedules.get(scheduleId);
-    expect(job).toEqual({ runId: first });
+    expect(clock.schedules.get(scheduleId)).toEqual({ runId: first });
 
-    /** One time of the schedule. Returns the run it started. */
+    /** One time of the schedule, while the queue still holds it. Returns the run it started. */
     const nextTime = async (hour: number) => {
+      const job = clock.schedules.get(scheduleId);
+      if (!job) return undefined;
       const before = await runIds();
-      await runAgentRunTriggerReleaseJob(job!, `repeat:${scheduleId}:${Date.now() + hour * 3_600_000}`);
+      await runAgentRunTriggerReleaseJob(job, `repeat:${scheduleId}:${Date.now() + hour * 3_600_000}`);
       const started = (await runIds()).filter((id) => !before.includes(id));
       expect(clock.queued.splice(0)).toEqual(started);
       expect(started.length).toBeLessThanOrEqual(1);
@@ -351,6 +353,8 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
 
     const second = await nextTime(1);
     if (!second) throw new Error("The schedule started no run while the person is present");
+    // The first firing leaves the schedule in the queue for the next time.
+    expect(clock.schedules.get(scheduleId)).toEqual({ runId: first });
     const used = await callTool(second);
     if (!used) throw new Error("The started run has no actor while the person is present");
 
@@ -362,7 +366,9 @@ async function runSchedule(scope: Scope, change: Change): Promise<Set<Cell>> {
         "start place": anchor, project: projectId, "waived reviews": expect.any(String), "co-owners": [peer],
       });
       expect(source.skills).toHaveLength(1);
-      if (scope === "personal") expect(source.context.originatingHumanUserId).toBe(person);
+      expect(source.person).toBe(person);
+      // The run of a shared schedule carries no person, so it gets nothing that is personal, such as a personal skill.
+      if (scope !== "personal") expect(started.person).toBeUndefined();
       for (const point of POINTS) {
         const holds = point === "data stored for the scope"
           ? used.notes?.includes(note)
