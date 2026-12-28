@@ -246,6 +246,9 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
     expect(await finds(thread, messages[0]!.createdAt)).toEqual(["m-2"]);
     const [first] = messages.map(({ createdAt }) => new Date(createdAt));
     expect(first!.toISOString()).toBe(messages[0]!.createdAt);
+    // The moment of the hand-over, and not one that is still to come.
+    const { rows } = await db.query(`SELECT max(updated_at) AS moment FROM ${TURNS} WHERE thread_id = $1`, [thread]);
+    expect(Math.abs(first!.getTime() - rows[0].moment.getTime())).toBeLessThanOrEqual(1);
     expect(Math.abs(first!.getTime() - Date.now())).toBeLessThan(10_000);
     expect(messages[0]!.mentions).toEqual([{ handle: "helper", assistantUserId: "a-1", offset: 0, length: 0 }]);
   });
