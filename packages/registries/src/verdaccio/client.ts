@@ -1398,6 +1398,7 @@ function toPackageSummary(
     author: authorString ? authorString.slice(0, 120) : null,
     vendorName,
     kind: summary.kind,
+    sdkAbiRange: displayText(payload.sdkAbiRange),
     origin: extractOriginFromCinatraPayload(payload, packageName),
   };
 }

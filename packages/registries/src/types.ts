@@ -153,6 +153,8 @@ export type AgentPackageSummary = {
   /** Human vendor identity declared by the extension, distinct from npm author. */
   vendorName?: string | null;
   kind: "agent" | "skill" | "connector" | "artifact" | "workflow" | null;
+  /** The raw `cinatra.sdkAbiRange` of this version, or null when it declares none. */
+  sdkAbiRange?: string | null;
   /**
    * Marketplace origin metadata (visibility + scope). Null when the
    * published manifest has no `cinatra.origin` block (legacy grandfathered

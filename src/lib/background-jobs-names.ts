@@ -111,12 +111,9 @@ export const BACKGROUND_JOB_NAMES = {
   // LITELLM_PRICING_SYNC pattern. Seeded once at boot in
   // instrumentation.node.ts (jobId "audit-retention-daily" dedups restarts).
   AUDIT_RETENTION_ENFORCE: "audit-retention-enforce",
-  // Periodic Verdaccio → Cinatra Marketplace
-  // catalog reconciliation. Pulls `/-/all` from the configured Verdaccio
-  // registry, normalises each package's metadata + extracts the README
-  // (via `getPackageReadme` from `@cinatra-ai/registries`, size-capped),
-  // and POSTs `marketplace_package_sync_from_registry` per package to the
-  // marketplace MCP endpoint. Idempotent — re-runs converge.
+  // Stores the newest version of each package of the registry with the SDK range
+  // that it needs, for the update notice and the automatic updates. Sends
+  // nothing to the marketplace (cinatra#8007), whatever its name says.
   MARKETPLACE_CATALOG_SYNC: "marketplace-catalog-sync",
   // Vendor-application lifecycle. Periodic recovery
   // sweep for namespace-reservation rows stuck in the `applied` state on the
@@ -237,12 +234,7 @@ export const ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID =
   "artifact-provider-cache-evict-loop";
 export const AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID = "audit-retention-daily";
 export const LITELLM_PRICING_SYNC_LOOP_JOB_ID = "litellm-pricing-sync-weekly";
-/**
- * Canonical loop-job id for the marketplace catalog sync's periodic full
- * sweep. Per-promotion single-package reconciles are queued with their own
- * per-package id (`marketplace-catalog-sync:<package>@<version>`) so they
- * don't collide with the recurring loop's stable id.
- */
+/** Loop-job id of the hourly run that stores the newest version of each package. */
 export const MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID = "marketplace-catalog-sync-loop";
 /**
  * Canonical loop-job id for the vendor-application state reconcile sweep.
