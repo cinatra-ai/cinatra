@@ -34,15 +34,7 @@ export function agentMountProjectionPhases(): BootPhase[] {
         const { listInstalledExtensions } = await import(
           "@cinatra-ai/extensions/canonical-store"
         );
-        let rows: Awaited<ReturnType<typeof listInstalledExtensions>>;
-        try {
-          rows = await listInstalledExtensions({});
-        } catch (err) {
-          return {
-            skipped: `canonical store unreachable (${err instanceof Error ? err.message : String(err)})`,
-          };
-        }
-        const agentRows = rows.filter(
+        const readAgentRows = async () => (await listInstalledExtensions({})).filter(
           (r) =>
             r.kind === "agent" &&
             (r.status === "active" || r.status === "locked") &&
@@ -55,6 +47,14 @@ export function agentMountProjectionPhases(): BootPhase[] {
             r.isDefault !== false &&
             r.source?.type === "verdaccio",
         );
+        let agentRows: Awaited<ReturnType<typeof readAgentRows>>;
+        try {
+          agentRows = await readAgentRows();
+        } catch (err) {
+          return {
+            skipped: `canonical store unreachable (${err instanceof Error ? err.message : String(err)})`,
+          };
+        }
         if (agentRows.length === 0) return { skipped: "no installed agent-kind rows" };
 
         const path = await import("node:path");
@@ -75,15 +75,10 @@ export function agentMountProjectionPhases(): BootPhase[] {
         // closed on >1 live row across orgs, which would silently skip every
         // multi-org package). Project only when every resolving row agrees on
         // ONE digest dir; a cross-org digest conflict is reported, not guessed.
-        const rowsByPackage = new Map<string, typeof agentRows>();
-        for (const row of agentRows) {
-          const list = rowsByPackage.get(row.packageName) ?? [];
-          list.push(row);
-          rowsByPackage.set(row.packageName, list);
-        }
+        const packageNames = new Set(agentRows.map((row) => row.packageName));
         let projected = 0;
         let present = 0;
-        for (const [packageName, pkgRows] of rowsByPackage) {
+        for (const packageName of packageNames) {
           try {
             // `@vendor/slug` → `<mount>/<vendor>/<slug>` (the materializer's
             // own naming rule; non-matching names are skipped by it anyway).
@@ -94,38 +89,43 @@ export function agentMountProjectionPhases(): BootPhase[] {
               present += 1;
               continue;
             }
-            // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
-            // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
-            const payloads: Awaited<ReturnType<typeof resolveFinalizedStorePayload>>[] = [];
-            for (const row of pkgRows) {
-              payloads.push(
-                await resolveFinalizedStorePayload({
-                  packageName,
-                  expectedKind: "agent",
-                  orgId: row.organizationId ?? null,
-                }),
-              );
-            }
-            const resolved = payloads.filter((x) => x !== null);
-            const distinctDirs = [...new Set(resolved.map((x) => x!.storeDir))];
-            if (distinctDirs.length === 0) continue; // no trusted finalized digest → nothing to project
-            if (distinctDirs.length > 1) {
-              console.warn(
-                `[agent-mount-projection] ${packageName}: rows at different org scopes pin ` +
-                  `DIFFERENT finalized digests (${distinctDirs.length}) — refusing to guess a ` +
-                  `mount projection; re-install one scope to reconcile.`,
-              );
-              continue;
-            }
-            const payload = resolved[0]!;
-            // Stage a COPY (the materializer MOVES its input; the store payload
-            // must never be consumed destructively), then run the same
-            // materialize→commit pair the install path uses, under the same
-            // per-package install lock so a concurrent install never races.
-            const staging = await mkdtemp(path.join(tmpdir(), "cinatra-agent-mount-projection-"));
-            try {
-              await cp(payload.storeDir, staging, { recursive: true });
-              await withInstallLock(packageName, async () => {
+            await withInstallLock(packageName, async () => {
+              // An operation may have finished while we waited for the lock.
+              if (existsSync(slugDir)) {
+                present += 1;
+                return;
+              }
+              const currentRows = (await readAgentRows()).filter((r) => r.packageName === packageName);
+              // cinatra#3828: this reads a FINALIZED store payload; the install pipeline ran
+              // the role rules on it (extension-kind-role-install-gate.ts) before it finalized.
+              const payloads: Awaited<ReturnType<typeof resolveFinalizedStorePayload>>[] = [];
+              for (const row of currentRows) {
+                payloads.push(
+                  await resolveFinalizedStorePayload({
+                    packageName,
+                    expectedKind: "agent",
+                    orgId: row.organizationId ?? null,
+                  }),
+                );
+              }
+              const resolved = payloads.filter((x) => x !== null);
+              const distinctDirs = [...new Set(resolved.map((x) => x!.storeDir))];
+              if (distinctDirs.length === 0) return; // no trusted finalized digest → nothing to project
+              if (distinctDirs.length > 1) {
+                console.warn(
+                  `[agent-mount-projection] ${packageName}: rows at different org scopes pin ` +
+                    `DIFFERENT finalized digests (${distinctDirs.length}) — refusing to guess a ` +
+                    `mount projection; re-install one scope to reconcile.`,
+                );
+                return;
+              }
+              const payload = resolved[0]!;
+              // Stage a COPY (the materializer MOVES its input; the store payload
+              // must never be consumed destructively), then run the same
+              // materialize→commit pair the install path uses.
+              const staging = await mkdtemp(path.join(tmpdir(), "cinatra-agent-mount-projection-"));
+              try {
+                await cp(payload.storeDir, staging, { recursive: true });
                 const result = await materializeAgentPackageToDisk({
                   extractedTempDir: staging,
                   packageName,
@@ -139,10 +139,10 @@ export function agentMountProjectionPhases(): BootPhase[] {
                     `[agent-mount-projection] ${packageName}: not projected (${result.reason})`,
                   );
                 }
-              });
-            } finally {
-              await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-            }
+              } finally {
+                await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+              }
+            });
           } catch (err) {
             console.warn(
               `[agent-mount-projection] ${packageName}: projection failed (non-fatal):`,
@@ -153,7 +153,7 @@ export function agentMountProjectionPhases(): BootPhase[] {
         if (projected > 0) {
           console.info(
             `[agent-mount-projection] mount ${mountRoot}: projected=${projected} ` +
-              `already-present=${present} of ${rowsByPackage.size} installed agent package(s)`,
+              `already-present=${present} of ${packageNames.size} installed agent package(s)`,
           );
         }
         // No WayFlow reload here: the downstream agent-marker-backfill phase

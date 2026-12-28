@@ -26,12 +26,16 @@ vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
 // The real materializer semantics are pinned in packages/agents; here we spy
 // the projection wiring (staged COPY in, mount target, commit, install lock).
 const materializeAgentPackageToDisk = vi.fn(async (_input: unknown): Promise<unknown> => undefined);
+const whileWaiting = vi.fn();
 const commitMaterialize = vi.fn(async (_result: unknown) => {});
 vi.mock("@cinatra-ai/agents", () => ({
   materializeAgentPackageToDisk: (...a: unknown[]) =>
     materializeAgentPackageToDisk(...(a as [unknown])),
   commitMaterialize: (...a: unknown[]) => commitMaterialize(...(a as [unknown])),
-  withInstallLock: async (_pkg: string, fn: () => Promise<unknown>) => fn(),
+  withInstallLock: async (_pkg: string, fn: () => Promise<unknown>) => {
+    whileWaiting();
+    return fn();
+  },
 }));
 
 import { agentMountProjectionPhases } from "@/lib/boot/phases/agent-mount-projection";
@@ -110,6 +114,24 @@ describe("agent-mount-projection boot phase", () => {
     await runPhase();
 
     expect(resolveFinalizedStorePayload).not.toHaveBeenCalled();
+    expect(materializeAgentPackageToDisk).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: Number of calls: 1
+  it.each(["updated", "removed"])("does not project an agent that was %s while it waited for the lock", async (change) => {
+    const storeDir = path.join(tmp, "store");
+    mkdirSync(storeDir, { recursive: true });
+    listInstalledExtensions.mockResolvedValue([row("@acme/writer")]);
+    resolveFinalizedStorePayload.mockResolvedValue({ storeDir, digest: "d", version: "1.0.0", registryUrl: null });
+    materializeAgentPackageToDisk.mockResolvedValue({ materialized: true });
+    whileWaiting.mockImplementationOnce(() => {
+      if (change === "updated") mkdirSync(path.join(MOUNT_ROOT, "acme", "writer"), { recursive: true });
+      else listInstalledExtensions.mockResolvedValue([]);
+    });
+
+    await runPhase();
+
+    expect(whileWaiting).toHaveBeenCalledTimes(1);
     expect(materializeAgentPackageToDisk).not.toHaveBeenCalled();
   });
 

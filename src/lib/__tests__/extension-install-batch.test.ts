@@ -1999,6 +1999,25 @@ describe("installExtensionWithDependencies — #1040 S3 side-by-side members", (
   });
 });
 
+it("sweepStaleInstallBatches leaves a batch alone that ended while the start waited for the lock", async () => {
+  const batch = {
+    batchId: "b-ended", rootPackage: ROOT, orgId: null, phase: "installing", createdAt: "now", updatedAt: "now",
+    members: [{
+      packageName: ROOT, version: "1.0.0", typeId: "connector", status: "installed", action: "install",
+      preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"],
+    }],
+  } as InstallBatch;
+  const listStale = vi.fn(async (): Promise<InstallBatch[]> => []).mockResolvedValueOnce([batch]);
+  const uninstallMemberRowScoped = vi.fn(async () => {});
+  const setPhase = vi.fn(async () => batch);
+  const { swept } = await sweepStaleInstallBatches(
+    { olderThanMs: 0 },
+    { listStale, setPhase, updateMember: async () => batch, uninstallMemberRowScoped },
+  );
+  expect({ swept, removed: uninstallMemberRowScoped.mock.calls, phases: setPhase.mock.calls })
+    .toEqual({ swept: 0, removed: [], phases: [] });
+});
+
 describe("sweepStaleInstallBatches — #1040 S3 side-by-side members", () => {
   function staleBatch(members: InstallBatchMember[]): InstallBatch {
     return {

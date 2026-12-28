@@ -56,7 +56,8 @@ export default defineConfig({
     ...baseConfig.test,
     setupFiles: [
       resolve(__dirname, "../../src/lib/test-support/own-queue.ts"),
-      ...[baseConfig.test?.setupFiles ?? []].flat(),
+      // These suites take the real extension lock.
+      ...[baseConfig.test?.setupFiles ?? []].flat().filter((file) => !file.endsWith("mock-extension-database-lock.ts")),
     ],
     include: ["src/**/*.integration.test.ts"],
     exclude: filteredExclude,

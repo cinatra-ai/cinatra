@@ -97,6 +97,7 @@ export default defineConfig({
     ],
   },
   test: {
+    setupFiles: [path.resolve(__dirname, "../../tests/mock-extension-database-lock.ts")],
     environment: "node",
     // This suite pulls a deep app-boot graph through the aliases above (auth /
     // objects / artifacts / blog materializers), so the first test in a file
