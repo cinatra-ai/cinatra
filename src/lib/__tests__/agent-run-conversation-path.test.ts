@@ -57,6 +57,8 @@ describe("findChatConversationPathForAgentRun", () => {
     expect(call.queries[0]!.text).toContain("assistant_turns");
     expect(call.queries[0]!.text).toContain("assistant_threads");
     expect(call.queries[0]!.text).toContain("@>");
+    // A turn the user replaced by an edit is not in the transcript any more.
+    expect(call.queries[0]!.text).toContain("tt.superseded_at IS NULL");
     expect(JSON.parse(String(call.queries[0]!.values[0]))).toEqual({
       parts: [{ name: "agent_run", runId: RUN_ID }],
     });

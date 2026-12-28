@@ -394,9 +394,9 @@ async function readOtherOwnerIds(
   }
 }
 
-// Check access at write time. Later changes to the thread leave the stored link alone.
+// Ask what the /chat page asks, at write time. Later changes to the thread leave the stored link alone.
 async function resolveWaitHref(
-  runId: string,
+  run: { id: string; orgId: string | null },
   starterId: string,
   wait:
     | { kind: "status"; reason: RunHumanWaitReason }
@@ -410,7 +410,7 @@ async function resolveWaitHref(
       const { readRunReviewSlot } = await import(
         "@cinatra-ai/agents/artifact-review-gate-store"
       );
-      const slot = await readRunReviewSlot(runId);
+      const slot = await readRunReviewSlot(run.id);
       cardWait = {
         kind: wait.kind,
         reviewTaskId: wait.reviewTaskId,
@@ -424,13 +424,13 @@ async function resolveWaitHref(
     if (!runCardShowsWaitInConversation(cardWait)) return runHref;
 
     const { findChatConversationPathForAgentRun } = await import("@/lib/assistant-thread-store");
-    const conversation = findChatConversationPathForAgentRun(runId);
+    const conversation = findChatConversationPathForAgentRun(run.id);
     if (!conversation) return runHref;
-    const { canReadAssistantThread } = await import("@/lib/assistant-thread-read");
-    const allowed = canReadAssistantThread({
-      threadId: conversation.threadId,
-      actorUserId: starterId,
-      isPlatformAdmin: false,
+    const { canPersonOpenChatThread } = await import("@/lib/chat-route-resolver");
+    const allowed = await canPersonOpenChatThread({
+      ...conversation,
+      userId: starterId,
+      orgId: run.orgId,
     });
     return allowed ? conversation.path : runHref;
   } catch {
@@ -501,7 +501,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       // The interrupt selects the wording. The card determines the starter's link.
       const wait = { runId, reason, runTitle: run.title };
       if (run.runBy) {
-        const href = await resolveWaitHref(runId, run.runBy, { kind: "status", reason }, runHref);
+        const href = await resolveWaitHref(run, run.runBy, { kind: "status", reason }, runHref);
         await tellRunOwner(
           { runId, userId: run.runBy, asStarter: true, status: reason },
           buildRunAwaitingHumanNotificationInput({ ...wait, href, interrupt }),
@@ -589,7 +589,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       // Keep this gate selected when the run page is the destination.
       const runHref = await resolveAgentRunHref({ runId, reviewTaskId });
       const href = await resolveWaitHref(
-        runId,
+        run,
         userId,
         { kind: "policyReview", reviewTaskId, runStatus: run.status },
         runHref,
@@ -725,7 +725,7 @@ export const runWaitNotifier: RunWaitNotifier = {
         insertedCte: NOTIFICATION_WRITE_CTE,
       });
       const runHref = await resolveAgentRunHref({ runId });
-      const href = await resolveWaitHref(runId, userId, { kind: "recommendation" }, runHref);
+      const href = await resolveWaitHref(run, userId, { kind: "recommendation" }, runHref);
       await createNotificationForRecipient(
         { kind: "user", userId },
         buildRunAwaitingHumanNotificationInput({

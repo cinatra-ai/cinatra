@@ -358,11 +358,9 @@ export async function resolveChatContainer(
  *  is no session — fail-toward-less-visibility, matching server-audience-resolver). */
 async function readVisibleRegistryForCurrentActor(): Promise<AssistantRegistryEntry[]> {
   const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-  const { resolveAssistantAudienceContext, readAssistantRegistryForActor } = await import(
-    "@/lib/assistant-registry-reader"
-  );
   const session = await getAuthSession();
   if (!session) {
+    const { readAssistantRegistryForActor } = await import("@/lib/assistant-registry-reader");
     const entries = await readAssistantRegistryForActor({
       userId: "",
       isPlatformAdmin: false,
@@ -375,12 +373,23 @@ async function readVisibleRegistryForCurrentActor(): Promise<AssistantRegistryEn
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)?.activeOrganizationId ??
     null;
-  const ctx = await resolveAssistantAudienceContext({
+  return readVisibleRegistryForPerson({
     userId: session.user.id,
     activeOrgId,
     isPlatformAdmin: isPlatformAdmin(session),
   });
-  return readAssistantRegistryForActor(ctx);
+}
+
+/** The registry one person sees, in one organization. */
+async function readVisibleRegistryForPerson(person: {
+  userId: string;
+  activeOrgId: string | null;
+  isPlatformAdmin: boolean;
+}): Promise<AssistantRegistryEntry[]> {
+  const { resolveAssistantAudienceContext, readAssistantRegistryForActor } = await import(
+    "@/lib/assistant-registry-reader"
+  );
+  return readAssistantRegistryForActor(await resolveAssistantAudienceContext(person));
 }
 
 /** Actor-scoped instance authorization via the connector list authority. */
@@ -523,4 +532,60 @@ export function resolveChatRouteForCurrentActor(
   segments: readonly (string | undefined)[] | undefined,
 ): Promise<ChatRouteResolution> {
   return resolveChatRoute(segments, DEFAULT_CHAT_ROUTE_RESOLVER_DEPS);
+}
+
+/**
+ * Can this person open this conversation at this address? For a caller without a
+ * session, such as the writer of a notification.
+ *
+ * It asks what the /chat page asks: the same route guard, with the registry, the
+ * instance authority and the own unbound threads of the named person, and then
+ * the same thread access rule. The address has to lead to exactly this thread.
+ *
+ * `orgId` stands for the organization the person has open when they follow the
+ * link. A failed read throws; the caller decides what it shows then.
+ */
+export async function canPersonOpenChatThread(input: {
+  path: string;
+  threadId: string;
+  userId: string;
+  orgId: string | null;
+}): Promise<boolean> {
+  const { path, threadId, userId, orgId } = input;
+  const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+  const isPlatformAdmin = await readUserIsPlatformAdmin(userId);
+  const store = await import("@/lib/assistant-thread-store");
+  const resolution = await resolveChatRoute(path.split("/").slice(2), {
+    readVisibleRegistry: () =>
+      readVisibleRegistryForPerson({ userId, activeOrgId: orgId, isPlatformAdmin }),
+    authorizeInstance: async (kind, instanceId) => {
+      if (!orgId) return false;
+      const [{ createInstanceListAuthority }, { POLICY_VERSION }] = await Promise.all([
+        import("@/lib/connector-instance-write-authority"),
+        import("@/lib/authz/actor-context"),
+      ]);
+      const filter = createInstanceListAuthority(kind, async () => ({
+        actor: {
+          principalType: "HumanUser",
+          principalId: userId,
+          organizationId: orgId,
+          authSource: "ui",
+          policyVersion: POLICY_VERSION,
+        },
+        userId,
+        orgId,
+      }));
+      return (await filter([{ id: instanceId }])).length > 0;
+    },
+    resolveThreadIdBySlug: resolveThreadIdBySlugForContainer,
+    resolveThreadIdById: resolveThreadIdByIdForContainer,
+    // Read only: the page makes the binding of such a thread explicit, not this.
+    resolveUnboundThreadIdById: async (id) =>
+      store.getOwnedUnboundAssistantThreadById(id, { userId, orgId })?.id ?? null,
+    resolveUnboundThreadIdBySlug: async (slug) =>
+      store.getOwnedUnboundAssistantThreadBySlug(slug, { userId, orgId })?.id ?? null,
+  });
+  if (resolution.kind !== "resolved" || resolution.threadId !== threadId) return false;
+  const { canReadAssistantThread } = await import("@/lib/assistant-thread-read");
+  return canReadAssistantThread({ threadId, actorUserId: userId, isPlatformAdmin });
 }

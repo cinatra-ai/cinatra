@@ -15,6 +15,7 @@ const ORG = `${TAG}-org`;
 const STARTER = `${TAG}-starter`;
 const OTHER = `${TAG}-other`;
 const PEOPLE = [STARTER, OTHER];
+const ASSISTANT = "@example/assistant";
 const RUNS = `"${TEST_SCHEMA}"."agent_runs"`;
 const SHARED_LIST = `"${TEST_SCHEMA}"."extension_co_owners"`;
 
@@ -34,6 +35,8 @@ let host: typeof import("@/lib/agent-run-wait-notifications");
 let store: typeof import("../store");
 let dbMod: typeof import("../db");
 let c: Client;
+let reconstructThreadPayload: typeof import("@/lib/assistant-thread-store").reconstructThreadPayload;
+let DURABLE_ASSISTANT_TURN_FORMAT: string;
 
 const join = (userId: string) =>
   c.query(
@@ -69,7 +72,27 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
        VALUES ($1, $2, 'organization', $2, 'Draft', '', '[]', '{}', '{}', '@example/draft')`,
       [`${TAG}-tpl`, ORG],
     );
+    // An assistant that the people of this organization may use.
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."agent_templates"
+         (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy,
+          package_name, agent_kind, assistant_config, assistant_user_id)
+       VALUES ($1, $2, 'organization', $2, 'Assistant', '', '[]', '{}', '{}', $3, 'assistant', '{}', $1)`,
+      [`${TAG}-assistant`, ORG, ASSISTANT],
+    );
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_handles" (assistant_user_id, handle, origin, package_name)
+       VALUES ($1, $1, 'extension', $2)`,
+      [`${TAG}-assistant`, ASSISTANT],
+    );
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."installed_extension"
+         (id, package_name, owner_level, owner_id, organization_id, version, kind, source, assistant_declaration)
+       VALUES ($1, $2, 'organization', $3, $3, '1.0.0', 'agent', '{}', '{}')`,
+      [`${TAG}-install`, ASSISTANT, ORG],
+    );
     host = await import("@/lib/agent-run-wait-notifications");
+    ({ reconstructThreadPayload, DURABLE_ASSISTANT_TURN_FORMAT } = await import("@/lib/assistant-thread-store"));
     store = await import("../store");
     dbMod = await import("../db");
   }, 90_000);
@@ -86,11 +109,31 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
     delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized;
   });
 
-  beforeEach(() => setRunWaitNotifier(host.runWaitNotifier));
+  const offerAssistantTo = async (organizationId: string) => {
+    await c.query(`DELETE FROM "${TEST_SCHEMA}"."assistant_audience" WHERE package_name = $1`, [ASSISTANT]);
+    await c.query(
+      `INSERT INTO "${TEST_SCHEMA}"."assistant_audience" (package_name, subject_kind, subject_id)
+       VALUES ($1, 'organization', $2)`,
+      [ASSISTANT, organizationId],
+    );
+  };
+
+  beforeEach(async () => {
+    setRunWaitNotifier(host.runWaitNotifier);
+    await offerAssistantTo(ORG);
+  });
   afterEach(() => {
     frames.clear();
     setRunWaitNotifier(null);
   });
+
+  /** The runs whose cards the conversation draws, read as the chat reads it. */
+  function shownRuns(threadId: string) {
+    const messages = (reconstructThreadPayload(threadId)?.messages ?? []) as Array<{
+      parts?: Array<{ runId?: string }>;
+    }>;
+    return messages.flatMap((m) => m.parts ?? []).flatMap((p) => p.runId ?? []);
+  }
 
   async function seedRun(owner: string | null = STARTER, setup = false) {
     const runId = randomUUID();
@@ -103,16 +146,34 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
     if (owner) {
       await c.query(
         `INSERT INTO "${TEST_SCHEMA}"."assistant_threads" (id, org_id, owner_user_id, assistant_package)
-         VALUES ($1, $2, $3, '@example/assistant')`,
-        [threadId, ORG, owner],
+         VALUES ($1, $2, $3, $4)`,
+        [threadId, ORG, owner, ASSISTANT],
+      );
+      // The person's message, and the assistant's turn as the chat stores both.
+      const ask = `legacy:${randomUUID()}`;
+      await c.query(
+        `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, role, content, ordinal)
+         VALUES ($1, $2, 'user', $3, 0)`,
+        [ask, threadId, { id: ask, role: "user", content: "Write a draft" }],
       );
       await c.query(
-        `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, content)
-         VALUES ($1, $2, $3)`,
-        [randomUUID(), threadId, { dataParts: [{ kind: "agent_run", runId }] }],
+        `INSERT INTO "${TEST_SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, content, created_at)
+         VALUES ($1, $2, $3, 'assistant', $4, now() + interval '1 second')`,
+        [
+          randomUUID(),
+          threadId,
+          randomUUID(),
+          {
+            format: DURABLE_ASSISTANT_TURN_FORMAT,
+            parts: [{ type: "tool_call", id: "call-1", name: "agent_run" }],
+            dataParts: [{ kind: "agent_run", toolCallId: "call-1", runId }],
+          },
+        ],
       );
+      // The conversation really shows the run.
+      expect(shownRuns(threadId)).toEqual([runId]);
     }
-    return { runId, chat: `/chat/example/assistant/${threadId}`, page: `/agents/example/draft/${runId}` };
+    return { runId, threadId, chat: `/chat/example/assistant/${threadId}`, page: `/agents/example/draft/${runId}` };
   }
 
   const actor = { orgId: ORG, can: () => true };
@@ -218,6 +279,35 @@ describe.skipIf(!HAS_DB)("cinatra#7540 — stored links for waiting runs", () =>
   it("opens the run page when the conversation belongs to somebody else", async () => {
     const { runId, page } = await seedRun(OTHER, true);
     await pause(runId, { fieldName: "idea" });
+    expect((await notification(runId)).href).toBe(page);
+  });
+
+  it("opens somebody else's conversation for an administrator, who can read it", async () => {
+    const { runId, chat } = await seedRun(OTHER, true);
+    await c.query(`UPDATE public."user" SET role = 'admin' WHERE id = $1`, [STARTER]);
+    try {
+      await pause(runId, { fieldName: "idea" });
+    } finally {
+      await c.query(`UPDATE public."user" SET role = NULL WHERE id = $1`, [STARTER]);
+    }
+    expect((await notification(runId)).href).toBe(chat);
+  });
+
+  it("opens the run page when the assistant is no longer offered to the starter", async () => {
+    const { runId, page } = await seedRun();
+    await offerAssistantTo(`${TAG}-another-org`);
+    await pause(runId, REVIEW);
+    expect((await notification(runId)).href).toBe(page);
+  });
+
+  it("opens the run page when the starter replaced the turn by an edit", async () => {
+    const { runId, threadId, page } = await seedRun();
+    await c.query(
+      `UPDATE "${TEST_SCHEMA}"."assistant_turns" SET superseded_at = now() WHERE thread_id = $1 AND run_id IS NOT NULL`,
+      [threadId],
+    );
+    expect(shownRuns(threadId)).toEqual([]);
+    await pause(runId, REVIEW);
     expect((await notification(runId)).href).toBe(page);
   });
 });

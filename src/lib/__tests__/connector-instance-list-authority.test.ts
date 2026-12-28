@@ -244,6 +244,24 @@ describe("connector-instance LIST authority", () => {
     expect(authoritySpy).not.toHaveBeenCalled();
   });
 
+  it("asks for the person the host names, not for the one in the frame", async () => {
+    trusted(actor({ principalId: "somebody-else", organizationId: "org-2" }));
+    drupalRows.push({ id: "own", orgId: "org-1" }, { id: "foreign", orgId: "org-2" });
+    const filter = createInstanceListAuthority("drupal", async () => ({
+      actor: actor(),
+      userId: "user-1",
+      orgId: "org-1",
+    }));
+
+    const rows = [drupalInstance("own"), drupalInstance("foreign")];
+    expect((await filter(rows)).map((i) => i.id)).toEqual(["own"]);
+    expect(resolveOrgRoleForUserMock).toHaveBeenCalledWith("org-1", "user-1");
+
+    // The person has left the organization.
+    resolveOrgRoleForUserMock.mockResolvedValue(undefined);
+    expect(await filter(rows)).toEqual([]);
+  });
+
   it("the connector KIND is host-bound — constructing for an unknown kind THROWS (never caller input)", () => {
     // The list authority is bound to a CLOSED kind enum at construction; an
     // unknown kind can never select another package's policy or reader.

@@ -533,10 +533,13 @@ export type FilterAuthorizedInstances = <T extends InstanceWithId>(
  *           { mode:"use", instanceId })` ALLOWS — using a decisionActor built
  *           FROM SCRATCH (platformRole stripped, orgRole pinned to the LIVE
  *           role, scoped tiers dropped), exactly like `requireWrite`.
- * Identity is HOST-DERIVED ONLY — never from connector / tool input.
+ * Identity is HOST-DERIVED ONLY — never from connector / tool input. Host code
+ * that has no session passes `resolveActor` to name the person it asks for; the
+ * steps (c) to (e) are the same.
  */
 export function createInstanceListAuthority(
   kind: InstanceWriteConnectorKind,
+  resolveActor: () => Promise<ResolvedActor | null> = resolveTrustedWriteActor,
 ): FilterAuthorizedInstances {
   const packageId = resolvePackageIdForKind(kind);
   const resolveInstanceOrg = CONNECTOR_KIND_TO_INSTANCE_ORG_RESOLVER[kind];
@@ -549,7 +552,7 @@ export function createInstanceListAuthority(
     // (a)+(b) Resolve the trusted user actor; DENY-ALL fail-closed if absent.
     // The synthetic/anonymous/legacy frame yields NO instances (never the
     // global list) — the exact fail-closed posture the connector toolbox needs.
-    const resolved = await resolveTrustedWriteActor();
+    const resolved = await resolveActor();
     if (!resolved) return [];
     const { actor, userId, orgId } = resolved;
 

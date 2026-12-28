@@ -1488,6 +1488,10 @@ function buildChatThreadPath(thread: {
  * So both are matched, and the durable one WINS the ordering: it is the turn the
  * server itself wrote, and a card belongs in the record, not in a copy of it.
  *
+ * A SUPERSEDED TURN DOES NOT ANSWER. The user replaced it by an edit, so the
+ * transcript no longer shows it: a link would lead to a conversation without the
+ * card, and a card written into it would be seen by nobody.
+ *
  * NEVER THROWS. A store that cannot answer means no injection and no
  * conversation link — never a card written into a turn chosen by a guess.
  */
@@ -1507,7 +1511,8 @@ function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null
                         th.instance_id, th.title_slug
                  FROM "${schema}"."assistant_turns" tt
                  JOIN "${schema}"."assistant_threads" th ON th.id = tt.thread_id
-                 WHERE tt.content @> $1::jsonb OR tt.content @> $2::jsonb
+                 WHERE (tt.content @> $1::jsonb OR tt.content @> $2::jsonb)
+                   AND tt.superseded_at IS NULL
                  ORDER BY (tt.content @> $2::jsonb) DESC, tt.created_at DESC, tt.id
                  LIMIT 1`,
           values: [
@@ -2934,8 +2939,8 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
         // regenerating — is tombstoned by the truncating save itself, in that
         // save's own transaction (`buildSupersedeRunBoundTurnsQuery`). The row
         // stays, because it is also the resume/authorization anchor; it simply
-        // stops being a turn the transcript folds back in. THIS is the only
-        // reader that filters on it.
+        // stops being a turn the transcript folds back in. The lookup of the
+        // turn an agent run plays out in (`readAgentRunTurnRow`) skips it too.
         // BOUNDED IN SQL, both ways (cinatra#2823). Widening
         // the read to the run-bound rows meant every thread read shipped every
         // historical raw tool RESULT the sink ever captured — the durable

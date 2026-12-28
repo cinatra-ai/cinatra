@@ -2,7 +2,8 @@
 // the DATA sources (registry read / instance auth / thread lookup) are injected.
 // Proves: unknown/out-of-audience ⇒ 404 on bare, instance, and thread paths;
 // actor A never resolves actor B's instance; grammar redirects/invalids.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as resolver from "../chat-route-resolver";
 import {
   resolveChatRoute,
   type ChatRouteResolverDeps,
@@ -261,5 +262,75 @@ describe("thread resolution (AC#3)", () => {
         "thread-uuid-77",
       );
     });
+  });
+});
+
+describe("the same guard for a named person, without a session", () => {
+  const PATH = "/chat/cinatra-ai/wordpress-assistant/site-1/weekly";
+  const ask = { path: PATH, threadId: "th-1", userId: "user-1", orgId: "org-1" };
+  const allowed = { instances: ["site-1"], audience: true, admin: false, read: true };
+  let state = { ...allowed };
+  const canReadAssistantThread = vi.fn(() => state.read);
+  const createInstanceListAuthority = vi.fn(
+    (_kind: string, resolveActor: () => Promise<{ userId: string; orgId: string } | null>) =>
+      async (rows: { id: string }[]) => {
+        const person = await resolveActor();
+        return rows.filter(
+          (r) => person?.userId === "user-1" && person.orgId === "org-1" && state.instances.includes(r.id),
+        );
+      },
+  );
+
+  beforeEach(() => {
+    state = { ...allowed };
+    vi.doMock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: async () => state.admin }));
+    vi.doMock("@/lib/assistant-registry-reader", () => ({
+      resolveAssistantAudienceContext: async (person: unknown) => person,
+      readAssistantRegistryForActor: async () => (state.audience ? [WORDPRESS] : []),
+    }));
+    vi.doMock("@/lib/connector-instance-write-authority", () => ({ createInstanceListAuthority }));
+    vi.doMock("@/lib/assistant-thread-read", () => ({ canReadAssistantThread }));
+    vi.doMock("@/lib/assistant-thread-store", () => ({
+      getAssistantThreadByIdInContainer: () => null,
+      getAssistantThreadBySlug: () => ({ id: "th-1" }),
+      getOwnedUnboundAssistantThreadById: () => null,
+      getOwnedUnboundAssistantThreadBySlug: () => null,
+    }));
+  });
+  afterEach(() => {
+    for (const m of [
+      "better-auth-db",
+      "assistant-registry-reader",
+      "connector-instance-write-authority",
+      "assistant-thread-read",
+      "assistant-thread-store",
+    ]) {
+      vi.doUnmock(`@/lib/${m}`);
+    }
+  });
+
+  it("asks for the assistant, the instance and the thread, each for that person", async () => {
+    expect(resolver).toHaveProperty("canPersonOpenChatThread");
+    const can = resolver.canPersonOpenChatThread;
+
+    expect(await can(ask)).toBe(true);
+    state.instances = [];
+    expect(await can(ask)).toBe(false);
+    state = { ...allowed, audience: false };
+    expect(await can(ask)).toBe(false);
+    state = { ...allowed, read: false };
+    expect(await can(ask)).toBe(false);
+
+    state = { ...allowed, admin: true };
+    expect(await can(ask)).toBe(true);
+    expect(canReadAssistantThread).toHaveBeenLastCalledWith({
+      threadId: "th-1",
+      actorUserId: "user-1",
+      isPlatformAdmin: true,
+    });
+    // The address has to lead to this thread, not to another one of that name.
+    expect(await can({ ...ask, threadId: "th-2" })).toBe(false);
+    // Without an organization nobody may use an instance.
+    expect(await can({ ...ask, orgId: null })).toBe(false);
   });
 });

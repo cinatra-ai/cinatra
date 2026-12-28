@@ -19,6 +19,7 @@ const readAgentRunById =
     ) => Promise<{
       id: string;
       runBy: string | null;
+      orgId?: string | null;
       title: string | null;
       status: string;
       error?: string | null;
@@ -86,9 +87,9 @@ const deriveRunHitlContext =
 // (cinatra#2729). Default null == no conversation resolvable, which is the
 // fallback-to-the-run-page case.
 const findChatConversationPathForAgentRun = vi.fn<(runId: string) => { threadId: string; path: string } | null>();
-const canReadAssistantThread = vi.fn(() => true);
+const canPersonOpenChatThread = vi.fn(async () => true);
 const readRunReviewSlot = vi.fn<() => Promise<{ reviewTaskId: string | null; parkedOnProducedReview: boolean }>>();
-vi.mock("@/lib/assistant-thread-read", () => ({ canReadAssistantThread }));
+vi.mock("@/lib/chat-route-resolver", () => ({ canPersonOpenChatThread }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", () => ({ readRunReviewSlot }));
 
 // Side-effect host-adapter registration — a no-op in the test.
@@ -141,7 +142,7 @@ beforeEach(() => {
   deleteHoldNotificationByParkAsync.mockResolvedValue(true);
   resolveAgentRunHref.mockReset();
   resolveAgentRunHref.mockResolvedValue("/agents/acme/sales/R1");
-  canReadAssistantThread.mockReset().mockReturnValue(true);
+  canPersonOpenChatThread.mockReset().mockResolvedValue(true);
   readRunReviewSlot.mockReset().mockResolvedValue({ reviewTaskId: null, parkedOnProducedReview: false });
   findChatConversationPathForAgentRun.mockReset();
   findChatConversationPathForAgentRun.mockReturnValue(null);
@@ -431,13 +432,13 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
   });
 
   it("keeps the run page when the starter cannot open the conversation", async () => {
-    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: "Blog draft", status: "pending_approval" });
+    readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", orgId: "O1", title: "Blog draft", status: "pending_approval" });
     findChatConversationPathForAgentRun.mockReturnValue({ threadId: "t1", path: "/chat/thread" });
-    canReadAssistantThread.mockReturnValue(false);
+    canPersonOpenChatThread.mockResolvedValue(false);
 
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
 
-    expect(canReadAssistantThread).toHaveBeenCalledWith({ threadId: "t1", actorUserId: "U1", isPlatformAdmin: false });
+    expect(canPersonOpenChatThread).toHaveBeenCalledWith({ threadId: "t1", path: "/chat/thread", userId: "U1", orgId: "O1" });
     expect(createNotificationForRecipient.mock.calls[0][1].href).toBe("/agents/acme/sales/R1");
   });
 
