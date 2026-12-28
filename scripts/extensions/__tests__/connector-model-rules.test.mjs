@@ -71,7 +71,9 @@ describe("the code of a connector", () => {
     ["import and require", 'import OpenAI = require("openai");', library("openai")],
     ["the require a bundler writes", 'var sdk = __require("openai");', library("openai")],
     ["createRequire", 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("openai");', library("openai")],
-    ["createRequire in a var", 'import { createRequire } from "node:module"; var load = createRequire(import.meta.url); load("openai");', library("openai")],
+    ["createRequire in a function", 'import { createRequire } from "node:module"; function sdk() { const load = createRequire(import.meta.url); return load("openai"); }', library("openai")],
+    ["createRequire under the name require", 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); require("openai");', library("openai")],
+    ["the require a bundler declares", 'var __require = ((x) => x)(0); var sdk = __require("openai");', library("openai")],
     ["createRequire in place", 'import module from "node:module"; module.createRequire(import.meta.url)("openai");', library("openai")],
     ["a template with a path", "fetch(`https://api.anthropic.com/v1/${path}`);", host("api.anthropic.com")],
     ["a template that goes on at the host", "fetch(`https://api.anthropic.com${path}`);", host("api.anthropic.com")],
@@ -117,6 +119,9 @@ describe("the code of a connector", () => {
     ["data of a person for the chat", 'ctx.capabilities.registerProvider("chat-user-context", { impl: { buildSections: () => [`Addresses: ${list}`] } });'],
     ["the description of a tool", 'server.registerTool("report_save", { description: "Save a report. Use it when the person asks for one." }, save);'],
     ["a type next to a value", `import { helper, type LLM_PROVIDER_ADAPTER_CAPABILITY } from "${SDK}"; export { helper, type LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY } from "${SDK}"; helper();`],
+    ["a parameter with the name of a require elsewhere", 'import { createRequire } from "node:module"; function a() { const load = createRequire(import.meta.url); return load("node:fs"); } export const b = (load) => load("ai");'],
+    ["a function called require", 'export function run(require) { return require("ai"); }'],
+    ["a method called require", 'permissions.require("ai"); ctx.module.require("ai");'],
     ["a declaration", 'declare const LLM_PROVIDER_ADAPTER_CAPABILITY: string; declare module "x" { const at = "api.openai.com"; }'],
     ["the types of the adapter", `import type { LlmProviderAdapter } from "${SDK}/llm-provider-adapter-contract";`],
     ["code that a parser cannot read and that names nothing", "const broken = ;"],
@@ -180,16 +185,27 @@ describe("which files count", () => {
     ["the index of a folder", "../tools", "tools/index.ts"],
     ["the index of the folder above", "..", "index.ts"],
     ["a JSON file", "../tools/run.json", "tools/run.json"],
-    ["a file with a query", "../tools/run.ts?raw", "tools/run.ts"],
     ["a string of two parts", '../tools/" + "run.ts', "tools/run.ts"],
   ])("follows the path of %s", (_form, path, file) => {
     const text = file.endsWith(".json") ? '{ "base": "https://api.openai.com/v1" }' : SUMMARY;
-    expect(scan({ "src/index.ts": `load("${path}");`, [file]: text }, list())).toEqual(at(file));
+    expect(scan({ "src/index.ts": `import("${path}");`, [file]: text }, list())).toEqual(at(file));
     expect(scan({ "src/index.ts": "export {};", [file]: text }, list())).toEqual([]);
   });
 
+  it.each([
+    ["export ... from", 'export { run } from "../tools/run";'],
+    ["export of all", 'export * from "../tools/run";'],
+    ["an import for its effect", 'import "../tools/run";'],
+    ["require", 'require("../tools/run");'],
+    ["import and require", 'import run = require("../tools/run");'],
+    ["createRequire", 'import { createRequire } from "node:module"; const load = createRequire(import.meta.url); load("../tools/run");'],
+    ["a path in a constant", 'const at = "../tools/run"; await import(at);'],
+  ])("follows %s", (_form, code) => {
+    expect(scan({ "src/index.ts": code, "tools/run.ts": SUMMARY }, list())).toEqual(at("tools/run.ts"));
+  });
+
   it("follows a file that a file found so names", () => {
-    expect(scan({ "src/index.ts": 'import "../tools/a";', "tools/a.ts": 'new Worker(new URL("./deep/b.mjs", import.meta.url));', "tools/deep/b.mjs": SUMMARY }, list())).toEqual(at("tools/deep/b.mjs"));
+    expect(scan({ "src/index.ts": 'import "../tools/a";', "tools/a.ts": 'import("./deep/b.mjs");', "tools/deep/b.mjs": SUMMARY }, list())).toEqual(at("tools/deep/b.mjs"));
   });
 
   it.each([
@@ -197,9 +213,11 @@ describe("which files count", () => {
     ["the end of a path of the manifest", { "index.js": "export {};", "src/__tests__/index.js": SUMMARY }, list({ main: "./index.js", exports: "./index.js" })],
     ["a longer name", { "src/index.ts": 'import "../tools/run";', "tools/run.ts": "export {};", "tools/run-all.ts": SUMMARY, "tools/run/index.ts": SUMMARY }, list()],
     ["the other files of a named folder", { "src/index.ts": 'import "../tools";', "tools/index.ts": "export {};", "tools/run.ts": SUMMARY }, list()],
-    ["the start of a path put together", { "src/index.ts": 'load("../tools/" + name); load("../tools/run" + end); load(`../tools/${name}`); load(`../tools/run${end}`);', "tools/index.ts": SUMMARY, "tools/run.ts": SUMMARY }, list()],
-    ["a path with a pattern", { "src/index.ts": 'glob("../tools/*.ts");', "tools/run.ts": SUMMARY }, list({ exports: { "./*": "./tools/*.ts" } })],
-    ["the end of a path after a part put together", { "src/index.ts": 'load(`../tools/${name}/../run`);', "tools/run.ts": SUMMARY }, list()],
+    ["the start of a path put together", { "src/index.ts": 'import("../tools/" + name); import(("../tools/run") + end); import(`../tools/${name}`); import(`../tools/run${end}`);', "tools/index.ts": SUMMARY, "tools/run.ts": SUMMARY }, list()],
+    ["a string that loads nothing", { "src/index.ts": 'glob("../tools/run?.ts"); glob("../tools/*.ts"); save("../tools/run"); if (value === "..") stop();', "tools/run.ts": SUMMARY, "index.ts": SUMMARY }, list()],
+    ["a path with a query, not read yet", { "src/index.ts": 'import text from "../tools/run.ts?raw";', "tools/run.ts": SUMMARY }, list()],
+    ["a pattern of the manifest", { "tools/run.ts": SUMMARY }, list({ exports: { "./*": "./tools/*.ts" } })],
+    ["the end of a path after a part put together", { "src/index.ts": 'import(`../tools/${name}/../run`);', "tools/run.ts": SUMMARY }, list()],
     ["the tools of a repository, another pattern in another folder", { "tools/run.ts": SUMMARY }, list({ files: ["src", "dist/r*"] })],
     ["the tools of a repository, files with an ending in and below another folder", { "tools/run.ts": SUMMARY }, list({ files: ["src", "dist/**/*.ts"] })],
     ["the tools of a repository, files with an ending", { "run.ts": SUMMARY, "tools/run.ts": SUMMARY, "tools/SKILL.md": "x", ".claude/skills/release/SKILL.md": "x" }, list({ files: ["src", "*.md", "dist/*.ts"] })],
@@ -375,6 +393,7 @@ it("the table names each provider, library and host once, with a reason", () => 
   expect(rows).toBeDefined();
   const names = rows.flatMap((row) => [...row.libraries, ...row.hosts]);
   expect(new Set(names).size).toBe(names.length);
+  expect(new Set(rows.map((row) => row.provider)).size).toBe(rows.length);
   for (const row of rows) {
     expect(row.reason.length, row.provider).toBeGreaterThan(20);
     for (const name of row.hosts) expect(new URL(`https://${name}/`).hostname).toBe(name);

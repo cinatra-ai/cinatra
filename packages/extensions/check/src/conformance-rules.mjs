@@ -2166,10 +2166,11 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //   4. every file under a `node_modules` folder. The check of a repository
 //      gives only those npm publishes: the others are an installation;
 //   5. every file that the manifest (main, module, browser, bin, exports,
-//      imports, the `cinatra` block) or code read here names by a path. The path
-//      is resolved from the file that writes it, as an import is: the file
-//      itself, a source ending, an index file. No other file with the same end
-//      counts, and a path that is cut or holds a pattern names none.
+//      imports, the `cinatra` block) names by its path, or that code of 1 to 5
+//      outside `node_modules` loads: `import` and `export ... from`, `import()`
+//      and `require()`, with a path the file writes completely. The path is
+//      resolved from the file that writes it: the file itself, a source ending,
+//      an index file. Every other string names no file.
 // A test file (`isTestFile`, or below `__tests__`) counts by 5 alone, and one
 // under `node_modules` not at all.
 //
@@ -2177,7 +2178,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //   - the manifest: the names and aliases of the dependencies that run
 //     (DEPENDENCY_FIELDS without `devDependencies`), the bundled ones, the
 //     targets of `imports`;
-//   - code, by the parser: an imported or required library; an address in any
+//   - code, by the parser: an imported or required library, a `require` made by
+//     `createRequire` in place or held in a `const` included; an address in any
 //     string or shown text; the SDK's names for the services that ask a model. A
 //     string put together from strings and `const`s of the same file is read as a
 //     whole;
@@ -2199,6 +2201,10 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // setting or is put together at run time; the text of an instruction in code
 // or in a file of another name; a request to the model of a connected MCP
 // client; a file whose ending names neither code nor JSON.
+// Not read yet, and used by no pinned connector: a name in an angle-bracket
+// assertion (`require(<string>"x")`); a `createRequire` held in `var` or `let`;
+// a file outside the shipped folders that only `new URL()`, a path with a query
+// or a bundled package names.
 // ---------------------------------------------------------------------------
 
 export const CONNECTOR_MODEL_RULES = Object.freeze({
@@ -2224,7 +2230,7 @@ function modelHostsIn(text) {
 const hostUse = (host) => ({ item: `host ${host}`, what: `holds the address ${host}, where a model is asked (${MODEL_HOSTS.get(host)})` });
 const libraryUse = (name, verb) => ({ item: `library ${name}`, what: `${verb} ${JSON.stringify(name)}, a library that asks a model (${MODEL_LIBRARIES.get(name)})` });
 
-/** What the code file `rel` uses to ask a model, each once (`{ item, what }`), and the relative paths it writes. */
+/** What the code file `rel` uses to ask a model, each once (`{ item, what }`), and the relative paths it loads. */
 function readConnectorCode(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
@@ -2260,7 +2266,8 @@ function readConnectorCode(rel, text) {
   const found = new Map();
   const paths = new Set();
   const add = (use) => found.set(use.item, use);
-  const library = (spec) => {
+  const load = (spec) => {
+    if (RELATIVE_PATH_RE.test(spec) && !spec.includes("\0")) paths.add(spec);
     const name = packageOfSpecifier(spec);
     if (MODEL_LIBRARIES.has(name)) add(libraryUse(name, "loads"));
   };
@@ -2276,22 +2283,20 @@ function readConnectorCode(rel, text) {
   };
   const nameOf = (callee) => (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined);
   const makesRequire = (node) => Boolean(node) && ts.isCallExpression(node) && nameOf(node.expression) === "createRequire";
-  const requires = new Set();
-  const collectRequires = (node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && makesRequire(node.initializer)) requires.add(node.name.text);
-    ts.forEachChild(node, collectRequires);
+  // A name is read as its own scope declares it: a parameter called `require` loads nothing. `__require` is what a
+  // bundler declares.
+  const loads = (callee) => {
+    if (callee.kind === ts.SyntaxKind.ImportKeyword || makesRequire(callee)) return true;
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text === "require" && ts.isIdentifier(callee.expression) && callee.expression.text === "module";
+    if (!ts.isIdentifier(callee)) return false;
+    const value = bindings.lookup(callee);
+    return callee.text === "__require" || (value === undefined ? callee.text === "require" : makesRequire(value));
   };
-  collectRequires(sf);
-  const loads = (callee) =>
-    callee.kind === ts.SyntaxKind.ImportKeyword ||
-    ["require", "__require"].includes(nameOf(callee)) ||
-    makesRequire(callee) ||
-    (ts.isIdentifier(callee) && requires.has(callee.text));
 
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (isErased(node)) return;
-      if (node.moduleSpecifier) library(node.moduleSpecifier.text);
+      if (node.moduleSpecifier) load(node.moduleSpecifier.text);
     } else if ((ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
       return;
     } else if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && node.isTypeOnly) {
@@ -2300,17 +2305,15 @@ function readConnectorCode(rel, text) {
       return;
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       if (node.isTypeOnly) return;
-      library(textOf(node.moduleReference.expression));
+      load(textOf(node.moduleReference.expression));
     } else if (ts.isCallExpression(node) && loads(node.expression)) {
-      library(textOf(node.arguments[0]));
+      load(textOf(node.arguments[0]));
     }
     if (ts.isIdentifier(node)) service(node.text);
     else if (ts.isJsxText(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || (isPlus(node) && !isPlus(node.parent))) {
       const value = ts.isJsxText(node) ? node.text : textOf(node);
       modelHostsIn(value).forEach((host) => add(hostUse(host)));
       service(value);
-      // A part of a longer string is no path; the whole is one when this file writes all of it.
-      if (!ts.isJsxText(node) && !isPlus(node.parent) && !value.includes("\0") && RELATIVE_PATH_RE.test(value)) paths.add(value);
     }
     ts.forEachChild(node, visit);
   };
@@ -2406,10 +2409,10 @@ const RELATIVE_PATH_RE = /^\.{1,2}(?:\/|$)/;
 /** The manifest's fields that name a file to load; the first four also without `./`. */
 const LOADED_FIELDS = Object.freeze(["main", "module", "browser", "bin", "exports", "imports", "cinatra"]);
 
-/** The files of the set `files` that `path`, written in a file of the folder `dir` ("" for the root), names as an import does. */
+/** The files of the set `files` that the specifier `path`, written in a file of the folder `dir` ("" for the root), names as an import does. */
 function filesAtPath(path, dir, files) {
   const parts = dir === "" ? [] : dir.split("/");
-  for (const part of path.split(/[?#]/)[0].split("/")) {
+  for (const part of path.split("/")) {
     if (part === "..") {
       if (parts.length === 0) return [];
       parts.pop();
@@ -2455,7 +2458,7 @@ function listedByManifest(pkg) {
 
 /**
  * The files of the connector `pkg` that count, by the list WHICH FILES above, sorted. `pathsOf(rel)` gives the relative
- * paths the code file `rel` writes.
+ * paths the code file `rel` loads.
  */
 function connectorFiles(pkg, files, pathsOf) {
   const isTest = (rel) => isTestFile(rel) || rel.split("/").includes("__tests__");
