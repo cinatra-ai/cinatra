@@ -61,7 +61,7 @@ const deriveSetupAiStepState = vi.fn(async () => ({
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => ({}),
-  getLlmProviderSurfacePackageName: () => "@example/model-connector",
+  getLlmProviderSurfacePackageName: () => null,
 }));
 vi.mock("@/lib/setup-readiness-saga", () => ({
   readAnthropicMcpMode: () => "native",
