@@ -191,6 +191,26 @@
           ]
         },
         {
+          "function": "assigned-skills",
+          "item": "tool-named-container-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) only Cinatra keeps a shared read and the assigned skill stays available"
+            }
+          ]
+        },
+        {
+          "function": "run-start-skills",
+          "item": "tool-named-container-skills",
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) the chosen set replaces the computed assignment and survives a connector sharing a built-in name"
+            }
+          ]
+        },
+        {
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
@@ -198,6 +218,7 @@
         },
         {
           "function": "code-execution",
+          "item": "sandbox-not-listed",
           "tests": [
             {
               "file": "src/app/api/llm-bridge/__tests__/execution-switched-off.test.ts",

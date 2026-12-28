@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "./vitest.placeholder-db-url";
+import "./tests/vitest.setup.git-env";
 
 // Minimal root-level vitest config for src/** unit tests.
 // Package-scoped tests still live in each workspace package (packages/*)

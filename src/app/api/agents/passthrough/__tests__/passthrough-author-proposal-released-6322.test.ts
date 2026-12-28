@@ -42,6 +42,9 @@ const RELEASED = JSON.stringify({ package: { name: "@example-org/summary-agent" 
 
 const h = vi.hoisted(() => ({
   released: "",
+  /** A text row draws the draft; else the full texts of the approved items the card shows. */
+  drawn: true,
+  contents: [] as string[],
   used: new Set<string>(),
   checked: [] as unknown[],
   filed: [] as Array<Record<string, unknown>>,
@@ -82,7 +85,7 @@ vi.mock("@cinatra-ai/agents/store", async () => {
     assertPassthroughStepTool: real.assertPassthroughStepTool,
     readReviewedStepArguments: async (i: { proof: { stepId: string }; toolName: string; sent: unknown }) =>
       real.reviewedStepArguments({ source: FLOW, stepId: i.proof.stepId, toolName: i.toolName, sent: i.sent,
-        declared: [{ label: "Proposal", input: "draft" }], surfaced: { draft: h.released }, itemsShown: false }),
+        declared: h.drawn ? [{ label: "Proposal", input: "draft" }] : [], surfaced: { draft: h.released }, contents: h.contents }),
     consumeRunActionDecision: async (i: { publishDecisionId: string }) => {
       if (h.used.has(i.publishDecisionId)) throw new RunStepToolPolicyRefusal("action_person_decision_already_consumed");
       h.used.add(i.publishDecisionId);
@@ -130,6 +133,8 @@ async function call(input: Record<string, unknown>, decision = "decision-1") {
 beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
   h.released = RELEASED;
+  h.drawn = true;
+  h.contents = [];
   h.used.clear();
   h.checked.length = 0;
   h.filed.length = 0;
@@ -153,6 +158,21 @@ describe("cinatra#6322: the author agent's proposal is the text the person relea
     expect(answer.body.code).toBe("passthrough_step_argument_not_released");
     expect(h.filed).toHaveLength(0);
     expect(h.used.size).toBe(0);
+  });
+
+  it("files a draft with no text row only when an approved item on the card holds exactly that text", async () => {
+    h.drawn = false;
+    h.contents = [`${RELEASED} `];
+    const refused = await call({ draft: RELEASED });
+    expect(refused.body.code).toBe("passthrough_step_argument_not_shown");
+    expect(h.filed).toHaveLength(0);
+    expect(h.used.size).toBe(0);
+
+    h.contents = [RELEASED];
+    const answer = await call({ draft: RELEASED });
+    // red-first-expect: the approved item supplies the draft
+    expect(answer.status, "the approved item supplies the draft").toBe(200);
+    expect(h.filed.map((entry) => entry.draft)).toEqual([RELEASED]);
   });
 
   it("refuses an argument the step does not send, and files and uses nothing", async () => {

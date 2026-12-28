@@ -64,7 +64,7 @@ describe("connected address values", () => {
   });
 
   it.each(cases)("%s with %s", (_, join, initializer, isAddress, path) => {
-    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 3, 3, []);
+    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 4, 4, []);
     const served = ["/agents", "/agents/executions"].includes(path);
     const expected = isAddress && !served;
     if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:2 open ${path}`);
@@ -133,7 +133,7 @@ describe("connected address values", () => {
     ["string conversion", 'String(siteUrl) + "/kites/view"',
       'StringKey(siteUrl) + "/other"'],
   ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
-    const r = check(`function open() { ${source}; ${accepted} }`, 3, 3, []);
+    const r = check(`function open() { ${source}; ${accepted} }`, 4, 4, []);
     if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:1 ${expected}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
@@ -143,25 +143,25 @@ describe("connected address values", () => {
 describe("connected address stage", () => {
   const source = 'function open() { return resolveRoot(siteUrl) + "/kites/view" }';
 
-  it.each([undefined, 2])("allows new paths once at base stage %s", (version) => {
-    const r = check(source, version, 3, [entry]);
+  it.each([undefined, 3])("allows new paths once at base stage %s", (version) => {
+    const r = check(source, version, 4, [entry]);
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.counts.pathRecorded).toBe(1);
     expect(r.lines.filter((line) => line.includes(rule) && line.includes("not compared"))).toHaveLength(1);
   });
 
-  it.each([3, 4])("rejects new paths at base stage %i", async (version) => {
+  it.each([4, 5])("rejects new paths at base stage %i", async (version) => {
     const gate = await import("../core-outside-system-gate.mjs");
-    const r = check(source, version, 3, [entry]);
+    const r = check(source, version, 4, [entry]);
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("open @ src/read.ts /kites/view (new)");
     expect(r.counts.pathRecorded).toBe(1);
-    expect(gate.PATH_RULE_STAGE).toBe(3);
+    expect(gate.PATH_RULE_STAGE).toBe(4);
   });
 
-  it.each([undefined, 1, 2, 4])("rejects head stage %s", (version) => {
-    const r = check(source, 3, version, [entry]);
-    expect(r.lines.join("\n")).toContain(`"${stage}" must be 3`);
+  it.each([undefined, 1, 3, 5])("rejects head stage %s", (version) => {
+    const r = check(source, 4, version, [entry]);
+    expect(r.lines.join("\n")).toContain(`"${stage}" must be 4`);
     expect(r.ok).toBe(false);
   });
 });

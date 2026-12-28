@@ -295,7 +295,7 @@ describe.skipIf(!HAS_DB)("S4 — the refusals", () => {
     const emitted = await seedHistoricalGate(`run-${randomUUID()}`, `task-${randomUUID()}`, [t1, t2]);
     const entryFor = (target: CoreAnalysisTarget, lead: string) => ({
       target,
-      kind: "@cinatra-ai/text-artifact:text",
+      kind: "@example/plain-text-artifact:text",
       projectorId: "text.v1",
       projection: { includedFields: { lead }, excludedFields: ["body"] },
       authzDecision: "authorized" as const,
