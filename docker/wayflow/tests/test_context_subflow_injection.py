@@ -1367,12 +1367,12 @@ def test_3685_context_api_nodes_without_a_marker_are_untouched() -> None:
 
 
 def test_stored_context_flow_matches_mount() -> None:
-    """The flow text the host's route test reads is what the loader mounts."""
+    """The flow the host's route test reads is what the loader mounts, apart from
+    the screen of the select step: the fixture names a made-up one."""
     fixture = json.loads(
         (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
     )
     mounted, _ = inject_context_subflows(fixture["installed"], "composite")
-    # The fixture names a made-up screen in place of the template's.
     step = mounted["$referenced_components"]["left"]["$referenced_components"][
         "context-detail-subflow"
     ]["$referenced_components"]["ctx-detail-context_select_gate"]

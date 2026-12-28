@@ -1056,12 +1056,25 @@ export function readContextFlows(document: unknown): ReadonlyMap<object, Context
     const cinatra = isPlainObject(metadata) ? metadata["cinatra"] : undefined;
     return isPlainObject(cinatra) ? cinatra["packageName"] : undefined;
   };
+  /** The components whose `subflow` names this id by `$component_ref`: the loader's
+   *  own reading, at every depth. No other reference to the id is a call. */
+  const stepsNamingId = (id: unknown): Component[] => {
+    const found: Component[] = [];
+    const look = (value: unknown): void => {
+      if (value === null || typeof value !== "object") return;
+      const subflow = isPlainObject(value) ? value["subflow"] : undefined;
+      if (isPlainObject(value) && isPlainObject(subflow) && subflow["$component_ref"] === id) found.push(value);
+      for (const child of Object.values(value)) look(child);
+    };
+    if (typeof id === "string") look(document);
+    return found;
+  };
   const ownerOf = (flow: Component | null): string | null => {
     if (flow === null || flow === document) return null;
     // The loader finds a flow's callers by the flow's own `id`, the runtime by
     // its key: a name found either way counts.
-    const callers = [...callsOf(flow), ...calls.filter((c) => c.id !== null && c.id === flow["id"])];
-    const names = new Set([declaredPackage(flow), ...callers.map((c) => declaredPackage(c.step))].filter((n) => typeof n === "string" && n !== ""));
+    const callers = [...callsOf(flow).map((c) => c.step), ...stepsNamingId(flow["id"])];
+    const names = new Set([declaredPackage(flow), ...callers.map(declaredPackage)].filter((n) => typeof n === "string" && n !== ""));
     const [name] = names;
     return names.size === 1 && typeof name === "string" ? name : null;
   };

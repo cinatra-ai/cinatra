@@ -285,6 +285,9 @@ describe("composed context routes", () => {
       rekey(root, "left", "renamed");
       run.subflow = ref("renamed");
     },
+    "an embedded flow with the id of the step that starts it": ({ child, run }) => {
+      child.id = run.id;
+    },
     "a name on the embedded flow only": ({ run }) => name(run),
     "a name on the calling step only": ({ child }) => name(child),
     "two steps of one name that start the embedded flow": ({ root }) => {
