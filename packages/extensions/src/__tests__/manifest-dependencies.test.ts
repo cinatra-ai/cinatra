@@ -6,7 +6,6 @@ import {
   ManifestDependencyError,
   parseManifestDependencyEdges,
   validateExtensionDependencyShape,
-  persistDependencyEdgesOnCanonicalRows,
   resolveLiveCanonicalEdgeTargets,
   writeDependencyEdgesToCanonicalRows,
 } from "../manifest-dependencies";
@@ -226,7 +225,7 @@ describe("parseManifestDependencyEdges — dual-read matrix", () => {
 });
 
 // ---------------------------------------------------------------------------
-// persistDependencyEdgesOnCanonicalRows (the agent-path finalize-seam writer)
+// resolveLiveCanonicalEdgeTargets + writeDependencyEdgesToCanonicalRows (the agent-path finalize-seam writer)
 // ---------------------------------------------------------------------------
 
 const readRows = vi.fn();
@@ -238,68 +237,63 @@ vi.mock("../lifecycle-primitive", () => ({
   recordExtensionDependencies: (...a: unknown[]) => record(...a),
 }));
 
-function row(id: string, status: string, organizationId: string | null) {
-  return { id, packageName: "@cinatra-ai/root", status, organizationId };
+function row(id: string, status: string, organizationId: string | null, over: Record<string, unknown> = {}) {
+  return { id, packageName: "@cinatra-ai/root", status, organizationId, ownerLevel: "organization", ownerId: organizationId, ...over };
 }
+const bundled = { source: { type: "bundled", packageName: "@cinatra-ai/root", version: "1.0.0" } };
 
-describe("persistDependencyEdgesOnCanonicalRows", () => {
+describe("the installation an agent install writes its dependencies to", () => {
   beforeEach(() => {
     readRows.mockReset();
     record.mockReset();
     record.mockResolvedValue(undefined);
   });
+  const targets = async (input: Partial<Parameters<typeof resolveLiveCanonicalEdgeTargets>[0]> = {}) =>
+    (await resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root", organizationId: null, ...input })).map((t) => t.id);
 
-  it("patches every LIVE row when no org scope is given; archived rows untouched", async () => {
-    readRows.mockResolvedValue([row("r1", "active", null), row("r2", "locked", "org-1"), row("r3", "archived", null)]);
-    const edges = [edge("@cinatra-ai/b")];
-    const res = await persistDependencyEdgesOnCanonicalRows({ packageName: "@cinatra-ai/root", edges });
-    expect(res.patchedRowIds).toEqual(["r1", "r2"]);
-    expect(record).toHaveBeenCalledTimes(2);
-    expect(record).toHaveBeenCalledWith("r1", edges, expect.objectContaining({ actor: { source: "runtime-installer" } }));
+  it("is the named row, and only at its scope", async () => {
+    readRows.mockResolvedValue([row("r1", "active", "org-1"), row("r2", "active", "org-1"), row("r3", "active", null)]);
+    expect(await targets({ installedRowId: "r2", organizationId: "org-1" })).toEqual(["r2"]);
+    expect(await targets({ installedRowId: "r2" })).toEqual([]);
   });
 
-  it("patches ONLY the exact org scope when one is given (null = platform)", async () => {
-    readRows.mockResolvedValue([row("r1", "active", null), row("r2", "active", "org-1")]);
-    const res = await persistDependencyEdgesOnCanonicalRows({
-      packageName: "@cinatra-ai/root",
-      edges: [],
-      organizationId: "org-1",
-    });
-    expect(res.patchedRowIds).toEqual(["r2"]);
+  it("is the default installation at the scope when no row is named", async () => {
+    readRows.mockResolvedValue([
+      row("workspace", "locked", null), row("image", "active", null, bundled), row("beside", "active", null, { isDefault: false }),
+      row("other", "active", "org-1"), row("old", "archived", null),
+    ]);
+    expect(await targets()).toEqual(["workspace"]);
+    expect(await targets({ organizationId: "org-1" })).toEqual(["other"]);
+    expect(await targets({ organizationId: "org-2" })).toEqual([]);
   });
 
-  it("unreachable canonical store → THROWS (fail-loud — a materializing path must never silently keep the [] seed)", async () => {
-    readRows.mockRejectedValue(new Error("no SUPABASE_DB_URL"));
-    await expect(
-      persistDependencyEdgesOnCanonicalRows({ packageName: "@cinatra-ai/root", edges: [] }),
-    ).rejects.toThrow("no SUPABASE_DB_URL");
-    expect(record).not.toHaveBeenCalled();
+  it("is none when only the bundled copy is there", async () => {
+    readRows.mockResolvedValue([row("image", "active", null, bundled)]);
+    expect(await targets()).toEqual([]);
   });
 
-  it("ZERO live rows is the legitimate no-op (a dispatcher-less agent install has no canonical row to patch)", async () => {
-    readRows.mockResolvedValue([row("r3", "archived", null)]);
-    const res = await persistDependencyEdgesOnCanonicalRows({ packageName: "@cinatra-ai/root", edges: [] });
-    expect(res.patchedRowIds).toEqual([]);
-    expect(record).not.toHaveBeenCalled();
+  it("is the one of the owner among several, and refuses without a clear one", async () => {
+    readRows.mockResolvedValue([row("r1", "active", "org-1"), row("r2", "active", "org-1", { ownerLevel: "team", ownerId: "t1" })]);
+    expect(await targets({ organizationId: "org-1", owner: { ownerLevel: "team", ownerId: "t1" } })).toEqual(["r2"]);
+    await expect(targets({ organizationId: "org-1" })).rejects.toThrow("none is clearly the one to write");
   });
 
   it("a FAILED write on an existing row throws (the invariant is not best-effort)", async () => {
-    readRows.mockResolvedValue([row("r1", "active", null)]);
     record.mockRejectedValue(new Error("write refused"));
     await expect(
-      persistDependencyEdgesOnCanonicalRows({ packageName: "@cinatra-ai/root", edges: [] }),
+      writeDependencyEdgesToCanonicalRows([{ id: "r1", packageName: "@cinatra-ai/root" }], []),
     ).rejects.toThrow("write refused");
   });
 
   it("SPLIT PHASES (r2): resolve is the fail-loud read (inert pre-write window); write lands on the PRE-RESOLVED targets without re-reading", async () => {
     // resolve: fail-loud on store failure, BEFORE the caller's own writes.
     readRows.mockRejectedValueOnce(new Error("store down"));
-    await expect(resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root" })).rejects.toThrow(
+    await expect(resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root", organizationId: null })).rejects.toThrow(
       "store down",
     );
-    // resolve: live-row filtering identical to the one-shot helper.
+    // resolve: live rows only.
     readRows.mockResolvedValue([row("r1", "active", null), row("r3", "archived", null)]);
-    const targets = await resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root" });
+    const targets = await resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root", organizationId: null });
     expect(targets).toEqual([{ id: "r1", packageName: "@cinatra-ai/root" }]);
     // write: consumes the targets, never re-reads the store.
     readRows.mockClear();

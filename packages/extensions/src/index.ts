@@ -1840,7 +1840,9 @@ class ExtensionRegistryImpl {
       } else if (op === "update") {
         await handler.update(ref, actor);
       } else {
-        await handler.install(ref, actor, options);
+        // The handler writes to the same installation as the steps before it.
+        const installedRowId = boundRowId ?? ensure.rowId;
+        await handler.install(ref, actor, installedRowId ? { ...options, installedRowId } : options);
       }
     } catch (err) {
       if (pipelineFinalizedBeforeHandler && ensure.rowId) {

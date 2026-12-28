@@ -437,6 +437,9 @@ export function buildAgentDependencyPlanDeps(opts: {
       }),
     resolveScopeAncestry: (rowOwnership) =>
       resolveAgentScopeAncestry(rowOwnership, opts.ancestrySeams ?? {}),
+    // This road leaves only a newer template of a bundled agent as it is (templateServesMember).
+    sharedAgentVersionInUse: async (member) =>
+      member.usesBundled ? (await readAgentTemplateByPackageName(member.packageName))?.packageVersion ?? null : null,
     authorizeExistingRowMutation: buildAgentRowMutationAuthorizer({
       rootRowOwnership: opts.rowOwnership,
       actor: opts.actor,
@@ -519,7 +522,8 @@ export async function installAgentPackageWithDependencies(
 
 /**
  * True when the shared template can stay. It is at the planned version, or the
- * bundled copy serves the member and an organization has installed a newer version.
+ * bundled copy serves the member and an organization has installed a newer version,
+ * which the planner has checked against every requirer (sharedAgentVersionInUse).
  */
 function templateServesMember(
   templateVersion: string | null | undefined,
@@ -708,6 +712,9 @@ async function _installAgentPackageWithDependenciesImpl(
           : {}),
         ...(isRootNode && input.requireStorePayloadForRoot ? { requireStorePayload: true } : {}),
         ...(isRootNode && input.installedRowId ? { installedRowId: input.installedRowId } : {}),
+        ...(!isRootNode && member.installedRowId
+          ? { installedRowId: member.installedRowId, installedRowOrganizationId: member.installedRowOrganizationId }
+          : {}),
         ...(isRootNode && input.whileReversible ? { whileReversible: input.whileReversible } : {}),
         ...(checkedIntegrity.has(member.packageName) ? { expectedIntegrity: checkedIntegrity.get(member.packageName)! } : {}),
         // Decision 4 stamping: every member carries the ROOT's tuple

@@ -1370,6 +1370,10 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       requirement,
       versionConstraint: { kind: "semver-range" as const, range },
     });
+    async function declaredBy(rowId: string) {
+      const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
+      return (await readInstalledExtensionById(rowId))!.dependencies.map((d) => d.packageName);
+    }
     /** A row of the image, at the platform level. */
     async function bundledRow(kind: Kind, packageName: string, dependencies: ReturnType<typeof needs>[], first = false) {
       const { installExtensionManifest } = await import("@cinatra-ai/extensions/lifecycle-primitive");
@@ -1487,9 +1491,11 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         const { readInstalledExtensionById } = await import("@cinatra-ai/extensions/canonical-store");
         const root = nameOf(kind);
         const dep = nameOf(kind);
-        const bundled = await bundledRow(kind, dep, []);
+        // Each version declares other dependencies.
+        const [ofImage, ofRelease] = [nameOf("artifact"), nameOf("artifact")];
+        const bundled = await bundledRow(kind, dep, [needs(ofImage, "optional")]);
         const [before] = await rowsOf(dep);
-        await publish(kind, dep, "1.1.0");
+        await publish(kind, dep, "1.1.0", { dependencies: [needs(ofRelease, "optional")] });
         await publish(kind, root, "1.0.0");
         if (rootAction === "update") await install(kind, root, ORG_A, WORKSPACE);
         // An agent that an extension of the workspace needs belongs to the organization of the person.
@@ -1508,9 +1514,10 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
 
         const after = await rowsOf(dep);
         expect(after).toHaveLength(2);
-        // Installing an agent also writes the time of the last change there.
-        expect(after.find((r) => r.id === bundled)).toEqual({ ...before, updated_at: expect.any(Date) });
+        expect(after.find((r) => r.id === bundled)).toEqual(before);
         const installed = after.find((r) => r.id !== bundled)!;
+        expect(await declaredBy(bundled)).toEqual([ofImage]);
+        expect(await declaredBy(installed.id)).toEqual([ofRelease]);
         expect(installed).toMatchObject({ status: "active", source: { version: "1.1.0" }, organization_id: organizationId });
         const [rootRow] = await rowsOf(root);
         expect(rootRow).toMatchObject({ status: "active", source: { version: "2.0.0" } });
@@ -1519,6 +1526,48 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         if (rootRow!.organization_id === organizationId) expect(saved).toMatchObject({ resolvedInstallId: installed.id });
       },
     );
+
+    it.each(KINDS)("%s: an install for one organization outside a batch leaves the dependencies of the others", async (kind) => {
+      const pkg = nameOf(kind);
+      const [ofImage, ofB, ofA] = [nameOf("artifact"), nameOf("artifact"), nameOf("artifact")];
+      const bundled = await bundledRow(kind, pkg, [needs(ofImage, "optional")]);
+      await publish(kind, pkg, "1.0.0", { dependencies: [needs(ofB, "optional")] });
+      await install(kind, pkg, ORG_B);
+      const others = await rowsOf(pkg);
+      const b = others.find((r) => r.id !== bundled)!.id;
+      await publish(kind, pkg, "1.1.0", { dependencies: [needs(ofA, "optional")] });
+
+      // Only an agent has one owner for all organizations; the install itself is not the point here.
+      const refused = await install(kind, pkg, ORG_A, undefined, "1.1.0").catch((error: Error) => error);
+
+      const after = await rowsOf(pkg);
+      expect(after.filter((r) => r.id === bundled || r.id === b)).toEqual(others);
+      expect(await declaredBy(bundled)).toEqual([ofImage]);
+      expect(await declaredBy(b)).toEqual([ofB]);
+      if (refused) expect(kind).toBe("agent");
+      else expect(await declaredBy(after.find((r) => r.organization_id === ORG_A)!.id)).toEqual([ofA]);
+    });
+
+    it.each(["in a batch", "outside a batch"])("refuses an agent that does not accept the newer shared version, %s", async (road) => {
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const [root, dep] = [nameOf("agent"), nameOf("agent")];
+      await publish("agent", dep, "1.0.0");
+      await publish("agent", dep, "2.0.0");
+      await install("agent", dep, ORG_B, undefined, "2.0.0");
+      await bundledRow("agent", dep, []);
+      await publish("agent", root, "1.0.0", { dependencies: [needs(dep, "required", "~1.0.0", "agent")] });
+      const before = await everythingOf(dep);
+      const result = await (road === "in a batch"
+        ? installExtensionWithDependencies({ packageName: root, version: "1.0.0", actor: adminOf(ORG_A) })
+        : install("agent", root, ORG_A)
+      ).catch((error) => error.cause ?? error);
+      expect(result).toMatchObject({
+        code: "INSTALLED_VERSION_CONFLICT",
+        message: `${root} needs ${dep} at ~1.0.0, but ${dep} is shared by all organizations and is installed at 2.0.0.`,
+      });
+      expect(await everythingOf(dep)).toEqual(before);
+      expect((await rowsOf(root)).filter((r) => r.status !== "archived")).toEqual([]);
+    });
 
     it.each(["skill", "connector", "artifact"] as const)(
       "%s: an install for the workspace takes no organization's own installation of a bundled dependency", async (kind) => {

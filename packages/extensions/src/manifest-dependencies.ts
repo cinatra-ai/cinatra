@@ -38,6 +38,7 @@
 import "server-only";
 
 import type { ExtensionDependency, VersionConstraint } from "./canonical-types";
+import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 import {
   DEPENDENCY_EDGE_TYPES,
   DEPENDENCY_REQUIREMENTS,
@@ -321,30 +322,35 @@ export type CanonicalEdgeTarget = {
  * — keeping the fail-loud refusal fully INERT; the write then lands at the
  * caller's finalize seam against the pre-resolved targets.
  *
- * Org scoping: when `organizationId` is provided (`null` = platform scope)
- * only the rows at that exact scope are targeted; when it is UNDEFINED every
- * live row for the package is targeted — the agent tree installer does not
- * carry org identity today, and the edges are a fact of the (package,
- * version) manifest, so refreshing every live row is strictly better than
- * leaving any at `[]`. ZERO live rows is the legitimate no-op (a direct agent
- * install that never went through the dispatcher has no canonical row).
+ * One installation is targeted, never every row of the package: the row named by
+ * `installedRowId` at `organizationId`, or else the default installation at
+ * `organizationId` (`null` = workspace and platform). Of several there, the one of
+ * `owner` counts, and without a clear one the read refuses. A bundled copy is not a
+ * target: its dependencies are those of the version in the image. ZERO rows is the
+ * legitimate no-op (a direct agent install that never went through the dispatcher has
+ * no canonical row).
  */
 export async function resolveLiveCanonicalEdgeTargets(input: {
   packageName: string;
-  organizationId?: string | null;
+  organizationId: string | null;
   installedRowId?: string;
+  owner?: { ownerLevel?: string; ownerId?: string | null };
 }): Promise<CanonicalEdgeTarget[]> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  const rows = await readInstalledExtensionsByPackageName(input.packageName);
-  return rows
-    .filter(
-      (r) =>
-        (r.status === "active" || r.status === "locked") &&
-        (input.installedRowId === undefined || r.id === input.installedRowId) &&
-        (input.organizationId === undefined ||
-          (r.organizationId ?? null) === (input.organizationId ?? null)),
-    )
-    .map((r) => ({ id: r.id, packageName: r.packageName, priorEdges: r.dependencies }));
+  const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
+    (r) => (r.status === "active" || r.status === "locked") && (r.organizationId ?? null) === input.organizationId,
+  );
+  let rows = input.installedRowId !== undefined
+    ? live.filter((r) => r.id === input.installedRowId)
+    : live.filter((r) => r.isDefault !== false && !isStaticBundleAnchorSource(r.source));
+  if (rows.length > 1) {
+    const { ownerLevel, ownerId = null } = input.owner ?? {};
+    rows = rows.filter((r) => r.ownerLevel === ownerLevel && (r.ownerId ?? null) === ownerId);
+    if (rows.length !== 1) {
+      throw new Error(`${input.packageName} has several installations at this scope and none is clearly the one to write`);
+    }
+  }
+  return rows.map((r) => ({ id: r.id, packageName: r.packageName, priorEdges: r.dependencies }));
 }
 
 /**
@@ -367,23 +373,4 @@ export async function writeDependencyEdgesToCanonicalRows(
     patchedRowIds.push(row.id);
   }
   return { patchedRowIds };
-}
-
-/**
- * One-shot read+write composition (#180 PR-1) — for callers with no durable
- * writes of their own between the read and the write. A MATERIALIZING caller
- * with its own writes (the agent installer) must use the SPLIT phases instead:
- * `resolveLiveCanonicalEdgeTargets` EARLY (fail-loud while still inert), then
- * `writeDependencyEdgesToCanonicalRows` at its finalize seam.
- */
-export async function persistDependencyEdgesOnCanonicalRows(input: {
-  packageName: string;
-  edges: ExtensionDependency[];
-  organizationId?: string | null;
-}): Promise<{ patchedRowIds: string[] }> {
-  const targets = await resolveLiveCanonicalEdgeTargets({
-    packageName: input.packageName,
-    ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
-  });
-  return writeDependencyEdgesToCanonicalRows(targets, input.edges);
 }

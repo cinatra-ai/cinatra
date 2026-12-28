@@ -953,6 +953,11 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     authorizeExistingRowMutation: () => {
       /* permit: extension-path row ownership is org-uniform (see #1039 decision 3) */
     },
+    // The batch skips a member that is already installed, its template included.
+    sharedAgentVersionInUse: async (member) => {
+      const { readAgentTemplateByPackageName } = await import("@cinatra-ai/agents");
+      return (await readAgentTemplateByPackageName(member.packageName))?.packageVersion ?? null;
+    },
   };
 
   return {

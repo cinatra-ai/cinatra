@@ -385,6 +385,8 @@ export interface ExtensionTypeHandler {
       destination?: "private" | "public";
       /** Live installation replaced by a supplied upload. */
       replaceInstalledRowId?: string;
+      /** The installation the dispatcher prepared for this install. */
+      installedRowId?: string;
       /**
        * The PLANNED canonical row anchor (cinatra#2696) the dispatcher already
        * threads. Declared here (cinatra#3204 criterion 16) so a handler may

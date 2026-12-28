@@ -676,4 +676,83 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       code: "MEMBER_UNRESOLVABLE",
     });
   });
+
+  describe("several extensions of one plan need it", () => {
+    const [B, C] = ["@cinatra-ai/b", "@cinatra-ai/c"];
+    const needs = (packageName: string, range: string) => edge(packageName, { versionConstraint: { kind: "semver-range", range } });
+    /** D is in the registry at 1.2.0. Every version of B and C needs D as given. */
+    const planAll = async (
+      dependencies: ExtensionDependency[],
+      { owner = WORKSPACE as RowOwnership, kind = "connector" as "connector" | "agent", b = "^1.1.0", c = "^1.2.0", shared = null as string | null } = {},
+    ) => {
+      const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
+        [ROOT]: { version: "1.0.0", dependencies },
+        [B]: { version: "1.0.0", dependencies: [needs(D, b)] },
+        [C]: { version: "1.0.0", dependencies: [needs(D, c)] },
+        [D]: { version: "1.2.0", dependencies: [] },
+      };
+      const { ordered } = await planDependencyInstall(
+        { root: { packageName: ROOT, version: "1.0.0" }, orgId: owner.organizationId, rowOwnership: owner, closure: null },
+        {
+          fetchSummary: async (name) => ({
+            resolvedVersion: manifests[name]!.version, kind,
+            manifest: { name, version: manifests[name]!.version, cinatra: { kind, dependencies: manifests[name]!.dependencies } },
+          }),
+          parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
+          isAutoInstallableEdge,
+          readInstalledRows: async () => [{ ...bundled("1.0.0"), kind } as InstalledExtension],
+          sharedAgentVersionInUse: async () => shared,
+        },
+      );
+      return ordered;
+    };
+    const first = needs(D, "^1.0.0");
+    const [b, c] = [needs(B, "^1.0.0"), needs(C, "^1.0.0")];
+
+    it.each([[first, b], [b, first], [first, b, c], [first, c, b], [b, first, c], [b, c, first], [c, first, b], [c, b, first]]
+      .map((edges) => ({ edges, order: edges.map((e) => e.packageName.split("/")[1]).join(", ") })),
+    )("installs the version all of them accept when the root names $order", async ({ edges }) => {
+      const ordered = await planAll(edges);
+      expect(ordered.filter((m) => m.packageName === D)).toMatchObject([
+        { version: "1.2.0", overridesBundled: true, action: "install", alreadyInstalled: false },
+      ]);
+      expect(ordered.map((m) => m.packageName)).toEqual([D, ...(edges.includes(b) ? [B] : []), ...(edges.includes(c) ? [C] : []), ROOT]);
+    });
+
+    // The root's own needs are always read first. Between B and C the order is really the other way round.
+    it.each([[[b, c]], [[c, b]]])("installs the version both accept when only the second one refuses the bundled copy", async (edges) => {
+      for (const ranges of [{ b: "^1.0.0", c: "^1.1.0" }, { b: "^1.1.0", c: "^1.0.0" }]) {
+        expect((await planAll(edges, ranges)).map((m) => `${m.packageName}@${m.version}`))
+          .toEqual([`${D}@1.2.0`, `${B}@1.0.0`, `${C}@1.0.0`, `${ROOT}@1.0.0`]);
+        await expect(planAll(edges, { ...ranges, owner: PLATFORM })).rejects.toMatchObject({
+          message: `${ranges.b === "^1.1.0" ? B : C} needs ${D} at ^1.1.0, but ${D} comes with Cinatra at 1.0.0 and is updated together with it.`,
+        });
+      }
+    });
+
+    it("uses the bundled copy when all of them accept it", async () => {
+      expect((await planAll([first, b, c], { b: "^1.0.0", c: "*" })).find((m) => m.packageName === D))
+        .toMatchObject({ version: "1.0.0", usesBundled: true });
+    });
+
+    it.each([[[first, b]], [[b, first]]])("names the same extension in the refusal for the platform in either order", async (edges) => {
+      await expect(planAll(edges, { owner: PLATFORM })).rejects.toMatchObject({
+        code: "INSTALLED_VERSION_CONFLICT",
+        message: `${B} needs ${D} at ^1.1.0, but ${D} comes with Cinatra at 1.0.0 and is updated together with it.`,
+      });
+    });
+
+    it.each([[[first, b]], [[b, first]]])("refuses a newer shared agent that one of them does not accept", async (edges) => {
+      await expect(planAll(edges, { owner: PLATFORM, kind: "agent", b: "~1.0.0", shared: "1.9.0" })).rejects.toMatchObject({
+        code: "INSTALLED_VERSION_CONFLICT",
+        message: `${B} needs ${D} at ~1.0.0, but ${D} is shared by all organizations and is installed at 1.9.0.`,
+      });
+    });
+
+    it.each([["1.9.0", "^1.0.0"], ["0.9.0", "~1.0.0"], [null, "~1.0.0"]])(
+      "plans with the bundled agent when the shared one is at %s and %s is needed", async (shared, range) => {
+        expect((await planAll([first, b], { owner: PLATFORM, kind: "agent", b: range, shared })).find((m) => m.packageName === D))
+          .toMatchObject({ version: "1.0.0", usesBundled: true });
+      });
+  });
 });

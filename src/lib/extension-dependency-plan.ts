@@ -150,6 +150,8 @@ export type PlannedMember = {
   alreadyInstalled: boolean;
   /** The installed row judged for an upgrade, checked again at dispatch. */
   installedRowId?: string;
+  /** The organization of that row (null = workspace or platform). */
+  installedRowOrganizationId?: string | null;
   /** Only the bundled copy is there, and this installation overrides it. */
   overridesBundled?: true;
   /** The bundled copy itself serves this member. */
@@ -266,7 +268,30 @@ export type DependencyPlanDeps = {
    * inject a denying stub. OPTIONAL: absent = permit (pre-#1039 behavior).
    */
   authorizeExistingRowMutation?: (row: InstalledExtension) => Promise<void> | void;
+  /**
+   * The version of an agent's shared template, when the install leaves that template as it
+   * is for a member that is already installed. All installations of an agent share one
+   * template, so it can be at another version than the member's row. Null: there is no
+   * template, or the install brings it to the planned version.
+   */
+  sharedAgentVersionInUse?: (member: PlannedMember) => Promise<string | null>;
 };
+
+/** Thrown inside the planner: a later requirer does not accept the bundled copy chosen for an earlier one. */
+class BundledCopyNotAccepted extends Error {
+  constructor(readonly packageName: string) {
+    super(`${packageName}: the bundled copy does not serve every requirer`);
+  }
+}
+
+/** Does the declared constraint of a dependency accept this version? */
+function edgeAcceptsVersion({ versionConstraint: wanted }: ExtensionDependency, version: string): boolean {
+  return wanted.kind === "exact" ? wanted.version === version
+    : wanted.kind === "semver-range" && (wanted.range === "*" || satisfiesVersionRange(version, wanted.range));
+}
+
+const constraintText = ({ versionConstraint: wanted }: ExtensionDependency) =>
+  wanted.kind === "semver-range" ? wanted.range : wanted.kind === "exact" ? wanted.version : wanted.ref;
 
 /**
  * The canonical DEFAULT `rowOwnership` (cinatra#1039): an org install is
@@ -743,13 +768,30 @@ export async function planDependencyInstall(
   // node name -> resolved member info (root included; resolution memoized).
   const resolved = new Map<string, PlannedMember>();
   const memberKinds: DependencyInstallPlan["memberKinds"] = new Map();
+  // Everything the walk has seen that needs a package, and the packages it serves with the
+  // bundled copy although the registry has another version for the first requirer.
+  const requirers = new Map<string, { from: string; edge: ExtensionDependency }[]>();
+  const bundledChosen = new Set<string>();
+  const withoutBundledCopy = new Set<string>();
+  const bundledCopyRefusal = (packageName: string, version: string, by: { from: string; edge: ExtensionDependency }) =>
+    new DependencyPlanError(
+      "INSTALLED_VERSION_CONFLICT",
+      `${by.from} needs ${packageName} at ${constraintText(by.edge)}, but ${packageName} ` +
+        `comes with Cinatra at ${version} and is updated together with it.`,
+    );
 
   async function resolveNode(
     packageName: string,
     requestedBy: { from: string; edge: ExtensionDependency } | null,
   ): Promise<PlannedMember> {
+    if (requestedBy) requirers.set(packageName, [...(requirers.get(packageName) ?? []), requestedBy]);
     const memo = resolved.get(packageName);
     if (memo) {
+      if (requestedBy && bundledChosen.has(packageName) && requestedBy.edge.versionConstraint.kind !== "git-ref" &&
+          !edgeAcceptsVersion(requestedBy.edge, memo.version)) {
+        if (memo.rowOwnership.ownerLevel === "platform") throw bundledCopyRefusal(packageName, memo.version, requestedBy);
+        throw new BundledCopyNotAccepted(packageName);
+      }
       if (requestedBy) assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, memo.version);
       return memo;
     }
@@ -922,7 +964,7 @@ export async function planDependencyInstall(
     //    update member (#1039 Option B update-time slice), routed through the
     //    durable update pipeline instead of a fresh install.
     let alreadyInstalled = false;
-    let installedRowId: string | undefined;
+    let installedRow: InstalledExtension | undefined;
     let overridesBundled = false;
     let usesBundled = false;
     let action: PlannedMember["action"] = "install";
@@ -983,20 +1025,12 @@ export async function planDependencyInstall(
         // The workspace and the platform use the bundled copy when it is accepted. An
         // installation for the platform would take the place of the copy itself, so there
         // the plan is refused otherwise.
-        const { from, edge } = requestedBy!;
-        const wanted = edge.versionConstraint;
-        const accepted =
-          wanted.kind === "exact" ? wanted.version === installedVersion
-          : wanted.kind === "semver-range" && (wanted.range === "*" || satisfiesVersionRange(installedVersion, wanted.range));
-        if (accepted) {
+        if (edgeAcceptsVersion(requestedBy!.edge, installedVersion) && !withoutBundledCopy.has(packageName)) {
           pin = installedVersion;
           edges = [];
+          bundledChosen.add(packageName);
         } else if (memberRowOwnership.ownerLevel === "platform") {
-          throw new DependencyPlanError(
-            "INSTALLED_VERSION_CONFLICT",
-            `${from} needs ${packageName} at ${wanted.kind === "semver-range" ? wanted.range : pin}, but ${packageName} ` +
-              `comes with Cinatra at ${installedVersion} and is updated together with it.`,
-          );
+          throw bundledCopyRefusal(packageName, installedVersion, requestedBy!);
         }
       }
       if (row && installedVersion && installedVersion !== pin) {
@@ -1066,7 +1100,7 @@ export async function planDependencyInstall(
             overridesBundled = true;
           } else if (rowMutationAuthorized) {
             action = "update";
-            installedRowId = row.id;
+            installedRow = row;
           } else {
             const requestedFrom = requestedBy?.from ?? root.packageName;
             throw new DependencyPlanError(
@@ -1160,7 +1194,9 @@ export async function planDependencyInstall(
       // conflict class, not the member's ownership.
       rowOwnership: memberRowOwnership,
       action,
-      ...(installedRowId !== undefined ? { installedRowId } : {}),
+      ...(installedRow
+        ? { installedRowId: installedRow.id, installedRowOrganizationId: installedRow.organizationId ?? null }
+        : {}),
       ...(overridesBundled ? { overridesBundled } : {}),
       ...(usesBundled ? { usesBundled } : {}),
       ...(sideBySideEvidence ? { sideBySideEvidence } : {}),
@@ -1173,24 +1209,57 @@ export async function planDependencyInstall(
 
   // BFS the auto-installable closure from the root.
   const rootMember = await resolveNode(root.packageName, null);
-  const queue: PlannedMember[] = [rootMember];
-  const enqueued = new Set([root.packageName]);
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    for (const edge of current.edges) {
-      if (!deps.isAutoInstallableEdge(edge)) continue;
-      const target = await resolveNode(edge.packageName, {
-        from: current.packageName,
-        edge,
-      });
-      if (!enqueued.has(target.packageName)) {
-        enqueued.add(target.packageName);
-        // Recurse into an already-installed member too: its own edges were
-        // gate-checked at ITS install, but the cross-check of MY edge against
-        // ITS pin already ran in resolveNode; no need to walk its subtree —
-        // its closure is guaranteed by its own forward gate.
-        if (!target.alreadyInstalled) queue.push(target);
+  const rootKind = memberKinds.get(root.packageName);
+  for (;;) {
+    try {
+      const queue: PlannedMember[] = [rootMember];
+      const enqueued = new Set([root.packageName]);
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        for (const edge of current.edges) {
+          if (!deps.isAutoInstallableEdge(edge)) continue;
+          const target = await resolveNode(edge.packageName, {
+            from: current.packageName,
+            edge,
+          });
+          if (!enqueued.has(target.packageName)) {
+            enqueued.add(target.packageName);
+            // Recurse into an already-installed member too: its own edges were
+            // gate-checked at ITS install, but the cross-check of MY edge against
+            // ITS pin already ran in resolveNode; no need to walk its subtree —
+            // its closure is guaranteed by its own forward gate.
+            if (!target.alreadyInstalled) queue.push(target);
+          }
+        }
       }
+      break;
+    } catch (err) {
+      if (!(err instanceof BundledCopyNotAccepted)) throw err;
+      // Walk again without that copy, so the order of the requirers does not decide. Each
+      // round leaves out one more copy.
+      withoutBundledCopy.add(err.packageName);
+      resolved.clear();
+      memberKinds.clear();
+      requirers.clear();
+      bundledChosen.clear();
+      resolved.set(root.packageName, rootMember);
+      if (rootKind) memberKinds.set(root.packageName, rootKind);
+    }
+  }
+
+  // A template that stays as it is must be a version that every requirer accepts. Only a
+  // newer one is refused: an older one was left behind by an update of Cinatra.
+  for (const member of resolved.values()) {
+    if (!member.alreadyInstalled || member.typeId !== "agent" || !deps.sharedAgentVersionInUse) continue;
+    const shared = await deps.sharedAgentVersionInUse(member);
+    if (shared === null || comparePluginVersions(shared, member.version) !== "installed-newer") continue;
+    const by = requirers.get(member.packageName)?.find(({ edge }) => !edgeAcceptsVersion(edge, shared));
+    if (by) {
+      throw new DependencyPlanError(
+        "INSTALLED_VERSION_CONFLICT",
+        `${by.from} needs ${member.packageName} at ${constraintText(by.edge)}, but ${member.packageName} is shared ` +
+          `by all organizations and is installed at ${shared}.`,
+      );
     }
   }
 

@@ -196,7 +196,7 @@ async function installAndRegisterSkills(
   status?: "draft" | "published" | "active",
   rowOwnership?: InstallRowOwnership | null,
   update?: ExtensionUpdateOptions,
-  replaceInstalledRowId?: string,
+  writtenRowId?: string,
 ): Promise<{ rootTemplateId: string; installedTemplateIds: string[]; wayflowReload?: import("./wayflow-reload-client").ReloadResult }> {
   // cinatra#793: the store-payload anchor scope — the SAME org the dispatcher
   // ensured the canonical row at (null = platform scope).
@@ -355,7 +355,7 @@ async function installAndRegisterSkills(
             // finalized store payload (no registry-extract fallback).
             anchorOrgId,
             ...owner,
-            installedRowId: update?.installedRowId ?? replaceInstalledRowId,
+            installedRowId: update?.installedRowId ?? writtenRowId,
             requireStorePayload: true,
             ...(suppliedProvenance ? { suppliedClaimContext: {
               rootAnchor: resolveInstallRowAnchor(actor.orgId ?? null, rowOwnership ?? null),
@@ -384,7 +384,7 @@ async function installAndRegisterSkills(
           // finalized store payload; transitive deps keep the registry extract.
           anchorOrgId,
           ...owner,
-          installedRowId: update?.installedRowId,
+          installedRowId: update?.installedRowId ?? writtenRowId,
           requireStorePayloadForRoot: true,
           ...overInstalled,
         },
@@ -495,7 +495,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
     async install(
       ref: PackageRef,
       actor: Actor,
-      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership; replaceInstalledRowId?: string },
+      options?: { destination?: "private" | "public"; rowOwnership?: InstallRowOwnership; replaceInstalledRowId?: string; installedRowId?: string },
     ) {
       // Pass status:"active" so freshly installed extensions
       // appear in /agents (which filters by status IN ('active','published')).
@@ -504,9 +504,9 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
       //
       // cinatra#3204 criterion 16: the PLANNED row anchor rides through, so the
       // agent template lands at the scope the operator chose.
-      // Replacement scopes the edge write only. Keep install ownership and claims.
+      // The row id scopes the edge write only. Keep install ownership and claims.
       const result = await installAndRegisterSkills(
-        ref, actor, "active", options?.rowOwnership ?? null, undefined, options?.replaceInstalledRowId,
+        ref, actor, "active", options?.rowOwnership ?? null, undefined, options?.installedRowId ?? options?.replaceInstalledRowId,
       );
       // Queue an inline re-evaluation against this
       // newly-installed agent. Idempotent jobId via BullMQ pending-dedup
