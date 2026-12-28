@@ -35,14 +35,14 @@ async function conversation(scalars: Record<string, unknown> = {}): Promise<stri
   return id;
 }
 
-/** One question of the page. `messageId` undefined: a request that names no message. */
+/** One question of the page: `m-1` answers `p-1`. `messageId` undefined: a request that names no message. */
 function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal, at = route): Promise<Response> {
   return at.streamAgUiChatTurn({
     request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),
     threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
     container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
     runProducer,
-    ...(messageId ? { answer: { messageId, promptMessageId: "p-1" } } : {}),
+    ...(messageId ? { answer: { messageId, promptMessageId: messageId.replace("m", "p") } } : {}),
   } as Parameters<Route["streamAgUiChatTurn"]>[0]);
 }
 
