@@ -354,9 +354,9 @@ describe("the review card of a finished run stands through a changed order (cina
     const card = document.querySelector(REVIEW_CARD);
     const before = runReads;
     rerender(panel(gate(true)));
-    await waitFor(() => expect(runReads).toBeGreaterThan(before), { timeout: 10_000 });
+    // red-first-expect: A changed order makes the panel read the run again
+    await waitFor(() => expect(runReads, "A changed order makes the panel read the run again").toBeGreaterThan(before), { timeout: 10_000 });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
-    // red-first-expect: The review is resolved under its first ticket only
     expect(resolvedTickets, "The review is resolved under its first ticket only").toEqual([first.ref]);
     expect(document.querySelector(REVIEW_CARD)).toBe(card);
   }, 40_000);

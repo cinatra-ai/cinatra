@@ -615,10 +615,10 @@ describe("useRunReviewSlot: the immediate reread", () => {
     await answerLook(reader, 0, review("first", false));
 
     rerender({ status: "completed", initial: review("render", true) });
-    expect(result.current.slot).toEqual(review("first", true));
+    // red-first-expect: A changed order keeps the ticket of the same review
+    expect(result.current.slot, "A changed order keeps the ticket of the same review").toEqual(review("first", true));
     await advance(0);
     await answerLook(reader, 1, review("reread", true));
-    // red-first-expect: The reread keeps the ticket of the same review
     expect(result.current.slot, "The reread keeps the ticket of the same review").toEqual(review("first", true));
 
     // The server's newest word on the order is taken, the ticket still stays.
