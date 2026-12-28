@@ -1926,8 +1926,31 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL,
-local functions and schema values.
+Later stages cover web links, migrations, call arguments, table names in raw SQL
+and schema values.
+
+### `vendor-name-in-local-function`
+
+In the same product code roots, the gate reads the name of each function that a file declares and
+does not export under that name. The rule `vendor-short-name-in-core-export` reads an exported name.
+Whole word parts count, and a name gives one place per file, with the ledger rules above.
+
+| Written form | Read |
+| --- | --- |
+| `function quillRun() {}` in a file, a function or a block, also `async` and a generator | yes |
+| A variable that holds an arrow function or a `function` | yes |
+| A variable that holds a function inside `useCallback(…)` or `React.useCallback(…)` | yes |
+| A variable whose function stands after `??` or `\|\|`, or in a condition | yes |
+| `export default function quillRun() {}` | yes |
+| A function exported under another name | yes |
+| A function exported under its own name | no, the export rule reads it |
+| A variable that holds something else, also the result of a call | no |
+| A method, or a property that holds a function | no |
+| A parameter or a destructured name with a function as default | no |
+| A variable that gets its function in a later assignment | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
+and properties that hold a function.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
