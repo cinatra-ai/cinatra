@@ -41,7 +41,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
       if (id !== outsider) {
         await c.query(
           `INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
-           VALUES ($1, $2, $3, 'member', now())`, [`m-${id}`, orgId, id],
+           VALUES ($1, $2, $3, $4, now())`, [`m-${id}`, orgId, id, id === member ? "billing, member" : "member"],
         );
       }
     }
@@ -71,11 +71,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     return id;
   }
 
-  async function grant(id: string, user: string, by: string) {
+  async function grant(id: string, user: string, by: string, sharedBy = by) {
     await c.query(`INSERT INTO ${own} (run_id, user_id, granted_by) VALUES ($1, $2, $3)`, [id, user, by]);
     await c.query(
       `INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by)
-       VALUES ('agent_run', $1, $2, $3)`, [id, user, by],
+       VALUES ('agent_run', $1, $2, $3)`, [id, user, sharedBy],
     );
   }
 
@@ -94,7 +94,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     const scheduleRunId = await seedRun();
     const runId = await seedRun();
     await grant(scheduleRunId, grantor, owner);
-    await grant(scheduleRunId, member, grantor);
+    await grant(scheduleRunId, member, grantor, owner);
     const expected = await lists(scheduleRunId);
     const warn = vi.spyOn(console, "warn");
     try {
@@ -126,5 +126,53 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("scheduled run co-owners", () =
     const runId = await seedRun();
     await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
     expect(await lists(runId)).toEqual([[], []]);
+  });
+
+  // Two connections: `c` stands for the other writer.
+  it("does not carry a person whose membership is ending while the copy runs", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const scheduleRunId = await seedRun();
+    const runId = await seedRun();
+    await grant(scheduleRunId, member, owner);
+    await grant(scheduleRunId, retained, owner);
+    await c.query("BEGIN");
+    try {
+      await c.query(`DELETE FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2`, [orgId, member]);
+      await carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
+      const expected = [{ user_id: retained, granted_by: owner }];
+      expect(await lists(runId)).toEqual([expected, expected]);
+    } finally {
+      await c.query("ROLLBACK");
+    }
+  });
+
+  it("lets a person be removed from the schedule's lists while the copy is under way", async () => {
+    const { carryCoOwnersToScheduledRun } = await import("../run-co-owners-store");
+    const scheduleRunId = await seedRun();
+    const runId = await seedRun();
+    await grant(scheduleRunId, member, owner);
+    const remover = new Client({ connectionString: url });
+    await remover.connect();
+    // An open write of the same new row holds the copy in the middle of its work.
+    await c.query("BEGIN");
+    await c.query(`INSERT INTO ${own} (run_id, user_id, granted_by) VALUES ($1, $2, $3)`, [runId, member, owner]);
+    const copy = carryCoOwnersToScheduledRun({ scheduleRunId, runId, orgId });
+    try {
+      const { rows } = await c.query(`SELECT pg_backend_pid() AS pid`);
+      await vi.waitFor(async () => {
+        const waiting = await remover.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))`, [rows[0].pid]);
+        expect(waiting.rows.length).toBeGreaterThan(0);
+      }, 10_000);
+      await remover.query(`SET lock_timeout = '1s'`);
+      const removal = async (text: string) =>
+        remover.query(text, [scheduleRunId, member]).then((done) => done.rowCount, () => "had to wait");
+      expect(await removal(`DELETE FROM ${own} WHERE run_id = $1 AND user_id = $2`)).toBe(1);
+      expect(await removal(`DELETE FROM ${shared} WHERE resource_id = $1 AND user_id = $2`)).toBe(1);
+    } finally {
+      await c.query("ROLLBACK");
+      await copy;
+      await remover.end();
+    }
+    expect(await lists(scheduleRunId)).toEqual([[], []]);
   });
 });

@@ -23,6 +23,7 @@
 // drift from the run lifecycle.
 // ---------------------------------------------------------------------------
 
+import { holdsMembershipRoleSql } from "./membership-role-sql";
 import type { AgentRunStatus } from "./store";
 
 /**
@@ -590,9 +591,7 @@ export function buildRunOwnerNotificationFence(input: {
       `SELECT run.id FROM ${schema}."agent_runs" run ` +
       `JOIN public."member" org_member ON org_member."organizationId" = run.org_id ` +
       `AND org_member."userId" = $2 ` +
-      // Read comma-separated roles the same way as storedMembershipRoles.
-      `AND EXISTS (SELECT 1 FROM unnest(string_to_array(org_member.role, ',')) AS roles(word) ` +
-      `WHERE regexp_replace(word, '^[[:space:]]+|[[:space:]]+$', '', 'g') IN ('owner', 'admin', 'member')) ` +
+      `AND ${holdsMembershipRoleSql("org_member.role")} ` +
       (input.asStarter
         ? ""
         : `JOIN ${schema}."run_co_owners" own ON own.run_id = run.id AND own.user_id = $2 ` +

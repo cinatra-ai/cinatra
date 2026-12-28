@@ -17,6 +17,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
 import { db } from "./db";
+import { holdsMembershipRoleSql } from "./membership-role-sql";
 import { agentRuns, runCoOwners } from "./schema";
 
 export type RunCoOwnerRecord = {
@@ -90,7 +91,15 @@ export async function clearRunRunBy(runId: string): Promise<void> {
     .where(eq(agentRuns.id, runId));
 }
 
-/** Carry grants held in both lists by current members of the run's organization. */
+/**
+ * Carry grants held in both lists by current members of the run's organization. Each list
+ * keeps its own grantor.
+ *
+ * ONE STATEMENT reads the lists and the membership and writes both copies, so nothing can change
+ * between the reading and the writing, and no lock outlives it. It holds the membership rows
+ * until it commits and passes over one whose removal is under way, as the notice does
+ * (./run-wait-notifier). It locks no row of the schedule's lists: a removal there never waits.
+ */
 export async function carryCoOwnersToScheduledRun({
   scheduleRunId,
   runId,
@@ -101,28 +110,27 @@ export async function carryCoOwnersToScheduledRun({
   orgId: string;
 }): Promise<void> {
   try {
-    const namespace = sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra");
-    await db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ userId: string; grantedBy: string }>(sql`
-        SELECT own.user_id AS "userId", shared.granted_by AS "grantedBy"
+    const shared = sql`${sql.identifier(getTableConfig(runCoOwners).schema ?? "cinatra")}.extension_co_owners`;
+    await db.execute(sql`
+      WITH carried AS MATERIALIZED (
+        SELECT own.user_id, own.granted_by AS own_by, shared.granted_by AS shared_by
         FROM ${runCoOwners} own
-        JOIN ${namespace}.extension_co_owners shared
+        JOIN ${shared} shared
           ON shared.resource_kind = 'agent_run'
           AND shared.resource_id = own.run_id AND shared.user_id = own.user_id
+        JOIN public."member" org_member
+          ON org_member."organizationId" = ${orgId} AND org_member."userId" = own.user_id
+          AND ${sql.raw(holdsMembershipRoleSql("org_member.role"))}
         WHERE own.run_id = ${scheduleRunId}
-        FOR KEY SHARE OF own, shared`);
-      if (!rows.length) return;
-
-      const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
-      for (const { userId, grantedBy } of rows) {
-        if (!(await resolveOrgRoleForUser(orgId, userId))) continue;
-        await tx.insert(runCoOwners).values({ runId, userId, grantedBy }).onConflictDoNothing();
-        await tx.execute(sql`
-          INSERT INTO ${namespace}.extension_co_owners (resource_kind, resource_id, user_id, granted_by)
-          VALUES ('agent_run', ${runId}, ${userId}, ${grantedBy})
-          ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`);
-      }
-    });
+        FOR KEY SHARE OF org_member SKIP LOCKED
+      ), own_copy AS (
+        INSERT INTO ${runCoOwners} (run_id, user_id, granted_by)
+        SELECT ${runId}, user_id, own_by FROM carried
+        ON CONFLICT DO NOTHING
+      )
+      INSERT INTO ${shared} (resource_kind, resource_id, user_id, granted_by)
+      SELECT 'agent_run', ${runId}, user_id, shared_by FROM carried
+      ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`);
   } catch {
     console.warn(`[trigger-release] Could not carry co-owners from run ${scheduleRunId} to run ${runId}`);
   }

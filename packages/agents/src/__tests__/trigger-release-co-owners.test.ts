@@ -58,7 +58,7 @@ it("carries the schedule's co-owners once after launch and finishes before relea
 
 const read = vi.hoisted(() => vi.fn());
 vi.mock("../db", () => ({
-  db: { transaction: (body: (tx: { execute: typeof read }) => Promise<void>) => body({ execute: read }) },
+  db: { execute: read },
 }));
 
 it("returns after a failed read and warns once with only the run ids", async () => {
