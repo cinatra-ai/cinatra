@@ -103,7 +103,8 @@ function readOrgRole(formData: FormData): OrgWorkspaceRole {
 }
 
 function toErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message) return err.message;
+  // An error of the database names its statement, and that says nothing to a person.
+  if (err instanceof Error && err.message && !err.message.startsWith("Failed query:")) return err.message;
   return fallback;
 }
 

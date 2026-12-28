@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { Pool, type ClientBase, type PoolClient, type PoolConfig } from "pg";
 
 /**
  * Shared async pooled-DB scaffold (#303).
@@ -246,11 +246,10 @@ function isClientReadTimeout(error: unknown): error is Error {
  * `pool.query` and the runner below do this themselves. A Drizzle transaction and the queries
  * of Better Auth borrow a client and give it back without the error, so the pool would hand
  * the same silent connection to the next one; a transaction whose `begin` fails does not give
- * it back at all. Call this once for each new client, at the pool's 'connect'. It is for
- * borrowers that call `client.release()`: the `done` of `pool.connect(callback)` still throws
- * when it comes second.
+ * it back at all. Called once for each new client. It is for borrowers that call
+ * `client.release()`: the `done` of `pool.connect(callback)` still throws when it comes second.
  */
-export function discardClientAfterReadTimeout(client: PoolClient): void {
+function discardClientAfterReadTimeout(client: PoolClient): void {
   const query = client.query as (...args: unknown[]) => unknown;
   client.query = ((...args: unknown[]) => {
     const answer = query.apply(client, args);
@@ -270,6 +269,34 @@ export function discardClientAfterReadTimeout(client: PoolClient): void {
     }
     return answer;
   }) as PoolClient["query"];
+}
+
+/**
+ * The settings of a pool whose callers never wait for ever: a time for a free or a new
+ * connection, and a time for the answer to one statement. A connection that ran out of time
+ * leaves the pool. No `statement_timeout`: see `DEFAULT_TIMEOUT_MS` below.
+ *
+ * IT MUST LEAVE POSTGRES, TOO. While a statement waits for a lock, Postgres does not notice
+ * that its client is gone. So a long lock would cost ten more connections at each limit, until
+ * nobody gets one any more. Since version 14 Postgres looks for the client when it is told to.
+ * An older one refuses the setting and works as before. Behind a database pooler the setting
+ * can stay on a connection that somebody else gets next, and does no harm there.
+ */
+export function poolTimeLimits(limit = postgresAsyncTimeoutMs()): Pick<PoolConfig, "connectionTimeoutMillis" | "query_timeout" | "onConnect"> {
+  return {
+    connectionTimeoutMillis: limit,
+    query_timeout: limit,
+    // The pool waits for this before it lends the client.
+    onConnect: async (client: ClientBase) => {
+      try {
+        await client.query(`SET client_connection_check_interval = ${Math.min(10_000, Math.ceil(limit / 3))}`);
+      } catch (error) {
+        // No answer: the pool closes it, and the one who waits gets the error.
+        if (isClientReadTimeout(error)) throw error;
+      }
+      discardClientAfterReadTimeout(client as PoolClient);
+    },
+  };
 }
 
 type PostgresAsyncRunner = {
@@ -388,7 +415,8 @@ export function initializePostgresAsyncRunner(poolFactory: typeof getPooledDb = 
     // reports an error, and a Postgres backend blocked on a lock does not notice
     // the client is gone until it next tries to write. So a single autocommit
     // statement that blows the ceiling keeps running server-side until it finishes
-    // on its own. The CALLER is still bounded, which is the guarantee this seam
+    // on its own, or until Postgres looks for its client (`poolTimeLimits`).
+    // The CALLER is still bounded, which is the guarantee this seam
     // owes; buying the server-side cancel here too would mean session-level `SET`
     // state on a pooled connection, which under transaction-mode pooling leaks
     // onto whatever transaction lands on that server connection next. `SET LOCAL`
@@ -485,15 +513,12 @@ export function initializePostgresAsyncRunner(poolFactory: typeof getPooledDb = 
       return poolFactory({
         name: poolNameFor(connectionString),
         connectionString: () => connectionString,
-        poolConfig: {
-          connectionTimeoutMillis: DEFAULT_TIMEOUT_MS,
-          // NO `statement_timeout` (nor `lock_timeout` /
-          // `idle_in_transaction_session_timeout`) — pg would put it in the STARTUP
-          // PACKET and a pooler that does not allowlist it rejects every checkout.
-          // See the ceiling comment above; `postgres-async-pool-config.test.ts`
-          // pins it.
-          query_timeout: DEFAULT_TIMEOUT_MS,
-        },
+        // NO `statement_timeout` (nor `lock_timeout` /
+        // `idle_in_transaction_session_timeout`) — pg would put it in the STARTUP
+        // PACKET and a pooler that does not allowlist it rejects every checkout.
+        // See the ceiling comment above; `postgres-async-pool-config.test.ts`
+        // pins it.
+        poolConfig: poolTimeLimits(DEFAULT_TIMEOUT_MS),
       });
     }
 
