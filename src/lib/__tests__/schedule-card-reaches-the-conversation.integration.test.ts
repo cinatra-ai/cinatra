@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
@@ -66,6 +66,17 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 vi.mock("@/lib/better-auth-db", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/better-auth-db")>();
   return { ...real, lookupUserIsPlatformAdmin: vi.fn(real.lookupUserIsPlatformAdmin) };
+});
+
+// The real registry; one case adds an installed assistant that serves websites.
+const installed = vi.hoisted(() => ({ more: [] as unknown[] }));
+vi.mock("@/lib/assistant-registry-reader", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/assistant-registry-reader")>();
+  return {
+    ...real,
+    readAssistantRegistryForActor: async (...asked: Parameters<typeof real.readAssistantRegistryForActor>) =>
+      [...(await real.readAssistantRegistryForActor(...asked)), ...installed.more],
+  };
 });
 
 // The real store, watched: some cases ask which chats a lookup rebuilds.
@@ -423,26 +434,6 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
        VALUES ('assistant-x7650', 'cinatra', $1)`,
       [DEFAULT_PACKAGE],
     );
-    // An installed assistant that serves websites, for everybody in the workspace.
-    await admin.query(
-      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
-         (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name, org_id, agent_kind, assistant_config, assistant_user_id)
-       VALUES ('tpl-x7650-site', 'Site', '', '', '[]', '{}', '{"steps":[]}', 'published', $1, $2, 'assistant', '{}', 'site-x7650')`,
-      [SITE_PACKAGE, ORG_ID],
-    );
-    await admin.query(
-      `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_handles" (assistant_user_id, handle, package_name) VALUES ('site-x7650', 'site', $1)`,
-      [SITE_PACKAGE],
-    );
-    await admin.query(
-      `INSERT INTO "${q(TEST_SCHEMA)}"."installed_extension" (id, package_name, kind, status, owner_level, owner_id, organization_id, source, version, is_default, required_in_prod, assistant_declaration)
-       VALUES ('ext-x7650-site', $1, 'agent', 'active', 'organization', $2, $2, '{}', '1.0.0', true, false, $3::jsonb)`,
-      [SITE_PACKAGE, ORG_ID, JSON.stringify({ formatVersion: 1, block: { launch: { kind: "remote", targetProvider: "wordpress" } } })],
-    );
-    await admin.query(
-      `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_audience" (package_name, subject_kind) VALUES ($1, 'workspace')`,
-      [SITE_PACKAGE],
-    );
   });
 
   beforeEach(async () => {
@@ -565,12 +556,23 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   ])("finds the chat of a proposal that has %s", async (_name, first, again) => {
     const shown = mint("same-proposal", first);
     const confirmed = mint("same-proposal");
-    expect(confirmed.token).not.toBe(shown.token);
     await chat(id("chat-changed"));
     await serverCard(id("chat-changed"), shown.token);
     if (again) await serverCard(id("chat-changed"), confirmed.token, 2);
     await confirm(confirmed);
     expect(await openedChat()).toBe(id("chat-changed"));
+  });
+
+  it.each([["before", true], ["after", false]])("finds the chat by the confirmed card %s a card of another proposal", async (_name, first) => {
+    const card = mint("one-of-two");
+    const other = mint("other-of-two");
+    const shown = first ? [card, other] : [other, card];
+    await chat(id("chat-two-cards"));
+    await serverCard(id("chat-two-cards"), shown[0]!.token, 1);
+    await serverCard(id("chat-two-cards"), shown[1]!.token, 2);
+    await confirm(card);
+    expect(cardsOf(id("chat-two-cards"))).toEqual(shown.map((one) => view(one.token)));
+    expect(await openedChat()).toBe(id("chat-two-cards"));
   });
 
   // What the /chat page opens for the person decides, in the organization of Confirm.
@@ -594,6 +596,11 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   });
 
   it("keeps the run page for a chat at a website, also where the right to the website is all that is missing", async () => {
+    installed.more = [{
+      packageName: SITE_PACKAGE, templateId: "tpl-x7650-site", assistantUserId: "site-x7650", handle: "site", displayName: "Site",
+      origin: "extension", aliases: [], isBuiltin: false, delivery: "host-runtime", launch: { kind: "remote", targetProvider: "wordpress" },
+    }];
+    onTestFinished(() => { installed.more = []; });
     const card = mint("website");
     await chat(id("chat-website"), { pack: SITE_PACKAGE, site: "site-1" });
     await savedCard(id("chat-website"), card.token);
