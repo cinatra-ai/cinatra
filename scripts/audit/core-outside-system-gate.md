@@ -196,6 +196,7 @@ The examples assume core serves only `/api/a2a`.
 | Parameter | `function open(base) { return base + "/kites/view" }`, called as `open(siteUrl)` | the same function, called as `open(other)` |
 | Value set later | `let base; base = siteUrl; base + "/kites/view"` | `let base; base = other; base + "/kites/view"` |
 | Origin and path name | `const base = url.origin + url.pathname; base + "/kites/view"`, if `url` is an address | `const base = siteUrl + "/api/a2a"; base + "/kites/view"` |
+| Origin and path name in the join | `` `${url.origin}${url.pathname}/kites/view` ``, also with `+`, if `url` is an address | the same, if `url` is no address |
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
@@ -271,6 +272,9 @@ E does not know a file that core serves from its `public` folder. A comparison o
 the path name of a parsed URL with such a file is refused. With `nextUrl` it passes.
 No file on main needs this.
 
+`startsWith` in E compares whole path segments. A text that ends inside a segment of
+a route, such as `/api/a2` for `/api/a2a`, is refused. No file on main has this form.
+
 The name of an address counts for all its uses. A parameter that gets an address
 in one call and another value in a second call counts as an address.
 
@@ -294,11 +298,13 @@ that core does not serve.
   (`src/lib/connector-instance-site-inventory-contract.ts`) and `WP_MCP_ADAPTER_ROUTE`
   (`src/lib/wordpress-mcp-connection.ts`). Paths of core's own services stand in the
   same form, so the form alone does not tell them apart.
-- `href`, `toString()` and other URL parts such as `hostname`.
+- `href`, `toString()` and other URL parts such as `hostname`, also an address that is
+  put together from `protocol` and `host`.
+- A choice between two values before the path, such as `url.pathname === "/" ? "" : url.pathname`.
 - Uses of a constant made by appending a path, query, fragment or suffix to
   an address with `+` or a template. This includes uses through a helper.
 - Tagged templates.
-- A `+` chain beginning with a template with substitutions, in any position.
+- A `+` chain beginning with a template that holds substitutions and text, in any position.
 - The operands of a right-side addition as part of the outer path.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier

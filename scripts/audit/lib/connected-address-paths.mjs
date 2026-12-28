@@ -226,7 +226,7 @@ function operands(e, unwrap, leftSpine) {
     if (addition(e)) leftSpine.add(e);
   }
   // A standalone template still belongs to the URL reader and gets its own visit.
-  if (parts.length && ts.isTemplateExpression(e)) return [];
+  if (parts.length && ts.isTemplateExpression(e) && !valuesOnly(e)) return [];
   parts.push(e);
   return parts.reverse();
 }
@@ -298,6 +298,11 @@ function foreignPathname(e, unwrap) {
 export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
   const { savedAddress, constantText } = addressReader(sf, unwrap, new Set([...fields, ...recordNames]));
   const read = (e) => pieces(e, constantText);
+  /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
+  function afterAddress(parts) {
+    const at = parts.findIndex((part) => part !== "" && (typeof part === "string" || !savedAddress(part)));
+    return at < 0 ? [] : parts.slice(at);
+  }
   const findings = [];
   const leftSpine = new WeakSet();
   function report(n, path, name = enclosingName(n)) {
@@ -316,10 +321,12 @@ export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
     }
     if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
         savedAddress(n.templateSpans[0].expression)) {
-      report(n, readPath(read(n).slice(2), true));
+      // Find the end of the address first: the name of an address can be a constant with a text.
+      const parts = afterAddress(pieces(n, () => undefined));
+      report(n, readPath(parts.map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true));
     } else if (addition(n) && !leftSpine.has(n)) {
-      const [first, ...rest] = operands(n, unwrap, leftSpine);
-      if (savedAddress(first)) report(n, readPath(rest.flatMap(read), true));
+      const parts = operands(n, unwrap, leftSpine);
+      if (savedAddress(parts[0])) report(n, readPath(afterAddress(parts).flatMap(read), true));
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const arg = unwrap(n.arguments[0]);

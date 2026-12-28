@@ -933,7 +933,7 @@ describe("connected-address-path", () => {
   it.each([
     'tag`${instanceUrl}/kites/view`',
     'instanceUrl + ("/kites/" + id)',
-    '`${instanceUrl}` + "/kites/view"',
+    '`x${instanceUrl}` + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
