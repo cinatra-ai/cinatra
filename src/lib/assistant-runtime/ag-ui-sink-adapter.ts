@@ -214,7 +214,7 @@ export type AgUiSinkAdapter = {
  */
 const RUN_START_TOOL_NAMES: readonly string[] = ["agent_run", "agent_named_start"];
 
-function isRunStartToolName(name: unknown): boolean {
+export function isRunStartToolName(name: unknown): boolean {
   return typeof name === "string" && RUN_START_TOOL_NAMES.includes(name);
 }
 

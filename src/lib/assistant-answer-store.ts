@@ -338,6 +338,34 @@ export async function endAnswer(input: {
 }
 
 /**
+ * Change what is stored of an answer after its end. `change` gets the content and
+ * returns the new one, or null to leave it. False: the answer still runs, or another
+ * writer was faster, so ask again.
+ */
+export async function changeEndedAnswer(
+  runId: string,
+  change: (content: Record<string, unknown> | null) => Record<string, unknown> | null,
+): Promise<boolean> {
+  const run = (text: string, values: unknown[]) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
+  const [read] = await run(
+    `SELECT status = 'running' AND lease_expires_at >= clock_timestamp() AS runs, content, md5(content::text) AS mark
+       FROM ${TURNS} WHERE run_id = $1`,
+    [runId],
+  );
+  const row = read?.rows[0];
+  if (row?.runs === true) return false;
+  const changed = row ? change((row.content as Record<string, unknown> | null) ?? null) : null;
+  if (changed === null) return true;
+  const [written] = await run(
+    `UPDATE ${TURNS} SET content = $2::jsonb, updated_at = now()
+      WHERE run_id = $1 AND md5(content::text) IS NOT DISTINCT FROM $3`,
+    [runId, JSON.stringify(changed, storable), row!.mark ?? null],
+  );
+  return written?.rowCount === 1;
+}
+
+/**
  * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.
@@ -350,7 +378,9 @@ export async function requestAnswerStop(input: {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        // The SELECT sees the rows as they were before the UPDATE.
+        // The second SELECT sees the rows as they were before the UPDATE. It also names
+        // a row that was still running then: when the UPDATE had to wait for it, and the
+        // answer ended in the meantime, this is the only place that knows it.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
                     SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
@@ -359,7 +389,7 @@ export async function requestAnswerStop(input: {
                SELECT run_id, true AS running FROM asked
                UNION ALL
                SELECT run_id, false FROM ${TURNS}
-                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL AND status <> 'running'
+                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
                ORDER BY running DESC LIMIT 1`,
         values: [input.threadId, input.answer],
       },

@@ -51,8 +51,8 @@ beforeEach(() => {
 });
 
 describe("the token of the signed-in chat", () => {
-  it("names the person, and hands the run on to nobody", async () => {
-    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toStrictEqual(PERSON);
+  it("names the person, and the answer that shows what the call starts", async () => {
+    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toStrictEqual({ ...PERSON, answerRunId: "run-1" });
     // It only asks: the renewal belongs to the run.
     expect(order.mock.calls).toEqual([["run-1", { renew: false }]]);
   });
@@ -72,7 +72,7 @@ describe("the token of the signed-in chat", () => {
   it("asks about its own answer, also while another one of the same person runs", async () => {
     order.mockImplementation(async (runId) => (runId === "run-2" ? "go-on" : "ended"));
     expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toBeNull();
-    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-2" }))).toStrictEqual(PERSON);
+    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-2" }))).toStrictEqual({ ...PERSON, answerRunId: "run-2" });
   });
 
   it("cannot be made to name another run, or none", async () => {
@@ -97,19 +97,28 @@ describe("the token of the signed-in chat", () => {
     expect(order).not.toHaveBeenCalled();
   });
 
-  it("is checked at one place only: nobody else calls the check of the signature", () => {
-    const callers: string[] = [];
+  /** The files that are not tests and hold this text. */
+  const filesWith = (text: RegExp): string[] => {
+    const found: string[] = [];
     const walk = (directory: string): void => {
       for (const entry of readdirSync(directory)) {
         const file = path.join(directory, entry);
         if (entry === "node_modules" || entry === "__tests__") continue;
         if (statSync(file).isDirectory()) walk(file);
-        else if (/\.tsx?$/.test(entry) && readFileSync(file, "utf8").includes("verifyChatMcpActorToken")) {
-          callers.push(path.relative(process.cwd(), file));
+        else if (/\.tsx?$/.test(entry) && text.test(readFileSync(file, "utf8"))) {
+          found.push(path.relative(process.cwd(), file));
         }
       }
     };
     for (const root of ["src", "packages"]) walk(path.join(process.cwd(), root));
-    expect(callers.sort()).toEqual(["src/lib/chat-mcp-actor-authorization.ts", "src/lib/chat-mcp-actor-token.ts"]);
+    return found.sort();
+  };
+
+  it("is checked at one place only: nobody else calls the check of the signature", () => {
+    expect(filesWith(/verifyChatMcpActorToken/)).toEqual(["src/lib/chat-mcp-actor-authorization.ts", "src/lib/chat-mcp-actor-token.ts"]);
+  });
+
+  it("gives the name of the answer to one reader only, which keeps the agent with it: it is no right", () => {
+    expect(filesWith(/\.answerRunId\b/)).toEqual(["packages/mcp-server/src/runtime-server.ts"]);
   });
 });

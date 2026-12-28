@@ -7,9 +7,10 @@ import "server-only";
  * writes the end: text, state and reason. Whoever wants to read reads the log.
  * The response to the page is one such reader, and nothing here depends on it.
  *
- * A PAGE THAT GOES AWAY (`readAnswer`): its assistant is told, as before. Most do
- * not listen and go on, so the answer gives up its place and goes on without it. Its
- * text and its cards are stored at its end, and it holds up nobody.
+ * A PAGE THAT GOES AWAY (`readAnswer`): the answer gives up its place, so that it
+ * holds up nobody, and goes on without it. Its assistant is not told: a page that is
+ * only loaded again looks the same, and its answer must not be cut. The text and the
+ * cards are stored at the end.
  *
  * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE, ends at once. Nobody waits for its
  * assistant, and what that still says is ignored.
@@ -40,6 +41,9 @@ import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
 
 /** How often a run asks whether it has to end. */
 const ORDER_MS = 1_000;
+/** How long a request to stop waits for an answer that has no row yet. Longer than an
+ *  answer waits for its place: that is the lease of the one before it, at most. */
+const STOP_WAIT_MS = 25_000;
 /** How long the log may take for its last events. */
 const LOG_MS = 10_000;
 
@@ -69,17 +73,26 @@ const stopKey = (runId: string) => `chat-answer:${runId}`;
  * checked that the person may write in this conversation.
  *
  * The row carries the request to the server that runs the answer, which looks every
- * second. When that is this process, it ends now. False: this conversation has no
- * such answer, or not yet. An answer that had already ended counts as stopped.
+ * second. When that is this process, it ends now. An answer that had already ended
+ * counts as stopped. False: this conversation has no such answer.
+ *
+ * "STOP" CAN COME FIRST, while the answer still waits for its place. Then the request
+ * waits for the answer. The page cannot do that: it may be closed by now. Nothing is
+ * stored, and a new try of the person has a message of its own, so the request can
+ * only stop the answer that it names.
  */
-export async function stopAnswer(input: { threadId: string; answer: string }): Promise<boolean> {
-  const found = await requestAnswerStop(input);
-  if (found?.running) stopTurn(stopKey(found.runId));
-  return found !== null;
+export async function stopAnswer(input: { threadId: string; answer: string; waitMs?: number }): Promise<boolean> {
+  const until = Date.now() + (input.waitMs ?? STOP_WAIT_MS);
+  for (;;) {
+    const found = await requestAnswerStop(input);
+    if (found?.running) stopTurn(stopKey(found.runId));
+    if (found || Date.now() >= until) return found !== null;
+    await delay(ORDER_MS / 2, undefined, { ref: false });
+  }
 }
 
 /** The answers that run in this process, and how many pages read each of them. */
-const answersHere = new Map<string, { readers: number; leave: (reason: Error) => void }>();
+const answersHere = new Map<string, { readers: number; leave: () => void }>();
 
 /**
  * A page reads the answer of a run. Call the result when that page goes away: the
@@ -88,16 +101,16 @@ const answersHere = new Map<string, { readers: number; leave: (reason: Error) =>
  *
  * It does nothing for an answer that has ended, or that another server runs.
  */
-export function readAnswer(runId: string): (reason: Error) => void {
+export function readAnswer(runId: string): () => void {
   const answer = answersHere.get(runId);
   if (!answer) return () => {};
   answer.readers += 1;
   let gone = false;
-  return (reason) => {
+  return () => {
     if (gone) return;
     gone = true;
     answer.readers -= 1;
-    if (answer.readers === 0) answer.leave(reason);
+    if (answer.readers === 0) answer.leave();
   };
 }
 
@@ -261,11 +274,10 @@ export async function startAnswer(
   });
   answersHere.set(runId, {
     readers: 0,
-    leave: (reason) => {
+    leave: () => {
       if (adapter.terminal) return; // It has said its end, and is about to be closed.
       left = true;
       keeping.leave();
-      abort.abort(reason);
     },
   });
 

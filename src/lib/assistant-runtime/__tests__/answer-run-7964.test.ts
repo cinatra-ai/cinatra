@@ -30,7 +30,7 @@ async function run(produce: Produce, several = false) {
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   // One page reads it, as on the road of the chat.
   const goes = readAnswer(answer.runId);
-  return { ...answer, pageGoes: () => goes(new Error("the page went away")) };
+  return { ...answer, pageGoes: goes };
 }
 
 /** An assistant that does not listen: it says more only when the test says so. */
@@ -125,12 +125,13 @@ describe("the run of an answer", () => {
     const assistant = deaf();
     const answer = await run(assistant.produce);
     answer.pageGoes();
-    expect(assistant.heard.signal?.aborted).toBe(true);
     expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(store.endAnswer).not.toHaveBeenCalled();
     assistant.more();
     await answer.ended;
+    // Nobody told the assistant: a page that is loaded again must not cut its answer.
+    expect(assistant.heard.signal?.aborted).toBe(false);
     expect(types().at(-1)).toBe("RUN_FINISHED");
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "Half an answer, and the rest" }),
@@ -170,13 +171,13 @@ describe("the run of an answer", () => {
     const second = readAnswer("r-1");
     answer.pageGoes();
     answer.pageGoes();
-    expect(assistant.heard.signal?.aborted).toBe(false);
-    second(new Error("the second page went away"));
-    expect(assistant.heard.signal?.aborted).toBe(true);
+    expect(store.checkAnswer).not.toHaveBeenCalled();
+    second();
+    expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
     assistant.more();
     await answer.ended;
     // Nobody can leave an answer that has ended.
-    readAnswer("r-1")(new Error("too late"));
+    readAnswer("r-1")();
     expect(store.checkAnswer).toHaveBeenCalledTimes(1);
   });
 
@@ -214,6 +215,24 @@ describe("the run of an answer", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  it("stays complete when it is stopped after the last word", async () => {
+    let stored = (): void => {};
+    log.xaddRunEvent.mockImplementation(async (_run, event: { type: string }) => {
+      if (event.type === "RUN_FINISHED") await new Promise<void>((resolve) => { stored = resolve; });
+    });
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stopAnswer, "an answer can be stopped").toBeTypeOf("function");
+    store.requestAnswerStop.mockResolvedValue({ runId: "r-1", running: true });
+    await stopAnswer({ threadId: "t-1", answer: "m-2" });
+    stored();
+    await answer.ended;
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "done" }));
+  });
+
   it("ends the same way when the database carries the stop from another server", async () => {
     const answer = await run(hangs);
     store.checkAnswer.mockResolvedValue("stop");
@@ -222,10 +241,23 @@ describe("the run of an answer", () => {
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "stopped" }));
   });
 
+  it("waits for an answer that has not started yet, and stops it then", async () => {
+    expect(stopAnswer, "an answer can be stopped").toBeTypeOf("function");
+    store.requestAnswerStop.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValue({ runId: "r-1", running: true });
+    let told: boolean | undefined;
+    void stopAnswer({ threadId: "t-1", answer: "m-2" }).then((found) => { told = found; });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(told).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(told).toBe(true);
+  });
+
   it("says that there is nothing to stop, and stops nothing later because of it", async () => {
     expect(stopAnswer, "an answer can be stopped").toBeTypeOf("function");
     store.requestAnswerStop.mockResolvedValue(null);
-    await expect(stopAnswer({ threadId: "t-1", answer: "m-2" })).resolves.toBe(false);
+    const stopping = stopAnswer({ threadId: "t-1", answer: "m-2" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(stopping).resolves.toBe(false);
     const answer = await run(async (send) => {
       send("text", { content: "All of it" });
       send("done", {});
