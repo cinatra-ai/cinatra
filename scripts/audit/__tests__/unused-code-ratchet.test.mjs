@@ -73,7 +73,7 @@ test("--write retains matches, drops stale entries and still refuses additions",
 });
 
 test("the base permits shrinkage and refuses even an equal-size replacement", () => {
-  const other = ["types", file, "other"];
+  const other = ["types", file, "example"];
   expect(check(list(entry), current, list(entry, other)).errors).toEqual([]);
   expect(check(list(entry), current, list(other)).errors).toEqual([expect.stringContaining("Baseline grew")]);
   expect(check(list(), current, list(), "--init").errors).toHaveLength(1);
@@ -573,9 +573,13 @@ test("a name moves between the records with its test", () => {
     expect(project.main("--write").status).toBe(0);
     expect(project.found()).toEqual([[shape], [exported("second")]]);
     expect(project.main().status).toBe(0);
-    // The test is taken away again.
+    // The test is taken away again, now that only the second record holds the name at the base.
+    project.git("commit", "-qam", "moved");
     project.write("src/__tests__/lib.test.ts", calls("first"));
-    expect(project.main("--write").status).toBe(0);
+    const back = project.main();
+    expect(back.stderr).toContain("--write to move it.");
+    expect(back.status).toBe(1);
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
     expect(project.found()).toEqual([[exported("second"), shape], []]);
   } finally {
     project.remove();
