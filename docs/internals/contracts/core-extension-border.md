@@ -2164,9 +2164,11 @@ reads it only as a whole string literal:
 | Stack files and addresses | `services.plane` | none |
 | A string in another place, such as a call argument | `open("plane")` | not read |
 
-A type or kind belongs to a connector or a connection when its own name or a name around it says so:
-`connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`, `function openConnector(kind: …)`.
-Stated limits: a kind of anything else, `providerKind` too, is core's own. A name is one of a kind when it
+A type or kind belongs to a connector or a connection when the compared expression or the picked type says
+so: `connectorKind`, `connection.kind`, `ConnectorRow["kind"]`. Stated limit: a name around it does not count.
+`kind === "plane"` in `function openConnector(kind: string)` or after `const { kind } = connector`, and
+`row.kind === "plane"` with `row: ConnectorRow`, are no findings. A kind of anything else, `providerKind` too,
+is core's own. A name is one of a kind when it
 ends in the word `type` or `kind`, such as `rowKind`, `actor_kind` or `ROW_KIND`, not `rowkind` or
 `mimetype`; also in the plural or with `Of`, `Enum`, `Set`, `List` or `Order` after it. Any other
 name is judged like the rest: `ROW_KIND_VALUES`, and a name that says what stands behind a kind, with `By`,
@@ -2182,7 +2184,7 @@ says so.
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 
 A place that also carries a host, provider or connection key name stays with that name. For a name that
-is itself a host-derived name, the rule adds only the tags of connectors and connections. The findings of
+is itself a host-derived name, the rule adds only the tags of connectors and connections, and addresses. The findings of
 all positions carry this rule id, also where the position has a rule of its own; the key ends with the
 reading that found it, in brackets.
 

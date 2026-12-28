@@ -105,6 +105,7 @@ describe("the outside system a connector declares", () => {
     ["call lookup", "vendor-short-name-call-in-core", (n) => code(`const a = enabled.has("${n}");`)],
     ["object key in quotes", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { "${n}": 1 };`)],
     ["type", "vendor-short-name-type-in-core", (n) => code(`type A = Ctx["${n}"];`)],
+    ["pick from a kind of a connector", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<ConnectorRow["kind"], "${n}">;`)],
     ["value of a constant", "vendor-name-in-module-constant", (n) => code(`const SYSTEM = "${n}";`)],
     ["value a schema permits", "vendor-name-in-permitted-value", (n) => code(`const A = z.enum(["${n}"]);`)],
     ["member of a type union", "vendor-name-in-type-union", (n) => code(`type A = "${n}" | "none";`)],
@@ -126,6 +127,7 @@ describe("the outside system a connector declares", () => {
     ["tag of core's own on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `const a = row.kind === "${n}";` })],
     ["switch on a tag on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `switch (row.kind) { case "${n}": break; }` })],
     ["pick from a kind", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<Row["kind"], "${n}">;`)],
+    ["pick from a kind that is set", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<NonNullable<Row["kind"]>, "${n}">;`)],
     ["condition on a kind", "vendor-short-name-type-in-core", (n) => code(`type A<RowKind> = RowKind extends "${n}" ? 1 : 2;`)],
     ["object key", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { ${n}: 1 };`)],
     ["file", "vendor-short-name-in-core-name", moduleNamed],
@@ -180,7 +182,7 @@ describe("the outside system a connector declares", () => {
   });
 
   it("accepts an ordinary word where core asks its own list of kinds", () => {
-    for (const list of ["ROW_KINDS", "ROW_TYPES", "rowKinds", "ROW_KIND_LIST"]) {
+    for (const list of ["ROW_KINDS", "ROW_TYPES", "rowKinds", "ROW_KIND_LIST", "ROW_KIND_ORDER", "ROW_KIND_ENUM"]) {
       expect(found(code(`const a = ${list}.includes("lane");`)), list).toEqual([]);
       expect(found(code(`const a = ${list}.includes("quill");`)).length, list).toBeGreaterThan(0);
     }
