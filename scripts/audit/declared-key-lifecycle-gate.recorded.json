@@ -324,8 +324,12 @@
         {
           "function": "context",
           "item": "step-the-author-placed",
-          "open": "cinatra#6457",
-          "note": "The marker of a context step the author placed keeps the loader from adding its own; no test shows that a person's choice arrives through such a step."
+          "tests": [
+            {
+              "file": "docker/wayflow/tests/test_context_subflow_injection.py",
+              "name": "test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it"
+            }
+          ]
         }
       ]
     },

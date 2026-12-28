@@ -28,6 +28,7 @@
     "./install-target-authz": "./src/install-target-authz.ts",
     "./agent-approval-access": "./src/agent-approval-access.ts",
     "./upload-archive": "./src/upload-archive.ts",
+    "./import-form": "./src/import-form.tsx",
     "./install-target-picker": "./src/install-target-picker.ts",
     "./llm-provider-policy": "./src/llm-provider-policy.ts",
     "./store": "./src/store.ts",

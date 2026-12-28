@@ -453,6 +453,17 @@ describe("core/extension border — the repository itself", () => {
     const removing = entries.map((x) => [x.key, /\bcinatra#(\d+) removes it\b/.exec(x.reason)?.[1] ?? null]);
     expect(removing.filter(([, n]) => n === null || n === "5354")).toEqual([]);
   });
+
+  // cinatra#4866: this proves only that the places the scan finds are exactly the recorded ones.
+  it("pack-named-value-in-core: every finding is recorded, and nothing else is", () => {
+    const RULE = "pack-named-value-in-core";
+    const found = result.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
+    const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
+    const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
+    expect(doc.rules).toContain(RULE);
+    // red-first-expect: The scan finds the recorded places
+    expect(found, "The scan finds the recorded places").toEqual(entries.map((x) => x.key).sort());
+  });
 });
 
 // THE CONVERGENCE ROUND. Each test below was written RED against the first
@@ -2446,6 +2457,7 @@ describe("core/extension border — unbounded-port-member", () => {
 describe("host service members with a free name", () => {
   const rule = "unbounded-host-service-member";
   const injected = "unbounded-injected-service-member";
+  const objectRule = "unbounded-host-service-object-member";
   const src = "packages/sdk-extensions/src";
   const contract = "host-connector-services-contract.ts";
   const other = "quill.ts";
@@ -2458,6 +2470,10 @@ describe("host service members with a free name", () => {
   function read(files: Record<string, string>) {
     const repoRoot = mkdtempSync(path.join(tmpdir(), "border-services-"));
     try {
+      writeFileSync(path.join(repoRoot, "tsconfig.json"), JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler", lib: ["esnext"] },
+        include: ["packages/**/*.ts"],
+      }));
       for (const [file, text] of Object.entries(files)) {
         const target = path.join(repoRoot, src, file);
         mkdirSync(path.dirname(target), { recursive: true });
@@ -2519,6 +2535,113 @@ describe("host service members with a free name", () => {
     expect(scan(file, accepted)).toEqual([]);
   });
 
+  const host = (member: string) => `export interface HostQuillService { ${member} }`;
+  const fields = "{ name: string, input: unknown }";
+  const objectMethod = `run(arg: ${fields}): void`;
+  const objectRun = "run ( arg : { name : string , input : unknown } ) : void";
+  const namedRun = "run ( arg : R ) : void";
+  const imported = `import type { R } from "./index"; ${host(namedRun)}`;
+  const generic = "interface R<T = number> { name: string, input: T }";
+  const open = "open ( ) : Ink";
+  const callable = "( name : string , input : unknown ) => void";
+  const cases: [string, string, string?, Record<string, string>?, string?][] = [
+    ["object literal", host(objectMethod), objectRun],
+    ["optional union with null", host(`run(arg?: ${fields} | null): void`),
+      "run ( arg ? : { name : string , input : unknown } | null ) : void"],
+    ["local interface", `interface R ${fields} ${host(namedRun)}`, namedRun],
+    ["imported alias", imported, namedRun, { "index.ts": `export type R = ${fields}` }],
+    ["method type argument", `${generic} ${host("run<T>(arg: R<T>): T")}`, "run < T > ( arg : R < T > ) : T"],
+    ["intersection", `type R = { name: string } & { input: unknown }; ${host(namedRun)}`, namedRun],
+    ["wired service", `${store(objectMethod)} ${setter}`, objectRun],
+    ["returned literal", host(`open(): { ${method} }`), `open ( ) : { ${run} } => HostQuillService: ${run}`],
+    ["returned imported interface", `import type { Ink } from "./ink"; ${host(open)}`, `${open} => Ink: run : ${callable}`,
+      { "ink.ts": `export interface Ink { run: ${fn} }` }, "ink.ts"],
+    ["returned Promise", `type Ink = { (name: string, input: unknown): void }; ${host("open(): Promise<Ink | null>")}`,
+      "open ( ) : Promise < Ink | null > => Ink: ( name : string , input : unknown ) : void"],
+    ["returned function", `type Ink = ${fn}; ${host(open)}`, `${open} => Ink: ${callable}`],
+    ["returned object parameter", host("open<T>(): { run(arg: { n: string, v: T }): void }"),
+      "open < T > ( ) : { run ( arg : { n : string , v : T } ) : void } => HostQuillService: run ( arg : { n : string , v : T } ) : void"],
+    ["global type of a declaration file", host("run(arg: InkArg): void"), "run ( arg : InkArg ) : void",
+      { "ink.d.ts": `interface InkArg ${fields}` }],
+    ["nested property", host(`run(arg: { inner: ${fields} }): void`)],
+    ["split union", host("run(arg: { name: string } | { input: unknown }): void")],
+    ["pair split between a parameter and an object parameter", host("run(name: string, arg: { input: unknown }): void")],
+    ["library properties", host("run(arg: Error & { input: unknown }): void")],
+    ["property that a type of an external package declares", `import type { P } from "quill-lib"; ${host("run(arg: P & { input: unknown }): void")}`,
+      undefined, { "../../../node_modules/quill-lib/index.d.ts": "export interface P { message: string }" }],
+    ["array", host(`run(arg: ${fields}[]): void`)],
+    ["tuple", host("run(arg: [string, unknown]): void")],
+    ["member computed by a mapped type", `type Ink = ${fn}; ${host('open(): Record<"read" | "write", Ink>')}`],
+    ["member a mapped type makes over local keys", `interface Ops { run: number } type Ink = { [K in keyof Ops]: ${fn} }; ${host(open)}`],
+    ["member of a returned generic interface given type arguments",
+      `interface Ink<T> { ${method}; other: T } ${host("open(): Ink<number>")}`],
+    ["overloaded returned member", `interface Ink { ${method}; run(id: number): void } ${host(open)}`],
+    ["second return", host(`open(): { next(): { ${method} } }`)],
+    ["returned class", `class Ink { ${method} {} } ${host(open)}`],
+    ["member that a module outside the SDK adds", `import type { Ink } from "./ink"; ${host(open)}`, undefined,
+      { "ink.ts": "export interface Ink { note(): void }", "../../app/add.ts": `export {}; declare module "../sdk-extensions/src/ink" { interface Ink { ${method} } }` }],
+    ["inherited member of a host service", `interface Ink { ${objectMethod} } export interface HostQuillService extends Ink {}`],
+  ];
+  it.each(cases)("%s", (_, text, detail, extra, file = other) => {
+    const files = { [contract]: body(""), [other]: text, ...extra };
+    const name = text.includes(setter) ? "QuillStore" : "HostQuillService";
+    // A returned member's record names the file of the returning member too.
+    const from = detail?.includes(" => ") ? `${src}/${other}::` : "";
+    expect(read(files)).toEqual(detail ? [`${objectRule}::${src}/${file}::${from}${name}: ${detail}`] : []);
+    if (detail) {
+      const typed = Object.fromEntries(Object.entries(files).map(([path, source]) =>
+        [path, source.replace(/: (unknown|T)\b/, ": number")]));
+      expect(read(typed)).toEqual([]);
+    }
+  });
+
+  it("keys each overload that returns the same service", () => {
+    const text = `interface Ink { ${method} } ${host("open(): Ink; open(id: number): Ink")}`;
+    expect(scan(other, text)).toEqual([open, "open ( id : number ) : Ink"].map((signature) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${signature} => Ink: ${run}`));
+  });
+
+  it("keys two files that return the same imported interface apart", () => {
+    const text = `import type { Ink } from "./ink"; ${host(open)}`;
+    const files = { [contract]: body(""), [other]: text, "nib.ts": text, "ink.ts": `export interface Ink { ${method} }` };
+    expect(read(files).sort()).toEqual(["nib.ts", other].map((file) =>
+      `${objectRule}::${src}/ink.ts::${src}/${file}::HostQuillService: ${open} => Ink: ${run}`).sort());
+  });
+
+  it.each([
+    ["a method", `interface Ops { ${method} }`],
+    ["a function property", `interface Ops { run: ${fn} }`],
+  ])("records a member that borrows the type of %s under its own declaration", (_, ops) => {
+    const text = `${ops} interface Ink { read: Ops["run"]; write: Ops["run"] } ${host(open)}`;
+    expect(scan(other, text).sort()).toEqual(["read", "write"].map((name) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${name} : Ops [ "run" ]`));
+  });
+
+  it("reads each part of a returned intersection at its own declaration", () => {
+    const text = `interface Ink { run(n: string): void } interface Nib { ${method} } ${host("open(): Ink & Nib")}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink & Nib => Nib: ${run}`,
+    ]);
+  });
+
+  it("records the same method of two returned union alternatives once", () => {
+    const text = `type Ink = { kind: "a"; ${method} } | { kind: "b"; ${method} }; ${host(open)}`;
+    expect(scan(other, text)).toEqual([
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: ${open} => Ink: ${run}`,
+    ]);
+  });
+
+  it("fails closed on a type of an object parameter that it cannot resolve", () => {
+    expect(() => read({ [contract]: body(""), [other]: host("run(arg: { name: string, input: Missing }): void") }))
+      .toThrow("could not resolve a type of HostQuillService");
+  });
+
+  it("keys two returned types of one file apart", () => {
+    const text = `interface Ink { ${method} } interface Nib { ${method} } ${host("open(): Ink | Nib")}`;
+    expect(scan(other, text).sort()).toEqual(["Ink", "Nib"].map((name) =>
+      `${objectRule}::${src}/${other}::${src}/${other}::HostQuillService: open ( ) : Ink | Nib => ${name}: ${run}`));
+  });
+
   it.each([
     ["test", "quill.test.ts", service],
     ["test folder", "__tests__/quill.ts", service],
@@ -2540,7 +2663,6 @@ describe("host service members with a free name", () => {
     ["function type parameter", other, `interface T { ${method} } export function setValue<T>(value: T) {}`],
     ["two levels down", other, `export interface HostQuillService { ink: { nib: { ${method} } } }`],
     ["named object", other, `${store(method)} export interface HostQuillService { ink: QuillStore }`],
-    ["return type", other, `export interface HostQuillService { ink(): { ${method} } }`],
     ["rest", contract, body("run(n: string, ...v: unknown): void")],
     ["this", contract, body("run(this: string, v: unknown): void")],
     ["computed name", contract, body('["run"](n: string, v: unknown): void')],
@@ -2548,7 +2670,6 @@ describe("host service members with a free name", () => {
     ["index signature", contract, body(`[key: string]: ${fn}`)],
     ["constructor", contract, body("new (n: string, v: unknown): Quill")],
     ["accessor", contract, body(`get run(): ${fn}`)],
-    ["one object", contract, body("run(arg: { n: string, v: unknown }): void")],
     ["union", other, `export type HostQuillService = { ${method} } | {}`],
     ["intersection", other, `export type HostQuillService = { ${method} } & {}`],
     ["optional union", contract, body(`run?: (${fn}) | undefined`)],
@@ -2609,13 +2730,13 @@ describe("host service members with a free name", () => {
     expect(() => read({ [contract]: "export const ink = 1", [other]: service })).toThrow(/No host service type selected/);
   });
 
-  it("matches both service rules against the real ledger", () => {
-    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => e.rule === rule || e.rule === injected);
+  it("matches the service rules against the real ledger", () => {
+    const entries = gate.readBaseline(BASELINE_PATH).entries.filter((e) => [rule, injected, objectRule].includes(e.rule));
     const found = gate.unboundedHostServiceMemberFindings({ repoRoot: REPO_ROOT });
     expect(found.map(gate.keyOf).sort()).toEqual(entries.map((e) => `${e.rule}::${e.key}`).sort());
     for (const e of entries) {
       if (e.rule === rule) expect(e.reason).toMatch(/cinatra#\d+ removes it\.$/);
-      else expect(e.reason).toContain("cinatra#7329");
+      else expect(e.reason).toContain(e.rule === objectRule ? "cinatra#7627" : "cinatra#7329");
     }
   });
 
@@ -2623,6 +2744,7 @@ describe("host service members with a free name", () => {
   it.each([
     row,
     { ...row, rule: injected, key: `${src}/${other}::QuillStore: ${run}` },
+    { ...row, rule: objectRule, key: `${src}/${other}::HostQuillService: ${objectRun}` },
   ])("$rule allows the seed once and refuses a new row after that", (seed) => {
     const rules = [...gate.KNOWN_RULES];
     const growth = (baseRules: string[]) => {
