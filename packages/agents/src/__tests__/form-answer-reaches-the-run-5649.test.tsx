@@ -781,9 +781,6 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     windowScreen.current = null;
   });
 
-  // red-first-pin: run panel: the run receives the words and the file: a required address
-  // red-first-pin: run panel: the run receives the words and the file: a longer text
-  // red-first-pin: run panel: the run receives the words and the file: a review note
   it.each(ONE_WORDS_FIELD)(`${surface}: the run receives the words and the file: %s`, async (_what, field, schema) => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
     draw();
@@ -801,8 +798,6 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     expect(sentText()).toBe("Two words");
   });
 
-  // red-first-pin: run panel: the page's own Continue sends the words and the file
-  // red-first-pin: stepper: the page's own Continue sends the words and the file
   it(`${surface}: the page's own Continue sends the words and the file`, async () => {
     // A component that writes the value its step declares; the page's own Continue sends it.
     const WRITES = "@cinatra-test/drawn-agent:output";
@@ -826,7 +821,6 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     expect(sentText()).toBe(withFile("Two words"));
   });
 
-  // red-first-pin: run panel: a send that fails keeps the file for the next press
   it(`${surface}: a send that fails keeps the file for the next press`, async () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ADDRESS);
     draw();
@@ -843,7 +837,6 @@ describe("carryGateAnswer: files beside an answer that already has its words", (
   const carry = (payload: unknown, attachments: unknown[] = [ATTACHED]) =>
     carryGateAnswer({ reviewTaskId: TASK, schema: ADDRESS, payload, attachments: attachments as never[] });
 
-  // red-first-pin: the words and the note each take the files, and keep every other key
   it("the words and the note each take the files, and keep every other key", () => {
     expect(carry({ userResponse: " a b ", kept: 1 })).toEqual({ userResponse: withFile(" a b "), kept: 1 });
     // A form's own answer can read as an object with a text; without files in it, it holds none yet.
