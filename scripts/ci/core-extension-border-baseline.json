@@ -3916,11 +3916,6 @@
     },
     {
       "rule": "vendor-name-in-local-function",
-      "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::function useNangoUserConnect carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
       "key": "packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github",
       "reason": "A function of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
     },
