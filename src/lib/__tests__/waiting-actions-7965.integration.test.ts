@@ -403,6 +403,26 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await waits(thread)).toBe("stopped m-1");
     });
 
+    it("does not open the way for the others past a card that came before its own answer", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      const card = await agentAsks(0);
+      await showed(thread, card.runId);
+      // The server has not looked yet when the person writes at the card, and then once more.
+      runs.onAnswerEnded(() => {});
+      await first.end();
+      const second = await question(thread, 2);
+      await add(thread, "m-2", "a-2");
+      await serverLooks();
+      await second.end();
+      await soon(thread, "card m-1 m-2");
+      await card.decide();
+      await look(thread);
+      await soon(thread, "free");
+      await quiet(thread);
+    });
+
     it("goes behind them with an old card on the screen when it is not the answer to that card", async () => {
       const thread = await conversation();
       const card = await agentAsks();
@@ -685,7 +705,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await first.end();
     });
 
-    it("takes back a send now", async () => {
+    it.each(["message", "run"])("takes back a send now, by the %s of the answer that runs", async (by) => {
       const thread = await conversation();
       await question(thread);
       await add(thread, "m-1", "a-1");
@@ -693,7 +713,8 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       // The order is stored, and the answer has not ended yet.
       await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-2", page: "", change: { kind: "send-now" } });
       expect((await seen(thread)).messages.map(({ next }) => next)).toEqual([false, true]);
-      expect(await stop(thread, "a-1")).toBe("204");
+      const { rows: [running] } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(await stop(thread, by === "run" ? running.run_id : "a-1")).toBe("204");
       await quiet(thread);
       await soon(thread, "stopped m-1 m-2");
       expect((await seen(thread)).messages.map(({ next }) => next)).toEqual([false, false]);

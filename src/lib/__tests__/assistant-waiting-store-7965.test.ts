@@ -9,7 +9,7 @@ vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { addWaitingMessage, changeWaitingMessage, OUTSIDE_MS } = (await import("@/lib/assistant-waiting-store")
+const { addWaitingMessage, changeWaitingMessage, holdAfterStop, OUTSIDE_MS } = (await import("@/lib/assistant-waiting-store")
   .catch(() => ({}))) as typeof import("@/lib/assistant-waiting-store");
 
 const lane = { threadId: "t-1", place: "conversation" };
@@ -59,6 +59,18 @@ describe("a change of the waiting messages", () => {
       .mockResolvedValueOnce(state("8"))
       .mockResolvedValueOnce(written(1));
     expect(await add()).toBe("added");
+    expect(versions()).toEqual(["7", "8"]);
+  });
+
+  it("holds after a stop also when somebody was faster", async () => {
+    expect(holdAfterStop, "a stop holds what waits").toBeTypeOf("function");
+    const found = (version: string) => [{ rows: [{ place: lane.place, version }], rowCount: 1 }];
+    runPostgresQueriesAsync
+      .mockResolvedValueOnce(found("7"))
+      .mockResolvedValueOnce(written(0))
+      .mockResolvedValueOnce(found("8"))
+      .mockResolvedValueOnce(written(1));
+    await holdAfterStop({ threadId: "t-1", answer: "a-1" });
     expect(versions()).toEqual(["7", "8"]);
   });
 
