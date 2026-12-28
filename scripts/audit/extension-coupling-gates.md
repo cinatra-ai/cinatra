@@ -1327,11 +1327,14 @@ fail-closed reader; the build map, never a manifest's `ui` block, is the
 authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
-declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
-`resolution: "required"` in the `detail` slot declares a representation that
-matches it exactly or by type wildcard, which is what the runtime binds as a
-system representation provider for every organization. The report prints each
+declared form is served — a build-map entry of `resolution: "required"` in the
+`detail` slot declares a representation that matches it exactly or by type
+wildcard, and the form is one that entry's package may serve inline: it is in
+the application's preview-inline MIME allowlist
+(`src/lib/artifacts/artifact-read.ts`) or the package's own `preview` display
+names it exactly (cinatra#4847). A form that can run script is never served.
+That is what the runtime binds as a system representation provider for every
+organization. The report prints each
 such extension on a `drawn by a content-type display` line with every form and
 the display that serves it. The gate reads the allowlist, the dashboard MIME
 and the build map through the floor gate's own readers, and names no

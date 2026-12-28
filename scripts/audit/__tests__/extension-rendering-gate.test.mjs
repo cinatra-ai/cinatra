@@ -606,6 +606,15 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     expectDeficit(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map));
   });
 
+  it("(i2) a form outside the allowlist that one required package names on preview and draws on detail: drawn", () => {
+    const form = "application/x-declared";
+    const map = [mapLine(PREVIEW, "detail", "required", [form]), mapLine(PREVIEW, "preview", "required", [form])];
+    expect(classifyEta({ file: { mimeTypes: [form] } }, map).drawnByContentType).toEqual([
+      { package: ETA, forms: [{ form, by: PREVIEW }] },
+    ]);
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+  });
+
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {
     const root = makeTree({
       packs: [...fleet(), etaPack({ file: { mimeTypes: ["text/markdown", "image/png"] } })],

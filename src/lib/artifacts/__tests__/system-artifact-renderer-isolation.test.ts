@@ -29,6 +29,40 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       propsApiVersion: 1,
       load: async () => ({}),
     },
+    // Made-up system bases for the inline-form rule (cinatra#4847): a new form,
+    // a form that can run script, and a download shell (detail only).
+    "@example/report-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/report-artifact",
+      slot: "preview",
+      representations: ["application/x-example-report"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/page-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/page-artifact",
+      slot: "preview",
+      representations: ["text/html"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/page-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/page-artifact",
+      slot: "detail",
+      representations: ["text/html"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/archive-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/archive-artifact",
+      slot: "detail",
+      representations: ["application/x-example-archive"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
     "@vendor/marketplace-artifact::detail": {
       resolution: "guardedOptional",
       packageName: "@vendor/marketplace-artifact",
@@ -45,6 +79,7 @@ import {
   isSystemArtifactRendererPackage,
   systemRepresentationProviderSpecs,
 } from "@/lib/artifacts/system-artifact-renderer-registrar";
+import { isInlineTransportEligible } from "@/app/artifacts/[id]/renderer-resolution";
 
 const SYSTEM = "@example/picture-artifact";
 const NON_SYSTEM = "@vendor/marketplace-artifact";
@@ -67,5 +102,27 @@ describe("registrar projects ONLY resolution:required entries as system bases", 
     // The guardedOptional artifact — same `image/*` representation — is never
     // auto-bound as a system provider (would be activate-without-install).
     expect(specs.some((s) => s.packageName === NON_SYSTEM)).toBe(false);
+  });
+});
+
+describe("a system base is bound to the forms it declares inline (cinatra#4847)", () => {
+  const ORG = "org_declared_inline_4847";
+
+  it("serves a new form a made-up base names on its preview renderer, with no line in core", () => {
+    expect(systemRepresentationProviderSpecs()).toContainEqual({
+      packageName: "@example/report-artifact",
+      pattern: "application/x-example-report",
+      slot: "preview",
+    });
+    expect(isInlineTransportEligible(ORG, "application/x-example-report")).toBe(true);
+  });
+
+  it("refuses a form that can run script although a base declares it", () => {
+    expect(systemRepresentationProviderSpecs().some((s) => s.packageName === "@example/page-artifact")).toBe(false);
+    expect(isInlineTransportEligible(ORG, "text/html")).toBe(false);
+  });
+
+  it("opens no bytes for a base that only ships a detail renderer for the form", () => {
+    expect(isInlineTransportEligible(ORG, "application/x-example-archive")).toBe(false);
   });
 });

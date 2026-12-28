@@ -70,7 +70,7 @@
 // SYSTEM PROVIDERS ONLY. A representation provider counts only when the host
 // binds it for EVERY org: `systemRepresentationProviderSpecs` projects the
 // generated build map filtered to `resolution: "required"`, and expands each
-// declared pattern to the EXACT safe-transport MIMEs it matches — never the raw
+// declared pattern to the EXACT inline forms it matches — never the raw
 // wildcard, because a system base renders by pointing at the preview route, which
 // 415s everything outside that set. A bundled `guardedOptional` provider is bound
 // per ORG from its install rows, so it is not assumed here.
@@ -234,12 +234,40 @@ export function representationMatchSpecificity(pattern, mime) {
   return -1;
 }
 
+// MIRROR of `isScriptCapableForm` in the same file, pinned by the gate's own test.
+const SCRIPT_CAPABLE_FORMS = new Set(["text/html", "application/xhtml+xml"]);
+export function isScriptCapableForm(mime) {
+  const essence = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return SCRIPT_CAPABLE_FORMS.has(essence);
+}
+
+/** True iff `pattern` is an exact MIME (`type/subtype`), never a wildcard. */
+function isExactMimePattern(pattern) {
+  if (pattern.includes("*")) return false;
+  const slash = pattern.indexOf("/");
+  return slash > 0 && slash < pattern.length - 1;
+}
+
+/**
+ * The forms the system base `packageName` may be bound to: the safe-transport
+ * MIMEs plus the exact forms its own `preview` renderer declares, never a form
+ * that can run script (cinatra#4847).
+ */
+export function inlineFormsOf(entries, mimeAllowlist, packageName) {
+  const forms = new Set(mimeAllowlist);
+  for (const entry of entries) {
+    if (entry.resolution !== "required" || entry.slot !== "preview" || entry.packageName !== packageName) continue;
+    for (const pattern of entry.representations) if (isExactMimePattern(pattern)) forms.add(pattern);
+  }
+  return new Set([...forms].filter((form) => !isScriptCapableForm(form)));
+}
+
 /**
  * The representation providers bound for EVERY org at the review path's slot —
  * the mirror of `systemRepresentationProviderSpecs()` in
  * src/lib/artifacts/system-artifact-renderer-registrar.ts: the generated map
  * filtered to `resolution: "required"`, each declared pattern expanded to the
- * EXACT safe-transport MIMEs it matches, never the raw wildcard. A bundled
+ * EXACT inline forms it matches (`inlineFormsOf`), never the raw wildcard. A bundled
  * `guardedOptional` provider binds per ORG from its install rows and is not
  * assumed here.
  */
@@ -248,8 +276,9 @@ export function boundRepresentationProviders(entries, mimeAllowlist, slot = "det
   for (const entry of entries) {
     if (entry.resolution !== "required") continue;
     if (entry.slot !== slot) continue;
+    const inlineForms = inlineFormsOf(entries, mimeAllowlist, entry.packageName);
     for (const pattern of entry.representations) {
-      for (const mime of mimeAllowlist) {
+      for (const mime of inlineForms) {
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
         if (!byMime.has(mime)) byMime.set(mime, entry.packageName);
       }

@@ -16,6 +16,8 @@ import {
   readGeneratedRendererEntries,
   representationMatchSpecificity,
   boundRepresentationProviders,
+  inlineFormsOf,
+  isScriptCapableForm,
   typeNamespace,
   declaredFormMimes,
   discoverArtifactPacks,
@@ -69,7 +71,8 @@ function fixtureTree(packs) {
 test("the MIME allowlist is read from the host's live safe-transport set", () => {
   const allow = readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist));
   assert.ok(allow.has("text/markdown"));
-  assert.ok(allow.has("application/pdf"));
+  // Declared by its own base, so no longer on the host list (cinatra#4847).
+  assert.ok(!allow.has("application/pdf"));
   assert.ok(allow.has("image/png"));
   // The two forms the floor gate's own baseline turns on, and the wildcard
   // over-reach a raw pattern would allow: neither is a safe-transport form.
@@ -181,6 +184,33 @@ test("a wildcard binds ONLY the safe-transport MIMEs it matches, never the raw p
 test("a guardedOptional provider is NOT assumed bound (it binds per org, from install rows)", () => {
   const bound = boundRepresentationProviders(ENTRIES, new Set([...ALLOW, "application/x-snap"]), "detail");
   assert.equal(bound.get("application/x-snap"), undefined);
+});
+
+test("a form a base names exactly on its own preview is bound without the allowlist (cinatra#4847)", () => {
+  const base = { resolution: "required", packageName: "@acme/report-artifact" };
+  const entries = [
+    ...ENTRIES,
+    { ...base, slot: "detail", representations: ["application/x-report", "application/x-shell", "text/html"] },
+    { ...base, slot: "preview", representations: ["application/x-report", "text/html"] },
+  ];
+  assert.ok(inlineFormsOf(entries, ALLOW, base.packageName).has("application/x-report"));
+  assert.ok(!inlineFormsOf(entries, ALLOW, "@acme/image-artifact").has("application/x-report"));
+  const bound = boundRepresentationProviders(entries, ALLOW, "detail");
+  assert.equal(bound.get("application/x-report"), base.packageName);
+  assert.equal(bound.get("application/x-shell"), undefined);
+  assert.equal(bound.get("text/html"), undefined);
+});
+
+test("isScriptCapableForm mirrors its canonical TS implementation", () => {
+  const ts = src("packages/objects/src/artifact-renderer-registry.ts");
+  const forms = ts.match(/const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/);
+  const fn = ts.match(/export function isScriptCapableForm\([\s\S]*?\n\}/);
+  assert.ok(forms && fn, "canonical isScriptCapableForm not found");
+  for (const [, form] of forms[1].matchAll(/"([^"]+)"/g)) assert.ok(isScriptCapableForm(form), form);
+  const gate = src("scripts/audit/artifact-review-floor-gate.mjs");
+  assert.ok(gate.includes(`const SCRIPT_CAPABLE_FORMS = new Set([${forms[1]}])`));
+  const normalize = (s) => s.replace(/:\s*(string|boolean)\b/g, "").replace(/\s+/g, " ").trim();
+  assert.equal(normalize(isScriptCapableForm.toString()), normalize(fn[0]).replace(/^export function /, "function "));
 });
 
 test("only the slot the review path resolves at is projected", () => {

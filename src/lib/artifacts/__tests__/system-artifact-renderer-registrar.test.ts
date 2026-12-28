@@ -11,9 +11,12 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 
+import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifact-read";
+import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import type { EffectiveIdentity } from "@cinatra-ai/objects/effective-identity";
 import {
   semanticRendererRegistry,
+  representationMatchSpecificity,
   representationProviderRegistry,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
 
@@ -90,6 +93,25 @@ describe("system base set + specs are projected from the generated build map", (
     // audio/video are detail-ONLY — never a preview provider.
     expect(specs.some((s) => s.packageName === AUDIO && s.slot === "preview")).toBe(false);
     expect(specs.some((s) => s.packageName === VIDEO && s.slot === "preview")).toBe(false);
+  });
+});
+
+describe("a form its package declares inline needs no line on the host list (cinatra#4847)", () => {
+  it("binds exactly what the list bound while it still named application/pdf", () => {
+    const former = [...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, "application/pdf"];
+    const key = (pkg: string, form: string, slot: string) => `${pkg} ${form} ${slot}`;
+    const before = new Set<string>();
+    for (const entry of Object.values(GENERATED_ARTIFACT_RENDERERS)) {
+      if (entry.resolution !== "required") continue;
+      for (const pattern of entry.representations) {
+        for (const form of former) {
+          if (representationMatchSpecificity(pattern, form) >= 0) before.add(key(entry.packageName, form, entry.slot));
+        }
+      }
+    }
+    const now = systemRepresentationProviderSpecs().map((s) => key(s.packageName, s.pattern, s.slot));
+    expect(PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS.has("application/pdf")).toBe(false);
+    expect(now.sort()).toEqual([...before].sort());
   });
 });
 

@@ -24,9 +24,10 @@
 //   - by a CONTENT-TYPE display (cinatra#3092): its `cinatra.artifact.accepts`
 //     declares at least one form, names no key the SDK's contract does not name
 //     (`file`, `connectorRef`, `dashboard`), and EVERY declared form is served:
-//     the form is in the application's preview-inline MIME allowlist AND a
-//     build-map entry of `resolution: "required"` in the `detail` slot declares
-//     a representation that matches it exactly or by type wildcard — what the
+//     a build-map entry of `resolution: "required"` in the `detail` slot
+//     declares a representation that matches it exactly or by type wildcard,
+//     and its package may serve the form inline (the preview-inline MIME
+//     allowlist, or its own `preview` display names the form) — what the
 //     runtime's system representation providers bind for every org.
 //
 // OUTSIDE THE GATE BY CONSTRUCTION. An artifact extension that declares no
@@ -90,6 +91,7 @@ import {
   declaredFormMimes,
   discoverPackNames,
   expectedArtifactPackNames,
+  inlineFormsOf,
   missingArtifactPacks,
   readDashboardMime,
   readGeneratedRendererEntries,
@@ -244,9 +246,9 @@ function isContractShaped(accepts) {
  * serves it — `[{ form, by }]` sorted by form — or null when the extension is
  * not drawn this way: no declared form, an accepts key the contract does not
  * name, a form block not shaped as the contract types it, or a form not served.
- * A form is served when it is in the preview-inline
- * MIME allowlist AND a `resolution: "required"` entry of the `detail` slot
- * declares a representation that matches it exactly (3) or by type wildcard
+ * A form is served when a `resolution: "required"` entry of the `detail` slot
+ * whose package may be bound to it (`inlineFormsOf`: the preview-inline MIME
+ * allowlist plus the exact forms its own `preview` display declares) declares a representation that matches it exactly (3) or by type wildcard
  * (2); never by a catch-all (1), an optional entry or another slot. `by` is the
  * package of the most specific such entry, ties broken by package name.
  */
@@ -259,9 +261,9 @@ function contentTypeForms(accepts, { generatedEntries, mimeAllowlist, dashboardM
   const providers = generatedEntries.filter((e) => e.resolution === "required" && e.slot === "detail");
   const forms = [];
   for (const form of mimes) {
-    if (!mimeAllowlist.has(form)) return null;
     let best = null;
     for (const entry of providers) {
+      if (!inlineFormsOf(generatedEntries, mimeAllowlist, entry.packageName).has(form)) continue;
       for (const pattern of entry.representations) {
         const specificity = representationMatchSpecificity(pattern, form);
         if (specificity < 2) continue;

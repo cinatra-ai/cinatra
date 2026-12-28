@@ -542,8 +542,11 @@ LIMIT 1`,
   };
 }
 
-// The host SAFE-TRANSPORT FORMAT SET — the concrete MIMEs the four build-bundled
-// SYSTEM `-artifact` bases (image/pdf/audio/video) are permitted to inline-serve.
+// The host SAFE-TRANSPORT FORMAT SET — the concrete MIMEs a build-bundled SYSTEM
+// base may inline-serve WITHOUT declaring them itself. It only shrinks
+// (cinatra#4847): a system base that names a form exactly on its own `preview`
+// renderer is bound to it from that declaration, so such a form needs no
+// line here.
 //
 // ROLE (cinatra#1630 AC-2, the preview-serving decoupling): this set is NO LONGER
 // the preview route's eligibility gate. Preview eligibility now resolves through
@@ -555,9 +558,9 @@ LIMIT 1`,
 // (`system-artifact-renderer-registrar.ts`) expands each base's declared
 // `image/*`/`audio/*`/`video/*` to exactly these concrete MIMEs, so a raw wildcard
 // can never claim a row the byte transport cannot safely render (e.g. `image/bmp`,
-// `audio/midi`, `video/quicktime`). Concrete provider declarations (the pdf base's
-// exact `application/pdf`, or a moderated marketplace provider) are trusted as
-// declared + admitted; the wildcard bound applies only to the system bases.
+// `audio/midi`, `video/quicktime`). Concrete `preview` declarations (a system
+// base's or a moderated marketplace provider's) are trusted as declared +
+// admitted; the wildcard bound applies only to the system bases.
 //
 // The download route NEVER consults this set — it always serves
 // `Content-Disposition: attachment`. `downloadDispositionFor` + `previewDispositionFor`
@@ -581,7 +584,6 @@ const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   // `urls.preview`, which 415s any type absent from this set.
   "text/csv",
   "application/json",
-  "application/pdf",
   "image/png",
   "image/jpeg",
   "image/gif",

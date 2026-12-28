@@ -43,6 +43,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  isScriptCapableForm,
   representationProviderRegistry,
   representationMatchSpecificity,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
@@ -112,18 +113,41 @@ export function isSystemArtifactRendererPackage(packageName: string): boolean {
 }
 
 /**
+ * The forms each system base DECLARES it serves inline (cinatra#4847): the exact
+ * MIMEs of its own `preview` renderer, the inline capability. A wildcard names no
+ * form and a `detail` renderer alone promises no inline bytes (a download shell
+ * ships one too), so neither declares anything here.
+ */
+function declaredInlineForms(): ReadonlyMap<string, ReadonlySet<string>> {
+  const byPackage = new Map<string, Set<string>>();
+  for (const entry of requiredSystemRendererEntries()) {
+    if (entry.slot !== "preview") continue;
+    const forms = byPackage.get(entry.packageName) ?? new Set<string>();
+    for (const pattern of entry.representations ?? []) {
+      if (isExactMimePattern(pattern)) forms.add(pattern);
+    }
+    byPackage.set(entry.packageName, forms);
+  }
+  return byPackage;
+}
+
+/**
  * The canonical system representation-provider bindings, projected from the
- * generated build map AND GATED BY THE PREVIEW-INLINE ALLOWLIST. Each declared
- * representation (a wildcard like `image/*` or an exact MIME) is EXPANDED to the
- * set of allowlisted MIMEs it matches, and a spec is bound per EXACT allowlisted
- * MIME — never the raw wildcard.
+ * generated build map AND BOUNDED TO THE INLINE FORMS: the forms the package
+ * itself declares inline (`declaredInlineForms`) plus the host's preview-inline
+ * allowlist, which only shrinks.
+ * Each declared representation (a wildcard like `image/*` or an exact MIME) is
+ * EXPANDED to the inline forms it matches, and a spec is bound per EXACT form —
+ * never the raw wildcard. A form that can run script (`isScriptCapableForm`: HTML
+ * and XHTML) is never bound to a system base, even if it declares it; it stays
+ * downloadable.
  *
  * WHY (Codex): a system base renders inline by pointing at the host preview route
- * (`urls.preview`), which serves ONLY the allowlisted MIMEs and 415s the rest. A
+ * (`urls.preview`), which serves ONLY the inline forms and 415s the rest. A
  * raw `image/*` / `audio/*` / `video/*` provider would therefore claim rows the
  * byte route refuses (e.g. `image/bmp`, `audio/midi`, `video/quicktime`) and
  * mount a broken player instead of the never-blank fallback. Binding at the
- * allowlist granularity preserves the pre-cutover invariant exactly: the detail
+ * granularity of the inline forms preserves the pre-cutover invariant exactly: the detail
  * page inline-renders precisely the MIMEs the preview route serves; everything
  * else falls to the generic floor. An entry with no `representations` contributes
  * none. Only `resolution: "required"` (== `systemExtensions`) entries are
@@ -133,12 +157,18 @@ export function isSystemArtifactRendererPackage(packageName: string): boolean {
 export function systemRepresentationProviderSpecs(): SystemRepresentationProviderSpec[] {
   const specs: SystemRepresentationProviderSpec[] = [];
   const seen = new Set<string>();
+  const declared = declaredInlineForms();
   for (const entry of requiredSystemRendererEntries()) {
+    const inlineForms = new Set([
+      ...PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS,
+      ...(declared.get(entry.packageName) ?? []),
+    ]);
     for (const pattern of entry.representations ?? []) {
-      for (const mime of PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS) {
-        // Bind an EXACT allowlisted MIME whenever the declared representation
+      for (const mime of inlineForms) {
+        // Bind an EXACT inline form whenever the declared representation
         // matches it (exact / type-wildcard / catch-all).
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
+        if (isScriptCapableForm(mime)) continue;
         const key = `${entry.packageName}\u0000${mime}\u0000${entry.slot}`;
         if (seen.has(key)) continue;
         seen.add(key);
