@@ -61,8 +61,9 @@ describe("a change of the waiting messages", () => {
 
   it("writes nothing for a message that was sent already", async () => {
     const sent = [{ rows: [{ version: "7", messages: [], sent: true }], rowCount: 1 }];
-    runPostgresQueriesAsync.mockResolvedValue(sent);
+    runPostgresQueriesAsync.mockResolvedValueOnce(sent).mockResolvedValue(written(1));
     expect(await add()).toBe("sent-already");
+    runPostgresQueriesAsync.mockReset().mockResolvedValueOnce(sent);
     expect(await changeWaitingMessage({ ...lane, id: "m-1", page: "page-a", change: { kind: "send-now" } })).toBe("already-sent");
     expect(versions()).toEqual([]);
   });
