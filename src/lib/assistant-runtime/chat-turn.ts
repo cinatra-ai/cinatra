@@ -15,6 +15,7 @@ import { runAssistantTurn, type ChatRequestMessage, type RunChatTurnArgs } from 
 import { isSelectedAssistantVisible, sessionSelectorCaller } from "@/lib/assistant-selector-audience";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { resolveAssistantHandles } from "@/lib/better-auth-db";
+import { outsideRequests } from "@/lib/outside-requests";
 
 export type ChatTurnInput = {
   /** Under whose rights the turn runs. Verified by the caller. */
@@ -29,10 +30,11 @@ export type ChatTurnInput = {
   /** The mention handle of the assistant, as it was sent. Undefined: @cinatra. */
   assistant: string | undefined;
   boundCard: NonNullable<RunChatTurnArgs["boundCard"]> | null;
-  /** The server builds this turn by itself, and there is no session. An installed
-   *  extension that reads its own settings, such as the key of the provider, takes the
-   *  organization from the session. Without one it fails, so the turn runs in the frame
-   *  of the person, where the extension looks first. */
+  /** The server builds this turn by itself, for a person who asks nothing now. The
+   *  request that we are perhaps in belongs to somebody else, so the turn runs outside
+   *  of it. There is no session then, and an installed extension that reads its own
+   *  settings, such as the key of the provider, takes the organization from there. So
+   *  the turn has the frame of its person, where an extension looks first. */
   withoutSession?: boolean;
 };
 
@@ -59,12 +61,14 @@ export type ChatTurn =
  * Cinatra fallback for a non-built-in principal.
  */
 export async function prepareChatTurn(input: ChatTurnInput): Promise<ChatTurn> {
-  const turn = await chooseProducer(input);
-  if (!turn.ok || !input.withoutSession) return turn;
+  if (!input.withoutSession) return chooseProducer(input);
+  const turn = await outsideRequests(() => chooseProducer(input));
+  if (!turn.ok) return turn;
   const { runProducer } = turn;
   return {
     ...turn,
-    runProducer: async (...args) => withActorContext(input.person.actorContext, () => runProducer(...args)),
+    runProducer: (...args) =>
+      outsideRequests(async () => withActorContext(input.person.actorContext, () => runProducer(...args))),
   };
 }
 

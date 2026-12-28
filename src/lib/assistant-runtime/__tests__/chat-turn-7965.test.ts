@@ -1,6 +1,7 @@
 // cinatra#7965: one turn of the signed-in chat, from data alone. The real runtime, the
 // real rights and a real database are in `chat-turn-7965.integration.test.ts`; here is
 // what the choice of the assistant hands to the runtime.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { getActorContext } from "@cinatra-ai/llm/actor-context";
@@ -30,6 +31,9 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
 // Loaded here, so a missing module is a failed test and not a file that does not load.
 const { prepareChatTurn } = (await import("@/lib/assistant-runtime/chat-turn")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/chat-turn");
+
+const { keepStartOfServer } = (await import("@/lib/outside-requests")
+  .catch(() => ({}))) as typeof import("@/lib/outside-requests");
 
 const person = {
   actorContext: { principalId: "u-1" } as never, userId: "u-1", platformRole: "member" as const, sessionOrgId: "org-1",
@@ -80,16 +84,26 @@ it.each([
 });
 
 it.each([["the turn of a page", false], ["a turn that the server builds", true]])(
-  "sets the frame of the person only when there is no session: %s",
+  "leaves the request and takes the frame of the person only when there is no session: %s",
   async (_which, withoutSession) => {
     expect(prepareChatTurn, "a turn can be built without the endpoint").toBeTypeOf("function");
-    const frames: unknown[] = [];
-    const seen = async () => void frames.push(getActorContext());
-    fakes.runChatTurn.mockImplementationOnce(seen);
-    fakes.runAssistantTurn.mockImplementationOnce(seen);
+    keepStartOfServer?.();
+    const request = new AsyncLocalStorage<string>();
+    const found: unknown[] = [];
+    const look = () => void found.push([request.getStore(), getActorContext()]);
+    fakes.resolveAssistantHandles.mockImplementationOnce(async () => {
+      look();
+      return new Map([["writer", "a-1"]]);
+    });
+    fakes.runChatTurn.mockImplementationOnce(async () => look());
+    fakes.runAssistantTurn.mockImplementationOnce(async () => look());
     for (const assistant of [undefined, "writer"]) {
-      await run(await prepareChatTurn({ person, threadId: "t-1", messages, assistant, boundCard: null, withoutSession }));
+      await request.run("of another person", async () =>
+        run(await prepareChatTurn({ person, threadId: "t-1", messages, assistant, boundCard: null, withoutSession })));
     }
-    expect(frames).toEqual(Array(2).fill(withoutSession ? person.actorContext : undefined));
+    const [turn, choice] = withoutSession
+      ? [[undefined, person.actorContext], [undefined, undefined]]
+      : [["of another person", undefined], ["of another person", undefined]];
+    expect(found).toEqual([turn, choice, turn]);
   },
 );
