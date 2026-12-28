@@ -101,6 +101,7 @@ import type { WidgetManifest } from "@cinatra-ai/sdk-ui";
 
 const CONTAINER = { assistantPackage: "@acme/own-assistant", instanceId: null };
 const THREAD = "thr-own";
+const OTHER = "thr-other";
 const SUMMARY = {
   id: THREAD, title: "Own", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", ...CONTAINER,
 };
@@ -130,6 +131,9 @@ async function mount(threadId?: string, messages: unknown[] = []) {
     }
     if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY]));
     if (u === `/api/assistants/threads/${THREAD}`) return new Response(JSON.stringify({ ...SUMMARY, messages }));
+    if (u === `/api/assistants/threads/${OTHER}`) {
+      return new Response(JSON.stringify({ ...SUMMARY, id: OTHER, messages: [{ id: "u9", role: "user", content: "another question" }] }));
+    }
     if (u.startsWith("/api/assistants/threads/")) return new Response("null");
     if (u === "/api/assistants/list") {
       return new Response(JSON.stringify({ assistants: [
@@ -215,6 +219,24 @@ describe("the page in the chat of another assistant", () => {
     expect(drives[0]).toMatchObject({ assistant: "cinatra", authorUserId: "id-host" });
   });
 
+  it("does not take over in another conversation that was opened while it waited", async () => {
+    resolveMessageRouting.mockResolvedValue({
+      shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")],
+    });
+    const view = await mount(THREAD);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await send(view, "what is new?");
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId: OTHER } }));
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.getByText("another question")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(drives).toHaveLength(0);
+  });
+
   it("shows at each answer the name of the assistant that gave it", async () => {
     const view = await mount(THREAD, [
       { id: "u1", role: "user", content: "first question" },
@@ -265,21 +287,12 @@ describe("the page goes on by itself after a form was saved", () => {
     expect(drives[0]).toMatchObject({ authorUserId: "id-acme" });
   });
 
-  it("waits for one that answers through an outside service, then Cinatra takes over by name", async () => {
+  it("with Cinatra by name when that assistant answers through an outside service", async () => {
+    // Nothing tells the outside service about the saved form, so there is nobody to wait for.
     resolveMessageRouting.mockResolvedValue(EXTERNAL);
     await saveForm();
-    expect(drives).toHaveLength(0);
-    await afterTheWait();
     expect(drives).toHaveLength(1);
     expect(drives[0]).toMatchObject({ assistant: "cinatra", authorUserId: "id-host" });
-  });
-
-  it("waits in the same way when other assistants take part", async () => {
-    resolveMessageRouting.mockResolvedValue({
-      ...EXTERNAL, externalMentions: [mention("acme"), mention("helper")], isBroadcast: true,
-    });
-    await saveForm();
-    expect(drives).toHaveLength(0);
     await afterTheWait();
     expect(drives).toHaveLength(1);
   });

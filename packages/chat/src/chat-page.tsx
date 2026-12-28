@@ -272,7 +272,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
-  const externalWaitTailRef = useRef<string | undefined>(undefined); // the last message when the wait began
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
@@ -489,8 +488,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   useEffect(() => {
     if (!pendingExternalHandle) return;
     const lastMsg = messages[messages.length - 1];
-    // The page's own "saved" message, after which the wait began, is no reply.
-    if (lastMsg?.role === "assistant" && lastMsg.id !== externalWaitTailRef.current) {
+    if (lastMsg?.role === "assistant") {
       setPendingExternalHandle(null);
       if (externalReplyTimerRef.current) {
         clearTimeout(externalReplyTimerRef.current);
@@ -732,9 +730,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const threadId = activeThreadIdRef.current;
     const routing = await resolveMessageRouting("", threadId, undefined, { taggedAssistantUserIds: [], pausedParticipants, handleMap: {} }, chatTurnContainer(threadId)).catch(() => null);
     if (activeThreadIdRef.current !== threadId) return;
-    // An outside service answers: wait for it. Nobody to wait for: it is paused.
-    const waitedFor = routing?.externalMentions?.[0]?.handle;
-    if (routing && !routing.shouldCallLlm) return waitedFor ? waitForExternalReply(routing.activeHandle ?? waitedFor, contextMessages) : undefined;
+    // An outside service is not told about a saved form, so Cinatra goes on by name. Nobody named: it is paused.
+    if (routing && !routing.shouldCallLlm) return routing.externalMentions?.length ? streamAsCinatra(contextMessages) : undefined;
     await streamResponse(contextMessages, undefined, undefined, routing?.hostRuntimeMention?.assistantUserId ?? routing?.hostAssistantUserId);
   }
 
@@ -792,20 +789,24 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (ids.length > 0) setTaggedAssistantUserIds((prev) => Array.from(new Set([...prev, ...ids])));
   }
 
+  // The turn names Cinatra: without a name it would go to the assistant of the chat.
+  function streamAsCinatra(contextMessages: Message[], anchorMessageId?: string, boundCard?: Parameters<typeof streamResponse>[6]) {
+    return streamResponse(contextMessages, "cinatra", undefined, [...assistantHandleMap].find(([, h]) => h === "cinatra")?.[0], "cinatra", anchorMessageId, boundCard);
+  }
+
   // An assistant that answers through an outside service: show that it is waited
   // for, and let Cinatra take over when it stays silent.
   function waitForExternalReply(handle: string, contextMessages: Message[], anchorMessageId?: string, boundCard?: Parameters<typeof streamResponse>[6], settled?: () => void) {
     setPendingExternalHandle(handle);
-    externalWaitTailRef.current = contextMessages.at(-1)?.id;
     if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
+    const threadId = activeThreadIdRef.current;
     externalReplyTimerRef.current = window.setTimeout(() => {
       externalReplyTimerRef.current = null;
-      // Launch the stream FIRST so beginStream() registers the abort controller in
-      // the same render batch that clears pendingExternalHandle (removes the visible
-      // gap before the cinatra thinking indicator). The turn names Cinatra: without
-      // a name it would go to the assistant of the chat.
-      const cinatraId = [...assistantHandleMap].find(([, h]) => h === "cinatra")?.[0];
-      void streamResponse(contextMessages, "cinatra", undefined, cinatraId, "cinatra", anchorMessageId, boundCard).finally(settled);
+      // Launch the stream FIRST: beginStream() registers the abort controller in the render
+      // batch that clears pendingExternalHandle (no visible gap before the indicator).
+      // Never into a conversation that was opened meanwhile.
+      if (activeThreadIdRef.current === threadId) void streamAsCinatra(contextMessages, anchorMessageId, boundCard).finally(settled);
+      else settled?.();
       setPendingExternalHandle(null);
     }, EXTERNAL_TAKEOVER_MS);
   }

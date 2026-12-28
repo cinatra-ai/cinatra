@@ -18,6 +18,7 @@
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
 import {
+  countMentions,
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
@@ -345,8 +346,18 @@ export async function editAndResend(
       deps.chatTurnContainer(threadId),
     );
   } catch {
-    // Routing failed: the turn below goes out without a name, and the server
-    // takes the assistant of the chat.
+    // Routing failed. Without a name the turn goes to the assistant of the chat,
+    // which is right only for a message that names nobody.
+    if (countMentions(editedMessage.content) > 0) {
+      if (!stillOnOriginThread()) return;
+      setMessages((prev) => [...prev, {
+        id: generateId(),
+        role: "assistant" as const,
+        content: "",
+        error: "Nobody answered, because the name in your message could not be checked. Try again.",
+      }]);
+      return;
+    }
   }
   // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await too, so
   // the switch can land here instead, whether it answered or REJECTED — and

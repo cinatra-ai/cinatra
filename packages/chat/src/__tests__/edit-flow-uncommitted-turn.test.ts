@@ -319,12 +319,38 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
 describe("editAndResend asks who answers in the default layout too", () => {
   it("asks once, after the truncation intent has landed", async () => {
     vi.mocked(resolveMessageRouting).mockClear();
+    let savedWhenAsked = -1;
     vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => {
-      expect(saved).toHaveLength(1);
+      savedWhenAsked = saved.length;
       return { shouldCallLlm: true };
     });
     await editAndResend(deps({ isSlackMode: false }), "u2", "edited");
     // red-first-expect: to be called 1 times
     expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
+    expect(savedWhenAsked).toBe(1);
+  });
+
+  async function editWhileRoutingFails(content: string) {
+    vi.mocked(resolveMessageRouting).mockRejectedValueOnce(new Error("offline"));
+    const streamResponse = vi.fn(async () => {});
+    let shown: Message[] = [...STALE_SNAPSHOT];
+    const setMessages: EditAndResendDeps["setMessages"] = (next) => {
+      shown = typeof next === "function" ? next(shown) : next;
+    };
+    await editAndResend(deps({ isSlackMode: false, streamResponse, setMessages }), "u2", content);
+    return { streamResponse, last: shown.at(-1) };
+  }
+
+  it("answers nobody when it cannot ask and the message names an assistant", async () => {
+    const { streamResponse, last } = await editWhileRoutingFails("@helper look at this");
+    // red-first-expect: expected "vi.fn()" to not be called at all
+    expect(streamResponse).not.toHaveBeenCalled();
+    expect(last).toMatchObject({ role: "assistant", content: "", error: expect.stringContaining("could not be checked") });
+  });
+
+  it("goes to the assistant of the chat when it cannot ask and the message names nobody", async () => {
+    // red-first-pin: cannot ask and the message names nobody
+    const { streamResponse } = await editWhileRoutingFails("look at this");
+    expect(streamResponse).toHaveBeenCalledTimes(1);
   });
 });
