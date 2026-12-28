@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -85,7 +89,6 @@ test.each([
   ["workflow_dispatch", record + "\n", false],
   [undefined, record + "\n", false],
 ])("event %s with baseline diff %j enforces stale entries: %s", (event, output, enforced) => {
-  // red-first-expect: changesRecord) is not a function
   const commands = [];
   expect(changesRecord(event, (args) => {
     commands.push(args);
@@ -259,4 +262,390 @@ test.each([
   { stdout: 'ERROR: Error loading config.ts\n{"issues":[]}' },
 ])("rejects unsuccessful or incomplete scans %j", (result) => {
   expect(() => scan(() => ({ ...clean, ...result }))).toThrow();
+});
+
+// The second run: what only tests use (cinatra#7808).
+
+const testOnlyRecord = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
+const none = report();
+
+test("a finding of the production run alone is left to the second record", () => {
+  // red-first-expect: testOnly) is not a function
+  expect([...testOnly(current, none)]).toEqual([JSON.stringify(entry)]);
+});
+
+test("the second record leaves out what the first run reports too", () => {
+  expect([...testOnly(current, current)]).toEqual([]);
+});
+
+test("the second record holds exports and types, no file, no dependency and no member", () => {
+  const findings = report(
+    { file, dependencies: [{ name: "example" }], devDependencies: [{ name: "other" }], types: [{ name: "Shape" }] },
+    { file, enumMembers: [{ namespace: "Colour", name: "red" }], namespaceMembers: [{ namespace: "Space", name: "inner" }] },
+    { file: "src/other.ts", files: [{ name: "src/other.ts" }] },
+  );
+  expect([...testOnly(findings, none)]).toEqual([JSON.stringify(["types", file, "Shape"])]);
+});
+
+test("a pull request that edits the second record is asked for that record", () => {
+  const commands = [];
+  expect(changesRecord("pull_request", (args) => (commands.push(args), testOnlyRecord), testOnlyRecord)).toBe(true);
+  expect(commands).toEqual([["diff", "--name-only", "HEAD^1", "--", testOnlyRecord]]);
+});
+
+test("the second record is read at the base by its own name", () => {
+  const lock = "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n";
+  const records = {
+    [testOnlyRecord]: { files: ["second"] },
+    "scripts/audit/unused-code-ratchet.baseline.json": { files: ["first"] },
+  };
+  const text = (name) => (name === "pnpm-lock.yaml" ? lock : JSON.stringify(records[name] ?? {}));
+  const git = (args) => {
+    if (args[0] === "rev-parse") return "abc\n";
+    if (args[0] === "ls-tree") return `${args.at(-1)}\n`;
+    if (args[0] === "show") return text(args[1].slice("abc:".length));
+    return "";
+  };
+  expect(readBase("base", git, text, testOnlyRecord)).toMatchObject({ files: ["second"] });
+});
+
+// One file for each pattern that leaves tests out, each named so that only its own pattern fits.
+const testFiles = {
+  inTestFolder: "scripts/__tests__/helper.mjs",
+  inSpecFile: "scripts/helper.spec.mjs",
+  inTestsFolder: "scripts/tests/helper.mjs",
+  inTestSupport: "scripts/test-support/helper.mjs",
+  inTestConfig: "scripts/vitest.helper.config.mjs",
+};
+
+test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  // The entry patterns of knip.json that reach tests: a script test must not count as production.
+  const patterns = config.workspaces["."].entry.filter((pattern) => pattern.startsWith("scripts/") || pattern.startsWith("!"));
+  const files = {
+    "package.json": '{"name":"example","type":"module"}',
+    "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts", ...patterns], project: config.workspaces["."].project }),
+    "scripts/__tests__/scripted.test.mjs": 'import { scripted } from "../../src/lib.ts";\nscripted();\n',
+    "src/main.ts": 'import { used } from "./lib.ts";\nused();\n',
+    "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\nexport function scripted() {}\n",
+    "src/__tests__/lib.test.ts": 'import { lonely, reset, used } from "../lib.ts";\nused(); lonely(); reset();\n',
+    "scripts/run.mjs": 'import { started } from "../src/helped.ts";\nstarted();\n',
+    "src/helped.ts": ["started", ...Object.keys(testFiles)].map((name) => `export function ${name}() {}\n`).join(""),
+    ...Object.fromEntries(Object.entries(testFiles).map(([name, path]) => {
+      const up = "../".repeat(path.split("/").length - 1);
+      return [path, `import { ${name} } from "${up}src/helped.ts";\n${name}();\n`];
+    })),
+  };
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const run = (...extra) => scan(() => spawnSync(
+      join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+    ));
+    // The first run counts every test, so it reports nothing that a test calls.
+    expect([...run()].filter((key) => /lonely|helped/.test(key))).toEqual([]);
+    const production = [...run("--production")].map((key) => JSON.parse(key));
+    // A test file is no production use of what it calls, and is not reported itself; a script is a use.
+    expect(production.filter(([, path]) => path === "src/helped.ts").map(([, , name]) => name).sort()).toEqual(Object.keys(testFiles).sort());
+    expect(production.filter(([kind]) => kind === "files")).toEqual([]);
+    expect([...testOnly(run("--production"), run())].filter((key) => key.includes("src/lib.ts")).sort())
+      .toEqual(["lonely", "scripted"].map((name) => JSON.stringify(["exports", "src/lib.ts", name])));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+// What knip.json reads and leaves out, as it stands, so that no change of it goes unnoticed. Nothing compares these
+// entries with what is really started or declared: whoever adds a start edits knip.json and this list.
+test("knip.json holds exactly these entries, file patterns and exceptions", () => {
+  const config = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
+  // These three hide no file, no export and no type.
+  for (const key of ["$schema", "ignoreBinaries", "ignoreDependencies"]) delete config[key];
+  const withoutTests = ["!**/__tests__/**!", "!**/*.{test,spec}.*!", "!**/tests/**!", "!**/test-support/**!", "!**/vitest*.config.*!"];
+  const project = ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", ...withoutTests];
+  expect(config).toEqual({
+    ignoreWorkspaces: ["extensions/**"],
+    workspaces: {
+      ".": {
+        entry: [
+          "src/instrumentation.node.ts!",
+          "src/proxy.ts!",
+          "src/app/plugins-registry.tsx!",
+          "src/app/plugins-routes.tsx!",
+          "src/app/field-renderer-init.tsx!",
+          "src/lib/generated/**/*.{ts,tsx}!",
+          "src/lib/__tests__/support/connector-behaviour/assistants.ts",
+          "src/lib/__tests__/support/connector-behaviour/cache.ts",
+          "src/lib/__tests__/support/connector-behaviour/child.ts",
+          "src/lib/__tests__/support/connector-behaviour/headers.ts",
+          "scripts/**/*.{ts,mjs,mts,js}!",
+          ...withoutTests,
+        ],
+        project: ["src/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...withoutTests],
+      },
+      "packages/*": {
+        entry: [],
+        project,
+      },
+      "packages/extensions/check": {
+        entry: [],
+        project,
+      },
+      "packages/agents": {
+        vitest: false,
+        entry: [
+          "vitest.config.ts",
+          "src/**/__tests__/**/*.test.{ts,tsx}",
+          "src/**/*.integration.test.ts",
+          "src/__tests__/__mocks__/auth.ts",
+          "src/__tests__/__mocks__/extension-protection-host.ts",
+          "src/__tests__/__mocks__/mcp-instructions.ts",
+          "src/__tests__/__mocks__/mcp-server.ts",
+          "src/__tests__/__mocks__/modelcontextprotocol-server.ts",
+          "src/__tests__/__mocks__/primitive-handlers.ts",
+          "src/__tests__/__mocks__/server-only.ts",
+          "src/__tests__/__mocks__/toast.ts",
+          "src/__tests__/__mocks__/verdaccio-config.ts",
+        ],
+        project,
+      },
+      "packages/agent-ui-protocol": {
+        entry: [],
+        project,
+      },
+      "packages/execution-plane": {
+        entry: [
+          "src/__tests__/e2e/support/kill-broker-harness.ts",
+          "src/service/__tests__/audit-spool-kill-child.ts",
+          "src/service/broker-entry.ts!",
+          "src/service/worker-entry.ts!",
+          "runtime/egress-gateway.cjs!",
+        ],
+        project,
+      },
+      "packages/cli": {
+        entry: ["bin/cinatra.mjs!"],
+        project,
+      },
+      "packages/google-oauth-connection": {
+        entry: [],
+        project,
+      },
+      "packages/design": {
+        entry: ["scripts/generate-brand-colors.mjs!"],
+        project,
+      },
+    },
+    ignore: [
+      "**/__fixtures__/**",
+      "**/__tests__/__stubs__/**",
+      "**/__tests__/fixtures/**",
+      "**/tests/__stubs__/**",
+      "**/tests/fixtures/**",
+      "**/vendor/**",
+      "src/lib/generated/**",
+      "src/lib/__tests__/fixtures/**",
+      "**/*.generated.{ts,tsx}",
+      "tests/e2e/**",
+      "**/vitest.integration.config.ts",
+      "src/components/ui/**",
+    ],
+    ignoreExportsUsedInFile: true,
+  });
+});
+
+// `main` itself, run on a made-up project.
+const lib = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";
+const exported = (name) => ["exports", "src/lib.ts", name];
+const shape = ["types", "src/lib.ts", "Shape"];
+const wholeFile = ["files", "src/lib.ts", "lib.ts"];
+const threeWays = "Remove it, use it in production code, or tag it @internal if it exists only for tests.";
+
+function madeUpProject(files) {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const write = (name, text) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  write("package.json", '{"name":"example","type":"module"}');
+  write("pnpm-lock.yaml", inputs["pnpm-lock.yaml"]);
+  write("knip.json", JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }));
+  write(record, JSON.stringify(list()));
+  write(testOnlyRecord, JSON.stringify(list()));
+  // `main` starts knip as `pnpm exec knip`; here that is the knip of this repository.
+  write("bin/pnpm", `#!/bin/sh\nshift 2\nexec "${join(root, "node_modules/.bin/knip")}" "$@"\n`);
+  chmodSync(join(dir, "bin/pnpm"), 0o755);
+  for (const [name, text] of Object.entries(files)) write(name, text);
+  const env = { ...process.env, PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}` };
+  delete env.UNUSED_CODE_RATCHET_BASE;
+  delete env.GITHUB_EVENT_NAME;
+  const main = (...mode) => spawnSync(
+    process.execPath, [join(root, "scripts/audit/unused-code-ratchet.mjs"), ...mode], { cwd: dir, env, encoding: "utf8" },
+  );
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir });
+  return {
+    env, git, write, main,
+    found: () => [record, testOnlyRecord].map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")).findings),
+    // Records what is there and makes it the base of the runs that follow.
+    asBase() {
+      expect(main("--init").status).toBe(0);
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      env.UNUSED_CODE_RATCHET_BASE = "HEAD";
+    },
+    remove: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+const calls = (...names) => `import { ${names.join(", ")} } from "../lib.ts";\n${names.map((name) => `${name}();\n`).join("")}`;
+const production = 'import { first } from "./lib.ts";\nfirst();\n';
+
+// Each row is another way in which the test reaches `second`: what it imports, and a file between it and the declaration.
+test.each([
+  ["a plain import", 'import { second } from "../lib.ts";\nsecond();\n'],
+  ["an import under another name", 'import { second as other } from "../lib.ts";\nother();\n'],
+  ["the whole module", 'import * as lib from "../lib.ts";\nlib.second();\n'],
+  ["the whole module under another name", 'import * as module from "../lib.ts";\nmodule.second();\n'],
+  ["a re-export", 'import { second } from "../barrel.ts";\nsecond();\n', 'export { second } from "./lib.ts";\n'],
+  ["a re-export under another name", 'import * as barrel from "../barrel.ts";\nbarrel.two();\n', 'export { second as two } from "./lib.ts";\n'],
+  ["a re-export of everything", 'import * as barrel from "../barrel.ts";\nbarrel.second();\n', 'export * from "./lib.ts";\n'],
+  ["a re-export of everything that production uses too", 'import * as barrel from "../barrel.ts";\nbarrel.second();\n', 'export * from "./lib.ts";\n', "./barrel.ts"],
+  ["a re-export of the module under a name", 'import * as barrel from "../barrel.ts";\nbarrel.inner.second();\n', 'export * as inner from "./lib.ts";\n'],
+])("a declaration is one entry with the same name when a test reaches the file through %s", (_, test, barrel, used = "./lib.ts") => {
+  const project = madeUpProject({
+    "src/lib.ts": `${lib}export function third() {}\n`, "src/main.ts": production.replace("./lib.ts", used), "src/__tests__/lib.test.ts": test,
+    ...(barrel && { "src/barrel.ts": barrel }),
+  });
+  try {
+    expect(project.main("--init").status).toBe(0);
+    expect(project.found()).toEqual([[exported("third"), shape], [exported("second")]]);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("a new export that only the test calls is refused, also by --write, and the ways out are named", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/__tests__/lib.test.ts": calls("first", "second") });
+  try {
+    project.asBase();
+    expect(project.found()).toEqual([[shape], [exported("second")]]);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    project.write("src/lib.ts", `${lib}export function fresh() {}\n`);
+    project.write("src/__tests__/lib.test.ts", calls("first", "second", "fresh"));
+    for (const mode of [[], ["--write"]]) {
+      const result = project.main(...mode);
+      expect(result.stderr).toContain(threeWays);
+      expect(result.stderr).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+      expect(result.status).toBe(1);
+    }
+    expect(project.found()).toEqual([[shape], [exported("second")]]);
+    // Each way out: used in production code, tagged, removed.
+    project.write("src/main.ts", 'import { first, fresh } from "./lib.ts";\nfirst();\nfresh();\n');
+    expect(project.main().status).toBe(0);
+    project.write("src/main.ts", production);
+    project.write("src/lib.ts", `${lib}/** @internal */\nexport function fresh() {}\n`);
+    expect(project.main().status).toBe(0);
+    project.write("src/lib.ts", lib);
+    project.write("src/__tests__/lib.test.ts", calls("first", "second"));
+    expect(project.main().status).toBe(0);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("a name moves between the records with its test", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/__tests__/lib.test.ts": calls("first") });
+  try {
+    project.asBase();
+    expect(project.found()).toEqual([[exported("second"), shape], []]);
+    // The export gets a test: refused until --write has moved the name.
+    project.write("src/__tests__/lib.test.ts", calls("first", "second"));
+    const result = project.main();
+    expect(result.stderr).toContain("--write to move it.");
+    expect(result.status).toBe(1);
+    expect(project.main("--write").status).toBe(0);
+    expect(project.found()).toEqual([[shape], [exported("second")]]);
+    expect(project.main().status).toBe(0);
+    // The test is taken away again, now that only the second record holds the name at the base.
+    project.git("commit", "-qam", "moved");
+    project.write("src/__tests__/lib.test.ts", calls("first"));
+    const back = project.main();
+    expect(back.stderr).toContain("--write to move it.");
+    expect(back.status).toBe(1);
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()).toEqual([[exported("second"), shape], []]);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("a pull request that edits the second record strikes its stale entries", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/__tests__/lib.test.ts": calls("first", "second") });
+  try {
+    project.asBase();
+    const stale = JSON.stringify(exported("second"));
+    project.env.GITHUB_EVENT_NAME = "pull_request";
+    project.write("src/main.ts", 'import { first, second } from "./lib.ts";\nfirst();\nsecond();\n');
+    project.git("commit", "-qam", "used");
+    // The record is untouched: the stale entry is only printed.
+    expect(project.main()).toMatchObject({ status: 0, stdout: expect.stringContaining(`[unused-code-ratchet test-only] Stale entry ${stale}.`) });
+    project.write(testOnlyRecord, `${JSON.stringify(list(exported("second")))}\n`);
+    project.git("commit", "-qam", "edited");
+    const result = project.main();
+    expect(result.stderr).toMatch(/^Strike stale entry /);
+    expect(result.stderr).toContain(stale);
+    expect(result.status).toBe(1);
+    expect(project.main("--write").status).toBe(0);
+    expect(project.found()).toEqual([[shape], []]);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+// True findings about old code, and what a person reads.
+test("when production starts to use one export of a file that only tests used, its other one fails", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": "export {};\n", "src/__tests__/lib.test.ts": calls("first", "second") });
+  try {
+    project.asBase();
+    // The file as a whole is not recorded.
+    expect(project.found()).toEqual([[shape], []]);
+    project.write("src/main.ts", production);
+    const result = project.main();
+    expect(result.stderr).toContain(threeWays);
+    expect(result.stderr).toContain("production just started to use another export of a file that only tests used");
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(exported("second"))}`);
+    expect(result.stderr).not.toContain(JSON.stringify(exported("first")));
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("a first test for a file that was unused as a whole fails in the first record for what the test leaves out", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": "export {};\n", "src/__tests__/lib.test.ts": "export {};\n" });
+  try {
+    project.asBase();
+    expect(project.found()).toEqual([[wholeFile], []]);
+    project.write("src/__tests__/lib.test.ts", calls("first"));
+    const result = project.main();
+    expect(result.stderr).toBe([exported("second"), shape].map((name) => `New unused ${JSON.stringify(name)}. Remove it or use it.\n`).join(""));
+    expect(result.stdout).toContain("[unused-code-ratchet test-only] OK — 0 listed findings");
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("a name that only the other record held on the base is no growth, any other name is", () => {
+  expect(check(list(), current, list(), "--write", false, list(entry))).toEqual({ errors: [], findings: [entry] });
+  expect(check(list(entry), current, list(), undefined, false, list(entry)).errors).toEqual([]);
+  expect(check(list(entry), current, list(), undefined, false, list(["exports", file, "other"])).errors)
+    .toEqual([expect.stringContaining("Baseline grew")]);
 });
