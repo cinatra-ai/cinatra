@@ -1460,14 +1460,19 @@ export function uiImportFindings(pkg, files, readText) {
 }
 
 /**
+ * A connector starts no agent and calls no chat route (cinatra#7330).
+ *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
- * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
- * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * With a static import or re-export of @cinatra-ai/sdk-extensions or a subpath (also
+ * `import x = require()`, type imports included), also read contentEditorDispatch
+ * as any identifier or whole string.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ * Parentheses, type assertions, satisfies and ! around the route, the callee or
+ * the key "fetch" are looked through: they are gone when the code runs.
  *
- * Ignore comments and escaped spellings. Do not follow constants, wrapped,
- * built or longer routes, or SDK imports via import(), require or another module.
+ * Ignore comments and escaped spellings. Do not follow constants, built or
+ * longer routes, or SDK imports via import(), require or another module.
  */
 export const CONNECTOR_WORK_RULES = Object.freeze({
   startsAgent: "connector.starts-agent",
@@ -1484,14 +1489,21 @@ function connectorWorkInFile(rel, text) {
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
   const sdk = "@cinatra-ai/sdk-extensions";
   const importsSdk = sf.statements.some((statement) => {
-    if (!ts.isImportDeclaration(statement)) return false;
-    const source = literal(statement.moduleSpecifier);
+    const from = ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement) ? statement.moduleSpecifier
+      : ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference) ? statement.moduleReference.expression
+      : undefined;
+    const source = from && literal(from);
     return source === sdk || source?.startsWith(sdk + "/");
   });
+  const unwrap = (node) => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
+    return n;
+  };
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
-    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+    (ts.isElementAccessExpression(callee) && literal(unwrap(callee.argumentExpression)) === "fetch");
 
   const found = new Set();
   const visit = (node) => {
@@ -1500,7 +1512,7 @@ function connectorWorkInFile(rel, text) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
-      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
     ts.forEachChild(node, visit);
@@ -1521,7 +1533,7 @@ export function connectorWorkFindings(pkg, files, readText) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
+      found.push(finding(rule, rel, detail));
     }
   }
   return found;

@@ -2192,6 +2192,36 @@ files the JSON rules above read (`src/`, `packages/`, the root's direct children
 depth, as `JSON.parse` gives them; a file that does not parse fails the check with its name. A
 string value in a JSON file is not read.
 
+### `connector.starts-agent` and `connector.calls-chat-route` (cinatra#7330, stage 1)
+
+A connector talks to an outside system. It starts no agent and calls no chat route. The two rules
+belong to the shared extension check (`packages/extensions/check`), not to the border gate, and
+judge packages of the kind connector only.
+
+- `connector.starts-agent` refuses the capability id `@cinatra-ai/host:content-editor-dispatch` as a
+  whole string. In a file with a static import or re-export of `@cinatra-ai/sdk-extensions` or a subpath
+  of it (`import … from`, `import "…"`, `import x = require("…")` or `export … from`, type imports
+  included), it also refuses `contentEditorDispatch` as a name or a whole string.
+- `connector.calls-chat-route` refuses `/api/chat` or `/api/assistants/chat` as the first argument of
+  `fetch`, `x.fetch` or `x["fetch"]`. Parentheses, `x as T`, `<T>x`, `x satisfies T` and `x!` around the
+  route, the called function or the key `"fetch"` change nothing.
+
+The check of a file list reads all code in the list. The check of a package folder reads all code under
+`src/`, all published code, and the declared server entry (`cinatra.serverEntry`), published or not. Both
+leave out files named `*.test.*` or `*.spec.*`, files under a `__tests__` folder, type declarations and
+`node_modules`. The install of an extension does not run the two rules.
+
+#### Limits
+
+Not read in any file: a route or an id built from parts or taken from a constant, a longer route such as
+`/api/chat/undo-candidate`, an escaped spelling, a call of `fetch` in any other form, a comment, and the
+SDK taken through `import()` or a `require()` call. A link in a package folder is not read.
+
+#### Next stage
+
+The check of a package folder does not follow imports: a file outside `src/` that is not published and
+that other code of the package loads is not read. No pinned connector loads such a file.
+
 ## What the gate does not see
 
 A text scan reads what is written, so the border rules find a crossing through the
