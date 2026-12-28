@@ -689,11 +689,26 @@ describe("auth-route-guard - cinatra#2386 /setup/account (first-account bootstra
     const connectors = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"]
       .flatMap((lock) => JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "..", lock), "utf-8")).packages as { packageName: string }[])
       .flatMap(({ packageName }) => /\/(.+)-connector$/.exec(packageName)?.[1] ?? []);
+    // Every part of the address after the prefix, a query value too: the connector's name alone or at its start.
     const named = (source: string) =>
-      [...source.matchAll(/["'`]\/configuration\/(?:llm|apps)\/([^/"'`?#]+)/g)].map((m) => m[1]).filter((name) => connectors.includes(name.replace(/-connector$/, "")));
+      [...source.matchAll(/["'`]\/configuration\/(?:llm|apps)([/?#][^"'`\s]*)/g)]
+        .flatMap((address) => address[1].split(/[/?&=#]/))
+        .filter((part) => connectors.some((name) => part === name || part.startsWith(`${name}-`)));
 
-    expect(named('["/configuration/llm/openai", "/configuration/apps/linkedin-connector/setup"]')).toEqual(["openai", "linkedin-connector"]);
-    expect(named('["/configuration/llm/initial-setup", "/configuration/apps/openai-compatible"]')).toEqual([]);
+    expect(connectors).toEqual(expect.arrayContaining(["openai", "anthropic", "gemini", "linkedin"]));
+    for (const [address, name] of [
+      ["/configuration/llm/openai", "openai"],
+      ["/configuration/apps/openai", "openai"],
+      ["/configuration/llm/openai-skills", "openai-skills"],
+      ["/configuration/llm?modal=openai", "openai"],
+      ["/configuration/llm?error=x&modal=anthropic", "anthropic"],
+      ["/configuration/apps/linkedin-connector/setup", "linkedin-connector"],
+    ]) {
+      expect(named(`["${address}"]`), address).toEqual([name]);
+    }
+    for (const address of ["/configuration/llm", "/configuration/llm/initial-setup", "/configuration/llm?modal=external-mcp", "/configuration/llm?error=provider-change-conflict"]) {
+      expect(named(`["${address}"]`), address).toEqual([]);
+    }
     expect(named(guardSource)).toEqual([]);
   });
 
