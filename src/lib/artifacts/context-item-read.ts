@@ -139,6 +139,15 @@ function titleOf(data: unknown): string | null {
   return typeof title === "string" && title.trim() !== "" ? title : null;
 }
 
+/** The title inside a captured record. The row's present title was not captured. */
+function capturedTitleOf(bytes: Buffer): string | null {
+  try {
+    return titleOf(JSON.parse(bytes.toString("utf8")));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Read one picked item of a run: a part of its text, or its file.
  *
@@ -197,7 +206,7 @@ export async function readPickedContextItem(input: {
   const type = artifactKindLabelFor(picked.extension);
   const facts: ItemFacts = {
     item,
-    title: titleOf(row.data) ?? type,
+    title: (version.contentSnapshot ? capturedTitleOf(bytes) : titleOf(row.data)) ?? type,
     type,
     mime: baseMime(version.mime),
   };

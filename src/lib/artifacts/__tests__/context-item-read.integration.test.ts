@@ -339,6 +339,37 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     expect(await read(runId, "c1")).toMatchObject({ text: "the first version" });
   });
 
+  // red-first-expect: the title that was captured
+  it("gives the title that was captured with a record, not one the row got later", async () => {
+    const retitle = (item: Pick, title: string) =>
+      admin.query(`UPDATE ${S}."objects" SET data = data || jsonb_build_object('title', $2::text) WHERE id = $1`, [item.artifactId, title]);
+    const captured = async (record: Record<string, unknown>) => {
+      const item = await seedItem("Captured title", JSON.stringify(record), "application/json");
+      await admin.query(
+        `INSERT INTO ${S}."object_content_snapshots" (id, org_id, object_id, content_digest, effective_base_type,
+           snapshot_schema_version, claim_disposition_fingerprint, representation_revision_id, resource_id, size_bytes)
+         VALUES ($1,$2,$3,'digest',$4,1,'fingerprint',$5,$6,1)`,
+        [`snap-${item.artifactId}`, ORG, item.artifactId, TYPE, item.revisionId, `res-${item.revisionId}`],
+      );
+      return item;
+    };
+    const titled = await captured({ title: "Captured title", body: "one" });
+    const untitled = await captured({ body: "two" });
+    const file = await seedItem("File title", '{"title":"inside the file"}', "application/json");
+    const runId = await seedRun();
+    await choose(runId, [titled, untitled, file]);
+    for (const item of [titled, untitled, file]) await retitle(item, "Later title");
+
+    const first = await read(runId, "c1");
+    expect(first, "the title that was captured").toMatchObject({ status: "text", title: "Captured title" });
+    // A record without a title is named by its type, never by the later title.
+    const second = await read(runId, "c2");
+    expect(second).toMatchObject({ status: "text", title: (second as { type: string }).type });
+    expect(JSON.stringify([first, second])).not.toContain("Later title");
+    // A file has no title of its own, so it goes by the name the item has now.
+    expect(await read(runId, "c3")).toMatchObject({ status: "text", title: "Later title" });
+  });
+
   it("gives nothing when the record cannot be written", async () => {
     const note = await seedItem("Note", "words");
     const runId = await seedRun();
@@ -452,7 +483,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     }
   });
 
-  it("reads the items of the outer agent and of the inner one by one list of names", async () => {
+  it("reads the items of two slots of one run by one list of names", async () => {
     const outer = await seedItem("Outer", "chosen for the outer agent");
     const inner = await seedItem("Inner", "chosen for the inner agent");
     const runId = await seedRun();
