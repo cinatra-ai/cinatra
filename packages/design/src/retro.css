@@ -2585,6 +2585,20 @@
   line-height: var(--tw-leading, inherit);
   border-radius: min(var(--radius-md), 12px);
 }
+/* "Add dashboard" keeps the small button of the retro theme; the default theme
+   draws the default size. */
+[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] {
+  height: calc(var(--spacing) * 7);
+  gap: var(--spacing);
+  padding-left: calc(var(--spacing) * 1.5);
+  font-size: 0.8rem;
+  line-height: var(--tw-leading, inherit);
+  border-radius: min(var(--radius-md), 12px);
+}
+[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] svg {
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+}
 
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of

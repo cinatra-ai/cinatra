@@ -39,9 +39,13 @@ import {
   ScopeDashboardsTab,
   ScopeDashboardsTabError,
 } from "@/components/dashboards/scope-dashboards-tab";
+import { ScopeAddDashboardButton } from "@/components/dashboards/scope-add-dashboard-button";
+import { ScopeAddSourcesProvider } from "@/components/dashboards/scope-add-sources";
+import { WorkspaceAddDashboardButton } from "@/components/dashboards/workspace-add-dashboard-button";
 import type {
   ScopeDashboardsTabData,
   ScopeDashboardTabRow,
+  ScopeReferenceSource,
 } from "@/components/dashboards/scope-dashboards-contract";
 
 afterEach(cleanup);
@@ -268,15 +272,31 @@ describe("row anatomy", () => {
 });
 
 describe("the look of each part, in the default theme and in the retro theme", () => {
-  /** The list, the empty box, the workspace caption and the error with Retry. */
+  /** The list, the empty box, the workspace caption, the error with Retry and
+   *  the two Add buttons. */
   function renderEveryState() {
     const caption = { kind: "entity", entityLabel: "Team: Growth" } as const;
     return render(
       <>
-        <ScopeDashboardsTab data={data({ rows: [ROW] })} caption={caption} />
+        <ScopeAddSourcesProvider scopeLabel="Team: Growth" reference={{} as ScopeReferenceSource}>
+          <ScopeDashboardsTab
+            data={data({ rows: [ROW] })}
+            caption={caption}
+            add={<ScopeAddDashboardButton />}
+          />
+        </ScopeAddSourcesProvider>
         <ScopeDashboardsTab data={data({ rows: [] })} caption={caption} />
         <div data-testid="workspace-tab">
-          <ScopeDashboardsTab data={data({ rows: [ROW] })} caption={{ kind: "workspace" }} />
+          <ScopeDashboardsTab
+            data={data({ rows: [ROW] })}
+            caption={{ kind: "workspace" }}
+            add={
+              <WorkspaceAddDashboardButton
+                createDashboard={async () => ({ ok: true }) as never}
+                reference={null}
+              />
+            }
+          />
         </div>
         <ScopeDashboardsTabError onRetry={() => {}} />
       </>,
@@ -312,6 +332,14 @@ describe("the look of each part, in the default theme and in the retro theme", (
       "padding-inline": "calc(var(--spacing) * 2.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
       "border-radius": "min(var(--radius-md), 12px)",
     },
+    '[data-slot="scope-add"] > [data-slot="button"]': {
+      height: "calc(var(--spacing) * 7)", gap: "var(--spacing)",
+      "padding-left": "calc(var(--spacing) * 1.5)", "font-size": "0.8rem", "line-height": "var(--tw-leading, inherit)",
+      "border-radius": "min(var(--radius-md), 12px)",
+    },
+    '[data-slot="scope-add"] > [data-slot="button"] svg': {
+      width: "calc(var(--spacing) * 3.5)", height: "calc(var(--spacing) * 3.5)",
+    },
   };
 
   /** Each retro rule of the tab in the style sheet, by its part. */
@@ -338,12 +366,15 @@ describe("the look of each part, in the default theme and in the retro theme", (
   });
 
   // Every other size follows the browser's font size through the scale of the theme.
-  // These are the retro theme's own: three texts in pixels, and the text and the corner's limit of its small button.
-  it("has no fixed size in a retro rule but the five the retro theme had", () => {
+  // These are the retro theme's own: three texts in pixels, and the text and the corner's limit of its small button
+  // (Add and Retry).
+  it("has no fixed size in a retro rule but those the retro theme had", () => {
     const fixed = Object.entries(retroRules()).flatMap(([part, values]) =>
       Object.entries(values).filter(([, value]) => /[\d.](?:px|rem|em|pt)\b/.test(value)).map(([name, value]) => `${part} ${name}: ${value}`),
     );
     expect(fixed.sort()).toEqual([
+      '[data-slot="scope-add"] > [data-slot="button"] border-radius: min(var(--radius-md), 12px)',
+      '[data-slot="scope-add"] > [data-slot="button"] font-size: 0.8rem',
       '[data-slot="scope-caption"] font-size: 13px',
       '[data-slot="scope-empty"] p + p font-size: 11px',
       '[data-slot="scope-empty"] p:first-child font-size: 12.5px',
@@ -369,6 +400,24 @@ describe("the look of each part, in the default theme and in the retro theme", (
   ])("draws %s with the default classes and no other", (part, classes) => {
     const drawn = Array.from(renderEveryState().querySelector(part)?.classList ?? []);
     expect(drawn.sort()).toEqual(classes.split(" ").sort());
+  });
+
+  it("draws both Add buttons at the default button size", () => {
+    const buttons = renderEveryState().querySelectorAll('[data-slot="scope-add"] > [data-slot="button"]');
+    expect(buttons.length).toBe(2);
+    for (const button of buttons) {
+      expect(button.getAttribute("data-size")).toBe("default");
+      expect(button.classList.contains("h-8")).toBe(true);
+    }
+  });
+
+  // jsdom lays nothing out: the classes that make the row break are held here.
+  // The name has a width to start from, so the row's controls take a new line
+  // before they squeeze the name or lie over it.
+  it("lets a row's controls flow to a new line, in both themes", () => {
+    const name = renderEveryState().querySelector('[data-slot="scope-name"]')?.parentElement;
+    expect(name?.className).toBe("min-w-0 flex-[1_1_9rem]");
+    expect(name?.parentElement?.classList.contains("flex-wrap")).toBe(true);
   });
 
   it("draws Retry as the extra small button", () => {

@@ -189,7 +189,9 @@ function ScopeRow({
       >
         <LayoutDashboard className="size-[17px]" />
       </span>
-      <div className="min-w-0 flex-1">
+      {/* The name starts from a width of its own: on a narrow row the controls
+          take a new line (§X) before they squeeze the name. */}
+      <div className="min-w-0 flex-[1_1_9rem]">
         <span data-slot="scope-name" className="text-sm font-medium text-foreground">
           {row.name}
         </span>
