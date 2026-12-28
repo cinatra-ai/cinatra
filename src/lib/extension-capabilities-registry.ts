@@ -1,9 +1,11 @@
 import "server-only";
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   KnownCapabilityId,
   NangoSystemSurface,
   ResolvedCapabilityProvider,
+  SavedNangoConnection,
 } from "@cinatra-ai/sdk-extensions";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
@@ -325,6 +327,49 @@ const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
   return proceed();
 };
 
+/** A saved record that an action removed: its key, its connection, and whom it was saved for. */
+export type RemovedRecord = Pick<SavedNangoConnection, "connectorKey" | "connectionId" | "scope">;
+
+// The records the action that runs now has removed. One storage for the process:
+// the bundler gives a route and the start of the application their own copy of
+// this module, and a connector's code may hold the gateway of the other one.
+const REMOVED_RECORDS_KEY = Symbol.for("@cinatra-ai/host:removed-connection-records/v1");
+const removedRecordsHolder = globalThis as { [k: symbol]: AsyncLocalStorage<RemovedRecord[]> | undefined };
+const removedRecords = (removedRecordsHolder[REMOVED_RECORDS_KEY] ??= new AsyncLocalStorage<RemovedRecord[]>());
+/** Says of a gateway that it is guarded already, by whichever copy of this module. */
+const GUARDED = Symbol.for("@cinatra-ai/host:guarded-connection-gateway/v1");
+
+/**
+ * Run an action and answer which saved records IT removed through the gateway.
+ * Another action that runs at the same time has its own list. The list is closed
+ * when the action has answered: what work it left running removes later is not in it.
+ */
+export async function runNotingRemovedRecords(
+  run: () => unknown,
+): Promise<{ result: unknown; removed: readonly RemovedRecord[] }> {
+  const removed: RemovedRecord[] = [];
+  const result = await removedRecords.run(removed, async () => run());
+  return { result, removed: [...removed] };
+}
+
+/**
+ * Remove records and note them for the action that runs now. The gateway takes them
+ * out of its store before it first waits, so what is listed here is what goes. Around
+ * a gateway that is guarded already, the inner guard notes them.
+ */
+async function removesRecords(
+  gateway: NangoSystemSurface,
+  records: () => SavedNangoConnection[],
+  proceed: () => Promise<unknown>,
+): Promise<unknown> {
+  const noted = removedRecords.getStore();
+  if (!noted || (gateway as { [GUARDED]?: boolean })[GUARDED]) return proceed();
+  const listed = records();
+  const result = await proceed();
+  noted.push(...listed);
+  return result;
+}
+
 const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, GatewayMemberRule> = {
   listNangoConnectionAddresses: "no-connection-change",
   readNangoOAuthClientConfigurationPresence: "no-connection-change",
@@ -363,15 +408,18 @@ const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, Gate
     });
     return proceed();
   },
-  removeNangoConnectionRecord: async ({ args, decide, proceed }) => {
-    await decide({ connectorKey: text(args[0]), connectionIds: [text(args[1])] });
-    return proceed();
+  removeNangoConnectionRecord: async ({ gateway, args, decide, proceed }) => {
+    const [connectorKey, connectionId, options] = args as Parameters<NangoSystemSurface["removeNangoConnectionRecord"]>;
+    await decide({ connectorKey: text(connectorKey), connectionIds: [text(connectionId)] });
+    const saved = () =>
+      gateway.listSavedNangoConnections(connectorKey, options).filter((c) => c.connectionId === connectionId);
+    return removesRecords(gateway, saved, proceed);
   },
   clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
     const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
     const cleared = gateway.listSavedNangoConnections(connectorKey, options);
     await decide({ connectorKey, connectionIds: cleared.map((c) => c.connectionId) });
-    return proceed();
+    return removesRecords(gateway, () => gateway.listSavedNangoConnections(connectorKey, options), proceed);
   },
   deleteNangoConnection: deletesOne,
   deleteNangoConnectionStrict: deletesOne,
@@ -486,6 +534,7 @@ function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown
   };
   const guarded = new Proxy(target, {
     get: (raw, prop) => {
+      if (prop === GUARDED) return true;
       const value: unknown = Reflect.get(raw, prop, raw);
       if (typeof prop === "symbol" || typeof value !== "function") return value;
       const known = members.get(prop);

@@ -9,15 +9,20 @@ import "server-only";
 // code: the loader of that code stored it beside the action's handler. So there
 // is no choice between installed versions, and the code that runs decides.
 //
+// Which records the action removed is noted where they are removed, in the
+// connection gateway, and for this action only. A connector that removes its
+// record another way notes nothing, and the registration stays.
+//
 // A disconnect cleans up only the connections of the person's own organization,
 // and of those only the person's own and the ones saved for the whole app.
 
 import {
-  listConnectionIdentitiesOfConnector,
+  readNangoConnectionByNaturalKey,
   softDeleteNangoConnection,
 } from "@cinatra-ai/extensions/connection-identity-store";
-import { savedRecordOf } from "@/lib/connection-identity-seam";
+import { hasSavedRecord } from "@/lib/connection-identity-seam";
 import { chooseConnectorUiRender, type ConnectorUiManifest } from "@/lib/connector-ui-render";
+import { runNotingRemovedRecords, type RemovedRecord } from "@/lib/extension-capabilities-registry";
 
 type Action = { packageName: string; actionId: string; setupManifest?: ConnectorUiManifest | null };
 /** From the session, as the save road reads them when it registers a connection. */
@@ -32,19 +37,22 @@ function isDisconnect({ actionId, setupManifest }: Action): boolean {
     .some((field) => field.kind === "named-action" && field.actionId === actionId && field.role === "disconnect");
 }
 
-/** The action has run (or is about to): a fault here is logged, never its answer. */
-async function guarded<T>(packageName: string, otherwise: T, step: () => Promise<T>): Promise<T> {
-  try {
-    return await step();
-  } catch (error) {
-    console.error(`[connection-disconnect] the registrations of ${packageName} could not be checked:`, error);
-    return otherwise;
-  }
+/** End the registration of a removed record, when it is this connector's and within the person's reach. */
+async function endRegistration(packageName: string, person: Person, removed: RemovedRecord): Promise<void> {
+  const { connectorKey, connectionId, scope } = removed;
+  const row = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (row?.connectorPackageId !== packageName) return;
+  const own = row.ownerUserId === person.userId;
+  if (row.organizationId === null ? !own : row.organizationId !== person.organizationId) return;
+  if (scope === "user" && !own) return;
+  // Asked at the write: a connect in between has saved a new record.
+  await softDeleteNangoConnection(row.id, () => !hasSavedRecord(connectorKey, connectionId));
 }
 
 /**
  * Run one named action. When it is a disconnect and ends without an error, end the
- * registrations whose saved record went away in it.
+ * registrations of the records it removed. The disconnect has happened by then, so
+ * a fault is logged, never its answer, and does not stop the next registration.
  */
 export async function runEndingDisconnectedRegistrations(
   action: Action,
@@ -53,16 +61,13 @@ export async function runEndingDisconnectedRegistrations(
 ): Promise<unknown> {
   if (!isDisconnect(action)) return run();
   const { packageName } = action;
-  const before = await guarded(packageName, [], async () =>
-    (await listConnectionIdentitiesOfConnector(packageName, person)).filter((row) => {
-      const saved = savedRecordOf(row);
-      return saved && (saved.scope !== "user" || row.ownerUserId === person.userId);
-    }),
-  );
-  const result = await run();
-  await guarded(packageName, undefined, async () => {
-    // Asked again at the write: a connect in between has saved a new record.
-    for (const row of before) await softDeleteNangoConnection(row.id, () => !savedRecordOf(row));
-  });
+  const { result, removed } = await runNotingRemovedRecords(run);
+  for (const record of removed) {
+    try {
+      await endRegistration(packageName, person, record);
+    } catch (error) {
+      console.error(`[connection-disconnect] a registration of ${packageName} could not be ended:`, error);
+    }
+  }
   return result;
 }

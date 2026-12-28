@@ -23,14 +23,17 @@ type Surface = ReturnType<typeof surface>;
 const state = vi.hoisted(() => ({
   user: "admin-a",
   organization: "org-1" as string | null,
-  settled: undefined as Promise<unknown> | undefined,
+  first: undefined as Promise<unknown> | undefined,
+  other: undefined as Promise<unknown> | undefined,
+  waits: 0,
+  failsFor: "",
+  /** What happens during the next reads of a registration, in order. */
+  duringReads: [] as (undefined | (() => Promise<unknown>))[],
   privately: [] as string[],
   rows: [] as ConnectionRow[],
   policies: new Map<string, Record<string, unknown>>(),
   saved: [] as string[],
   storeFails: "" as "" | "reading" | "ending",
-  /** How often the registrations of the connector were listed. Other reads are not counted. */
-  lists: 0,
   image: {} as Surface,
   installs: [] as Record<string, unknown>[],
   trusted: true,
@@ -53,21 +56,15 @@ const query = async (sql: string, values: unknown[]) => {
     return { rows: [row] };
   }
   if (sql.includes("SET deleted_at = now()")) {
-    if (state.storeFails === "ending") throw new Error("the store is unreachable");
+    if (state.storeFails === "ending" && (!state.failsFor || state.failsFor === values[0])) throw new Error("the store is unreachable");
     for (const row of rows) if (row.id === values[0] && !row.deleted_at) row.deleted_at = new Date();
     return { rows: [] };
   }
-  if (sql.includes("connector_package_id = $1")) {
-    state.lists += 1;
-    if (state.storeFails === "reading") throw new Error("the store is unreachable");
-    const [connector, organization, person] = values;
-    const named = sql.includes("organization_id = $2") && sql.includes("organization_id IS NULL AND owner_user_id = $3");
-    return {
-      rows: rows.filter((row) => row.connector_package_id === connector && !row.deleted_at &&
-        (!named || (row.organization_id === null ? row.owner_user_id === person : row.organization_id === organization))),
-    };
-  }
-  return { rows: live(values[0], values[1]) };
+  // The gateway reads the registration too, before the record goes.
+  if (state.storeFails === "reading" && state.saved.length === 0) throw new Error("the store is unreachable");
+  const found = live(values[0], values[1]);
+  await state.duringReads.shift()?.();
+  return { rows: found };
 };
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
@@ -127,6 +124,7 @@ import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 type Gateway = {
   saveNangoConnectionRecord(key: string, record: { connectionId: string; providerConfigKey: string; scope?: "user" }): Promise<void>;
   clearNangoConnectionRecords(key: string): Promise<void>;
+  removeNangoConnectionRecord(key: string, connectionId: string): Promise<void>;
 };
 type Action = { id: string; handler: (input: unknown) => Promise<unknown> };
 
@@ -170,12 +168,23 @@ function register(ctx: { ui: { registerAction(action: Action): void } }, version
     state.ranBy = version;
     if (input === "fails") throw new Error("the service is unreachable");
     if (input === "the second, and fails") {
-      state.saved = state.saved.filter((id) => id !== "second");
+      await gateway().removeNangoConnectionRecord(KEY, "second");
       throw new Error("the page could not be refreshed");
     }
+    if (input === "the second, then waits") {
+      await gateway().removeNangoConnectionRecord(KEY, "second");
+      await state.other;
+      return { banner: "cleared" };
+    }
+    if (input === "the second after the answer") {
+      await gateway().removeNangoConnectionRecord(KEY, ID);
+      void Promise.resolve(state.first).then(() => gateway().removeNangoConnectionRecord(KEY, "second"));
+      return { banner: "cleared" };
+    }
     if (input === "one of two") {
-      await state.settled;
-      state.saved = state.saved.filter((id) => id !== ID);
+      state.waits += 1;
+      await state.first;
+      await gateway().removeNangoConnectionRecord(KEY, ID);
       return { banner: "cleared" };
     }
     if (input === "late") await new Promise((resolve) => setTimeout(resolve, 45_000));
@@ -235,10 +244,40 @@ const press = async (actionId: string, input?: string, installId = "install-1") 
 const live = () => state.rows.filter((row) => !row.deleted_at);
 const narrowed = { runListVisibility: ["team:t-1"], runDataVisibility: ["team:t-1"], runExecuteVisibility: ["team:t-1"] };
 
+/** The connection service, with the records in the test's own state. */
+const connectionService = () => ({
+  packageName: "@example/connection-service",
+  impl: {
+    isNangoConfigured: () => true,
+    getNangoStatus: () => ({ status: "connected", detail: "" }),
+    getNangoSettings: () => ({}),
+    providerConfigKeys: { [KEY]: "made-up" },
+    connectionIds: { [KEY]: ID },
+    listSavedNangoConnections: (key: string) =>
+      state.saved
+        .map((connectionId) => ({
+          connectionId,
+          connectorKey: connectionId === "other" ? "otherKey" : KEY,
+          scope: state.privately.includes(connectionId) ? "user" : "app",
+        }))
+        .filter((saved) => saved.connectorKey === key),
+    saveNangoConnectionRecord: async (_: string, record: { connectionId: string; scope?: string }) => {
+      state.saved = [record.connectionId];
+      state.privately = record.scope === "user" ? [record.connectionId] : [];
+    },
+    removeNangoConnectionRecord: async (_: string, connectionId: string) => {
+      state.saved = state.saved.filter((id) => id !== connectionId);
+    },
+    clearNangoConnectionRecords: async () => {
+      state.saved = [];
+    },
+  },
+});
+
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "cinatra-disconnect-"));
   Object.assign(state, {
-    user: "admin-a", organization: "org-1", settled: undefined, rows: [], saved: [], privately: [], storeFails: "", trusted: true,
+    user: "admin-a", organization: "org-1", first: undefined, other: undefined, waits: 0, failsFor: "", duringReads: [], rows: [], saved: [], privately: [], storeFails: "", trusted: true,
   });
   state.policies.clear();
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -247,36 +286,11 @@ beforeEach(async () => {
   __resetCapabilityRegistry();
   __resetExtensionUiRegistry();
   __resetVersionKeyedServingForTests();
-  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@example/connection-service",
-    impl: {
-      isNangoConfigured: () => true,
-      getNangoStatus: () => ({ status: "connected", detail: "" }),
-      getNangoSettings: () => ({}),
-      providerConfigKeys: { [KEY]: "made-up" },
-      connectionIds: { [KEY]: ID },
-      listSavedNangoConnections: (key: string) =>
-        state.saved
-          .map((connectionId) => ({
-            connectionId,
-            connectorKey: connectionId === "other" ? "otherKey" : KEY,
-            scope: state.privately.includes(connectionId) ? "user" : "app",
-          }))
-          .filter((saved) => saved.connectorKey === key),
-      saveNangoConnectionRecord: async (_: string, record: { connectionId: string; scope?: string }) => {
-        state.saved = [record.connectionId];
-        state.privately = record.scope === "user" ? [record.connectionId] : [];
-      },
-      clearNangoConnectionRecords: async () => {
-        state.saved = [];
-      },
-    },
-  });
+  registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, connectionService());
   await startImage();
   expect(await press("save")).toBe(200);
   expect(live()).toMatchObject([{ owner_user_id: "admin-a", connector_package_id: PACKAGE }]);
   state.policies.set(live()[0].id, narrowed);
-  state.lists = 0;
 });
 afterEach(async () => {
   __resetCapabilityRegistry();
@@ -389,26 +403,103 @@ it("keeps the other connection of the same connector", async () => {
   expect(live().map((row) => row.id)).toEqual(["second"]);
 });
 
-/** Two disconnects at once: the other one drops its record and then ends in an error. */
-it.each([
-  ["of another organization", { organization_id: "org-2", owner_user_id: "admin-b" }, false],
-  ["of another organization, by the same person", { organization_id: "org-2", owner_user_id: "admin-a" }, false],
-  ["of another person without an organization", { organization_id: null, owner_user_id: "admin-b" }, true],
-  ["of one other person in the same organization", { organization_id: "org-1", owner_user_id: "admin-b" }, true],
-])("cleans up only the connections of its own organization and person, not one %s", async (_, owner, onePerson) => {
+const second = (owner: Partial<ConnectionRow> = {}, scope: "app" | "user" = "app") => {
   state.rows.push({ ...state.rows[0], ...owner, id: "second", connection_id: "second" });
   state.saved.push("second");
-  if (onePerson) state.privately.push("second");
-  let settle = () => {};
-  state.settled = new Promise<void>((resolve) => { settle = resolve; });
-  const own = press("clear", "one of two");
-  await vi.waitFor(() => expect(state.lists).toBe(1));
-  Object.assign(state, { user: owner.owner_user_id, organization: owner.organization_id });
+  if (scope === "user") state.privately.push("second");
+};
+const ids = () => live().map((row) => row.id);
+const pause = () => {
+  let go = () => {};
+  const until = new Promise<void>((resolve) => { go = resolve; });
+  return { until, go };
+};
+
+it("ends for each of two disconnects at once only what it removed itself", async () => {
+  second();
+  const [first, other] = [pause(), pause()];
+  Object.assign(state, { first: first.until, other: other.until });
+  const one = press("clear", "one of two");
+  await vi.waitFor(() => expect(state.waits).toBe(1));
+  const two = press("clear", "the second, then waits");
+  await vi.waitFor(() => expect(state.saved).toEqual([ID]));
+  first.go();
+  expect(await one).toBe(200);
+  expect(ids()).toEqual(["second"]);
+  other.go();
+  expect(await two).toBe(200);
+  expect(ids()).toEqual([]);
+});
+
+it("keeps the registration of a disconnect that fails while another one succeeds", async () => {
+  second();
+  const first = pause();
+  state.first = first.until;
+  const one = press("clear", "one of two");
+  await vi.waitFor(() => expect(state.waits).toBe(1));
   expect(await press("clear", "the second, and fails")).toBe(500);
-  settle();
-  expect(await own).toBe(200);
+  first.go();
+  expect(await one).toBe(200);
   expect(state.saved).toEqual([]);
-  expect(live().map((row) => row.id)).toEqual(["second"]);
+  expect(ids()).toEqual(["second"]);
+});
+
+it("does not count what is removed after the action has answered, while the registrations are being ended", async () => {
+  second();
+  const first = pause();
+  state.first = first.until;
+  // The first read is the ownership check of the removal, the second one is the cleanup's.
+  state.duringReads = [undefined, async () => {
+    first.go();
+    await vi.waitFor(() => expect(state.saved).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }];
+  expect(await press("clear", "the second after the answer")).toBe(200);
+  expect(state.saved).toEqual([]);
+  expect(ids()).toEqual(["second"]);
+});
+
+it.each([
+  ["for the whole app, of another organization", { organization_id: "org-2", owner_user_id: "admin-a" }, "app"],
+  ["for the whole app, of another person without an organization", { organization_id: null, owner_user_id: "admin-b" }, "app"],
+  ["of one other person in the same organization", { organization_id: "org-1", owner_user_id: "admin-b" }, "user"],
+] as const)("keeps a registration outside the person's reach, although its record went away too: %s", async (_, owner, scope) => {
+  second(owner, scope);
+  expect(await press("clear")).toBe(200);
+  expect(state.saved).toEqual([]);
+  expect(ids()).toEqual(["second"]);
+});
+
+it("ends every other registration when ending one of them fails", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  second();
+  state.storeFails = "ending";
+  state.failsFor = "row-1";
+  expect(await press("clear")).toBe(200);
+  expect(ids()).toEqual(["row-1"]);
+  expect(logged).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["this copy of the module", false, 0],
+  ["this copy of the module around another one", true, 2],
+])("counts what went at the removal, not at the ownership check before it: guarded by %s", async (_, copied, readsBefore) => {
+  if (copied) {
+    vi.resetModules();
+    const copy = await import("@/lib/extension-capabilities-registry");
+    expect(copy.registerCapabilityProvider).not.toBe(registerCapabilityProvider);
+    copy.registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, connectionService());
+  }
+  second();
+  let other: number | undefined;
+  state.duringReads = [
+    ...Array.from({ length: readsBefore }, () => undefined),
+    async () => { other = await press("clear", "the second, and fails"); },
+  ];
+  expect(await press("clear")).toBe(200);
+  expect(other).toBe(500);
+  expect(state.saved).toEqual([]);
+  expect(ids()).toEqual(["second"]);
 });
 
 it("ends the registration of a connection of the whole app that another person of the organization made", async () => {
@@ -417,11 +508,16 @@ it("ends the registration of a connection of the whole app that another person o
   expect(live()).toEqual([]);
 });
 
-it("ends the person's own registration without an organization", async () => {
-  state.rows[0].organization_id = null;
-  state.organization = null;
+it.each([
+  ["ends the person's own registration without an organization, in a session without one", null, null, 0],
+  ["ends the person's own registration without an organization, in a session with one", null, "org-1", 0],
+  ["keeps the person's own registration of an organization, in a session without one", "org-1", null, 1],
+])("%s", async (_, registered, session, left) => {
+  state.rows[0].organization_id = registered;
+  state.organization = session;
   expect(await press("clear")).toBe(200);
-  expect(live()).toEqual([]);
+  expect(state.saved).toEqual([]);
+  expect(live()).toHaveLength(left);
 });
 
 it("registers another person who connects next, with the default sharing", async () => {
@@ -432,11 +528,10 @@ it("registers another person who connects next, with the default sharing", async
   expect(state.policies.get(live()[0].id)).toMatchObject({ runListVisibility: ["workspace"], seededDefault: true });
 });
 
-it("keeps the registration when saving a new key fails, and does not list the registrations of the connector", async () => {
+it("keeps the registration when saving a new key fails", async () => {
   expect(await press("save", "bad key")).toBe(200);
   expect(state.saved).toEqual([]);
   expect(live()).toHaveLength(1);
-  expect(state.lists).toBe(0);
 });
 
 it.each([
