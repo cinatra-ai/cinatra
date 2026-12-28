@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -443,9 +443,15 @@ export async function isVersionPublished(
   }
 }
 
-async function stageTemplateLicense(input: PublishAgentPackageInput, config: VerdaccioConfig, tempDir: string) {
+async function stageTemplateLicense(
+  input: PublishAgentPackageInput,
+  config: VerdaccioConfig,
+  tempDir: string,
+  publishedName: string,
+) {
   const name = input.template.packageName;
-  if (!name) return;
+  // A license goes out only under the name of the package that declares it.
+  if (name !== publishedName) return;
   const { resolveAgentRootDirForRead } = await import("../mcp/agent-source-paths");
   const dir = resolveAgentRootDirForRead(name.slice(name.lastIndexOf("/") + 1));
   if (!dir) return;
@@ -461,13 +467,13 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
     if (size > MAX_SCAN_BYTES) throw new Error(`${label(file)} is too large to scan for credentials.`);
   }
   const checkSourceSize = async (file: string) => {
-    const info = await stat(path.join(dir, file)).catch((error: NodeJS.ErrnoException) => {
+    const info = await lstat(path.join(dir, file)).catch((error: NodeJS.ErrnoException) => {
       if (file === "package.json" && (error.code === "ENOENT" || error.code === "ENOTDIR")) return null;
       if (file === "package.json") throw new LicenseFileUnreadableError(file);
       throw new Error(unreadable);
     });
     if (!info) return false;
-    // A pipe would block the read.
+    // A link can lead out of the folder, and a pipe would block the read.
     if (!info.isFile()) throw new Error(`${label(file)} is not a regular file.`);
     checkSize(file, info.size);
     return true;
@@ -543,7 +549,7 @@ export async function publishAgentPackage(
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
-    packageFiles = (await stageTemplateLicense(input, resolvedConfig, tempDir)) ?? packageFiles;
+    packageFiles = (await stageTemplateLicense(input, resolvedConfig, tempDir, packageFiles.manifest.name)) ?? packageFiles;
     await Promise.all(
       Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
         const dest = path.join(tempDir, fileName);

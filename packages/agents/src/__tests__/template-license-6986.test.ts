@@ -69,9 +69,9 @@ async function writeSource(manifest: Record<string, unknown>, files: Record<stri
   return dir;
 }
 
-function publish(packageName: string | null = PKG) {
+function publish(packageName: string | null = PKG, name = "Lantern courier agent") {
   const template = {
-    id: "tpl-lantern", orgId: "org-lantern", name: "Lantern courier", description: "Carries lantern notes.",
+    id: "tpl-lantern", orgId: "org-lantern", name, description: "Carries lantern notes.",
     sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
     inputSchema: {}, outputSchema: null, approvalPolicy: { steps: [] }, hitlScreens: [], compiledPlan: [],
     executionProvider: "wayflow", triggerMode: "manual", gatedSteps: [], ownerLevel: "organization",
@@ -88,7 +88,7 @@ function publish(packageName: string | null = PKG) {
 }
 
 /** Unpacks the one package the registry received. */
-async function received(): Promise<{ dir: string; manifest: { license?: unknown }; listed: { license?: unknown } }> {
+async function received(): Promise<{ dir: string; manifest: { name?: string; license?: unknown }; listed: { license?: unknown } }> {
   expect(sent).toHaveLength(1);
   const tarball = Buffer.from(Object.values(sent[0]._attachments)[0].data, "base64");
   const file = path.join(work, "received.tgz");
@@ -102,14 +102,16 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   async function carried(license: unknown) {
     await publish();
     const { dir, manifest, listed } = await received();
+    expect(manifest.name).toBe(PKG);
     expect(manifest.license).toEqual(license);
     expect(listed.license).toEqual(license);
     return dir;
   }
 
-  async function unchanged(packageName?: string | null) {
-    await publish(packageName);
+  async function unchanged(packageName?: string | null, templateName?: string, publishedName = PKG) {
+    await publish(packageName, templateName);
     const { dir, manifest, listed } = await received();
+    expect(manifest.name).toBe(publishedName);
     expect(manifest).not.toHaveProperty("license");
     expect(listed).not.toHaveProperty("license");
     expect((await fs.readdir(dir)).sort()).toEqual(["README.md", "cinatra", "package.json"]);
@@ -156,6 +158,11 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   it("ignores another package with the same slug", async () => {
     await writeSource({ name: "@other/lantern-courier-agent", license: "MIT" }, { LICENSE: "Other" });
     await unchanged();
+  });
+
+  it("carries nothing when the package is published under another name than the source's", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    await unchanged(PKG, "Lantern courier", "@lantern-ns/lantern-courier");
   });
 
   // red-first-pin: answers an existing version before looking at an invalid source
@@ -295,14 +302,13 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(await refused(/package\.json:\d+.*credential/)).not.toMatch(/eyJ|hbGci|zdWI|bGFud/);
   });
 
-  it("reports an unreadable manifest when stat fails on a symlink loop", async () => {
+  it("refuses a package.json that is a link to a file outside the folder", async () => {
     const file = path.join(await writeSource({}), "package.json");
+    const outside = path.join(work, "outside.json");
+    await writeFile(outside, JSON.stringify({ name: PKG, license: "MIT" }));
     await fs.unlink(file);
-    await fs.symlink("package.json", file);
-    const reads = vi.spyOn(fs, "readFile");
-    await expect(publish()).rejects.toThrow(/^package\.json of the package cannot be read/);
-    expect(reads.mock.calls.map(([name]) => name)).not.toContain(file);
-    expect(sent).toEqual([]);
+    await fs.symlink(outside, file);
+    expect(await refused(/not a regular file/)).toBe("package.json is not a regular file.");
   });
 
   it("refuses malformed source JSON without exposing its contents", async () => {
