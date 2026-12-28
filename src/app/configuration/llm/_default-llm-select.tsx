@@ -15,8 +15,8 @@ type DefaultProvidersCardProps = {
   /**
    * S3 (cinatra#2388): the providers whose active connector declares
    * `defaultCapable`, serialized by the server page. The LLM provider selector
-   * is ENABLED and offers exactly this set, none when no such connector is
-   * active (cinatra#5115); the change posts to the EXPLICIT split action
+   * is ENABLED and offers exactly this set, and is disabled when no such
+   * connector is active (cinatra#5115); the change posts to the EXPLICIT split action
    * (`setDefaultLlmProviderAction`), which routes through the provider-commit
    * machine's Administration transition.
    */
@@ -157,7 +157,7 @@ export function DefaultProvidersCard({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={llmValue} onValueChange={setLlmValue}>
+          <Select value={llmValue} onValueChange={setLlmValue} disabled={defaultCapableProviders.length === 0}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
               <SelectValue>{PROVIDER_LABELS[llmValue] ?? llmValue}</SelectValue>
             </SelectTrigger>

@@ -86,10 +86,15 @@ async function open() {
     await act(async () => root.render(page));
   };
   await refresh();
-  const trigger = () => container.querySelector('[data-testid="default-llm-provider-select"]')!;
+  const trigger = () => container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-select"]')!;
   const change = () => container.querySelector<HTMLButtonElement>('[data-testid="default-llm-provider-change"]')!;
   return {
     refresh,
+    disabled: () => trigger().disabled,
+    opens: async () => {
+      await press(trigger(), "ArrowDown");
+      return document.querySelector('[role="listbox"]') !== null;
+    },
     read: async () => {
       const field = trigger().textContent;
       await press(trigger(), "ArrowDown");
@@ -133,8 +138,15 @@ it("an active connector that does not offer its provider as the default is not i
   expect((await (await open()).read()).options).toEqual([FIRST]);
 });
 
-it("without an active connector the field names the stored default, the list is empty and nothing can be sent", async () => {
-  expect(await (await open()).read()).toEqual({ field: "OpenAI", options: [], checked: [], canChange: false });
+it("without an active connector the field names the stored default, is disabled and does not open, and nothing can be sent", async () => {
+  const page = await open();
+  expect(page.disabled()).toBe(true);
+  expect(await page.opens()).toBe(false);
+  expect(await page.read()).toEqual({ field: "OpenAI", options: [], checked: [], canChange: false });
+  activate(FIRST);
+  await page.refresh();
+  expect(page.disabled()).toBe(false);
+  expect(await page.opens()).toBe(true);
 });
 
 it("the field names a stored default whose connector is not active, and the list does not offer it", async () => {
