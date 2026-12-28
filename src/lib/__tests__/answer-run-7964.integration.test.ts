@@ -389,13 +389,18 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await answers[1]!.text()).toContain("From the second assistant");
   });
 
-  it("waits for the page to save that several assistants answer, when both questions are faster", async () => {
+  it.each([
+    ["directly after the first one, and the save 0.6 s later", 0, 600],
+    // The first answer says that it is alive every 3 s: here 0.3 s after the second question.
+    ["shortly before the first answer says that it is alive, and the save 1 s later", 2_700, 1_000],
+  ])("waits for the page to save that several assistants answer: the second question comes %s", async (_when, pause, late) => {
     const threadId = await conversation();
     const one = held("From the first assistant");
     const two = held("From the second assistant");
     const first = await ask(threadId, one.producer, "m-1");
+    await delay(pause);
     const second = ask(threadId, two.producer, "m-2");
-    await delay(600);
+    await delay(late);
     expect(two.asked()).toBe(0);
     await db.query(`UPDATE ${THREADS} SET scalars = '{"slackMode": true}' WHERE id = $1`, [threadId]);
     expect((await second).status).toBe(200);
