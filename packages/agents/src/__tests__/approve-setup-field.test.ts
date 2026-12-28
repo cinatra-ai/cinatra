@@ -253,6 +253,26 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     expect(stringChunks).not.toContain('{"url":"https://example.com"}');
   });
 
+  it("records the submitted values as the person's own only at a person's door (cinatra#7458)", async () => {
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: {} });
+    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tpl-p",
+      inputSchema: { properties: { site: {}, page: {}, count: { type: "integer", default: 5 } }, required: ["count"] } });
+    const answer = async (values: unknown, fieldName?: string, answeredBy?: "person") => {
+      dbWrites.length = 0;
+      await approveReviewTaskInternal("setup-run-p", "actor-1", values, fieldName, null, undefined, undefined, answeredBy);
+      const write = dbWrites[0]!.set.personAnsweredInputs as { queryChunks: unknown[] } | undefined;
+      return write?.queryChunks.filter((chunk) => typeof chunk === "string");
+    };
+    // red-first-expect: one field answered by a person
+    expect(await answer({ site: "7" }, "site", "person"), "one field answered by a person").toEqual(['{"site":"7"}']);
+    expect(await answer({ site: "7", page: "8", approved: true }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
+    // The agent's own default is no answer, and neither is a confirmation without a value.
+    expect(await answer({}, "count", "person")).toBeUndefined();
+    // Every other door: the resume tool, the lent Continue, the resume route of another service.
+    expect(await answer({ site: "7" }, "site")).toBeUndefined();
+    expect(await answer({ site: "7", page: "8" })).toBeUndefined();
+  });
+
   // ---------------------------------------------------------------------------
   // #76 regression: the inputParams merge and the pending_approval -> queued
   // status flip used to be two sequential UPDATE statements; a crash between

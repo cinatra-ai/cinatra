@@ -12,6 +12,7 @@
  *   CINATRA_TEST_DB_URL=postgres://user:pass@localhost:5432/db \
  *     pnpm --filter @cinatra-ai/agents test:integration passthrough-declared-step-3745
  */
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
@@ -281,7 +282,7 @@ describe.skipIf(!HAS_DB)("a tool that opens no such road", () => {
 });
 
 describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
-  it("calls the stored connection and refuses a change after release", async () => {
+  it("calls the connection a person answered in the setup form, and no other", async () => {
     const step = "publish_page";
     const tool = "example_page_publish";
     const doc = JSON.parse(FLOW);
@@ -289,20 +290,36 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     doc.data_flow_connections = doc.data_flow_connections.map((e: ReturnType<typeof edge>) =>
       e.destination_node.$component_ref === step && e.destination_input === "site" ? edge("start", "chosen", step, "site") : e);
     const flow = JSON.stringify(doc);
-    for (const changed of [false, true]) {
+    const { resumeRunFromSetupApproval } = await import("../resume-run-from-setup-approval");
+    const site = SENT.site;
+    // `start`: what the run was started with. `answers`: what came in at its setup form, and whether a person gave it.
+    for (const [name, start, answers, later, served] of [
+      ["a person's answer", {}, [[site, true]], null, true],
+      ["a person's answer over the start value", { chosen: "site-2" }, [[site, true]], null, true],
+      ["a start that brings the value", { chosen: site }, [], null, false],
+      ["an answer that no person gave", {}, [[site, false]], null, false],
+      ["a person's other answer", { chosen: site }, [["site-2", true]], null, false],
+      ["a later answer that no person gave", {}, [["site-2", true], [site, false]], null, false],
+      ["a change after the release", {}, [[site, true]], "site-2", false],
+    ] as const) {
       h.calls.length = 0;
       const run = await seedRun(flow);
-      const choose = (chosen: string) => admin.query(`UPDATE ${S}."agent_runs" SET input_params = $2 WHERE id = $1`,
-        [run.id, JSON.stringify({ chosen })]);
-      await choose(SENT.site);
+      const set = (columns: string, ...values: unknown[]) => admin.query(`UPDATE ${S}."agent_runs" SET ${columns} WHERE id = $1`, [run.id, ...values]);
+      await set("input_params = $2", JSON.stringify(start));
+      for (const [chosen, person] of answers) {
+        await set("status = 'pending_approval'");
+        await resumeRunFromSetupApproval(run.id, sql`input_params::jsonb || ${JSON.stringify({ chosen })}::jsonb`, AUTHORITY,
+          { personAnswers: person ? { chosen } : null });
+      }
+      await set("status = 'running'");
       const decision = await card(run, step, { rows: ROWS.slice(1) });
-      if (changed) await choose("site-2");
+      if (later) await set("input_params = $2", JSON.stringify({ chosen: later }));
       const answer = await call(run, { step, tool, decision, flow });
-      if (changed) {
-        await expectRefused(run, answer, "passthrough_step_argument_not_shown");
+      if (served) {
+        expect(answer.status, name).toBe(200);
+        expect(h.calls, name).toEqual([{ tool, input: REACHED }]);
       } else {
-        expect(answer.status).toBe(200);
-        expect(h.calls).toEqual([{ tool, input: REACHED }]);
+        await expectRefused(run, answer, "passthrough_step_argument_not_shown");
       }
     }
   });

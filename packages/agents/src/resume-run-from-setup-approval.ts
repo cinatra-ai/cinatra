@@ -57,7 +57,8 @@ export async function resumeRunFromSetupApproval(
   runId: string,
   inputParamsMerge: SQL | null,
   authority: OrgWriteAuthority | undefined,
-  opts?: { db?: OrgWriteDb<OrgWriteTx> },
+  /** `personAnswers`: the values of this merge that a signed-in person gave (cinatra#7458), recorded beside the inputs. */
+  opts?: { db?: OrgWriteDb<OrgWriteTx>; personAnswers?: Record<string, unknown> | null },
 ): Promise<void> {
   // Fail-closed, mirroring transitionRunStatus: the org (lock + CAS scope) is
   // the authority's org; a missing authority refuses at the seam before any tx.
@@ -79,6 +80,9 @@ export async function resumeRunFromSetupApproval(
         .update(agentRuns)
         .set({
           ...(inputParamsMerge !== null ? { inputParams: inputParamsMerge } : {}),
+          ...(inputParamsMerge !== null && opts?.personAnswers ? {
+            personAnsweredInputs: sql`(COALESCE(${agentRuns.personAnsweredInputs}::jsonb, '{}'::jsonb) || ${JSON.stringify(opts.personAnswers)}::jsonb)::text`,
+          } : {}),
           status: "queued",
           executionSecondsLeft: null,
           // cinatra#4245 pause claim rule 1 (run-transition.ts): a status change

@@ -186,6 +186,7 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
+      "person",
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -243,7 +243,7 @@ function readDecisionNode(source: string, stepId: string): string {
  */
 async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
   proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string; inputParams: string }> {
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string; inputParams: string; personAnswers: string | null }> {
   const { orgId, runId, proof: p, toolName, bound } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
   // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
@@ -308,7 +308,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
     refuse("action_person_decision_invalid");
   }
-  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source, inputParams: run!.inputParams };
+  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source, inputParams: run!.inputParams,
+    personAnswers: run!.personAnsweredInputs };
 }
 
 /**
@@ -696,12 +697,14 @@ function revisionHolds(text: string, name: string, value: unknown): boolean {
   return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }
 
-/** The start output names the run input, even when the step uses a different name. */
-function matchesStartInput(flow: Json, stepId: string, name: string, value: unknown, inputParams?: string): boolean {
+/** Whether a person answered `value` in the run's setup form for the start input that the step reads as `name`, and the
+ *  run still has it. A value that came with the start of the run (a model, another service, a schedule) is no answer. */
+function isPersonsStartInput(flow: Json, stepId: string, name: string, value: unknown,
+  inputParams?: string, personAnswers?: string | null): boolean {
   const start = refOf(flow.start_node);
   const node = start && isRecord(flow.$referenced_components) ? ownValue(flow.$referenced_components, start) : null;
   if (flow.component_type !== "Flow" || !isRecord(node) || node.component_type !== "StartNode" ||
-      !Array.isArray(flow.data_flow_connections) || typeof value !== "string" || !value || !inputParams) return false;
+      !Array.isArray(flow.data_flow_connections) || typeof value !== "string" || !value || !inputParams || !personAnswers) return false;
   let output: string | undefined;
   for (const edge of flow.data_flow_connections) {
     if (!isRecord(edge)) return false;
@@ -717,8 +720,11 @@ function matchesStartInput(flow: Json, stepId: string, name: string, value: unkn
     if (ports !== undefined && (!Array.isArray(ports) || !ports.some((port) => isRecord(port) && port.title === output))) return false;
   }
   try {
-    const params: unknown = JSON.parse(inputParams);
-    return isRecord(params) && ownValue(params, output) === value;
+    const from = output;
+    return [inputParams, personAnswers].every((text) => {
+      const values: unknown = JSON.parse(text);
+      return isRecord(values) && ownValue(values, from) === value;
+    });
   } catch {
     return false;
   }
@@ -779,7 +785,7 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  destinationArgument?: string | null; inputParams?: string;
+  destinationArgument?: string | null; inputParams?: string; personAnswers?: string | null;
   declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; contents: readonly string[] }): Json {
   const { stepId, declared, surfaced, contents } = input;
   const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
@@ -792,7 +798,7 @@ export function reviewedStepArguments(input: { source: string; stepId: string; t
     if (drawn || contents.some((text) => revisionHolds(text, name, value))) return value;
     if (key === input.destinationArgument && typeof form === "string" &&
         /^\{\{\s*([A-Za-z_]\w*)\s*\}\}$/.exec(form.replace(/\{#[\s\S]*?#\}/g, ""))?.[1] === name &&
-        matchesStartInput(flow, stepId, name, value, input.inputParams)) return value;
+        isPersonsStartInput(flow, stepId, name, value, input.inputParams, input.personAnswers)) return value;
     return refuse("passthrough_step_argument_not_shown");
   }));
 }
@@ -817,12 +823,12 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
   }
   try {
     return await withRunActionPolicyTransaction({ orgId, runId, authority, capability: "content.write" }, async (tx) => {
-      const { decision, source, inputParams } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
+      const { decision, source, inputParams, personAnswers } = await readCallDecision(tx, { orgId, runId, proof, toolName, bound, passthroughStep: true });
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
       const args = { source, stepId: proof.stepId, toolName, sent, declared, surfaced,
-        destinationArgument: input.destinationArgument, inputParams };
+        destinationArgument: input.destinationArgument, inputParams, personAnswers };
       // Let the template reader decide whether any input needs an item, ignoring comments and unused values.
       try {
         return reviewedStepArguments({ ...args, contents: [] });

@@ -9,7 +9,7 @@ vi.mock("../agent-run-serde", () => ({
   RunStepToolPolicyRefusal: class extends Error { constructor(readonly code: string) { super(code); } },
 }));
 
-type Args = { destinationArgument?: string; inputParams?: string; source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
+type Args = { destinationArgument?: string; inputParams?: string; personAnswers?: string | null; source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
 let mod: { reviewedStepArguments: (i: Args) => unknown; assertPassthroughStepTool: (s: string, id: string, tool: string) => unknown };
 beforeAll(async () => {
   // Through a name, so a tree without the module fails by the assertions below and not by the import.
@@ -145,19 +145,20 @@ describe("a connection chosen at the start", () => {
     ({ source_node: { $component_ref: from }, destination_node: { $component_ref: "w" }, destination_input: input });
   const start = { ...edge("entry", "dock"), source_output: "choice" };
   const form = "{# {{ hint }} #}{{ dock }}";
-  function review(over: { destinationArgument?: string; inputParams?: string; edges?: unknown[];
+  function review(over: { destinationArgument?: string; inputParams?: string; personAnswers?: string | null; edges?: unknown[]; outputs?: unknown;
     written?: object; sent?: object; value?: unknown } = {}) {
     const source = JSON.stringify({ component_type: "Flow", start_node: { $component_ref: "entry" },
       data_flow_connections: over.edges ?? [start, { ...edge("entry", "words"), source_output: "message" }],
       $referenced_components: {
-        entry: { id: "entry", component_type: "StartNode", inputs: [{ title: "choice" }, { title: "message" }] },
+        entry: { id: "entry", component_type: "StartNode", inputs: [{ title: "choice" }, { title: "message" }],
+          ...("outputs" in over ? { outputs: over.outputs } : {}) },
         other: { id: "other", component_type: "StartNode", inputs: [{ title: "choice" }] },
         model: { id: "model", component_type: "AgentNode" },
         w: { id: "w", ...api({ tool: "ferry", input: { harbor: form, ...over.written } }) },
       } });
     try {
       return mod.reviewedStepArguments({ source, stepId: "w", toolName: "ferry", declared: [], contents: [],
-        destinationArgument: "harbor", inputParams: '{"choice":"7","message":"hello"}', ...over,
+        destinationArgument: "harbor", inputParams: '{"choice":"7","message":"hello"}', personAnswers: '{"choice":"7"}', ...over,
         surfaced: { dock: over.value ?? "7", words: "hello" }, sent: { harbor: "7", ...over.sent } });
     } catch (err) { return (err as { code?: string }).code; }
   }
@@ -181,12 +182,19 @@ describe("a connection chosen at the start", () => {
     }
   });
 
+  it("requires the start to declare the output", () => {
+    expect(review({ outputs: [{ title: "choice" }] })).toEqual({ harbor: "7" });
+    for (const outputs of [[], [{ title: "message" }], [null], {}, null]) expect(review({ outputs })).toBe(NOT_SHOWN);
+  });
+
   it("requires matching non-empty strings", () => {
     for (const inputParams of ['{"choice":"8"}', '{}', '{"choice":7}', 'null', 'broken']) {
       expect(review({ inputParams })).toBe(NOT_SHOWN);
+      expect(review({ personAnswers: inputParams })).toBe(NOT_SHOWN);
     }
+    expect(review({ personAnswers: null })).toBe(NOT_SHOWN);
     expect(review({ inputParams: '{"dock":"7"}' })).toBe(NOT_SHOWN);
-    expect(review({ value: 7, inputParams: '{"choice":7}' })).toBe(NOT_SHOWN);
-    expect(review({ value: "", inputParams: '{"choice":""}', sent: { harbor: "" } })).toBe(NOT_SHOWN);
+    expect(review({ value: 7, inputParams: '{"choice":7}', personAnswers: '{"choice":7}' })).toBe(NOT_SHOWN);
+    expect(review({ value: "", inputParams: '{"choice":""}', personAnswers: '{"choice":""}', sent: { harbor: "" } })).toBe(NOT_SHOWN);
   });
 });

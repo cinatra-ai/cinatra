@@ -87,6 +87,8 @@ describe("the answer reaches the shipped core, as this actor", () => {
     // `run.execute` + `run.approveHitl` enforcement is a documented no-op.
     expect(args[5], "no actorContext ⇒ the run-access gate does not run").toBe(WHO.actor);
     expect(args[6]).toBe(WHO.roleHints);
+    // red-first-expect: the widget's Continue is the person's own answer
+    expect(args[7], "the widget's Continue is the person's own answer").toBe("person");
   });
 
   it("forwards the single-field setup shape exactly as the panel submits it", async () => {

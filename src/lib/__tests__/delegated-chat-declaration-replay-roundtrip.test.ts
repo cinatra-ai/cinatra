@@ -220,6 +220,13 @@ describe("declaration round trip: register → replay → capture", () => {
     expect(withSubject.planned.declaredOutward).toEqual({ subject });
   });
 
+  it("carries a flow step's declarations through both hops (cinatra#7458)", () => {
+    const { planned } = roundTrip("example_step_tool", undefined, undefined, { passthroughStep: "publishing", destinationArgument: "harbor" });
+    expect(planned.declaredPassthroughStep).toBe("publishing");
+    // red-first-expect: the replayed tool names its destination
+    expect(planned.declaredDestinationArgument, "the replayed tool names its destination").toBe("harbor");
+  });
+
   it("plans no outward declaration for a registration that states none, and its replayed config holds no outward key", () => {
     expect(roundTrip("example_outward_tool", "read").planned.declaredOutward).toBeNull();
     const registration = listExtensionMcpTools().find((t) => t.name === "example_outward_tool")!;
