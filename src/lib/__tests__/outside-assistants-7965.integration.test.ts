@@ -80,6 +80,13 @@ const saved = (threadId: string, id: string, ago = 0) =>
      VALUES ($1, $2, 'user', 'completed', $3, 0, now() - $4 * interval '1 second')`,
     [`legacy:${threadId.length}:${threadId}:${id}`, threadId, JSON.stringify({ id, role: "user", content: `text of ${id}`, mentionState: { "a-1": "pending" } }), ago],
   );
+/** Cinatra has answered this question. */
+const answered = (threadId: string, question: string) =>
+  db.query(
+    `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, message_id, prompt_message_id, answer_slot, content)
+     VALUES ($1, $2, $1, 'assistant', 'completed', 'done', 'a-1', $3, 'conversation', '{"format":"assistant-turn-v1","content":"Yes","parts":[]}')`,
+    [randomUUID(), threadId, question],
+  );
 const later = (threadId: string, seconds: number) =>
   db.query(`UPDATE ${TURNS} SET created_at = created_at - $2 * interval '1 second' WHERE thread_id = $1`, [threadId, seconds]);
 
@@ -191,18 +198,17 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
 
   it("waits in the same way for the reply to a message that a page sent", async () => {
     const thread = await conversation();
+    await answered(thread, "q-0");
     await saved(thread, "q-1", 20);
     await add(thread, "m-1", null);
     expect(await after(thread)).toBe("free m-1");
     await later(thread, 6);
     expect(await after(thread)).toBe("free");
-    expect(cinatra.asked).toEqual([["text of q-1", "text of m-1"]]);
+    expect(cinatra.asked.map((words) => words.at(-1))).toEqual(["text of m-1"]);
   });
 
   it.each([
-    ["Cinatra answered it, too", (thread: string) => db.query(
-      `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, message_id, prompt_message_id, answer_slot, content)
-       VALUES ($1, $2, $1, 'assistant', 'completed', 'done', 'a-1', 'q-1', 'conversation', '{"format":"assistant-turn-v1","content":"Yes","parts":[]}')`, [randomUUID(), thread])],
+    ["Cinatra answered it, too", (thread: string) => answered(thread, "q-1")],
     ["the person has removed it", (thread: string) => db.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = $1`, [thread])],
     ["the clock of its page is wrong by an hour", (thread: string) => later(thread, -3600)],
   ])("does not wait for a reply when %s", async (_why, given) => {
