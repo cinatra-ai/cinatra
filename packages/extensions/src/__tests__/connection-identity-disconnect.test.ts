@@ -19,15 +19,19 @@ const insert = async () => (await import("../connection-identity-store")).insert
 
 it("brings the former identity of the same owner back instead of writing a new one", async () => {
   query.mockResolvedValueOnce({ rows: [row] });
-  expect(await insert()).toMatchObject({ id: "row-1", ownerUserId: "u-1", created: true });
+  expect(await insert()).toMatchObject({ id: "row-1", ownerUserId: "u-1", created: true, revived: true });
   expect(query).toHaveBeenCalledOnce();
   const [sql, values] = query.mock.calls[0];
-  expect(sql).toContain("SET deleted_at = NULL");
+  // The whole statement: the last former row of exactly this connection and
+  // owner, and only while no live row holds the connection.
+  const table = `"cinatra"."nango_connection"`;
+  expect(sql.replace(/\s+/g, " ").replace(/ RETURNING .*/, "")).toBe(
+    `UPDATE ${table} SET deleted_at = NULL WHERE deleted_at IS NOT NULL AND id = (SELECT id FROM ${table} ` +
+      "WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2 AND connector_key = $3 " +
+      "AND connection_id = $4 AND owner_user_id = $5 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 1) " +
+      `AND NOT EXISTS (SELECT 1 FROM ${table} WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL)`,
+  );
   expect(values).toEqual([null, "@example/a", "a", "c-1", "u-1"]);
-  for (const condition of [
-    "organization_id IS NOT DISTINCT FROM $1", "connector_package_id = $2", "connector_key = $3",
-    "connection_id = $4", "owner_user_id = $5", "NOT EXISTS",
-  ]) expect(sql).toContain(condition);
 });
 
 it("writes a new identity when there is no former one", async () => {

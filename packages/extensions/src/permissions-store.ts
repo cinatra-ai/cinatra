@@ -228,16 +228,24 @@ export async function writeExtensionAccessPolicy(
  * overwrite for the sanctioned policy-write path), this seeds the row ONLY
  * when none exists (`ON CONFLICT DO NOTHING`), so a reconnect's seed can
  * NEVER clobber a concurrent widen/narrow that landed between the caller's
- * read and this write. Returns true when this call created the row.
+ * read and this write. Returns true when this call wrote the policy.
+ *
+ * `replaceUntouched`: a stored policy that is still a seed (`seededDefault`)
+ * gives way to this one. A policy a person saved never does.
  */
 export async function seedExtensionAccessPolicyIfAbsent(
   resourceKind: ExtensionKind,
   resourceId: string,
   policy: AgentAuthPolicy,
   installedByUserId: string | null,
+  options: { replaceUntouched?: boolean } = {},
 ): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
+  const onConflict = options.replaceUntouched
+    ? `DO UPDATE SET policy = EXCLUDED.policy, updated_at = now()
+               WHERE extension_access_policy.policy ->> 'seededDefault' = 'true'`
+    : "DO NOTHING";
   const [result] = runPostgresQueriesSync({
     connectionString,
     queries: [
@@ -245,7 +253,7 @@ export async function seedExtensionAccessPolicyIfAbsent(
         text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
                  (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
                VALUES ($1, $2, $3::jsonb, $4, now())
-               ON CONFLICT (resource_kind, resource_id) DO NOTHING
+               ON CONFLICT (resource_kind, resource_id) ${onConflict}
                RETURNING resource_id`,
         values: [resourceKind, resourceId, JSON.stringify(policy), installedByUserId ?? null],
       },

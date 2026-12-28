@@ -20,7 +20,8 @@ const state = vi.hoisted(() => ({
   policies: new Map<string, Record<string, unknown>>(),
   saved: [] as string[],
   role: "disconnect" as string | undefined,
-  storeFails: false,
+  storeFails: "" as "" | "reading" | "ending",
+  place: "fields" as "fields" | "tab" | "image",
   connectedMeanwhile: false,
 }));
 
@@ -47,19 +48,21 @@ async function query(sql: string, values: unknown[]): Promise<{ rows: Row[] }> {
     return { rows: last ? [last] : [] };
   }
   if (sql.includes("SET deleted_at = now()")) {
-    if (state.storeFails) throw new Error("the store is unreachable");
+    if (state.storeFails === "ending") throw new Error("the store is unreachable");
     for (const row of state.rows) if (row.id === values[0]) row.deleted_at = new Date();
     return { rows: [] };
   }
   if (sql.includes("connector_package_id = $1")) {
+    if (state.storeFails === "reading") throw new Error("the store is unreachable");
     return { rows: state.rows.filter((row) => !row.deleted_at && row.connector_package_id === values[0]) };
   }
   return { rows: live(values[0], values[1]) };
 }
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
-  seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>) => {
-    if (state.policies.has(id)) return false;
+  seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>, _by: string, options?: { replaceUntouched?: boolean }) => {
+    const stored = state.policies.get(id);
+    if (stored && !(options?.replaceUntouched && stored.seededDefault)) return false;
     state.policies.set(id, policy);
     return true;
   },
@@ -82,19 +85,29 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => ({ principalId: state.user }) }));
 vi.mock("@/lib/extensions", () => ({}));
+const surface = (place: string) => {
+  const connect = { kind: "named-action", label: "Connect", actionId: "save", role: "connect" };
+  const disconnect = { kind: "named-action", label: "Disconnect", actionId: "clear", ...(state.role ? { role: state.role } : {}) };
+  return {
+    uiSurface: "schema-config",
+    configSchema: {
+      title: "Made up",
+      fields: place === "tab" ? [{ kind: "named-action", label: "Check", actionId: "check" }] : [connect, disconnect],
+      ...(place === "tab" ? { tabs: [{ id: "more", label: "More", fields: [connect, disconnect] }] } : {}),
+    },
+  };
+};
+vi.mock("@/lib/generated/extensions.server", () => ({
+  STATIC_EXTENSION_MANIFEST: {
+    get [PACKAGE]() {
+      return surface("fields");
+    },
+  },
+}));
 vi.mock("@/lib/extension-install-resolution", () => ({
   resolveRuntimeConnectorUiRecord: async () => {
     if (state.connectedMeanwhile) state.saved = [ID];
-    return {
-      uiSurface: "schema-config",
-      configSchema: {
-        title: "Made up",
-        fields: [
-          { kind: "named-action", label: "Connect", actionId: "save", role: "connect" },
-          { kind: "named-action", label: "Disconnect", actionId: "clear", ...(state.role ? { role: state.role } : {}) },
-        ],
-      },
-    };
+    return state.place === "image" ? null : surface(state.place);
   },
 }));
 
@@ -105,7 +118,7 @@ import { __resetExtensionUiRegistry, registerExtensionUiAction } from "@/lib/ext
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 
 type Surface = {
-  saveNangoConnectionRecord(key: string, record: { connectionId: string; providerConfigKey: string }): Promise<void>;
+  saveNangoConnectionRecord(key: string, record: { connectionId: string; providerConfigKey: string; scope?: "user" }): Promise<void>;
   clearNangoConnectionRecords(key: string): Promise<void>;
 };
 
@@ -122,7 +135,11 @@ function registerConnector() {
         await gateway().clearNangoConnectionRecords(KEY);
         return { banner: "error" };
       }
-      await gateway().saveNangoConnectionRecord(KEY, { connectionId: ID, providerConfigKey: "made-up" });
+      await gateway().saveNangoConnectionRecord(KEY, {
+        connectionId: ID,
+        providerConfigKey: "made-up",
+        ...(input === "for me only" ? { scope: "user" } : {}),
+      });
       return { banner: "saved" };
     },
   });
@@ -131,6 +148,11 @@ function registerConnector() {
     id: "clear",
     handler: async (input) => {
       if (input === "fails") throw new Error("the service is unreachable");
+      if (input === "one of two") {
+        state.saved = state.saved.filter((id) => id !== ID);
+        return { banner: "cleared" };
+      }
+      if (input === "late") await new Promise((resolve) => setTimeout(resolve, 45_000));
       if (input !== "stays") await gateway().clearNangoConnectionRecords(KEY);
       if (input === "fails late") throw new Error("the page could not be refreshed");
       return { banner: "cleared" };
@@ -149,7 +171,7 @@ const live = () => state.rows.filter((row) => !row.deleted_at);
 const narrowed = { runListVisibility: ["team:t-1"], runDataVisibility: ["team:t-1"], runExecuteVisibility: ["team:t-1"] };
 
 beforeEach(async () => {
-  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: false, connectedMeanwhile: false });
+  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: "", place: "fields", connectedMeanwhile: false });
   state.policies.clear();
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
   __resetCapabilityRegistry();
@@ -162,7 +184,10 @@ beforeEach(async () => {
       getNangoSettings: () => ({}),
       providerConfigKeys: { [KEY]: "made-up" },
       connectionIds: { [KEY]: ID },
-      listSavedNangoConnections: () => state.saved.map((connectionId) => ({ connectionId, connectorKey: KEY })),
+      listSavedNangoConnections: (key: string) =>
+        state.saved
+          .map((connectionId) => ({ connectionId, connectorKey: connectionId === "other" ? "otherKey" : KEY }))
+          .filter((saved) => saved.connectorKey === key),
       saveNangoConnectionRecord: async (_: string, record: { connectionId: string }) => {
         state.saved = [record.connectionId];
       },
@@ -189,6 +214,43 @@ it("ends the registration on a disconnect and gives the same owner the former sh
   expect(await press("save")).toBe(200);
   expect(live()).toMatchObject([{ owner_user_id: "admin-a" }]);
   expect(state.policies.get(live()[0].id)).toEqual(narrowed);
+});
+
+it("does not bring back a default sharing that nobody had chosen", async () => {
+  const [row] = live();
+  state.policies.set(row.id, { runListVisibility: ["workspace"], seededDefault: true });
+  expect(await press("clear")).toBe(200);
+  expect(await press("save", "for me only")).toBe(200);
+  expect(live()).toMatchObject([{ id: row.id }]);
+  expect(state.policies.get(row.id)).toMatchObject({ seededDefault: true });
+  expect(JSON.stringify(state.policies.get(row.id))).not.toContain("workspace");
+});
+
+it.each(["tab", "image"] as const)("reads the role where the setup page reads it: %s", async (place) => {
+  state.place = place;
+  expect(await press("clear")).toBe(200);
+  expect(live()).toEqual([]);
+});
+
+it("ends the registration of an action that settles after the answer was given", async () => {
+  vi.useFakeTimers();
+  try {
+    const answer = press("clear", "late");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await answer).toBe(504);
+    expect(live()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(live()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the other connection of the same connector", async () => {
+  state.rows.push({ ...state.rows[0], id: "second", connection_id: "second" });
+  state.saved.push("second");
+  expect(await press("clear", "one of two")).toBe(200);
+  expect(live().map((row) => row.id)).toEqual(["second"]);
 });
 
 it("registers another person who connects next, with the default sharing", async () => {
@@ -237,14 +299,15 @@ it("keeps the registration for an action without the declared role", async () =>
 });
 
 it("leaves the registrations of other connectors alone", async () => {
-  state.rows.push({ ...state.rows[0], id: "other", connector_package_id: "@example/other", connection_id: "other" });
+  state.rows.push({ ...state.rows[0], id: "other", connector_package_id: "@example/other", connector_key: "otherKey", connection_id: "other" });
+  state.saved.push("other");
   expect(await press("clear")).toBe(200);
   expect(live().map((row) => row.id)).toEqual(["other"]);
 });
 
-it("does not turn a finished disconnect into a failure when the registration cannot be ended", async () => {
+it.each(["reading", "ending"] as const)("lets the disconnect happen when the store fails: %s", async (step) => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  state.storeFails = true;
+  state.storeFails = step;
   expect(await press("clear")).toBe(200);
   expect(state.saved).toEqual([]);
   expect(logged).toHaveBeenCalled();

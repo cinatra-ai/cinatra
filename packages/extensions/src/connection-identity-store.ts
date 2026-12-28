@@ -253,7 +253,7 @@ async function reviveFormerIdentity(
  * When the same owner connects the same connection again after a disconnect,
  * the former row comes back instead of a new one, and with it the sharing and
  * the co-owners he had set on it. `created` is true then as well: this call put
- * the live row there.
+ * the live row there. `revived` says that it is a former one.
  */
 export async function insertNangoConnection(input: {
   organizationId: string | null;
@@ -261,10 +261,10 @@ export async function insertNangoConnection(input: {
   connectorKey: string;
   connectionId: string;
   ownerUserId: string;
-}): Promise<NangoConnectionIdentity & { created: boolean }> {
+}): Promise<NangoConnectionIdentity & { created: boolean; revived?: true }> {
   const pool = await getPool();
   const revived = await reviveFormerIdentity(pool, input);
-  if (revived) return { ...toIdentity(revived), created: true };
+  if (revived) return { ...toIdentity(revived), created: true, revived: true };
   const inserted = await pool.query<RawRow>(
     `INSERT INTO ${TABLE}
        (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
