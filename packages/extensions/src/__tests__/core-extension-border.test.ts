@@ -461,7 +461,6 @@ describe("core/extension border — the repository itself", () => {
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     const entries = doc.entries.filter((x: { rule: string }) => x.rule === RULE) as { key: string }[];
     expect(doc.rules).toContain(RULE);
-    // red-first-expect: The scan finds the recorded places
     expect(found, "The scan finds the recorded places").toEqual(entries.map((x) => x.key).sort());
   });
 });
