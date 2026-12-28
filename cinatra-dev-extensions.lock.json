@@ -170,7 +170,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "8e05d62e09b334681abb0c61c7acdf44da8c0e0f"
+      "resolvedSha": "c51c051fd17bbd6cdcca0ceb90c3ba11de6a77fb"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
@@ -410,7 +410,7 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "852e24db07118b0557ffe4c3fe17d5d5d8ad73ca"
+      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",

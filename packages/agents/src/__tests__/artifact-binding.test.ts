@@ -184,7 +184,7 @@ describe("collectArtifactBindingsFromOasDocument", () => {
 
   it("collects one binding per annotated output across multiple outputs", () => {
     const secondBinding = {
-      extension: "@cinatra-ai/brand-voice-artifact",
+      extension: "@example/house-style-artifact",
       contentFrom: "voice",
       declaredMime: "application/json",
       titleFrom: "title",
@@ -204,7 +204,7 @@ describe("collectArtifactBindingsFromOasDocument", () => {
       {
         title: "contact",
         type: "string",
-        cinatra: { object_type: "@cinatra-ai/crm-connector:contact" },
+        cinatra: { object_type: "@example/contact-book-connector:contact" },
       },
     ]);
     const result = collectArtifactBindingsFromOasDocument(doc);

@@ -427,7 +427,7 @@ function resolveLeaseExpiryFinalizerRunner(): LeaseExpiryFinalizerRunner | null 
 export type JobOrgBinding =
   /** Org id is a top-level validated payload field (all current payload-bound
    *  jobs are flat: "orgId"). A runtime null/non-string means the payload
-   *  cannot bind an org (e.g. TWENTY_POINTER_REPAIR's nullable orgId) — day-1
+   *  cannot bind an org (e.g. CRM_POINTER_REPAIR's nullable orgId) — day-1
    *  advisory (the write path already fails closed downstream); the mint seam
    *  treats it as "no org" and refuses. */
   | { readonly source: "payload"; readonly field: string }
@@ -1257,7 +1257,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       });
     },
   },
-  [BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR]: {
+  [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]: {
     // Payload {orgId,userId} IS the actor material: the connector synthesizes
     // the actor from payload ids and `objects_save` refuses orgId=null on entry
     // (already fail-closed downstream). Writes org-scoped `objects` pointer rows.
@@ -1310,7 +1310,7 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         // Degraded mode: connector absent/inactive. Complete the job (a
         // structurally-absent connector must not become a retry storm).
         console.warn(
-          "[twenty-pointer-repair] no crm-pointer-writer capability registered " +
+          "[crm-pointer-repair] no crm-pointer-writer capability registered " +
             "(crm-connector absent or not activated) — skipping pointer write.",
         );
         return;
@@ -1326,9 +1326,6 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       };
       await writer.writePointer(payload);
     },
-  },
-  get [BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR](): JobHandler {
-    return this[BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR];
   },
   [BACKGROUND_JOB_NAMES.REGISTRY_POLL]: {
     // CAS-updates the singleton `metadata` row's registries slot

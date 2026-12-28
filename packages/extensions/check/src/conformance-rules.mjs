@@ -311,9 +311,6 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-23": [
     "border.connector-writes-object",
   ],
-  "2026-12-25": [
-    "manifest.llm-provider-list-not-given",
-  ],
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
@@ -4335,19 +4332,8 @@ function checkChatViews(tree, pkg, rules) {
   return findings;
 }
 
-// cinatra.llmProvider LLM-provider declaration (cinatra#1712, epic #1711 S1
-// AC1): the top-level provider field an LLM connector (openai/anthropic/gemini)
-// ships to declare its OWN capability matrix + model catalog. FAIL-CLOSED at the
-// publish/conformance gate (the host path degrades an unsupported block to
-// core's build-known catalog on the SAME shape). OPTIONAL: no connector declares
-// it yet (the cross-repo connector-block wave is AC6, a later slice), so an
-// ABSENT block yields ZERO findings; a PRESENT block must validate against the
-// leaf. Rules mirror the leaf `llm-provider-contract.ts` schema (the EXACT
-// public mirror of the host `llm-provider-policy.ts` declaration model); every
-// DATA literal (abiVersion + the four vocabularies) is DERIVED (loadLiveRules),
-// never re-listed — the #979 addendum principle, exactly as checkArtifactUi /
-// checkChatViews do. Run cross-kind (returns [] when absent) so it is never
-// LOOSER than the leaf/host verdict.
+// Check an optional cinatra.llmProvider block on any kind of extension.
+// The SDK contract supplies the ABI version, provider id pattern and vocabularies.
 function checkLlmProvider(pkg, rules) {
   const findings = [];
   const file = "package.json";
@@ -4416,23 +4402,11 @@ function checkLlmProvider(pkg, rules) {
       detail: `cinatra.llmProvider.skillDeliveryTransport, when present, must be one of ${[...rules.llmSkillDeliveryTransports].join(", ")} (got ${JSON.stringify(decl.skillDeliveryTransport)}).`,
     });
   }
-  // The known providers are handed in by the caller. Without a list the name is
-  // not compared, and a finding of its own says so.
-  const knownProviders = rules.llmProviders?.size ? rules.llmProviders : null;
-  if (typeof decl.provider !== "string" || (knownProviders !== null && !knownProviders.has(decl.provider))) {
-    const expected = knownProviders === null ? "the name of a provider" : `one of ${[...knownProviders].join(", ")}`;
+  if (typeof decl.provider !== "string" || !new RegExp(rules.llmProviderIdPattern).test(decl.provider)) {
     findings.push({
       rule: "manifest.llm-provider-provider",
       file,
-      detail: `cinatra.llmProvider.provider must be ${expected} (got ${JSON.stringify(decl.provider)}).`,
-    });
-  }
-  if (knownProviders === null) {
-    findings.push({
-      rule: "manifest.llm-provider-list-not-given",
-      file,
-      severity: "advisory",
-      detail: `the list of known providers was not given, so cinatra.llmProvider.provider (${JSON.stringify(decl.provider)}) was not checked against it.`,
+      detail: `cinatra.llmProvider.provider must be 1–64 characters in lowercase kebab case (a-z, 0-9 and single hyphens between groups) (got ${JSON.stringify(decl.provider)}).`,
     });
   }
 
