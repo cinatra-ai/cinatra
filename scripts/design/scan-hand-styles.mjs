@@ -75,7 +75,15 @@ export function isScanned(rel) {
 
 /** The class without its variants (`md:`, `[&_h1]:`) and without `!`. */
 export function bareClass(token) {
-  return token.replace(/^(?:(?:\[[^\]]*\]|[^:[\]]|\[[^\]]*\])+:(?!\/))*/, "").replace(/^!|!$/g, "");
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    const sign = token[i];
+    if (sign === "[" || sign === "(") depth += 1;
+    else if (sign === "]" || sign === ")") depth -= 1;
+    else if (sign === ":" && depth === 0 && token[i + 1] !== "/") start = i + 1;
+  }
+  return token.slice(start).replace(/^!|!$/g, "");
 }
 
 const byHand = (value) => !/var\(--|^\(?--/.test(value) && !/^(?:inherit|none|normal|0(?:px|rem|em)?)$/.test(value);
