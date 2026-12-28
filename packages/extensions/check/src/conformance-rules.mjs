@@ -313,6 +313,10 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-25": [
     "manifest.llm-provider-list-not-given",
   ],
+  "2026-12-28": [
+    "manifest.dependency-kind-retired",
+    "manifest.kind-retired",
+  ],
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
@@ -1736,15 +1740,31 @@ export const MORE_ROLE_RULES = Object.freeze({
 // (src/lib/extension-kind-role-install-gate.ts, THE EFFECTIVE KIND).
 // ---------------------------------------------------------------------------
 
-export const KIND_RULES = Object.freeze({ extensionKind: "manifest.kind-missing-or-unknown" });
+export const KIND_RULES = Object.freeze({ extensionKind: "manifest.kind-missing-or-unknown", retiredKind: "manifest.kind-retired" });
 
-/** The extension kinds the product knows (`EXTENSION_KINDS` in packages/extensions/src/canonical-types.ts). */
-export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
+/** The extension kinds a package can have (`CinatraManifest["kind"]` in packages/sdk-extensions/src/manifest.ts). */
+export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "skill"]);
 
-/** RULE: a manifest names its extension kind, one the product knows. */
+/**
+ * The kinds the product had once and no longer has (cinatra#7017). A package or
+ * a dependency entry that names one gets a warning, never an error. The product
+ * still reads its stored rows (`EXTENSION_KINDS` in
+ * packages/extensions/src/canonical-types.ts), and the role rules still judge
+ * such a package (`ROLE_KINDS`).
+ */
+export const RETIRED_KINDS = Object.freeze(["workflow"]);
+
+/** The warning that a retired kind is named. */
+const retiredKindFinding = (rule, what, item) => ({
+  ...finding(rule, "package.json", `${what}. This kind is retired: the product has no such extension any more. The kinds are: ${KNOWN_KINDS.join(", ")}.`, item),
+  severity: "advisory",
+});
+
+/** RULE: a manifest names its extension kind, one the product knows; a retired kind is a warning. */
 export function extensionKindFindings(pkg) {
   const kind = kindOf(pkg);
   if (KNOWN_KINDS.includes(kind)) return [];
+  if (RETIRED_KINDS.includes(kind)) return [retiredKindFinding(KIND_RULES.retiredKind, `package.json names the extension kind ${kindLabel(pkg)}`)];
   const what = absent(kind) ? "names no extension kind" : `names the unknown extension kind ${kindLabel(pkg)}`;
   return [finding(KIND_RULES.extensionKind, "package.json", `package.json ${what}. Set cinatra.kind to one of: ${KNOWN_KINDS.join(", ")}.`)];
 }
@@ -2300,6 +2320,7 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
 
 export const MANIFEST_SHAPE_RULES = Object.freeze({
   dependencies: "manifest.dependencies-malformed",
+  dependencyKindRetired: "manifest.dependency-kind-retired",
   requestedHostPorts: "manifest.requested-host-ports-unknown",
   serverEntry: "manifest.server-entry-unresolved",
   firstPartyDependency: "manifest.first-party-dependency",
@@ -2310,7 +2331,6 @@ export const MANIFEST_SHAPE_RULES = Object.freeze({
 
 const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
 const DEPENDENCY_REQUIREMENTS = Object.freeze(["required", "optional"]);
-const DEPENDENCY_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
 const DEPENDENCY_SKILL_ROLES = Object.freeze(["matcher", "authoring"]);
 const VERSION_CONSTRAINT_VALUE = Object.freeze({ "semver-range": "range", exact: "version", "git-ref": "ref" });
 
@@ -2326,7 +2346,7 @@ export function dependencyEntryProblems(dep, ownName) {
   else if (dep.packageName === ownName) problems.push("a package cannot depend on itself");
   if (!DEPENDENCY_EDGE_TYPES.includes(dep.edgeType)) problems.push(`edgeType must be one of ${DEPENDENCY_EDGE_TYPES.join(", ")}`);
   if (!DEPENDENCY_REQUIREMENTS.includes(dep.requirement)) problems.push(`requirement must be one of ${DEPENDENCY_REQUIREMENTS.join(", ")}`);
-  if (dep.kind !== undefined && !DEPENDENCY_KINDS.includes(dep.kind)) problems.push(`kind, when present, must be one of ${DEPENDENCY_KINDS.join(", ")}`);
+  if (dep.kind !== undefined && ![...KNOWN_KINDS, ...RETIRED_KINDS].includes(dep.kind)) problems.push(`kind, when present, must be one of ${KNOWN_KINDS.join(", ")}`);
   if (dep.role !== undefined) {
     if (!DEPENDENCY_SKILL_ROLES.includes(dep.role)) problems.push(`role, when present, must be one of ${DEPENDENCY_SKILL_ROLES.join(", ")}`);
     else if (dep.kind !== "skill") problems.push('role is only allowed with kind "skill"');
@@ -2338,7 +2358,7 @@ export function dependencyEntryProblems(dep, ownName) {
   return problems;
 }
 
-/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once. */
+/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once; an entry of a retired kind is a warning. */
 export function dependenciesFindings(pkg) {
   const deps = pkg.cinatra.dependencies;
   if (deps === undefined) return [];
@@ -2351,7 +2371,10 @@ export function dependenciesFindings(pkg) {
       if (seen.has(dep.packageName)) problems.push(`${dep.packageName} is declared twice`);
       seen.add(dep.packageName);
     }
-    return problems.length ? [found(`cinatra.dependencies[${i}] is malformed: ${problems.join("; ")}. An install refuses it.`)] : [];
+    return [
+      ...(problems.length ? [found(`cinatra.dependencies[${i}] is malformed: ${problems.join("; ")}. An install refuses it.`)] : []),
+      ...(RETIRED_KINDS.includes(dep?.kind) ? [retiredKindFinding(MANIFEST_SHAPE_RULES.dependencyKindRetired, `cinatra.dependencies[${i}] names the extension kind ${JSON.stringify(dep.kind)}`, `dependencies[${i}]`)] : []),
+    ];
   });
 }
 
