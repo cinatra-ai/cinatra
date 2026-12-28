@@ -343,7 +343,7 @@ const PREPARED = {
   props: {
     artifact: {
       title: "Launch announcement",
-      objectType: "@cinatra-ai/blog-post-artifact",
+      objectType: "@example/field-note-artifact",
       ownerLevel: "Team",
       visibility: "Private",
       mime: "text/html",
@@ -357,7 +357,7 @@ const PREPARED = {
   mount: {
     kind: "floor",
     slot: "review",
-    packageName: "@cinatra-ai/blog-post-artifact",
+    packageName: "@example/field-note-artifact",
   },
 } as unknown as Parameters<typeof ReviewTargetPanel>[0]["prepared"];
 

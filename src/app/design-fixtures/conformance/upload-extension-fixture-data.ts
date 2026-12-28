@@ -14,7 +14,7 @@
 // example names this one.
 // ---------------------------------------------------------------------------
 
-import type { UploadGitHubFormHarness } from "@cinatra-ai/agents/upload-repository-link-form";
+import type { UploadRepositoryFormHarness } from "@cinatra-ai/agents/upload-repository-link-form";
 import type { UploadInstallScopeContext } from "@cinatra-ai/agents/upload-install-scope-panel";
 import { resolveInstallPanelAvailability } from "@cinatra-ai/extensions/screens/install-panel-availability";
 
@@ -24,7 +24,7 @@ import {
   CONFORMANCE_INSTALL_PANEL_TARGETS,
 } from "./fixture-data";
 
-type PlantedPreview = NonNullable<UploadGitHubFormHarness["initialPreview"]>;
+type PlantedPreview = NonNullable<UploadRepositoryFormHarness["initialPreview"]>;
 
 /** The resolved package the §VIII example draws. */
 export const UPLOAD_CONFORMANCE_PREVIEW: PlantedPreview = {

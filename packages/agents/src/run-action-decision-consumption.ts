@@ -77,6 +77,7 @@ import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision,
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
@@ -684,15 +685,11 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
 // are read, after its `{# comments #}`: fixed text with `{{ name }}` for a text or a whole number, and JSON text with
 // `{{ name | tojson }}`. Every other form (a condition, a filter, an expression) is refused, never guessed at.
 //
-// Not every frozen value is drawn on the card. One that is not (a body too long for a row, the identity of the page's
-// state) is served only when the card shows the stored items it releases and the value comes from a step that calls
-// the host's own passthrough route: never from a model step, an agent, the start input or an echo of a step's input.
-// WHAT THIS CANNOT TELL: that such a step took the value out of the shown item unchanged. Only the agent's own code
-// knows how its item is written. The fixed texts of the flow are not shown either; they are the installed agent's.
+// The host serves fixed flow text and values drawn as text rows. For any other value it compares the frozen
+// value with a shown item's approved revision, either its full text or the matching input in cinatraCall.
+// The host does not draw cinatraCall. The artifact type's view must show the person what changes and where.
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
-const refOf = (v: unknown): string | null =>
-  isRecord(v) && typeof v.$component_ref === "string" ? v.$component_ref : null;
 
 /** The `data` of the bound flow's step `stepId` when every node of that id calls the host's passthrough route with
  *  exactly this tool, written as fixed text; refused otherwise (`passthrough_step_tool_not_listed`). */
@@ -710,20 +707,25 @@ export function assertPassthroughStepTool(source: string, stepId: string, toolNa
   return { flow, data: calls[0] as Json };
 }
 
-/** True when every data edge into this input of the top-level step comes from a step that calls the host's passthrough
- *  route and does not echo its own input. */
-function comesFromCodeSteps(flow: Json, stepId: string, input: string): boolean {
-  const refs = isRecord(flow.$referenced_components) ? flow.$referenced_components : {};
-  const edges = Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : [];
-  // An edge this cannot read could be one into the input, so it counts against it.
-  const into = edges.filter((e) => !isRecord(e) || refOf(e.destination_node) === null ||
-    (refOf(e.destination_node) === stepId && e.destination_input === input));
-  return into.length > 0 && into.every((e) => {
-    const from = isRecord(e) ? refOf(e.source_node) : null;
-    const node = from === null ? undefined : ownValue(refs, from);
-    return isRecord(node) && node.component_type === "ApiNode" && isHostPassthroughUrl(node.url) &&
-      isRecord(node.data) && !node.data.result_input_passthrough;
+/** The JSON of an approved item, or undefined when `JSON.parse` would hide a part of it: a repeated member name keeps
+ *  only its last value. A number counts only when the item writes it exactly as it would be sent; every other form
+ *  becomes a symbol, which equals no frozen value. */
+function parseAsWritten(text: string): unknown {
+  let members = -1; // The document itself is visited as one more member.
+  const document: unknown = JSON.parse(text, function (this: unknown, _key: string, value: unknown, context?: { source?: string }) {
+    if (!Array.isArray(this)) members += 1;
+    return typeof value !== "number" || context?.source === JSON.stringify(value) ? value : Symbol("other number form");
   });
+  const names = Array.from(text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/g)).filter((string) => string[1] !== undefined);
+  return names.length === members ? document : undefined;
+}
+
+function revisionHolds(text: string, name: string, value: unknown): boolean {
+  if (isDeepStrictEqual(text, value)) return true;
+  let document: unknown;
+  try { document = parseAsWritten(text); } catch { return false; }
+  const call = isRecord(document) && ownValue(document, "cinatraCall");
+  return isRecord(call) && isDeepStrictEqual(ownValue(call, name), value);
 }
 
 // A comment, `{{ name }}` or `{{ name | tojson }}`, or the opening of any other template form.
@@ -774,21 +776,21 @@ function reviewedValue(written: unknown, sent: unknown, take: (name: string) => 
 
 /**
  * The arguments of a publishing call, built by the host from the bound flow's written step and the released decision's
- * frozen values (see the module note). `itemsShown`: the card shows every stored item it releases, at least one.
+ * frozen values. `contents` holds complete revision texts from shown items.
  * Refuses with `passthrough_step_argument_unreadable` (a form this cannot read), `passthrough_step_argument_not_released`
  * (an argument differs, is missing, is extra, or the card froze no value for it) or `passthrough_step_argument_not_shown`.
  */
 export function reviewedStepArguments(input: { source: string; stepId: string; toolName: string; sent: unknown;
-  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; itemsShown: boolean }): Json {
-  const { stepId, declared, surfaced, itemsShown } = input;
-  const { flow, data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
+  declared: readonly PublishRowDeclaration[]; surfaced: Record<string, unknown>; contents: readonly string[] }): Json {
+  const { stepId, declared, surfaced, contents } = input;
+  const { data } = assertPassthroughStepTool(input.source, stepId, input.toolName);
   if (!isRecord(data.input)) return refuse("passthrough_step_argument_unreadable");
   return reviewedValue(data.input, input.sent, (name) => {
     const value = ownValue(surfaced, name);
     if (value === undefined) return refuse("passthrough_step_argument_not_released");
     const drawn = declared.some((row) => row.input === name && publishRowKind(row) === "text") &&
       (drawnPublishText(value) ?? "").trim() !== "";
-    if (!drawn && !(itemsShown && comesFromCodeSteps(flow, stepId, name))) refuse("passthrough_step_argument_not_shown");
+    if (!drawn && !contents.some((text) => revisionHolds(text, name, value))) refuse("passthrough_step_argument_not_shown");
     return value;
   }) as Json;
 }
@@ -816,10 +818,31 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
       assertNotReleasedOnEarlierReviews(decision);
       const declared = Array.isArray(decision.declaredRows) ? decision.declaredRows : [];
       const surfaced = decision.surfacedValues;
-      // At least one row of stored items, and every one of them drawn (the card's and the release's one answer).
-      const itemsShown = declared.some((row) => publishRowKind(row) === "artifacts" && ownValue(surfaced, row.input) !== undefined) &&
-        (await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown;
-      return reviewedStepArguments({ source, stepId: proof.stepId, toolName, sent, declared, surfaced, itemsShown });
+      const args = { source, stepId: proof.stepId, toolName, sent, declared, surfaced };
+      // Let the template reader decide whether any input needs an item, ignoring comments and unused values.
+      try {
+        return reviewedStepArguments({ ...args, contents: [] });
+      } catch (err) {
+        if (!(err instanceof RunStepToolPolicyRefusal) || err.code !== "passthrough_step_argument_not_shown") throw err;
+      }
+
+      const pins = new Map<string, RunActionSubject>();
+      for (const row of declared) {
+        if (publishRowKind(row) !== "artifacts" || !Object.hasOwn(surfaced, row.input)) continue;
+        const targets = normalizeReviewTargets(surfaced[row.input]);
+        if (!targets.ok) return refuse("passthrough_step_argument_not_shown");
+        for (const target of targets.targets) pins.set(target.representationRevisionId, target);
+      }
+      if (!pins.size || !(await publishDecisionItemsShown({ run: { id: runId, orgId }, decision, declared, executor: tx })).shown) {
+        return refuse("passthrough_step_argument_not_shown");
+      }
+      const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: ArtifactReviewGateSeam }).__cinatraArtifactReviewGateSeam;
+      const contents: string[] = [];
+      for (const { artifactId, representationRevisionId } of pins.values()) {
+        const result = await seam?.readRevisionText({ orgId, artifactId, representationRevisionId });
+        if (result) contents.push(result.text);
+      }
+      return reviewedStepArguments({ ...args, contents });
     });
   } catch (err) {
     if (err instanceof RunStepToolPolicyRefusal) throw err;
