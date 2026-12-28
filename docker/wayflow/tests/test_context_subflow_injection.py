@@ -1364,3 +1364,17 @@ def test_3685_context_api_nodes_without_a_marker_are_untouched() -> None:
     out, report = inject_context_subflows(doc, "t")
     assert out is doc and report == []
     assert json.dumps(out) == text
+
+
+def test_stored_context_flow_matches_mount() -> None:
+    """The flow the host's route test reads is what the loader mounts, apart from
+    the screen of the select step: the fixture names a made-up one."""
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
+    )
+    mounted, _ = inject_context_subflows(fixture["installed"], "composite")
+    step = mounted["$referenced_components"]["left"]["$referenced_components"][
+        "context-detail-subflow"
+    ]["$referenced_components"]["ctx-detail-context_select_gate"]
+    step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
+    assert mounted == fixture["stored"]

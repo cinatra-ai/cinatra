@@ -295,6 +295,8 @@
 //
 // PERMITTED VALUES (cinatra#7326): read the strings a schema or a top-level constant list permits.
 //
+// CALL ARGUMENTS (cinatra#7326): read the plain strings core hands to a call.
+//
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
@@ -350,7 +352,7 @@ import { readArtifactClaimIds } from "../audit/extension-produces-deps-gate.mjs"
 import { Modules } from "../audit/connector-artifact-road-gate.mjs";
 import { appDirWalk, appEntryReading } from "../audit/lib/app-entry-file.mjs";
 import { CLAIMED_OBJECT_TYPE_ID_RE } from "../extensions/artifact-objecttypes-claims.mjs";
-import { moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
+import { isModuleLoaderCall, moduleLoaderCalls } from "./lib/module-loader-calls.mjs";
 import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNames, PATH_PART_SEPARATORS } from "./lib/pack-leaf-reading.mjs";
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
@@ -6012,6 +6014,7 @@ export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
+export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -6085,7 +6088,8 @@ function holdsFunction(node) {
     return fallback && (holdsFunction(n.left) || holdsFunction(n.right));
   }
   if (!ts.isCallExpression(n)) return false;
-  const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression;
+  let callee = unwrap(n.expression);
+  if (ts.isPropertyAccessExpression(callee) && unwrap(callee.expression).getText() === "React") callee = callee.name;
   return ts.isIdentifier(callee) && callee.text === "useCallback" && holdsFunction(n.arguments[0]);
 }
 
@@ -6146,6 +6150,15 @@ function isJsonSchema(object) {
   return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
 }
 
+/** The method this call names on a schema that starts with `z`, or null. */
+function schemaMethod(call) {
+  const callee = ts.isCallExpression(call) ? unwrap(call.expression) : null;
+  if (!callee || !ts.isPropertyAccessExpression(callee)) return null;
+  let root = unwrap(callee.expression);
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = unwrap(root.expression);
+  return ts.isIdentifier(root) && root.text === "z" ? callee.name.text : null;
+}
+
 /** One finding per name in a string that a schema or a top-level constant list permits. A schema that
  *  takes its list by name is covered at the list. */
 function permittedValueFindings(file, sf, combined, baselineKeys) {
@@ -6166,16 +6179,47 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
     for (const member of listMembers(decl.initializer)) add(`list ${decl.name.text}`, member);
   }
   const visit = (n) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length) {
-      let root = n.expression.expression;
-      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-      if (ts.isIdentifier(root) && root.text === "z") {
-        const method = n.expression.name.text;
-        if (method === "literal" || method === "default") add("schema", n.arguments[0]);
-        if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
-      }
+    const method = schemaMethod(n);
+    if (method !== null && n.arguments.length) {
+      if (method === "literal" || method === "default") add("schema", n.arguments[0]);
+      if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
     } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
       for (const member of listMembers(n.initializer)) add("schema", member);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Is the first argument of this call no name that core hands over? It is the address of `import(…)`
+ *  or of a loader call, which the import rule reads, the value of a `z` schema's `literal` or
+ *  `default`, which the permitted value rule reads, or the text of its `describe`. */
+function firstArgumentIsExempt(call) {
+  return call.expression.kind === ts.SyntaxKind.ImportKeyword || isModuleLoaderCall(call, { ts, unwrap }) ||
+    ["literal", "default", "describe"].includes(schemaMethod(call));
+}
+
+/** One finding per called name and plain string argument of a file, for calls and `new`. */
+function callArgumentFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      const callee = unwrap(n.expression);
+      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
+        const value = nameValue(arg);
+        if (value === null) continue;
+        const label = `argument ${value.replace(/\p{Cc}/gu, "")} of ${called}`;
+        if (seen.has(label)) continue;
+        seen.add(label);
+        const names = positionMatches(value, combined);
+        if (names.length) out.push(positionFinding({
+          rule: VENDOR_CALL_ARGUMENT_RULE, file, line: sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1,
+          label, message: "core hands a call a value named after an outside vendor",
+        }, names, baselineKeys));
+      }
     }
     ts.forEachChild(n, visit);
   };
@@ -6191,6 +6235,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
+  out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6642,6 +6687,7 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-module-constant",
   "vendor-name-in-local-function",
   "vendor-name-in-permitted-value",
+  "vendor-name-in-call-argument",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
