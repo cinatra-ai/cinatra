@@ -31,6 +31,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "ci", "design-build-host-lock.sh");
@@ -712,4 +713,41 @@ describe("the PIXEL Build steps run under the machine's design build lock", () =
       expect(wait).toBeLessThanOrEqual((step.jobTimeoutMinutes * 60) / 2);
     });
   }
+});
+
+// cinatra#8270: a silent checkout or test step ends at its own limit. Only the steps named here are read.
+describe("the step limits of the silent checkout and test steps (cinatra#8270)", () => {
+  const AGAIN = "Check out again (the first try did not finish)";
+  const FAILED = "steps.checkout.outcome != 'success'";
+  const CHECKOUTS = [
+    ["build-image.yml", "image", FAILED],
+    ["build-image.yml", "presence-degraded-agents-suite-2", FAILED],
+    [
+      "dashboard-live-verify.yml",
+      "smoke",
+      "${{ (needs.detect.outputs.run_real == 'true') && steps.checkout.outcome != 'success' }}",
+    ],
+    ["design-visual-verify.yml", "pixel-diff", FAILED],
+  ];
+  const ROOT = "with only the required extensions (listed files must still fail)";
+  const TEST_STEPS = [
+    ["presence-degraded-root-suite-1", `Root unit suite, shard 1 of 2, ${ROOT}`, 25],
+    ["presence-degraded-root-suite-2", `Root unit suite, shard 2 of 2, ${ROOT}`, 25],
+    ["presence-degraded-agents-suite-1", "Agents unit suite with only the required extensions", 20],
+    ["presence-degraded-agents-suite-2", "Agents unit suite with only the required extensions", 20],
+  ];
+  const stepsOf = (file, job) =>
+    parse(readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8")).jobs[job].steps;
+
+  it("the four named checkouts have a 2-minute limit and a repeat, and the four shard test steps 25 or 20 minutes", () => {
+    for (const [file, job, condition] of CHECKOUTS) {
+      const steps = stepsOf(file, job);
+      expect(steps.find((s) => s.id === "checkout")?.["timeout-minutes"], `${file} ${job}: first try`).toBe(2);
+      expect(steps.find((s) => s.name === AGAIN)?.if, `${file} ${job}: repeat`).toBe(condition);
+    }
+    for (const [job, name, minutes] of TEST_STEPS) {
+      const step = stepsOf("build-image.yml", job).find((s) => s.name === name);
+      expect(step?.["timeout-minutes"], `${job}: ${name}`).toBe(minutes);
+    }
+  });
 });
