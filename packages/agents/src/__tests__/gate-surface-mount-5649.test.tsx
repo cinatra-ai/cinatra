@@ -75,7 +75,7 @@ describe("gateSurfaceAnswer", () => {
     const action = { name: "submit", context: { selected: ["row-a"], rows: ROWS } };
     const sent = shared.gateSurfaceAnswer({ surface: "choice", gate: gate("step-c"), action, pendingAttachments: [] });
     if (sent === null || sent === "refused") throw new Error("no answer");
-    expect(sent.clearAttachmentsOnSuccess).toBe(true);
+    expect(Object.keys(sent)).toEqual(["payload"]);
     const expected = buildChatGateSubmitPayload({
       reviewTaskId: "step-c",
       value: { selected: [{ id: "row-a", title: "Quill one" }] },
@@ -112,8 +112,8 @@ describe("GateSurfaceMount", () => {
     await waitFor(() => expect(continueOf()!.disabled).toBe(false));
     fireEvent.click(continueOf()!);
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    const send = onSend.mock.calls[0]![0] as { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
-    expect(send.clearAttachmentsOnSuccess).toBe(true);
+    const send = onSend.mock.calls[0]![0] as { payload: Record<string, unknown> };
+    expect(Object.keys(send)).toEqual(["payload"]);
     expect(send.payload.selected).toEqual([{ id: "row-b", title: "Quill two" }]);
   });
 

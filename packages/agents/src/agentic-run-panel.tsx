@@ -152,6 +152,7 @@ import {
   type HitlDerivationState,
 } from "./hitl-recovery-state";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
+import { addWaitingFiles, FILES_NOT_ADDED_TEXT, filesStillWaiting, requireRoomForFiles, useWaitingFiles } from "./waiting-files";
 import { hasMidRunHitlBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
@@ -745,14 +746,6 @@ export function AgenticRunPanel({
       setIsRetrying(false);
     }
   }, [runId]);
-  // Pending paperclip attachments captured at Suggest time
-  // (HitlConversationPanel passes them via the 2nd onSubmit arg), persisted
-  // across Suggest invocations, and consumed at gate Continue time (both the
-  // active-gate submit and the visible Continue button wrap `userResponse`
-  // text with the envelope). A ref (not state) because `submitActiveGate` has
-  // dep array `[]` and reads at submit time, not on render — the panel owns
-  // its own visible-state copy.
-  const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
   // State-backed so onApply merges trigger re-render, matching HitlApprovalCard.
   // Include values from the renderer when the user clicks Continue.
   const [bufferedHitlValue, setBufferedHitlValue] = useState<Record<string, unknown>>({});
@@ -1233,6 +1226,9 @@ export function AgenticRunPanel({
   const effectiveHitlContext: HitlContext | null = parkedOnProducedReview
     ? null
     : suppression.context;
+  // The files that wait for the answer to this question (`waiting-files.ts`).
+  // A ref, because the submits read it at the press, not on render.
+  const [pendingAttachmentsRef, noteSend] = useWaitingFiles(effectiveHitlContext);
 
   // THE BADGE READS THE RUN'S OWN MOMENT (cinatra#2930, epic #2926 W3).
   //
@@ -1291,12 +1287,11 @@ export function AgenticRunPanel({
   //   - trackApproving: drive the isApproving spinner state
   //   - suppressGate: arm the answered-gate ledger for this submit (stale-gate
   //     re-show guard); a blocked or thrown submit releases only its own token
-  //   - clearAttachmentsOnSuccess: consume pendingAttachmentsRef ONLY on a
-  //     true success (an "already resolved" race or a throw leaves them so
-  //     the user can retry without re-attaching)
   //   - errorMode: "rethrow" (caller surfaces the error, e.g. the chat
   //     composer / SchemaFieldRenderer.submitError) or "toast" (inline
   //     Continue-style surfaces)
+  // A true success takes the files the answer carried off the waiting list; an
+  // "already resolved" race or a throw leaves them for the next press.
   // An "already resolved" rejection is always swallowed and KEEPS the
   // suppression armed — the gate really is gone.
   //   - holdKey: the gate a Continue-style send is for (cinatra#3562). While
@@ -1318,7 +1313,6 @@ export function AgenticRunPanel({
       payloadFieldName?: string;
       trackApproving: boolean;
       suppressGate: boolean;
-      clearAttachmentsOnSuccess: boolean;
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
     }) => {
@@ -1357,13 +1351,15 @@ export function AgenticRunPanel({
       // (cinatra#5649), for every road into this submit, and the pending
       // attachments go with it (cinatra#7570).
       const asking = latestHitlContextRef.current;
-      const sent = carryGateAnswer({
+      const sent: unknown = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
         payload: args.payload,
         attachments: pendingAttachmentsRef.current,
       });
       try {
+        requireRoomForFiles(pendingAttachmentsRef.current, sent);
+        noteSend(args.reviewTaskId, sent);
         const outcome = readApproveOutcome(
           await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
@@ -1379,7 +1375,7 @@ export function AgenticRunPanel({
           setGateBlocked(outcome.blocked);
           return;
         }
-        if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
+        pendingAttachmentsRef.current = filesStillWaiting(pendingAttachmentsRef.current, sent);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
@@ -1391,7 +1387,7 @@ export function AgenticRunPanel({
         if (args.trackApproving) setIsApproving(false);
       }
     },
-    [gateValidity],
+    [gateValidity, noteSend, pendingAttachmentsRef],
   );
 
   // ---------------------------------------------------------------------------
@@ -1499,7 +1495,6 @@ export function AgenticRunPanel({
           payloadFieldName: staged.payloadFieldName,
           trackApproving: true,
           suppressGate: false,
-          clearAttachmentsOnSuccess: false,
           errorMode: "toast",
           holdKey: key,
         });
@@ -1556,12 +1551,11 @@ export function AgenticRunPanel({
         payloadFieldName,
         trackApproving: true,
         suppressGate: true,
-        clearAttachmentsOnSuccess: true,
         errorMode: "rethrow",
         holdKey: gateKey,
       });
     },
-    [performGateSubmit, gateValidity],
+    [performGateSubmit, gateValidity, pendingAttachmentsRef],
   );
 
   // THE GATE'S SURFACE (cinatra#5785, cinatra#6390). A paused gate that
@@ -1589,7 +1583,6 @@ export function AgenticRunPanel({
         payload: send.payload,
         trackApproving: true,
         suppressGate: true,
-        clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",
         holdKey: hitlGateIdentityKey(ctx),
       });
@@ -1757,17 +1750,6 @@ export function AgenticRunPanel({
 
   const currentXRenderer = effectiveHitlContext?.xRenderer ?? null;
 
-  // Gate-scoped attachment ref lifetime. Clear `pendingAttachmentsRef` whenever
-  // the active gate changes (xRenderer transition) or the gate goes away
-  // (effectiveHitlContext === null). This covers failure paths the success-clear
-  // in `submitActiveGate` + the visible-Continue handler miss: "already resolved"
-  // branch, external (non-panel) gate resolution, renderer/gate transition.
-  // Without this clear, files attached on one gate would silently ride along
-  // into the next.
-  const currentReviewTaskId = effectiveHitlContext?.reviewTaskId ?? null;
-  useEffect(() => {
-    pendingAttachmentsRef.current = [];
-  }, [currentReviewTaskId]);
   // React-idiomatic "derived state reset" pattern: when the tracked xRenderer
   // string changes, reset conversation state DURING render (no extra render
   // cycle). React guarantees that calling a setState during render with a
@@ -2192,11 +2174,8 @@ export function AgenticRunPanel({
     // (`submitActiveGate`) can wrap its `userResponse` with the WayFlow envelope.
     attachments?: LlmAttachmentRef[],
   ) => {
-    if (attachments && attachments.length > 0) {
-      pendingAttachmentsRef.current = [
-        ...pendingAttachmentsRef.current,
-        ...attachments,
-      ];
+    if (attachments && attachments.length > 0 && !addWaitingFiles(pendingAttachmentsRef, attachments)) {
+      toast.error(FILES_NOT_ADDED_TEXT);
     }
     const xRenderer = effectiveHitlContext?.xRenderer;
     if (!templateId || !xRenderer) return;
@@ -2298,7 +2277,6 @@ export function AgenticRunPanel({
                 payload: nextBuffered,
                 trackApproving: true,
                 suppressGate: true,
-                clearAttachmentsOnSuccess: true,
                 errorMode: "toast",
               });
             } finally {
@@ -2397,7 +2375,6 @@ export function AgenticRunPanel({
             payload: nextBuffered,
             trackApproving: true,
             suppressGate: true,
-            clearAttachmentsOnSuccess: true,
             errorMode: "toast",
             holdKey: activeGateKey,
           });
@@ -3417,7 +3394,6 @@ export function AgenticRunPanel({
                             payload: { ...nextBuffered, approved: true, approvedAt: new Date().toISOString() },
                             trackApproving: true,
                             suppressGate: true,
-                            clearAttachmentsOnSuccess: false,
                             errorMode: "toast",
                             holdKey: setupGateKey,
                           });
@@ -3464,7 +3440,6 @@ export function AgenticRunPanel({
                           payloadFieldName,
                           trackApproving: false,
                           suppressGate: false,
-                          clearAttachmentsOnSuccess: false,
                           errorMode: "rethrow",
                           holdKey: setupGateKey,
                         });

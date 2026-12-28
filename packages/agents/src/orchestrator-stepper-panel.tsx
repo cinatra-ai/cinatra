@@ -123,6 +123,7 @@ import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRe
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
 import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
+import { addWaitingFiles, FILES_NOT_ADDED_TEXT, filesStillWaiting, requireRoomForFiles, useWaitingFiles } from "./waiting-files";
 // Shared gate-submit payload builders (cinatra#853) — gate classification,
 // the setup-loop primitive wrap, the renderer approvalNote lifts, and the
 // #817 context-selector envelope synthesis are shared with
@@ -695,29 +696,10 @@ type InterruptCtx = NonNullable<
   ReturnType<typeof useAgUiRunStream>["interruptContext"]
 >;
 
-/** The files that wait for the answer to one question, named by its review task. */
-type WaitingFiles = { reviewTaskId: string; files: LlmAttachmentRef[] };
-
-/**
- * The files that wait for the answer to this question. They are kept by the
- * panel, because the card leaves the page while an answer is on its way and is
- * drawn anew when the send fails (cinatra#7570). Files of another question are
- * none of this one's, and an answer that is accepted late clears only its own.
- */
-function waitingFilesOf(kept: RefObject<WaitingFiles | null>, reviewTaskId: string): { current: LlmAttachmentRef[] } {
-  return {
-    get current() {
-      return kept.current?.reviewTaskId === reviewTaskId ? kept.current.files : [];
-    },
-    set current(files) {
-      if (files.length > 0 || kept.current?.reviewTaskId === reviewTaskId) kept.current = { reviewTaskId, files };
-    },
-  };
-}
-
 function HitlApprovalCard({
   interruptContext,
-  waitingFilesRef,
+  pendingAttachmentsRef,
+  noteSend,
   runId,
   canRespondInWindow,
   inputParams,
@@ -733,8 +715,10 @@ function HitlApprovalCard({
   surfaces,
 }: {
   interruptContext: InterruptCtx;
-  /** The panel's files that wait for an answer (`waitingFilesOf`). */
-  waitingFilesRef: RefObject<WaitingFiles | null>;
+  /** The files that wait for the answer. The panel keeps them (`useWaitingFiles`): this card
+   *  leaves the page while an answer is on its way, and is drawn anew when the send fails. */
+  pendingAttachmentsRef: RefObject<LlmAttachmentRef[]>;
+  noteSend: (reviewTaskId: string, payload: unknown) => void;
   runId: string;
   /** The run's A2UI surfaces by surface id (the stream's `a2uiSurfaces`). */
   surfaces?: Readonly<Record<string, unknown>>;
@@ -774,13 +758,6 @@ function HitlApprovalCard({
   // surface's closed blocked set, so the panel names a state rather than
   // authoring a message.
   const [gateBlocked, setGateBlocked] = useState<"no-longer-pending" | null>(null);
-
-  // Pending paperclip attachments are captured at Suggest time, persisted
-  // across Suggest invocations, and consumed at gate Continue time. The main
-  // `approveReviewTask` site below wraps the legacy `userResponse` text with
-  // the envelope. Kept in a ref (not state) because the submit path reads at click
-  // time, not on render; the panel owns its own visible-state copy.
-  const pendingAttachmentsRef = waitingFilesOf(waitingFilesRef, interruptContext.reviewTaskId);
 
   // Hoisted from useRef so onApply merges trigger a re-render.
   // NOTE (cinatra#853): the card previously also carried a
@@ -1002,11 +979,8 @@ function HitlApprovalCard({
     // Capture paperclip attachments into the panel ref so the gate Continue
     // (`handleContinue` below) can wrap the legacy `userResponse` text with the
     // WayFlow envelope.
-    if (attachments && attachments.length > 0) {
-      pendingAttachmentsRef.current = [
-        ...pendingAttachmentsRef.current,
-        ...attachments,
-      ];
+    if (attachments && attachments.length > 0 && !addWaitingFiles(pendingAttachmentsRef, attachments)) {
+      toast.error(FILES_NOT_ADDED_TEXT);
     }
     if (!templateId || !interruptContext.xRenderer) return;
     // THE FILL ROAD (cinatra#2934, lifecycle-b W5c). The plan: "the assistant
@@ -1162,6 +1136,8 @@ function HitlApprovalCard({
     }
     let didApprove = false;
     try {
+      requireRoomForFiles(pendingAttachmentsRef.current, nextBuffered);
+      noteSend(interruptContext.reviewTaskId, nextBuffered);
       const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined));
       if (!outcome.ok) {
         // The run moved on before the click landed. Draw the blocked state and
@@ -1179,9 +1155,7 @@ function HitlApprovalCard({
         return;
       }
       didApprove = true;
-      // Clear on successful submit. The files of a question the run has left are
-      // never read again (`waitingFilesOf`).
-      pendingAttachmentsRef.current = [];
+      pendingAttachmentsRef.current = filesStillWaiting(pendingAttachmentsRef.current, nextBuffered);
       onApprovalSubmitted?.(nextBuffered, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "unknown";
@@ -1207,13 +1181,14 @@ function HitlApprovalCard({
     setIsApproving(true);
     const schema = interruptContext.schema as Record<string, unknown> | undefined;
     try {
+      noteSend(interruptContext.reviewTaskId, send.payload);
       const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, send.payload, undefined, schema));
       if (!outcome.ok) {
         onApproveRejected?.();
         setGateBlocked(outcome.blocked);
         return;
       }
-      if (send.clearAttachmentsOnSuccess) pendingAttachmentsRef.current = [];
+      pendingAttachmentsRef.current = filesStillWaiting(pendingAttachmentsRef.current, send.payload);
       onApprovalSubmitted?.(send.payload, schema, interruptContext.xRenderer);
     } catch (err) {
       if (isAlreadyResolvedError(err instanceof Error ? err.message : "unknown")) {
@@ -1371,6 +1346,7 @@ function HitlApprovalCard({
     // pending chat-prompt attachment.
     const wrappedPayload = withAttachmentEnvelope(payload);
     try {
+      requireRoomForFiles(pendingAttachmentsRef.current, wrappedPayload);
       const outcome = readApproveOutcome(
         await approveReviewTask(
           interruptContext.reviewTaskId,
@@ -1386,7 +1362,7 @@ function HitlApprovalCard({
         setGateBlocked(outcome.blocked);
         return "blocked";
       }
-      pendingAttachmentsRef.current = [];
+      pendingAttachmentsRef.current = filesStillWaiting(pendingAttachmentsRef.current, wrappedPayload);
       if (wrappedPayload && typeof wrappedPayload === "object" && !Array.isArray(wrappedPayload)) {
         onApprovalSubmitted?.(wrappedPayload as Record<string, unknown>, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
       }
@@ -1672,6 +1648,7 @@ function HitlApprovalCard({
                         // chat-prompt attachment could otherwise be dropped.
                         const wrappedApprovalPayload =
                           withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
+                        requireRoomForFiles(pendingAttachmentsRef.current, wrappedApprovalPayload);
                         const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
                         if (!outcome.ok) {
                           // Same rollback as handleContinue: this path called
@@ -1681,7 +1658,7 @@ function HitlApprovalCard({
                           setGateBlocked(outcome.blocked);
                           return;
                         }
-                        pendingAttachmentsRef.current = [];
+                        pendingAttachmentsRef.current = filesStillWaiting(pendingAttachmentsRef.current, wrappedApprovalPayload);
                         onApprovalSubmitted?.(wrappedApprovalPayload, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
                       } catch (err) {
                         const m = err instanceof Error ? err.message : "unknown";
@@ -2707,6 +2684,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     reReadForAnsweredGate !== null
       ? reReadForAnsweredGate.next
       : streamInterruptContext;
+  const [pendingAttachmentsRef, noteSend] = useWaitingFiles(effectiveInterruptContext);
 
   // THE ANSWERED STEP, ONCE THE RUN HAS MOVED PAST IT. The run's own read has
   // answered that it is asking nothing — the step is answered and closed — so
@@ -2913,7 +2891,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // Show SpinnerCard immediately after the user clicks Continue, before the SSE
   // frame with the next interrupt arrives.
   const [awaitingNextStep, setAwaitingNextStep] = useState(false);
-  const waitingFilesRef = useRef<WaitingFiles | null>(null);
 
   // Reset when a new HITL interrupt arrives (effectiveInterruptContext gets a new value).
   useEffect(() => {
@@ -3451,7 +3428,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
       <HitlApprovalCard
         canRespondInWindow={canRespondInWindow}
         interruptContext={effectiveInterruptContext}
-        waitingFilesRef={waitingFilesRef}
+        pendingAttachmentsRef={pendingAttachmentsRef}
+        noteSend={noteSend}
         runId={runId}
         surfaces={stream.a2uiSurfaces}
         inputParams={inputParams}

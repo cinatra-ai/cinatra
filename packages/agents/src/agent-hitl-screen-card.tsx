@@ -1731,7 +1731,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = { payload: Record<string, unknown> };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1769,7 +1769,7 @@ export function gateSurfaceAnswer(args: {
   } else {
     if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
       const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
-      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+      return typeof retry === "string" ? { payload: choiceRetryPayload(retry) } : null;
     }
     answer = choiceGateAnswerFromAction(action);
     if (answer === null) return "refused";
@@ -1780,7 +1780,7 @@ export function gateSurfaceAnswer(args: {
     buffered: {},
     pendingAttachments: args.pendingAttachments,
   });
-  return { payload, clearAttachmentsOnSuccess: true };
+  return { payload };
 }
 
 // The create frame of each surface drawn, by identity, numbered in the order it

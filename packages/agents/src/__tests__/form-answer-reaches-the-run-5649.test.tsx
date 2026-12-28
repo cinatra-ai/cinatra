@@ -42,6 +42,9 @@ const flow = vi.hoisted(() => ({
 }));
 const gateRow = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; inputSchema: unknown; values: unknown; materializedAt: string },
+  /** The review task of the question on screen, and the surfaces the run published for it. */
+  task: "wayflow-task-1",
+  surfaces: undefined as Record<string, unknown> | undefined,
 }));
 // The run's latest interrupt, which the server reads when no gate row was written (requireAnswerToPausedGate).
 const interrupt = vi.hoisted(() => ({
@@ -139,11 +142,12 @@ vi.mock("../use-ag-ui-run-stream", () => ({
     error: null,
     presentationHint: null,
     isLive: true,
+    a2uiSurfaces: gateRow.surfaces,
     interruptContext: gateRow.current && {
       schema: gateRow.current.inputSchema,
       xRenderer: gateRow.current.xRenderer,
       values: gateRow.current.values,
-      reviewTaskId: "wayflow-task-1",
+      reviewTaskId: gateRow.task,
       fieldName: undefined,
     },
     streamedText: "",
@@ -198,6 +202,8 @@ vi.mock("../agent-hitl-screen-actions", () => ({
   }),
 }));
 
+import { translateChoiceGateToA2Ui } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { a2uiGateSurfaceId, readA2UiFrame } from "@cinatra-ai/agent-ui-protocol";
 import { Button } from "@/components/ui/button";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { AgentHitlScreenCard } from "../agent-hitl-screen-card";
@@ -231,11 +237,18 @@ function ask(xRenderer: string, inputSchema: unknown, values: unknown = {}) {
   gateRow.current = { xRenderer, inputSchema, values, materializedAt: "2026-12-17T00:00:00.000Z" };
 }
 
+/** Draws the mounted surface again, as a new frame of the run does. */
+let redraw: () => void = () => undefined;
+function show(surface: () => React.ReactElement) {
+  const view = render(surface());
+  redraw = () => view.rerender(surface());
+}
+
 const SURFACES: Array<[string, () => void]> = [
   [
     "run panel",
     () =>
-      void render(
+      show(() => (
         <AgenticRunPanel
           runId={RUN.id}
           initialStatus="pending_approval"
@@ -243,13 +256,13 @@ const SURFACES: Array<[string, () => void]> = [
           initialMessages={[]}
           agUiEnabled
           templateId="tpl-1"
-        />,
-      ),
+        />
+      )),
   ],
   [
     "stepper",
     () =>
-      void render(
+      show(() => (
         <OrchestratorStepperPanel
           runId={RUN.id}
           initialStatus="pending_approval"
@@ -262,17 +275,17 @@ const SURFACES: Array<[string, () => void]> = [
           lgThreadId={null}
           templateId="tpl-1"
           templateName="Pack Agent"
-        />,
-      ),
+        />
+      )),
   ],
   [
     "conversation card",
     () =>
-      void render(
+      show(() => (
         <LifecycleCardSurfaceProvider host="chat_thread">
           <AgentHitlScreenCard runId={RUN.id} wireRef="wire-1" />
-        </LifecycleCardSurfaceProvider>,
-      ),
+        </LifecycleCardSurfaceProvider>
+      )),
   ],
 ];
 
@@ -881,6 +894,106 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     windowScreen.current = null;
     const one = JSON.stringify({ text: "Two words", attachments: [OTHER] });
     expect(await sentWith(one)).toEqual({ text: "Two words", attachments: [OTHER, ATTACHED] });
+  });
+});
+
+describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: no waiting file is left out without a word", (surface, draw) => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => ({ ...ATTACHED, artifactId: `file-${i + 1}` }));
+  const attach = async (list: unknown[]) => {
+    await waitFor(() => expect(windowScreen.current).not.toBeNull());
+    await act(async () => {
+      await windowScreen.current!.onSubmit("See the files", list as never[]).catch(() => undefined);
+    });
+  };
+  const errors = async () => vi.mocked((await import("@/lib/cinatra-toast")).toast.error).mock.calls.map((c) => c[0]);
+  beforeEach(async () => {
+    windowScreen.current = null;
+    vi.mocked((await import("@/lib/cinatra-toast")).toast.error).mockClear();
+  });
+  afterEach(() => {
+    gateRow.task = "wayflow-task-1";
+    gateRow.surfaces = undefined;
+  });
+
+  it(`${surface}: an answer that is full is not sent, and its file goes with the next one`, async () => {
+    const FULL = "@cinatra-test/drawn-agent:full";
+    const waiting = { ...ATTACHED, artifactId: "file-21" };
+    let written = JSON.stringify({ text: "Two words", attachments: files(20) });
+    fieldRendererRegistry.register({
+      id: FULL,
+      priority: 100,
+      a2uiTranslator: "drafts-output",
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === FULL,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ userResponse: written })}>
+          Write it
+        </Button>
+      )) as never,
+    });
+    const write = async () => {
+      await waitFor(() => expect(document.body.textContent).toContain("Write it"));
+      fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Write it")!);
+    };
+    ask(FULL, ADDRESS);
+    draw();
+    await attach([waiting]);
+    await write();
+    await pressPageContinue();
+    await waitFor(async () => expect(await errors()).toEqual(["No more than 20 files can go with one answer. Nothing was sent."]));
+    expect(flow.sendTask).not.toHaveBeenCalled();
+    written = "Two words";
+    await write();
+    await pressContinue();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Two words", attachments: [waiting] });
+  });
+
+  it(`${surface}: files past the limit are refused when they are attached, and the answer can still be sent`, async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ADDRESS);
+    draw();
+    await attach(files(19));
+    await attach(files(21).slice(19));
+    expect(await errors()).toEqual(["No more than 20 files can go with one answer. The new files were not added to it."]);
+    await fill({ userResponse: "Two words" });
+    await pressContinue();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Two words", attachments: files(19) });
+  });
+
+  it(`${surface}: a file goes with the pick after Try again, whose question has a new review task`, async () => {
+    const list = (task: string, read: "ok" | "failed") => {
+      const surfaceId = a2uiGateSurfaceId(RUN.id, task);
+      gateRow.task = task;
+      gateRow.surfaces = {
+        [surfaceId]: translateChoiceGateToA2Ui({
+          surfaceId,
+          question: "Which one?",
+          rows: read === "ok" ? [{ id: "row-a", title: "One" }] : [],
+          selection: "one",
+          minSelected: 1,
+          emptyText: "Nothing to pick yet.",
+          read,
+          retryAction: { name: "retry", label: "Try again" },
+          retryValue: "read-again",
+          submitAction: { name: "submit", label: "Continue" },
+        }).map((m) => readA2UiFrame(m, RUN.id)),
+      };
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: {} });
+    };
+    const button = (name: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes(name));
+    list("wayflow-task-1", "failed");
+    draw();
+    await attachFile();
+    await waitFor(() => expect(button("Try again")).toBeDefined());
+    await act(async () => fireEvent.click(button("Try again")!));
+    await waitFor(() => expect(flow.sendTask).toHaveBeenCalledTimes(1));
+    expect(sentText()).toBe("read-again");
+    flow.sendTask.mockClear();
+    // The run asks the same step again: a new review task of the same step.
+    list("wayflow-task-2", "ok");
+    await act(async () => redraw());
+    await waitFor(() => expect(document.querySelector('[role="radio"]')).not.toBeNull());
+    fireEvent.click(document.querySelector('[role="radio"]')!);
+    await pressContinue();
+    expect(JSON.parse(sentText()!).attachments).toEqual([ATTACHED]);
   });
 });
 

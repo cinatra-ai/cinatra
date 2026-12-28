@@ -28,7 +28,7 @@ import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { MAX_ATTACHMENTS, tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -137,6 +137,16 @@ export class GateAnswerMissingError extends Error {
   }
 }
 
+export const TOO_MANY_FILES_TEXT = `No more than ${MAX_ATTACHMENTS} files can go with one answer. Nothing was sent.`;
+
+/** The refusal of an answer that has no room left for a waiting file (`requireRoomForFiles`). */
+export class GateFilesTooManyError extends Error {
+  constructor() {
+    super(TOO_MANY_FILES_TEXT);
+    this.name = "GateFilesTooManyError";
+  }
+}
+
 /** What an approve press did: the outcomes above, or a refusal for want of an answer. Returned as data, as they are. */
 export type GateApproveOutcome = GateSubmitOutcome | { ok: false; answerMissing: true };
 
@@ -148,7 +158,7 @@ export function readApproveOutcome(outcome: GateApproveOutcome): GateSubmitOutco
 
 /** The line a surface shows for a failed press. */
 export function gateSubmitFailureText(err: unknown): string {
-  return err instanceof GateAnswerMissingError ? err.message : "Could not continue this run.";
+  return err instanceof GateAnswerMissingError || err instanceof GateFilesTooManyError ? err.message : "Could not continue this run.";
 }
 
 /**

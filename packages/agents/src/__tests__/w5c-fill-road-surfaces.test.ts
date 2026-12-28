@@ -182,7 +182,7 @@ describe("a file attached beside a message still reaches the run", () => {
     ]) {
       const src = read(file);
       // The browser's own press keeps working exactly as before.
-      expect(src, file).toContain("pendingAttachmentsRef.current = [");
+      expect(src, file).toContain("addWaitingFiles(pendingAttachmentsRef, attachments)");
       // And the new road carries them too, so a submit the person ASKS for does
       // not leave them behind.
       expect(src, file).toMatch(/runWindow\.send\(\s*\n?\s*prompt,/);

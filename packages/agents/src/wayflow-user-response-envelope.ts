@@ -25,7 +25,7 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
  *  produce a payload the parser rejects with a 400; truncating here
  *  preserves graceful degrade (the user re-submits a smaller selection
  *  on the next gate). */
-const MAX_ATTACHMENTS = 20;
+export const MAX_ATTACHMENTS = 20;
 
 export type WrappedUserResponse =
   // No attachments → byte-identical legacy `payloadText`.
