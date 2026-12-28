@@ -46,7 +46,6 @@ import {
   normalizeTwentyInstanceUrl,
   saveTwentyConnection,
   disconnectTwentyConnection,
-  getTwentyConnectionState,
   TwentyConnectionError,
   TWENTY_WORKSPACE_ROW_ID,
 } from "@/lib/external-mcp-registry";
@@ -91,7 +90,7 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   selectRows = [];
   // Clear the module's globalThis-anchored 30s row cache so getExternalMcpServerById
-  // (used by getTwentyConnectionState) re-reads selectRows each test.
+  // re-reads selectRows each test.
   (globalThis as Record<string, unknown>).__cinatraExternalMcpServerCache = null;
   isNangoConfigured.mockReturnValue(true);
   getNangoCredentials.mockResolvedValue({ apiKey: SECRET });
@@ -228,16 +227,5 @@ describe("disconnectTwentyConnection", () => {
     selectRows = [];
     await disconnectTwentyConnection();
     expect(deleteNangoConnection).not.toHaveBeenCalled();
-  });
-});
-
-describe("getTwentyConnectionState", () => {
-  it("reports connected with the instance URL derived from the row", () => {
-    selectRows = [rawRow({ server_url: "https://crm.example.com/mcp", nango_connection_id: "c1", enabled: true })];
-    expect(getTwentyConnectionState()).toEqual({ connected: true, instanceUrl: "https://crm.example.com" });
-  });
-  it("reports not-connected when the row is absent", () => {
-    selectRows = [];
-    expect(getTwentyConnectionState()).toEqual({ connected: false, instanceUrl: null });
   });
 });
