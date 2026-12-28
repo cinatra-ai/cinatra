@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 const writeDefaultLlmProviderToDatabase = vi.fn();
 const logAuditEventStrict = vi.fn();
@@ -15,6 +19,7 @@ vi.mock("@/lib/authz/audit", async () => {
 
 import {
   updateDefaultLlmProvider,
+  updateDefaultLlmProviderAtBoot,
   DefaultLlmProviderAuthzError,
   DefaultLlmProviderAuditError,
 } from "../default-llm-provider-mutation";
@@ -42,11 +47,20 @@ function orgAdmin(): ActorContext {
   };
 }
 
+let deactivateConnectors = () => {};
+
 describe("updateDefaultLlmProvider", () => {
   beforeEach(() => {
+    deactivateConnectors = recordLlmProviderDeclarations(
+      (["openai", "anthropic", "gemini"] as const).map((provider) => ({
+        packageName: `@example/made-up-${provider}-connector`,
+        declaration: madeUpLlmProviderDeclaration(provider, { defaultCapable: true }),
+      })),
+    );
     logAuditEventStrict.mockResolvedValue({ id: "audit-1" });
   });
   afterEach(() => {
+    deactivateConnectors();
     vi.clearAllMocks();
   });
 
@@ -91,5 +105,28 @@ describe("updateDefaultLlmProvider", () => {
       updateDefaultLlmProvider({ actor: platformAdmin(), provider: "openai" }),
     ).rejects.toBeInstanceOf(DefaultLlmProviderAuditError);
     expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+  });
+
+  const notActive = "The provider was not changed: its connector is not installed or active.";
+
+  it("refuses a provider whose connector is not active, without an audit row and without a write", async () => {
+    deactivateConnectors();
+    await expect(updateDefaultLlmProvider({ actor: platformAdmin(), provider: "gemini" })).rejects.toThrow(notActive);
+    expect(logAuditEventStrict).not.toHaveBeenCalled();
+    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+  });
+
+  it("does not write when the connector stops while the audit row is written", async () => {
+    logAuditEventStrict.mockImplementation(async () => deactivateConnectors());
+    await expect(updateDefaultLlmProvider({ actor: platformAdmin(), provider: "gemini" })).rejects.toThrow(notActive);
+    expect(writeDefaultLlmProviderToDatabase).not.toHaveBeenCalled();
+  });
+
+  // The provisioning command runs in a process of its own, without active connectors.
+  // red-first-pin: the boot arm writes its default without an active connector
+  it("the boot arm writes its default without an active connector", async () => {
+    deactivateConnectors();
+    await updateDefaultLlmProviderAtBoot({ provider: "openai" });
+    expect(writeDefaultLlmProviderToDatabase).toHaveBeenCalledExactlyOnceWith("openai");
   });
 });
