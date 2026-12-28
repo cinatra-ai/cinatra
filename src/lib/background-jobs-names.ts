@@ -24,16 +24,13 @@ export const BACKGROUND_JOB_NAMES = {
   BLOG_POST_LINKEDIN_DRAFT_PUBLISH: "blog-post-linkedin-draft-publish",
   LITELLM_PRICING_SYNC: "litellm-pricing-sync",
   GRAPHITI_PROJECTION_REPAIR: "graphiti-projection-repair",
-  // Durable repair for Twenty→cinatra pointer writes. When a
+  // Durable repair for CRM→cinatra pointer writes. When a
   // crm_account_*/crm_contact_*_{create,update} handler fails to materialise
-  // the pointer row after Twenty has already accepted the write, the handler
+  // the pointer row after the CRM has already accepted the write, the handler
   // enqueues this job so the projection chain (pointer row → outbox →
-  // Graphiti episode) heals out of band rather than leaving the Twenty record
-  // unreachable from cinatra. Idempotent on Twenty's external_id via the
+  // Graphiti episode) heals out of band rather than leaving the CRM record
+  // unreachable from cinatra. Idempotent on the CRM's external_id via the
   // pointer's identityKey; per-call attempts/backoff configured at enqueue.
-  TWENTY_POINTER_REPAIR: "twenty-pointer-repair",
-  // Neutral name for the same job. Remove the old name once the pinned
-  // CRM connector queues this one.
   CRM_POINTER_REPAIR: "crm-pointer-repair",
   AGENT_BUILDER_EXECUTION: "agent-builder-execution",
   SKILL_PREFILL_GENERATION: "skill-prefill-generation",

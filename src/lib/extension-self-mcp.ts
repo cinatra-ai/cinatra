@@ -415,8 +415,14 @@ export async function callHostPrimitive(
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
     const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
-      | { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
+      | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
+    // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
+    // of the host may answer with an error and data; its callers read the data.
+    if (result?.isError === true && result.structuredContent === undefined) {
+      const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+      throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
+    }
     return unwrapCallToolResult(result);
   };
 
