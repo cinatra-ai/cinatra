@@ -148,6 +148,7 @@ describe("a connection chosen at the start", () => {
   function review(over: { inputs?: unknown; flowInputs?: unknown; destinationArgument?: string; inputParams?: string; personAnswers?: string | null; edges?: unknown[]; outputs?: unknown;
     written?: object; sent?: object; value?: unknown } = {}) {
     const source = JSON.stringify({ component_type: "Flow", start_node: { $component_ref: "entry" }, inputs: over.flowInputs,
+      nodes: ["entry", "other", "model", "w"].map((id) => ({ $component_ref: id })),
       data_flow_connections: over.edges ?? [start, { ...edge("entry", "words"), source_output: "message" }],
       $referenced_components: {
         entry: { id: "entry", component_type: "StartNode", inputs: "inputs" in over ? over.inputs : [{ title: "choice" }, { title: "message" }],
@@ -180,6 +181,56 @@ describe("a connection chosen at the start", () => {
     for (const edges of [[], [model], [other], [start, model], [start, start], [start, {}], [{ ...start, source_output: null }]]) {
       expect(review({ edges })).toBe(NOT_SHOWN);
     }
+  });
+
+  /** `review` over a whole flow of the test's own and its step "w". */
+  function reviewFlow(flow: object): unknown {
+    try {
+      return mod.reviewedStepArguments({ source: JSON.stringify(flow), stepId: "w", toolName: "ferry", declared: [], contents: [],
+        destinationArgument: "harbor", inputParams: '{"choice":"7"}', personAnswers: '{"choice":"7"}', surfaced: { dock: "7" }, sent: { harbor: "7" } });
+    } catch (err) { return (err as { code?: string }).code; }
+  }
+  const ref = (id: string) => ({ $component_ref: id });
+  const ENTRY = { id: "entry", component_type: "StartNode", inputs: [{ title: "choice" }] };
+  const STEP = { id: "w", ...api({ tool: "ferry", input: { harbor: "{{ dock }}" } }) };
+  const dataEdge = (source_node: unknown, source_output: string, destination_node: unknown, destination_input: string) =>
+    ({ component_type: "DataFlowEdge", source_node, source_output, destination_node, destination_input });
+  const flowOf = (start_node: unknown, nodes: unknown[], edges: unknown, components: object, id = "flow") =>
+    ({ component_type: "Flow", id, start_node, nodes, data_flow_connections: edges, $referenced_components: components });
+  const EDGE = dataEdge(ref("entry"), "choice", ref("w"), "dock");
+  const NODES = { entry: ENTRY, w: STEP };
+
+  it("reads an edge and its ends in each form that the flow's other readers take", () => {
+    const listed = [ref("entry"), ref("w")];
+    const inPlace = { component_type: "DataFlowEdge", source_node: ENTRY, source_output: "choice", destination_node: STEP, destination_input: "dock" };
+    for (const [name, flow] of Object.entries({
+      "in place": flowOf(ref("entry"), listed, [EDGE], NODES),
+      "a referenced edge": flowOf(ref("entry"), listed, [ref("e")], { ...NODES, e: EDGE }),
+      "an edge by its bare id": flowOf("entry", ["entry", "w"], ["e"], { ...NODES, e: dataEdge("entry", "choice", "w", "dock") }),
+      "a start without an id": flowOf(ref("entry"), listed, [EDGE], { ...NODES, entry: { ...ENTRY, id: undefined } }),
+      "ends in place": flowOf(ENTRY, [ENTRY, STEP], [inPlace], NODES),
+    })) expect(reviewFlow(flow), name).toEqual({ harbor: "7" });
+    for (const [name, edges, components] of [
+      ["an edge that no entry has", [EDGE, ref("e")], NODES],
+      ["a referenced second edge", [EDGE, ref("e")], { ...NODES, e: EDGE }],
+      ["an end that no entry has", [EDGE, dataEdge(ref("gone"), "a", ref("w"), "b")], NODES],
+      ["no list of edges", undefined, NODES],
+      ["a start and a source without an id", [dataEdge(ref("other"), "choice", ref("w"), "dock")],
+        { ...NODES, entry: { ...ENTRY, id: undefined }, other: { ...ENTRY, id: undefined } }],
+      ["an edge to the same input of another step", [dataEdge(ref("entry"), "choice", ref("other"), "dock")],
+        { ...NODES, other: { ...STEP, id: "other" } }],
+      ["a start that is another kind of step", [EDGE], { ...NODES, entry: { ...ENTRY, component_type: "AgentNode" } }],
+    ] as const) expect(reviewFlow(flowOf(ref("entry"), listed, edges, components)), name).toBe(NOT_SHOWN);
+  });
+
+  it("reads the edges of the flow itself, never those of a child flow", () => {
+    const run = (edges: unknown[], childEdges: unknown[]) => {
+      const child = flowOf(ref("entry"), [ref("entry"), ref("x")], childEdges, { entry: ENTRY, x: { id: "x", component_type: "AgentNode" }, w: STEP }, "child");
+      return reviewFlow(flowOf(ref("entry"), [ref("entry"), ref("held"), ref("w")], edges, { ...NODES, held: { id: "held", component_type: "FlowNode", subflow: child } }));
+    };
+    expect(run([EDGE], [EDGE])).toEqual({ harbor: "7" });
+    expect(run([EDGE], [ref("gone")])).toEqual({ harbor: "7" });
+    expect(run([], [EDGE])).toBe(NOT_SHOWN);
   });
 
   it("requires the start to declare the output", () => {

@@ -294,8 +294,8 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   runBy:       text("run_by"),
   status:      text("status").notNull().default("queued"), // queued | running | completed | failed | pending_approval | pending_input
   inputParams: text("input_params").notNull(),  // JSON string
-  // cinatra#7458: the inputs that a signed-in person answered in the setup form, by name, as JSON text. Written only with
-  // that answer (resume-run-from-setup-approval.ts); null for a run whose inputs came from its start alone.
+  // cinatra#7458: the inputs that a signed-in person answered in the setup form, by name, as JSON text. Each write of
+  // the inputs of an existing run writes it too (person-answered-inputs.ts); null until the first one.
   personAnsweredInputs: text("person_answered_inputs"),
   stepResults: text("step_results"),            // JSON string — array of per-step outputs
   startedAt:   timestamp("started_at", { withTimezone: true }),

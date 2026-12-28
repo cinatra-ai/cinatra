@@ -295,8 +295,7 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const flow = JSON.stringify(doc);
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     const { updateAgentRunInputParams } = await import("../store");
-    const site = SENT.site;
-    const one = { chosen: site }, other = { chosen: "site-2" };
+    const one = { chosen: SENT.site }, other = { chosen: "site-2" };
     const GROUPED = { type: "string", "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form" };
     const text = { type: "string" };
     const alone = { properties: { chosen: text, words: text }, required: ["chosen", "words"] };
@@ -348,9 +347,13 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
         await approveReviewTaskInternal(`setup-${run.id}`, USER, submitted, fieldName, null, undefined, undefined, person ? "person" : undefined);
       }
       await set("status = 'running'");
-      const decision = await card(run, step, { rows: ROWS.slice(1) });
+      // The decision and the call have the value of the run, so a refusal is never about two values that differ. Only the change after the decision differs, on purpose.
+      const site = submissions.at(-1)?.[0] === other ? other.chosen : SENT.site;
+      const { rows: [{ input_params: stored }] } = await admin.query(`SELECT input_params FROM ${S}."agent_runs" WHERE id = $1`, [run.id]);
+      expect(JSON.parse(stored).chosen, name).toBe(site);
+      const decision = await card(run, step, { rows: ROWS.slice(1), surfaced: { site } });
       if (later) await set("input_params = $2", JSON.stringify({ chosen: later }));
-      const answer = await call(run, { step, tool, decision, flow });
+      const answer = await call(run, { step, tool, decision, flow, input: { ...SENT, site } });
       if (served) {
         expect(answer.status, name).toBe(200);
         expect(h.calls, name).toEqual([{ tool, input: REACHED }]);

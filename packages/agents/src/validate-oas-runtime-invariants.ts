@@ -2936,27 +2936,57 @@ function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => v
 }
 
 type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
+/** The data edges of one flow. `complete`: the flow lists them, and each entry of the list is one of `edges`. */
+type FlowDataEdges = { edges: StepDataEdge[]; complete: boolean; start: Obj | null };
+
+/** The written data edges of each flow of the document, at any depth. An edge and its ends are written in place or as a
+ *  reference, which is resolved in the scopes of that flow. */
+function readFlowDataEdges(document: Obj): Map<Obj, FlowDataEdges> {
+  const flows = new Map<Obj, FlowDataEdges>();
+  placeNodes(document, (flow, scopes) => {
+    const listed = Array.isArray(flow.nodes) && Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : null;
+    const edges: StepDataEdge[] = [];
+    for (const entry of listed ?? []) {
+      const edge = resolveHeldComponent(entry, scopes);
+      if (!edge) continue;
+      const { source_output: output, destination_input: input } = edge;
+      if (typeof output !== "string" || !output || typeof input !== "string" || !input) continue;
+      const source = resolveHeldComponent(edge.source_node, scopes);
+      const destination = resolveHeldComponent(edge.destination_node, scopes);
+      if (source && destination) edges.push({ source, output, destination, input });
+    }
+    flows.set(flow, { edges, complete: listed?.length === edges.length, start: resolveHeldComponent(flow.start_node, scopes) });
+  });
+  return flows;
+}
 
 /** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A
  *  flow without a list of data edges, which the runtime connects by equal names, gives none. */
 export function readStepDataEdges(document: unknown): StepDataEdge[] {
   if (!isObj(document) || document.component_type !== "Flow") return [];
-  const edges: StepDataEdge[] = [];
+  try { return [...readFlowDataEdges(document).values()].flatMap(({ edges }) => edges); } catch { return []; }
+}
+
+/**
+ * The input of the flow's own start that its step `stepId` reads as `input`, over one written data edge (cinatra#7458).
+ * Null when another step gives the value, and when it is not certain: the input has no edge or two, an edge of the flow
+ * cannot be read, or the start does not declare the name. A step inside a child flow is none of the flow's own.
+ */
+export function readStartInputOfStep(document: unknown, stepId: string, input: string): string | null {
+  if (!isObj(document) || document.component_type !== "Flow" || !stepId) return null;
   try {
-    placeNodes(document, (flow, scopes) => {
-      if (!Array.isArray(flow.nodes) || !Array.isArray(flow.data_flow_connections)) return;
-      for (const entry of flow.data_flow_connections) {
-        const edge = resolveHeldComponent(entry, scopes);
-        if (!edge) continue;
-        const { source_output: output, destination_input: input } = edge;
-        if (typeof output !== "string" || !output || typeof input !== "string" || !input) continue;
-        const source = resolveHeldComponent(edge.source_node, scopes);
-        const destination = resolveHeldComponent(edge.destination_node, scopes);
-        if (source && destination) edges.push({ source, output, destination, input });
-      }
-    });
-  } catch { return []; }
-  return edges;
+    const { edges, complete, start } = readFlowDataEdges(document).get(document)!;
+    const given = edges.filter((edge) => edge.input === input && edge.destination.id === stepId);
+    if (!complete || given.length !== 1 || start?.component_type !== "StartNode") return null;
+    // The same node: held once and named by reference, or written twice under one id.
+    const { source } = given[0]!;
+    if (source !== start && (!start.id || source.id !== start.id)) return null;
+    const name = given[0]!.output;
+    // The start names the value itself, and no list that is there leaves it out.
+    if (start.inputs === undefined && start.outputs === undefined) return null;
+    const lists = [document.inputs, start.inputs, start.outputs].filter((ports) => ports !== undefined);
+    return lists.every((ports) => Array.isArray(ports) && ports.some((port) => isObj(port) && port.title === name)) ? name : null;
+  } catch { return null; }
 }
 
 /**

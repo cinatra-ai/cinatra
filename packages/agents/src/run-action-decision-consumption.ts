@@ -79,7 +79,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
 import { isHostPassthroughUrl } from "./artifact-binding";
-import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
+import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStartInputOfStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
 import { PUBLISH_LIST_ROW_ITEMS_MAX, drawnPublishText, isDrawnPublishRecord, publishDecisionCardRows, publishRowKind,
   type PublishListRowDeclaration, type PublishRowDeclaration } from "./publish-decision-card";
@@ -654,11 +654,9 @@ export async function readBoundRunActionValues(input: ReadBoundRunActionValuesIn
 // value with a shown item's approved revision, either its full text or the matching input in cinatraCall.
 // The host does not draw cinatraCall. The artifact type's view must show the person what changes and where.
 // One value may come from outside the card: the argument that the tool declared as its connection. It must be one bare
-// name with a single edge from the flow's start, and its frozen text must equal the stored run input.
+// name that one written data edge brings from the flow's start, and its frozen text must equal the stored run input.
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
-const refOf = (v: unknown): string | null =>
-  isRecord(v) && typeof v.$component_ref === "string" ? v.$component_ref : null;
 
 /** The `data` of the bound flow's step `stepId` when every node of that id calls the host's passthrough route with
  *  exactly this tool, written as fixed text; refused otherwise (`passthrough_step_tool_not_listed`). */
@@ -701,28 +699,10 @@ function revisionHolds(text: string, name: string, value: unknown): boolean {
  *  run still has it. A value that came with the start of the run (a model, another service, a schedule) is no answer. */
 function isPersonsStartInput(flow: Json, stepId: string, name: string, value: unknown,
   inputParams?: string, personAnswers?: string | null): boolean {
-  const start = refOf(flow.start_node);
-  const node = start && isRecord(flow.$referenced_components) ? ownValue(flow.$referenced_components, start) : null;
-  if (flow.component_type !== "Flow" || !isRecord(node) || node.component_type !== "StartNode" ||
-      !Array.isArray(flow.data_flow_connections) || typeof value !== "string" || !value.trim() || !inputParams || !personAnswers) return false;
-  let output: string | undefined;
-  for (const edge of flow.data_flow_connections) {
-    if (!isRecord(edge)) return false;
-    const destination = refOf(edge.destination_node);
-    if (!destination || typeof edge.destination_input !== "string" || !edge.destination_input) return false;
-    if (destination !== stepId || edge.destination_input !== name) continue;
-    if (output !== undefined || refOf(edge.source_node) !== start ||
-        typeof edge.source_output !== "string" || !edge.source_output) return false;
-    output = edge.source_output;
-  }
-  if (!output) return false;
-  // The start names the output itself, and no list that is there leaves it out.
-  if (node.inputs === undefined && node.outputs === undefined) return false;
-  for (const ports of [flow.inputs, node.inputs, node.outputs]) {
-    if (ports !== undefined && (!Array.isArray(ports) || !ports.some((port) => isRecord(port) && port.title === output))) return false;
-  }
+  if (typeof value !== "string" || !value.trim() || !inputParams || !personAnswers) return false;
+  const from = readStartInputOfStep(flow, stepId, name);
+  if (from === null) return false;
   try {
-    const from = output;
     return [inputParams, personAnswers].every((text) => {
       const values: unknown = JSON.parse(text);
       return isRecord(values) && ownValue(values, from) === value;

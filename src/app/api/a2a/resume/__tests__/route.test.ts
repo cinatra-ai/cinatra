@@ -145,10 +145,10 @@ describe("POST /api/a2a/resume", () => {
     expect(res.status).toBe(400);
   });
 
-  it("returns 200 { ok: true } on successful approval (threads verified actorContext)", async () => {
+  it.each([["rt1", { decision: "approve" }], ["setup-run-1", { site: "7" }]])("returns 200 { ok: true } on successful approval of %s (threads verified actorContext)", async (reviewTaskId, values) => {
     authOk("user-abc");
     (approveReviewTaskInternal as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    const req = makeReq({ reviewTaskId: "rt1", values: { decision: "approve" } });
+    const req = makeReq({ reviewTaskId, values });
     const res = await POST(req);
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -157,10 +157,11 @@ describe("POST /api/a2a/resume", () => {
     // enforces run-access before mutating. The
     // narrow adapter preserves the ServiceAccount classification (actorType
     // "model", NOT a bare "a2a" that would reclassify to ExternalA2AAgent).
+    // Nothing follows the role hints: the values are not named as a person's own answer (cinatra#7458).
     expect(approveReviewTaskInternal).toHaveBeenCalledWith(
-      "rt1",
+      reviewTaskId,
       "user-abc",
-      { decision: "approve" },
+      values,
       undefined,
       undefined,
       expect.objectContaining({

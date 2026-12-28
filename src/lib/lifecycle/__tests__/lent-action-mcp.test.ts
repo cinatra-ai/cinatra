@@ -476,19 +476,20 @@ describe("using the action IS pressing the button", () => {
     expect(approveScreen).not.toHaveBeenCalled();
   });
 
-  it("the HITL screen's Continue runs the gate's OWN actor-checked resume entry", async () => {
-    setFrame(grantFor({ control: "submit" }));
+  it.each([GATE, `setup-${RUN}`])("the HITL screen's Continue runs the gate's OWN actor-checked resume entry (%s)", async (gate) => {
+    const ref = encodeLifecycleGateRef({ runId: RUN, reviewTaskId: gate })!;
+    setFrame(grantFor({ control: "submit", cardRef: ref }));
     const out = await handleLentAction(
-      { ref: REF, control: "submit" },
+      { ref, control: "submit" },
       deps({
         resolve: vi.fn(async () => ({
           kind: "hitl_screen",
           runId: RUN,
-          screenRef: GATE,
+          screenRef: gate,
           xRenderer: "setup-field",
           form: { schema: {}, values: { url: "x" }, fieldName: "url" },
         })),
-        readFills: vi.fn(async () => [{ ref: REF, values: { url: "https://example.test" } }]),
+        readFills: vi.fn(async () => [{ ref, values: { url: "https://example.test" } }]),
         readAttachments: vi.fn(async () => null),
         buildPayload: ((args: { value: Record<string, unknown> }) => ({
           payload: { ...args.value },
@@ -497,8 +498,9 @@ describe("using the action IS pressing the button", () => {
       }),
     );
     expect(said(out).ok).toBe(true);
+    // Nothing follows the role hints: a model pressed Continue, so the values are no person's own answer (cinatra#7458).
     expect(approveScreen).toHaveBeenCalledWith(
-      GATE,
+      gate,
       PERSON.userId,
       { url: "https://example.test" },
       "url",

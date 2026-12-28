@@ -106,6 +106,8 @@ describe("the answer reaches the shipped core, as this actor", () => {
     const args = approveReviewTaskInternal.mock.calls[0];
     expect(args[2]).toEqual({ destination: { city: "Berlin" } });
     expect(args[3]).toBe("destination");
+    // The answer to a setup form is the one whose origin counts (cinatra#7458).
+    expect(args[7], "the widget's setup answer is the person's own").toBe("person");
   });
 
   it("a gate answered elsewhere SETTLES rather than refusing", async () => {
