@@ -657,7 +657,7 @@
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
         "src/lib/blog/ports/blog-content.ts": 119,
-        "src/lib/blog/store.ts": 1360,
+        "src/lib/blog/store.ts": 1288,
         "src/lib/blog/wordpress.ts": 458
       }
     },
@@ -2214,16 +2214,6 @@
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export saveWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export updateBlogPostWordPressDraftGenerationState carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {

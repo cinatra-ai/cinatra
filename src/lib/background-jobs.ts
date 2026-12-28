@@ -2,7 +2,6 @@ import "server-only";
 
 import { Queue, Worker, type JobsOptions, type Job } from "bullmq";
 import IORedis from "ioredis";
-import { readMetadataValueFromDatabase, writeMetadataValueToDatabase } from "@/lib/database";
 import type { ActorContext } from "@/lib/authz/actor-context";
 // Side-effect import registers the notifications host adapters before the first
 // @cinatra-ai/notifications/server use on the worker path (the BullMQ worker is
@@ -105,8 +104,6 @@ type BackgroundJobRuntime = {
   worker?: Worker;
   waitUntilReady: Promise<void>;
   workerWaitUntilReady?: Promise<void>;
-  abortControllers: Map<string, AbortController>;
-  abortPollers: Map<string, ReturnType<typeof setInterval>>;
   /**
    * Once-per-runtime guard for the boot-time
    * `registerSkillMatchScheduleAtBoot()` call. Set to true the first time
@@ -133,8 +130,6 @@ const DEFAULT_REDIS_URL = "redis://127.0.0.1:6379";
 // recreate the queue/worker on each module re-evaluation and trigger Redis
 // connection storms during dev hot-reload.
 const RUNTIME_VERSION = `${process.pid}-${process.env.CINATRA_RUNTIME_BOOT_TS ?? "boot"}`;
-const BACKGROUND_JOB_CANCELLATION_METADATA_KEY = "background_job_cancellation_requests";
-const BACKGROUND_JOB_ABORT_POLL_INTERVAL_MS = 750;
 
 declare global {
   var __cinatraBackgroundJobRuntime: BackgroundJobRuntime | undefined;
@@ -150,52 +145,6 @@ function createRedisUnavailableError(error: unknown) {
   return new Error(
     `BullMQ requires a reachable Redis server at ${getRedisUrl()}. ${reason}`,
   );
-}
-
-function readCancellationRequests() {
-  return readMetadataValueFromDatabase<Record<string, boolean>>(BACKGROUND_JOB_CANCELLATION_METADATA_KEY, {});
-}
-
-function writeCancellationRequests(value: Record<string, boolean>) {
-  writeMetadataValueToDatabase(BACKGROUND_JOB_CANCELLATION_METADATA_KEY, value);
-}
-
-function markBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-
-  const current = readCancellationRequests();
-  writeCancellationRequests({
-    ...current,
-    [normalizedJobId]: true,
-  });
-}
-
-function clearBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-
-  const current = readCancellationRequests();
-  if (!(normalizedJobId in current)) {
-    return;
-  }
-
-  const next = { ...current };
-  delete next[normalizedJobId];
-  writeCancellationRequests(next);
-}
-
-function isBackgroundJobCancellationRequested(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return false;
-  }
-
-  return readCancellationRequests()[normalizedJobId] === true;
 }
 
 /**
@@ -390,8 +339,6 @@ function createRuntime() {
   const runtime: BackgroundJobRuntime = {
     version: RUNTIME_VERSION,
     queue,
-    abortControllers: new Map(),
-    abortPollers: new Map(),
     waitUntilReady: queue.waitUntilReady().then(() => undefined),
   };
 
@@ -402,12 +349,6 @@ async function closeRuntime(runtime: BackgroundJobRuntime | undefined) {
   if (!runtime) {
     return;
   }
-
-  runtime.abortControllers.clear();
-  for (const poller of runtime.abortPollers.values()) {
-    clearInterval(poller);
-  }
-  runtime.abortPollers.clear();
 
   try {
     await runtime.worker?.close();
@@ -454,15 +395,6 @@ function ensureWorker(runtime: BackgroundJobRuntime) {
   });
 
   worker.on("completed", (job) => {
-    const key = String(job.id ?? "");
-    runtime.abortControllers.delete(key);
-    const poller = runtime.abortPollers.get(key);
-    if (poller) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(key);
-    }
-    clearBackgroundJobCancellationRequested(key);
-
     // Fire-and-forget notification for user-initiated jobs.
     // Per the recipient policy, system jobs return null on success and emit
     // nothing here. The dynamic import keeps the notifications module out of
@@ -472,15 +404,6 @@ function ensureWorker(runtime: BackgroundJobRuntime) {
     });
   });
   worker.on("failed", (job, err) => {
-    const key = String(job?.id ?? "");
-    runtime.abortControllers.delete(key);
-    const poller = runtime.abortPollers.get(key);
-    if (poller) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(key);
-    }
-    clearBackgroundJobCancellationRequested(key);
-
     // Capture worker failures in Sentry. No-op when SENTRY_DSN is unset;
     // helper has its own try/catch and never throws.
     // Kept dynamic to avoid a new top-level import in background-jobs.
@@ -770,30 +693,24 @@ async function resolveImplicitActorContext(): Promise<ActorContext | undefined> 
   }
 }
 
+/** Takes a job that has not started out of the queue. A running job goes on: none listens for a stop. */
 export async function cancelBackgroundJob(jobId: string) {
   const normalizedJobId = jobId.trim();
   if (!normalizedJobId) {
     return false;
   }
 
-  markBackgroundJobCancellationRequested(normalizedJobId);
-
   const runtime = await ensureBackgroundJobRuntime();
-  const controller = runtime.abortControllers.get(normalizedJobId);
-  if (controller) {
-    controller.abort();
-  }
-
   const queuedJob = await runtime.queue.getJob(normalizedJobId);
   if (!queuedJob) {
-    return Boolean(controller);
+    return false;
   }
 
   const state = await queuedJob.getState();
   if (state === "waiting-children") {
     // Parent is parked waiting for children. BullMQ's job.remove() only cascades
-    // to waiting/delayed children — it does NOT terminate active child jobs.
-    // Explicitly cancel each child so active child workers receive the abort signal.
+    // to waiting/delayed children, so remove each child that has not started.
+    // A child that is already running goes on: no job can be stopped mid-run.
     // getDependencies() with no opts returns all processed+unprocessed children in one call.
     let processed: Record<string, unknown> = {};
     let unprocessed: string[] = [];
@@ -809,15 +726,12 @@ export async function cancelBackgroundJob(jobId: string) {
       ...unprocessed,
     ];
     for (const childId of allChildIds) {
-      markBackgroundJobCancellationRequested(childId);
       try {
         const childJob = await runtime.queue.getJob(childId);
         const childState = await childJob?.getState();
         if (childJob && childState !== "active") {
           await childJob.remove().catch(() => undefined);
         }
-        // Active children: cancellation flag above ensures the abort-poll
-        // mechanism signals them; we cannot forcibly terminate an active worker.
       } catch {
         // noop — best effort per child
       }
@@ -825,7 +739,7 @@ export async function cancelBackgroundJob(jobId: string) {
     try {
       await queuedJob.remove();
     } catch {
-      // Removal may fail if children are still active; cancellation flag is set.
+      // Removal may fail if children are still active.
     }
   } else if (state !== "active") {
     try {
@@ -837,54 +751,3 @@ export async function cancelBackgroundJob(jobId: string) {
 
   return true;
 }
-
-export function registerBackgroundJobAbortController(jobId: string, controller: AbortController) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-  const runtime = getRuntime();
-  runtime.abortControllers.set(normalizedJobId, controller);
-
-  const existingPoller = runtime.abortPollers.get(normalizedJobId);
-  if (existingPoller) {
-    clearInterval(existingPoller);
-  }
-
-  if (isBackgroundJobCancellationRequested(normalizedJobId)) {
-    controller.abort();
-    return;
-  }
-
-  const poller = setInterval(() => {
-    if (controller.signal.aborted) {
-      clearInterval(poller);
-      runtime.abortPollers.delete(normalizedJobId);
-      return;
-    }
-
-    if (isBackgroundJobCancellationRequested(normalizedJobId)) {
-      controller.abort();
-      clearInterval(poller);
-      runtime.abortPollers.delete(normalizedJobId);
-    }
-  }, BACKGROUND_JOB_ABORT_POLL_INTERVAL_MS);
-
-  runtime.abortPollers.set(normalizedJobId, poller);
-}
-
-export function unregisterBackgroundJobAbortController(jobId: string) {
-  const normalizedJobId = jobId.trim();
-  if (!normalizedJobId) {
-    return;
-  }
-  const runtime = getRuntime();
-  runtime.abortControllers.delete(normalizedJobId);
-  const poller = runtime.abortPollers.get(normalizedJobId);
-  if (poller) {
-    clearInterval(poller);
-    runtime.abortPollers.delete(normalizedJobId);
-  }
-  clearBackgroundJobCancellationRequested(normalizedJobId);
-}
-

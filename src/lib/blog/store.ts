@@ -39,9 +39,8 @@ export type BlogPostDraftRecord = {
   excerpt: string;
   // Image bytes live only in `@cinatra-ai/blog-image-artifact` rows. The post
   // body lives in `@cinatra-ai/blog-post-artifact`; the record carries refs
-  // and operational metadata. Consumers read bytes via the reader helper
-  // (`readBlogPostBodyArtifactBytes`) or the artifact-content route
-  // (`/api/artifacts/...`) for the image.
+  // and operational metadata. Consumers read the image through the
+  // artifact-content route (`/api/artifacts/...`).
   postArtifactId?: string;
   postRepresentationRevisionId?: string;
   imageArtifactId?: string;
@@ -865,21 +864,6 @@ export async function updateBlogPostDraftGenerationState(projectId: string, stat
   });
 }
 
-export async function updateBlogPostWordPressDraftGenerationState(projectId: string, state: BlogPostWordPressDraftState) {
-  const store = readStore();
-  writeStore({
-    projects: store.projects.map((project) =>
-      project.id === projectId
-        ? {
-            ...project,
-            updatedAt: nowIso(),
-            wordpressDraftGeneration: state,
-          }
-        : project,
-    ),
-  });
-}
-
 export async function updateBlogPostImageGenerationState(projectId: string, state: BlogPostImageGenerationState) {
   const store = readStore();
   writeStore({
@@ -1163,62 +1147,6 @@ export async function saveBlogPostImageToMediaLibrary(_input: {
       "canonical blog image artifact rows; reach them through " +
       "`/artifacts`.",
   );
-}
-
-export async function saveWordPressDraftReference(input: {
-  projectId: string;
-  postId: string;
-  wordpressInstanceId: string;
-  wordpressInstanceName: string;
-  wordpressPostId: number;
-  adminUrl: string;
-  publicUrl?: string;
-  status?: string;
-}) {
-  const store = readStore();
-  const updatedAt = nowIso();
-  const nextProjects = store.projects.map((project) =>
-    project.id === input.projectId
-      ? {
-          ...project,
-          updatedAt,
-          posts: project.posts.map((post) =>
-            post.id === input.postId
-              ? {
-                  ...post,
-                  updatedAt,
-                  wordpressDrafts: [
-                    {
-                      id: randomUUID(),
-                      wordpressInstanceId: input.wordpressInstanceId,
-                      wordpressInstanceName: input.wordpressInstanceName,
-                      wordpressPostId: input.wordpressPostId,
-                      adminUrl: input.adminUrl,
-                      publicUrl: input.publicUrl,
-                      status: input.status,
-                      lastCheckedAt: updatedAt,
-                      createdAt: updatedAt,
-                      // Stamped on every save so the tiebreaker has a reliable
-                      // monotonic field.
-                      updatedAt,
-                    },
-                    ...(post.wordpressDrafts ?? []),
-                  ],
-                }
-              : post,
-          ),
-        }
-      : project,
-  );
-  writeStore({
-    projects: nextProjects,
-  });
-
-  // The mutated blog-post is already re-upserted by writeStore().
-  const mutatedProject = nextProjects.find((entry) => entry.id === input.projectId);
-  const mutatedPost = mutatedProject?.posts.find((entry) => entry.id === input.postId);
-  // writeStore() writes canonical @cinatra-ai/assets:* rows directly via the
-  // objects substrate.
 }
 
 export async function updateWordPressDraftReference(input: {
