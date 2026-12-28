@@ -1432,7 +1432,8 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     };
     const breath = () => new Promise((resolve) => setTimeout(resolve, 30));
     const starts = (at: number) => provider === "openai"
-      ? push({ type: "response.output_item.added", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}" } })
+      ? push({ type: "response.output_item.added", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "" } },
+          { type: "response.mcp_call_arguments.done", output_index: at, item_id: `mcp_${at}`, arguments: "{}" })
       : push({ type: "content_block_start", index: at, content_block: { type: "mcp_tool_use", id: `mcp_${at}`, name: "save_it", server_name: "cinatra", input: {} } },
           { type: "content_block_stop", index: at });
     /** Our server has run the tool, and the provider tells its result to the answer. */
@@ -1499,6 +1500,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
 
     it("shows the one that ended after \"Stop\", when the connection drops before the other", async () => {
       const answer = await ask();
+      await breath(); // Both calls have begun.
       await stop();
       await ends(1);
       drops();
