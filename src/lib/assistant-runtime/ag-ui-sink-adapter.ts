@@ -159,6 +159,12 @@ export type AgUiTurnDurableContent = {
    * field existed.
    */
   dataPartProvenance?: Array<string | null>;
+  /**
+   * Why the answer broke off (cinatra#7964): the text and the code that the page got.
+   * A reload shows the same words. Without it an answer that failed while no page was
+   * open would come back as half a text without a reason, or not at all.
+   */
+  error?: { message: string; code?: string };
 };
 
 export type AgUiSinkAdapter = {
@@ -242,6 +248,7 @@ export function createAgUiSinkAdapter(params: {
   let segmentCounter = 0;
   let terminal = false;
   let outcome: "completed" | "error" | null = null;
+  let failure: AgUiTurnDurableContent["error"];
   let chain: Promise<void> = Promise.resolve();
   // Durable-content accumulation (PR1 EXPAND). Independent of the AG-UI segment
   // machinery: `contentText` is every text delta concatenated; `contentParts` is
@@ -333,11 +340,12 @@ export function createAgUiSinkAdapter(params: {
     sealOpenText();
     if (kind === "error") {
       outcome = "error";
+      failure = { message: message ?? "Chat request failed.", ...(code ? { code } : {}) };
       emit({
         type: "RUN_ERROR",
         threadId,
         runId,
-        message: message ?? "Chat request failed.",
+        message: failure.message,
         // S5 (cinatra#2390): the stable classification code rides the terminal
         // frame so clients can key recovery affordances on it.
         ...(code ? { code } : {}),
@@ -584,7 +592,8 @@ export function createAgUiSinkAdapter(params: {
       if (
         contentText.length === 0 &&
         contentParts.length === 0 &&
-        contentDataParts.length === 0
+        contentDataParts.length === 0 &&
+        !failure
       ) {
         return null;
       }
@@ -606,6 +615,7 @@ export function createAgUiSinkAdapter(params: {
         ...(contentDataPartProvenance.some((p) => p !== null)
           ? { dataPartProvenance: contentDataPartProvenance }
           : {}),
+        ...(failure ? { error: failure } : {}),
       };
     },
   };
