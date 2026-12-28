@@ -265,6 +265,15 @@ it.each([
 });
 
 it.each([
+  ["the refreshed source is ahead of the column", "1.0.0"],
+  ["the refresh failed as well", "0.9.0"],
+])("ends the registration of a built-in connector after an image update: %s", async (_, recorded) => {
+  state.installs = [{ ...installed("install-1", recorded, true, "bundled"), version: "0.9.0" }];
+  expect(await press("clear")).toBe(200);
+  expect(live()).toEqual([]);
+});
+
+it.each([
   ["another version than the image's", "3.0.0", true],
   ["a sibling of the image's version", "1.0.0", false],
 ])("does not take the image's manifest for an installation without a trusted one: %s", async (_, version, isDefault) => {

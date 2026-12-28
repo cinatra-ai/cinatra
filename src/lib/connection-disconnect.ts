@@ -13,6 +13,7 @@ import {
   softDeleteNangoConnection,
 } from "@cinatra-ai/extensions/connection-identity-store";
 import type { readInstalledExtensionById } from "@cinatra-ai/extensions/canonical-store";
+import { isStaticBundleAnchorSource } from "@cinatra-ai/extensions/static-bundle-anchor";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { hasSavedRecord } from "@/lib/connection-identity-seam";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
@@ -34,10 +35,13 @@ async function isDisconnect({ install, actionId, actor }: Action): Promise<boole
   const own = await resolveRuntimeConnectorUiRecord(install.packageName, actor, {
     resolveTrustAnchor: async (name) => (await anchorsOf(name)).find((anchor) => anchor.installId === install.id) ?? null,
   });
-  // The image's manifest speaks for the default installation of its own version
-  // only. Without a manifest of its own, an installation has no disconnect.
+  // A built-in installation IS the image's code, and the image holds one version
+  // of it, so its manifest is that row's own. The versions on the row do not
+  // decide: a new image leaves the column behind, a failed refresh the source too.
+  // Any other default installation is the image's only when it has its version.
   const image = STATIC_EXTENSION_MANIFEST[install.packageName];
-  const isImage = install.isDefault !== false && image?.version === install.version;
+  const isImage =
+    install.isDefault !== false && (isStaticBundleAnchorSource(install.source) || image?.version === install.version);
   const render = chooseConnectorUiRender(own ?? (isImage ? image : null));
   if (render.kind !== "schema-config") return false;
   const fields = [render.surface.fields, ...(render.surface.tabs ?? []).map((tab) => tab.fields)].flat();
