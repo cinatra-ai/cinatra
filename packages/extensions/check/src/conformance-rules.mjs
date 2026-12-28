@@ -3263,7 +3263,8 @@ export function isFileAt(tree, rel) {
 // Approximate publication by matching literal paths in package.json's `files`
 // list (src/ and cinatra/ without one). The gate's import and other source
 // rules read this scope. A rule that needs what really ships reads npm's
-// published list instead and takes this scope only when that is unavailable.
+// published list instead and takes this scope only when that is unavailable;
+// the private name and internal host rules read nothing then.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {

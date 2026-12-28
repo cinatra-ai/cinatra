@@ -17,10 +17,10 @@
 //   node scripts/extensions/conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict]
 //
 // Private repository and internal host names are checked in every regular file
-// npm publishes that holds no zero byte, plus README.md and package.json. A file
-// with a zero byte is not read as text (a stated limit, also for UTF-16 text).
-// If npm's list is unavailable, the name checks use the same scoped walk as
-// the import checks, including documents, plus those two root files.
+// npm publishes that holds no zero byte (npm's list holds README.md and
+// package.json). A file with a zero byte is not read as text (a stated limit,
+// also for UTF-16 text). If npm's list is unavailable the name checks read
+// nothing, and the check fails the package (packlist.pack-dry-run-failed).
 //
 // Exit codes (same convention as scripts/extension-ioc-gate.mjs in
 // cinatra-ai/ci): 0 = conform, 1 = finding(s), 2 = infra/usage error (a
