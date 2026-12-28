@@ -290,6 +290,13 @@ it.each([
   expect(schedule.scheduleTrigger).not.toHaveBeenCalled();
 });
 
+it.each([
+  "0 9 1-31/3 * *", "0 9 3 1-11/2 *", "0 9 2 4,7,10,1 *", "0 9 2 1-10/3 *", "0 9 * * */2",
+])("refuses a form save over a stored %s, which the card reads as other days 7453", async (cron) => {
+  triggerStore.readRunTriggerByRunId.mockResolvedValue({ triggerType: "recurring", cronExpression: cron });
+  await expectBlockedSave();
+});
+
 it("checks the schedule again under the claim 7453", async () => {
   await install("0 * * * *", "0 * * * *");
   const prior = { triggerType: "recurring", cronExpression: "0 9 * * 1" };

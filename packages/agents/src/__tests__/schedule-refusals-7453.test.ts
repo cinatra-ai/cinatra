@@ -74,6 +74,7 @@ const invalid: [string, Partial<RecurringConfig>, string, string, string?][] = [
   ["bad interval", { interval: 53 }, "UTC", "The schedule has no valid interval."],
   ["bad month", { frequency: "yearly", yearlyMonth: 13 }, "UTC", "The schedule has no valid month."],
   ["bad day", { frequency: "monthly", dayOfMonth: 32 }, "UTC", "The schedule has no valid day of the month."],
+  ["week as text", { frequency: "monthly", monthlyMode: "weekday", nthWeek: "2" as unknown as 2 }, "UTC", "The schedule has no valid week of the month."],
   ["bad week", { frequency: "monthly", monthlyMode: "weekday", nthWeek: 5 as 4 }, "UTC", "The schedule has no valid week of the month."],
   ["bad monthly weekday", { frequency: "monthly", monthlyMode: "weekday", monthlyWeekday: -1 }, "UTC", "The schedule has no valid weekday."],
   ["bad kind", {}, "UTC", "The schedule has no valid kind.", "other"],

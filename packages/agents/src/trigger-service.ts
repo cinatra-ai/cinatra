@@ -2027,12 +2027,17 @@ export async function armRunScheduleForActor(
   return { ok: false, error: result.error };
 }
 
-/** A save from the form never replaces a schedule the form cannot show. */
+/**
+ * A save from the form never replaces a schedule the form cannot show. The card
+ * reads the stored text itself, so that reading must build the schedule that runs.
+ */
 export async function formSaveRefusal(trigger: TriggerRecord | null): Promise<string | null> {
   const refusal = saveScheduleGuardRefusal(trigger);
   if (refusal || trigger?.triggerType !== "recurring" || !trigger.cronExpression) return refusal;
   const parser = await resolveCronParser();
-  return parser && formCron(trigger.cronExpression, parser)
+  const runs = parser && formCron(trigger.cronExpression, parser);
+  const shown = parseCronToRecurring(trigger.cronExpression);
+  return runs && shown && buildCron({ ...DEFAULT_RECURRING_CONFIG, ...shown }) === runs
     ? null
     : SAVE_SCHEDULE_REFUSALS.unsupported;
 }

@@ -113,7 +113,7 @@ export function nthWeekOf(dayOfWeek: string): number | null {
 
 /** The 1st to the 4th: a month need not have a 5th. The form, its reader and a cron text ask here. */
 export function nthWeekRefusal(week: number): string | null {
-  return NTH_LABELS[week - 1] ? null : "The schedule has no valid week of the month.";
+  return Number.isInteger(week) && NTH_LABELS[week - 1] ? null : "The schedule has no valid week of the month.";
 }
 
 /**
