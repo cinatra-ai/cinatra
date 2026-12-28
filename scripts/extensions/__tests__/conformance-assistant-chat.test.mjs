@@ -149,6 +149,21 @@ describe("the capability ids in the code", () => {
     `export type { ${NAME} } from ${SDK};`,
     `export { type ${NAME} } from ${SDK};`,
     `import { ${NAME} as ID } from ${SDK};\nexport const of = (row) => row.ID;\nexport const same = (ID) => ID;`,
+    `import * as sdk from ${SDK};\nexport const kind = typeof sdk.${NAME};`,
+    `import { ${NAME} } from ${SDK};\nexport const kind = typeof (${NAME});`,
+    `import { ${NAME} as ID } from ${SDK};\nexport const kind = typeof (ID as string)!;`,
+    `import { ${NAME} as ID } from ${SDK};\nfor (const ID of rows) use(ID);`,
+    `const ${NAME} = "email-send";\nuse(${NAME});\nexport { ${NAME} };`,
+    `export const same = (${NAME}) => ${NAME};`,
+    `import { OTHER as ${NAME} } from "./ids";\nuse(${NAME});`,
+    `import ${NAME} from "./ids";\nuse(${NAME});`,
+    `import * as ${NAME} from "./ids";\nuse(${NAME});`,
+    `const ids = { ${NAME}: "email-send" };\nuse(ids.${NAME});\nconst { ${NAME}: id } = ids;\nuse(id);`,
+    `class Ids { static ${NAME} = "email-send"; }\nuse(Ids.${NAME});`,
+    `enum Ids { ${NAME} = "email-send" }\nuse(Ids.${NAME});`,
+    `const OTHER = "email-send";\nexport { OTHER as ${NAME} };`,
+    `const { other: ${NAME} } = ids;\nuse(${NAME});`,
+    `const [${NAME}] = ids;\nuse(${NAME});`,
   ])("passes the SDK's constant where it is no value: %s", (text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
     expect(judge(MODEL, { "src/a.ts": `${text}\nuse("chat-user-context");` })).toEqual([[PROVIDER, "src/a.ts"]]);
@@ -160,6 +175,13 @@ describe("the capability ids in the code", () => {
     `export { ${NAME} } from ${SDK};`,
     `import { ${NAME} as ID } from ${SDK};\nexport { ID };`,
     `import { ${NAME} as ID } from ${SDK};\nexport { ID as Other };`,
+    `import * as sdk from ${SDK};\nuse(sdk[sdk.${NAME}]);`,
+    `import(${SDK}).then((sdk) => use(sdk.${NAME}));`,
+    `import(${SDK}).then(({ ${NAME} }) => use(${NAME}));`,
+    `import * as sdk from ${SDK};\nexport const ids = { ${NAME}: sdk.${NAME} };`,
+    `import { ${NAME} } from ${SDK};\nexport const kind = typeof use(${NAME});`,
+    `import { ${NAME} } from ${SDK};\nconst ids = { a: ${NAME} };`,
+    `const ${NAME} = "email-send";\nexport { ${NAME} as ID } from ${SDK};`,
   ])("reads the SDK's constant used as a value: %s", (text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([[PROVIDER, "src/a.ts"]]);
   });
@@ -250,7 +272,7 @@ describe("the callers", () => {
   };
   it.each(Object.keys(run))("%s refuses a queue and a text of its own, and passes the same package without them", (name) => {
     const fine = 'export function register(ctx) { ctx.capabilities.registerProvider("email-send", { impl: {} }); }';
-    const names = (files) => run[name](files).map((f) => f.rule).filter((rule) => rule.startsWith("assistant."));
+    const names = (files) => run[name](files).map((f) => f.rule);
     expect(names(wholePackage(OWN_QUEUE, ["capabilities", "ui", "jobs"]))).toEqual([PORT]);
     expect(names(wholePackage(OWN_TEXT, ["capabilities"]))).toEqual([PROVIDER]);
     expect(names(wholePackage(fine, ["capabilities", "secrets", "telemetry"]))).toEqual([]);

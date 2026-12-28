@@ -1278,7 +1278,7 @@ function localBindings(ts) {
       const scope = scopeOf(node);
       const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
       const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer ?? null : null);
         else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
       };
       bind(node.name);
@@ -2163,7 +2163,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //     throws on a port that is not requested.
 //   - A capability id is found as a text of the code, whatever is done with it:
 //     in a call, a constant, a table, a sum of texts, or as the constant of the
-//     SDK that holds it. Reading it is refused too: only core's chat reads it.
+//     SDK that holds it, unless this file gives that name another meaning.
+//     Reading it is refused too: only core's chat reads it.
 // WHICH FILES: every code file of the package, whoever loads it. Only a test the
 // package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
 // under `__tests__/`, `tests/` or `test/`, when `files` does not list it or
@@ -2173,7 +2174,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // too, because no manifest field names such a role yet; another capability id
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; an id put together from a `let`, a member of an object,
-// another file, a data file or a function call is not read; a
+// another file, a data file or a function call, or from a constant taken out of
+// an array or an object (`const [kind] = …`), is not read; a
 // package without one of the three marks is not an assistant here.
 // ---------------------------------------------------------------------------
 
@@ -2222,23 +2224,40 @@ function refusedProviderUses(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const bindings = localBindings(ts);
-  // The names of this file under which an import that is not type-only brings the SDK's constant.
+  // What an import brings under each name: the id its SDK constant holds, or null.
   const imported = new Map();
+  // The SDK's names that an object, a class or an enum of this file gives to a member of its own.
+  const ownMembers = new Set();
   const collect = (node) => {
     bindings.collect(node);
-    if (ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly) {
-      const id = SDK_ID_CONSTANTS.get((node.propertyName ?? node.name).text);
-      if (id) imported.set(node.name.text, id);
+    if ((ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || ts.isImportClause(node)) && node.name) {
+      const isValue = ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly;
+      const id = isValue ? SDK_ID_CONSTANTS.get((node.propertyName ?? node.name).text) : null;
+      imported.set(node.name.text, id ?? null);
     }
+    const isMember = ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isEnumMember(node);
+    if (isMember && SDK_ID_CONSTANTS.has(node.name.text) && !node.initializer?.getText(sf).includes(node.name.text)) ownMembers.add(node.name.text);
     ts.forEachChild(node, collect);
   };
   collect(sf);
-  /** The id an identifier stands for: the SDK's constant under its own name, or under the name an import gives it. */
+  /** The id an identifier stands for where it is used: as the SDK's constant, as an import of it, or as a member of that name. */
   const idOfName = (node) => {
-    if (ts.isTypeOfExpression(node.parent)) return null;
-    if (SDK_ID_CONSTANTS.has(node.text)) return SDK_ID_CONSTANTS.get(node.text);
-    const isUse = node.parent.name !== node || ts.isShorthandPropertyAssignment(node.parent) || ts.isExportSpecifier(node.parent);
-    return isUse && bindings.lookup(node) === undefined ? imported.get(node.text) ?? null : null;
+    const { parent } = node;
+    const ofSdk = SDK_ID_CONSTANTS.get(node.text) ?? null;
+    if (ts.isExportSpecifier(parent) && (parent.propertyName ?? parent.name) !== node) return null;
+    if (ts.isExportSpecifier(parent) && parent.parent.parent.moduleSpecifier) return ofSdk;
+    const isTakenOut = ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent) && (parent.propertyName ?? parent.name) === node;
+    if (isTakenOut || (ts.isPropertyAccessExpression(parent) && parent.name === node)) return ownMembers.has(node.text) ? null : ofSdk;
+    if (parent.name === node && !ts.isShorthandPropertyAssignment(parent) && !ts.isExportSpecifier(parent)) return null;
+    if (bindings.lookup(node) !== undefined) return null;
+    return imported.has(node.text) ? imported.get(node.text) : ofSdk;
+  };
+  /** Whether `typeof` asks for the type of a plain name or member, which hands no value on. */
+  const isTypeQuestion = (node) => {
+    if (!ts.isTypeOfExpression(node)) return false;
+    let n = node.expression;
+    while (ts.isParenthesizedExpression(n) || ts.isPropertyAccessExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n)) n = n.expression;
+    return ts.isIdentifier(n);
   };
   // Each node is read once, so constants that double each other end; a constant
   // that names itself holds null.
@@ -2268,7 +2287,7 @@ function refusedProviderUses(rel, text) {
   const visit = (node) => {
     // An import brings a name; only its use as a value counts.
     if (ts.isImportDeclaration(node) || ((ts.isExportDeclaration(node) || ts.isExportSpecifier(node)) && node.isTypeOnly)) return;
-    if (ts.isInterfaceDeclaration(node) || (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node))) return;
+    if (ts.isInterfaceDeclaration(node) || isTypeQuestion(node) || (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node))) return;
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateExpression(node) || ts.isBinaryExpression(node)) {
       const id = ts.isIdentifier(node) ? idOfName(node) : textOf(node);
       if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
