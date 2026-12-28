@@ -298,11 +298,12 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-unread");
   }
 
-  // red-first-expect: an unread assignment rewrites the record
+  // red-first-pin: leaves the record alone when the assigned skills cannot be read: unanswered
+  // red-first-pin: leaves the record alone when the assigned skills cannot be read: selected
   it.each([
-    { kind: "unanswered" },
-    { kind: "selected", selections: [{ skillId: "leaf" }] },
-  ])("leaves the record alone when the assigned skills cannot be read: $kind", async (choice) => {
+    ["unanswered", { kind: "unanswered" }],
+    ["selected", { kind: "selected", selections: [{ skillId: "leaf" }] }],
+  ])("leaves the record alone when the assigned skills cannot be read: %s", async (_name, choice) => {
     skillLedgerMock.readRunSkillChoice.mockReturnValue(choice);
     await startWithUnreadAssignments();
     expect(
@@ -311,12 +312,13 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     ).toEqual([]);
   });
 
+  // red-first-expect: a skip does not clear the record
   it("clears the record after a skip even when the assigned skills cannot be read", async () => {
     skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "none" });
     await startWithUnreadAssignments();
-    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
-      runId: "run-ledger-1", skills: [],
-    });
+    expect(
+      skillLedgerMock.snapshotSkillsAtRunStart.mock.calls, "a skip does not clear the record",
+    ).toEqual([[{ runId: "run-ledger-1", skills: [] }]]);
   });
 
   it("skips the snapshot for templates without a packageName (legacy / DB-only)", async () => {
