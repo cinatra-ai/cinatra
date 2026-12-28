@@ -59,7 +59,7 @@ const memory = vi.hoisted(() => {
       return fn(executor(`transaction ${transactions}`));
     },
   };
-  return { table, statements, db, transactions: () => transactions };
+  return { table, statements, db };
 });
 const table = memory.table;
 
@@ -88,6 +88,15 @@ vi.mock("../store", async (importOriginal) => {
     createAgentTemplateVersionIfChanged: vi.fn(async () => {}),
   };
 });
+// Who may change the agent, and its version row, are decided and written elsewhere.
+vi.mock("../agent-version-access", () => ({
+  changeAgentAsCaller: async (_actor: unknown, _id: string, _operation: string, change: (tx: unknown, agent: unknown) => unknown) =>
+    ({ done: await memory.db.transaction((tx) => Promise.resolve(change(tx, { packageName: null }))) }),
+}));
+vi.mock("../store-template-versions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store-template-versions")>()),
+  _createAgentTemplateVersionIfChanged: vi.fn(async () => ({ version: { id: "version-1" }, created: true })),
+}));
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requireAdminSession: vi.fn(async () => ({ user: { id: "admin-1" } })),
@@ -133,14 +142,13 @@ beforeEach(async () => {
   table.set(ID, { createdAt: new Date(0), updatedAt: new Date(0), ...values });
 });
 
-async function expectEditedFlowKeepsDigest(seeded: unknown): Promise<void> {
+async function expectEditedFlowKeepsDigest(seeded: unknown, via: "db" | "transaction" = "db"): Promise<void> {
   const { digestOfStoredFlow } = await import("../store-template-versions");
   const row = table.get(ID)!;
   expect(row.seededFlowDigest).toBe(seeded);
   expect(digestOfStoredFlow(row as never)).not.toBe(row.seededFlowDigest);
-  // One plain UPDATE on `db`, outside any transaction, that names no digest.
-  expect(memory.transactions()).toBe(0);
-  expect(memory.statements.map((statement) => statement.via)).toEqual(["db"]);
+  // One plain UPDATE that names no digest: on `db`, or in the transaction of agent_update.
+  expect(memory.statements.map((statement) => statement.via.split(" ")[0])).toEqual([via]);
   expect(memory.statements[0]!.values).not.toHaveProperty("seededFlowDigest");
 }
 
@@ -165,7 +173,7 @@ describe("cinatra#4903 — instance edits do not touch seeded_flow_digest", () =
     })) as { error?: string };
     expect(result.error).toBeUndefined();
     expect(table.get(ID)!.taskSpec).toBe("Write about the topic, edited on this installation.");
-    await expectEditedFlowKeepsDigest(seeded);
+    await expectEditedFlowKeepsDigest(seeded, "transaction");
   });
 
   // The digest covers the columns a person edits beside the flow (review 1 of the step 2 pull request).
@@ -185,7 +193,7 @@ describe("cinatra#4903 — instance edits do not touch seeded_flow_digest", () =
         mode: "deterministic",
       })) as { error?: string };
       expect(result.error).toBeUndefined();
-      await expectEditedFlowKeepsDigest(seeded);
+      await expectEditedFlowKeepsDigest(seeded, "transaction");
     });
   }
 

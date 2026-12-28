@@ -1862,6 +1862,40 @@ export function evaluateActorWithinAgentTemplateScope(
 }
 
 /**
+ * Whether the person may change the agent by role: `agent.update` on it (held
+ * by organization owners and administrators, and by the developer role where a
+ * grant of it covers the agent: a grant for the whole organization, or for the
+ * team or project the agent's access setting names), and the person is inside
+ * the agent's place and its access setting (who may use it). Without a setting
+ * the setting is owner only. `grants` are the person's role grants in `orgId`.
+ */
+export function roleAllowsAgentUpdate(
+  person: ActorContext, orgId: string, agent: AgentTemplateScopeRef, setting: AgentAuthPolicy | null,
+  grants: readonly { role: string; scopeLevel: string; scopeRecordId: string }[],
+): boolean {
+  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: setting });
+  const named = new Set<string>([
+    ...policy.runListVisibility, ...policy.runDataVisibility, ...policy.runExecuteVisibility,
+  ].map(String));
+  // A role grant names its scope; the developer role counts only where its scope covers this agent.
+  const developerHere = grants.some((grant) =>
+    grant.role === "developer"
+    && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
+      || named.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)));
+  const actor = { ...person, roles: developerHere ? ["developer"] : [] };
+  const ref: ResourceRef = {
+    resourceType: "agent",
+    resourceId: agent.id,
+    organizationId: agent.orgId ?? undefined,
+    ownerType: agent.ownerLevel === "team" ? "team" : agent.ownerLevel === "user" ? "user" : "organization",
+    ownerId: agent.ownerId ?? agent.orgId ?? undefined,
+  };
+  return can(actor, "agent.update", ref)
+    && evaluateActorWithinAgentTemplateScope(agent, actor).allowed
+    && policyAllows(policy, "execute", actor);
+}
+
+/**
  * Assert the actor may run the template. Throws {@link AgentTemplateScopeError}
  * on refusal; returns the allowing decision otherwise.
  *

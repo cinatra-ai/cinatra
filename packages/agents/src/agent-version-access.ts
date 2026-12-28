@@ -1,13 +1,20 @@
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz";
-import { AgentAuthPolicySchema, agentTemplateWithinOboCeiling, buildActorContextFromPrimitive } from "./auth-policy";
+import {
+  AgentAuthPolicySchema, agentTemplateWithinOboCeiling, buildActorContextFromPrimitive, roleAllowsAgentUpdate,
+  type AgentAuthPolicy,
+} from "./auth-policy";
 import { hasBorrowedUserId, isRecordedPlatformAdmin } from "./frame-role-hints";
 import {
-  deserializeVersionRow, readVersionAccessFacts, readVersionPage, readVersionsInOneState,
+  changeInOneState, deserializeVersionRow, readVersionAccessFacts, readVersionPage, readVersionsInOneState,
   type VersionQuery, type VersionReadTx,
 } from "./store-template-versions";
 
 type Facts = NonNullable<Awaited<ReturnType<typeof readVersionAccessFacts>>>;
+type Agent = Facts["agent"];
+type Operation = "read" | "update" | "rollback";
+
+const UNREADABLE = "The access setting of this agent cannot be read.";
 
 function parseSetting(text: string): unknown {
   try {
@@ -17,25 +24,37 @@ function parseSetting(text: string): unknown {
   }
 }
 
+/**
+ * May the caller read the agent, or change it? A change follows the two rules
+ * of the product together: the one of the access setting's screen (the
+ * installer, a co-owner and the creator) and the one for a new version from the
+ * chat (`roleAllowsAgentUpdate`). An administrator may do both.
+ */
 async function decide(
   tx: VersionReadTx,
   actor: PrimitiveActorContext | undefined, orgId: string, admin: boolean,
-  { agent, extension, coOwners }: Facts,
+  { agent, extension, coOwners }: Facts, operation: Operation,
 ) {
   if (!agentTemplateWithinOboCeiling(actor?.oboCeiling, agent)) return "denied";
   if (admin) return "allowed";
   if (agent.orgId !== orgId) return "denied";
-  if (!extension && agent.agentAuthPolicy === null) return "allowed";
-  // A setting names persons. A user id that is not the caller's own does not make it one.
+  const unset = !extension && agent.agentAuthPolicy === null;
+  if (unset && operation === "read") return "allowed";
+  // A setting names persons, and only a person changes an agent.
+  // A user id that is not the caller's own does not make the caller one.
   if (!actor?.userId || hasBorrowedUserId(actor)) return "denied";
 
   // A membership can have a role outside the set recognized by the grants reader.
   const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
   if (!(await listAccessibleOrgIdsForUser(actor.userId, tx)).includes(orgId)) return "denied";
-  const policy = AgentAuthPolicySchema.safeParse(
-    extension ? extension.policy : parseSetting(agent.agentAuthPolicy ?? ""),
-  );
-  if (!policy.success) return "unreadable";
+  const owners = agent.creatorId ? [...coOwners, agent.creatorId] : coOwners;
+  if (operation !== "read" && [...owners, extension?.installed_by_user_id].includes(actor.userId)) return "allowed";
+  let setting: AgentAuthPolicy | null = null;
+  if (!unset) {
+    const stored = AgentAuthPolicySchema.safeParse(extension ? extension.policy : parseSetting(agent.agentAuthPolicy ?? ""));
+    if (!stored.success) return "unreadable";
+    setting = stored.data;
+  }
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
   const standing = await resolveActorGrantsForUserInOrg(actor.userId, orgId, tx);
@@ -43,12 +62,17 @@ async function decide(
     { ...actor, actorType: "human", platformRole: "member" }, orgId,
     { ...standing, actorOrganizationId: orgId, platformRole: "member" },
   );
+  if (operation !== "read" || !setting) {
+    const { readRoleGrantsForUser } = await import("@/lib/authz/role-grant-store");
+    const grants = await readRoleGrantsForUser(actor.userId, orgId, tx);
+    return roleAllowsAgentUpdate(person, orgId, agent, setting, grants) ? "allowed" : "denied";
+  }
   const { evaluateExtensionAccess } = await import("@cinatra-ai/extensions/enforce-extension-access");
   type Owner = Parameters<typeof evaluateExtensionAccess>[0]["owner"];
   const result = evaluateExtensionAccess({
-    kind: "agent_template", op: "read", actor: person, policy: policy.data,
+    kind: "agent_template", op: "read", actor: person, policy: setting,
     installedByUserId: extension?.installed_by_user_id ?? null,
-    coOwnerUserIds: agent.creatorId ? [...coOwners, agent.creatorId] : coOwners,
+    coOwnerUserIds: owners,
     owner: {
       ownerLevel: agent.ownerLevel as Owner["ownerLevel"],
       ownerId: agent.ownerId, organizationId: agent.orgId,
@@ -58,41 +82,79 @@ async function decide(
 }
 
 /**
- * The versions, and the decision whether the caller may read them, from ONE
- * read-only transaction: the agent, its setting, the caller's role, memberships
- * and grants, and the version rows all show the same state of the database. The
- * versions are read only after a yes, so nothing the caller asks for in them can
- * tell a hidden agent from a missing one.
+ * Runs `act` for a caller who may do `operation`, on the ONE transaction the
+ * decision was made on: the agent, its setting, the caller's role, memberships
+ * and grants, and what `act` reads or writes all belong to the same state of
+ * the database. A refusal of an agent that exists is recorded.
  * Nothing here may read on another connection. When the caller's record cannot
  * be read on this one, the read fails and nothing goes out.
  * The organization is the one the call carries. A call without one is refused
  * before any read, an administrator's too, and no session is asked for it.
  */
-export async function readVersions(actor: PrimitiveActorContext | undefined, query: VersionQuery) {
-  const missing = query.kind === "get" ? `agent_version_get: version ${query.versionId} not found`
-    : `Template not found: ${query.templateId}`;
+async function onceAllowed<T>(
+  actor: PrimitiveActorContext | undefined, query: VersionQuery, operation: Operation,
+  texts: { missing: string; noOrganization: string },
+  act: (tx: VersionReadTx, agent: Agent) => Promise<T>,
+): Promise<{ done: T } | { error: string }> {
   const orgId = actor?.orgId;
-  if (!orgId) return { error: query.kind === "get" ? missing : "Active organization required." };
-  const read = await readVersionsInOneState(async (tx) => {
+  if (!orgId) return { error: texts.noOrganization };
+  const inOneState = operation === "read" ? readVersionsInOneState : changeInOneState;
+  const outcome = await inOneState(async (tx) => {
     const admin = await isRecordedPlatformAdmin(actor, tx);
     const facts = await readVersionAccessFacts(tx, query);
     if (!facts) return null;
-    const decision = await decide(tx, actor, orgId, admin, facts);
-    return decision === "allowed" ? { page: await readVersionPage(tx, query) } : { decision, agentId: facts.agent.id };
+    const decision = await decide(tx, actor, orgId, admin, facts, operation);
+    return decision === "allowed" ? { done: await act(tx, facts.agent) } : { refused: decision, agentId: facts.agent.id };
   });
-  if (!read) return { error: missing };
-  if (!read.page) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template", resourceId: read.agentId, operation: "read",
-      decision: "denied", deniedCooldown: "record_every", policyVersion: POLICY_VERSION,
-    });
-    return { error: read.decision === "unreadable" ? "The access setting of this agent cannot be read." : missing };
-  }
+  if (!outcome) return { error: texts.missing };
+  if (!outcome.refused) return { done: outcome.done as T };
+  void logAuditEvent({
+    actorPrincipalId: actor?.userId,
+    actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+    authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
+    resourceType: "agent_template", resourceId: outcome.agentId, operation,
+    decision: "denied", deniedCooldown: "record_every", policyVersion: POLICY_VERSION,
+  });
+  return { error: outcome.refused === "unreadable" ? UNREADABLE : texts.missing };
+}
 
-  const { page } = read;
+const agentTexts = (templateId: string) =>
+  ({ missing: `Template not found: ${templateId}`, noOrganization: "Active organization required." });
+
+function versionTexts(versionId: string) {
+  const missing = `agent_version_get: version ${versionId} not found`;
+  return { missing, noOrganization: missing };
+}
+
+/** The agent, for a caller who may read it. */
+export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined, templateId: string) {
+  const query = { kind: "list", templateId } as const;
+  return onceAllowed(actor, query, "read", agentTexts(templateId), async (_tx, agent) => agent);
+}
+
+/**
+ * Changes the agent for a caller who may change it. `change` writes on the
+ * transaction it is given and nowhere else: it runs again when another writer
+ * changed the agent at the same time.
+ */
+export async function changeAgentAsCaller<T>(
+  actor: PrimitiveActorContext | undefined, templateId: string, operation: Exclude<Operation, "read">,
+  change: (tx: VersionReadTx, agent: Agent) => Promise<T>,
+) {
+  return onceAllowed(actor, { kind: "list", templateId }, operation, agentTexts(templateId), change);
+}
+
+/**
+ * The versions, for a caller who may read the agent. They are read only after a
+ * yes, so nothing the caller asks for in them can tell a hidden agent from a
+ * missing one.
+ */
+export async function readVersions(actor: PrimitiveActorContext | undefined, query: VersionQuery) {
+  const texts = query.kind === "get" ? versionTexts(query.versionId) : agentTexts(query.templateId);
+  const read = await onceAllowed(actor, query, "read", texts, (tx) => readVersionPage(tx, query));
+  if ("error" in read) return read;
+
+  const page = read.done;
   let rows = page.items;
   if (query.kind === "diff") {
     rows = (["from", "to"] as const).map(side => {
