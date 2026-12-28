@@ -249,9 +249,9 @@ export const answersMark = (thread: string) =>
   `(SELECT md5(string_agg(concat_ws(' ', a.id, a.status, a.answer_slot, a.stop_requested_at IS NOT NULL, a.stop_reason), ',' ORDER BY a.id))
       FROM ${TURNS} a WHERE a.thread_id = ${thread} AND a.run_id IS NOT NULL)`;
 
-/** Messages that waited, and the answer that they get (cinatra#7965). */
-export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "leaseMs"> & {
-  messageId: string;
+/** Messages that waited, and the lane in which they were looked at (cinatra#7965). */
+type WaitedMessages = {
+  threadId: string;
   slot: string;
   /** The version of the lane in which they were looked at, and the answers of the conversation
    *  then ({@link answersMark}). One that came, ended or was stopped since can hold them. */
@@ -264,6 +264,43 @@ export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "
   /** The last question before them, or null when there is none. */
   after: string | null;
 };
+/** And the answer that they get. */
+export type SendRequest = WaitedMessages & Pick<AnswerRequest, "assistantUserId" | "leaseMs"> & { messageId: string };
+
+/** The statement that takes messages from the waiting ones into the conversation. `claimed` has
+ *  a row only when they may go; `content` is what stands there. `thread` and `slot` are
+ *  parameters, and the values from `first` on are {@link waited}. */
+const takeWaiting = ({ thread, slot, first, claimed, content = "content" }: {
+  thread: string; slot: string; first: number; claimed: string; content?: string;
+}): string => {
+  const [version, answers, ids, rows, last, newest] = [0, 1, 2, 3, 4, 5].map((n) => `$${first + n}`);
+  const lanes = `${SCHEMA}."assistant_waiting_lanes"`;
+  return `WITH conversation AS MATERIALIZED (SELECT id FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread} FOR KEY SHARE),
+      lane AS MATERIALIZED (
+        SELECT l.thread_id FROM ${lanes} l
+         WHERE l.thread_id = (SELECT id FROM conversation) AND l.place = ${slot} AND l.version = ${version}::bigint
+           AND ${answersMark(thread)} IS NOT DISTINCT FROM ${answers} FOR UPDATE),
+      claimed AS (${claimed}),
+      taken AS (
+        DELETE FROM ${SCHEMA}."assistant_waiting_messages" m USING claimed
+         WHERE m.thread_id = claimed.thread_id AND m.message_id = ANY(${ids}::text[])
+        RETURNING array_position(${ids}::text[], m.message_id) AS place, m.content, m.asked_by_user_id, claimed.created_at),
+      sent AS (
+        INSERT INTO ${TURNS} (id, thread_id, role, status, content, asked_by_user_id, after_message_id, created_at, updated_at)
+        SELECT (${rows}::text[])[place], ${thread}, 'user', 'completed', ${content}, asked_by_user_id,
+               CASE WHEN place = 1 THEN ${last} ELSE (${ids}::text[])[place - 1] END,
+               created_at - (cardinality(${ids}::text[]) - place + 1) * interval '1 microsecond', created_at
+          FROM taken)
+      UPDATE ${lanes} l
+         SET version = l.version + 1, hold = NULL, send_next = NULL, behind = NULL, look_after = NULL,
+             passed_turn_id = ${newest}
+        FROM claimed WHERE l.thread_id = claimed.thread_id AND l.place = ${slot}`;
+};
+const waited = (request: WaitedMessages): unknown[] => [
+  request.version, request.answers, request.messageIds,
+  request.messageIds.map((id) => sentRowId(buildLegacyMirrorTurnId(request.threadId, id))),
+  request.after, request.newestAnswer,
+];
 
 /**
  * Send messages that waited: they leave the waiting ones, stand in the conversation, and
@@ -276,36 +313,17 @@ export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "
  */
 export async function sendWaitingMessages(request: SendRequest): Promise<{ runId: string; turnId: string } | null> {
   const [turnId, runId] = [randomUUID(), randomUUID()];
-  const lanes = `${SCHEMA}."assistant_waiting_lanes"`;
   const run = (query: { text: string; values: unknown[] }) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [query] });
   const [sent] = await run({
-    text: `WITH conversation AS MATERIALIZED (SELECT id FROM ${SCHEMA}."assistant_threads" WHERE id = $2 FOR KEY SHARE),
-      lane AS MATERIALIZED (
-        SELECT l.thread_id FROM ${lanes} l
-         WHERE l.thread_id = (SELECT id FROM conversation) AND l.place = $7 AND l.version = $9::bigint
-           AND ${answersMark("$2")} IS NOT DISTINCT FROM $14 FOR UPDATE),
-      claimed AS (${newAnswer("FROM lane", `(SELECT asked_by_user_id FROM ${SCHEMA}."assistant_waiting_messages" WHERE thread_id = $2 AND message_id = $6)`)}),
-      taken AS (
-        DELETE FROM ${SCHEMA}."assistant_waiting_messages" m USING claimed
-         WHERE m.thread_id = claimed.thread_id AND m.message_id = ANY($10::text[])
-        RETURNING array_position($10::text[], m.message_id) AS place, m.content, m.asked_by_user_id, claimed.created_at),
-      sent AS (
-        INSERT INTO ${TURNS} (id, thread_id, role, status, content, asked_by_user_id, after_message_id, created_at, updated_at)
-        SELECT ($11::text[])[place], $2, 'user', 'completed', content, asked_by_user_id,
-               CASE WHEN place = 1 THEN $12 ELSE ($10::text[])[place - 1] END,
-               created_at - (cardinality($10::text[]) - place + 1) * interval '1 microsecond', created_at
-          FROM taken)
-      UPDATE ${lanes} l
-         SET version = l.version + 1, hold = NULL, send_next = NULL, behind = NULL, look_after = NULL,
-             passed_turn_id = $13
-        FROM claimed WHERE l.thread_id = claimed.thread_id AND l.place = $7`,
+    text: takeWaiting({
+      thread: "$2", slot: "$7", first: 9,
+      claimed: newAnswer("FROM lane", `(SELECT asked_by_user_id FROM ${SCHEMA}."assistant_waiting_messages" WHERE thread_id = $2 AND message_id = $6)`),
+    }),
     values: [
       turnId, request.threadId, runId, request.assistantUserId,
       request.messageId, request.messageIds.at(-1), request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
-      request.version, request.messageIds,
-      request.messageIds.map((id) => sentRowId(buildLegacyMirrorTurnId(request.threadId, id))),
-      request.after, request.newestAnswer, request.answers,
+      ...waited(request),
     ],
   });
   if (sent?.rowCount !== 1) return null;
@@ -313,6 +331,36 @@ export async function sendWaitingMessages(request: SendRequest): Promise<{ runId
   await run(stopUnseen(request.threadId, turnId)).catch((err) =>
     console.error("[answer-store] the answers that nobody sees were not asked to stop:", err instanceof Error ? err.message : err));
   return { runId, turnId };
+}
+
+/**
+ * Hand messages that waited over to an assistant from outside. They leave the waiting ones and
+ * name it, and no answer of ours begins. False: something changed since the look, and nothing
+ * has happened.
+ *
+ * It asks for what came after the last message that it saw, by the time in the message. So the
+ * messages carry the time of now, and not the one at which the person wrote them.
+ */
+export async function handOverWaitingMessages(
+  request: WaitedMessages & { to: { assistantUserId: string; handle: string } },
+): Promise<boolean> {
+  const { threadId, slot, to } = request;
+  const names = { mentions: [{ ...to, offset: 0, length: 0 }], mentionState: { [to.assistantUserId]: "pending" } };
+  const [sent] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: takeWaiting({
+          thread: "$1", slot: "$2", first: 3,
+          claimed: "SELECT thread_id, clock_timestamp() AS created_at FROM lane",
+          content: `content || $9::jsonb || jsonb_build_object('createdAt',
+            to_char((created_at + place * interval '1 millisecond') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`,
+        }),
+        values: [threadId, slot, ...waited(request), JSON.stringify(names)],
+      },
+    ],
+  });
+  return sent?.rowCount === 1;
 }
 
 /** What a run finds out about its answer. */

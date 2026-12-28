@@ -3,10 +3,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ readLane: vi.fn(), holdLane: vi.fn(), refuseWaitingMessages: vi.fn() }));
-const answers = vi.hoisted(() => ({ closeLostAnswers: vi.fn(), sendWaitingMessages: vi.fn() }));
+const answers = vi.hoisted(() => ({ closeLostAnswers: vi.fn(), handOverWaitingMessages: vi.fn(), sendWaitingMessages: vi.fn() }));
 const run = vi.hoisted(() => ({ runAnswer: vi.fn(), outside: 0 }));
 const rightsOfAsker = vi.hoisted(() => vi.fn());
 const prepareChatTurn = vi.hoisted(() => vi.fn());
+const outsideAssistant = vi.hoisted(() => vi.fn());
 const describeLlmRuntimeUnavailability = vi.hoisted(() => vi.fn());
 const cardWaitsFor = vi.hoisted(() => vi.fn());
 const reconstructThreadPayload = vi.hoisted(() => vi.fn());
@@ -15,6 +16,7 @@ vi.mock("@/lib/assistant-answer-store", () => answers);
 vi.mock("@/lib/assistant-runtime/answer-run", () => ({ runAnswer: run.runAnswer }));
 vi.mock("@/lib/assistant-runtime/asker-rights", () => ({ rightsOfAsker }));
 vi.mock("@/lib/assistant-runtime/chat-turn", () => ({ prepareChatTurn }));
+vi.mock("@/lib/assistant-runtime/outside-answer", () => ({ outsideAssistant }));
 vi.mock("@/lib/assistant-runtime/waiting-cards", () => ({ cardWaitsFor }));
 vi.mock("@/app/api/chat/runner", () => ({ describeLlmRuntimeUnavailability }));
 vi.mock("@/lib/assistant-thread-store", () => ({ reconstructThreadPayload, touchAssistantThread: vi.fn() }));
@@ -37,7 +39,7 @@ const message = (id: string, over: Partial<Message> = {}): Message => ({
 });
 const lane = (over: Partial<Lane> = {}): Lane => ({
   version: "7", messages: [message("m-1"), message("m-2")], hold: null, sendNext: null, knownCards: [],
-  behind: "none", place: "free", stopped: false, failed: false, newestAnswer: "turn-0", answers: "seen", lastQuestion: null, ...over,
+  behind: "none", place: "free", stopped: false, failed: false, outside: false, newestAnswer: "turn-0", answers: "seen", lastQuestion: null, ...over,
 });
 
 describe("what the server does with the messages that wait", () => {
@@ -63,6 +65,10 @@ describe("what the server does with the messages that wait", () => {
     ["also for the one that the person wants now", { place: "taken", sendNext: "m-1" }, rest],
     ["the server of the answer is gone", { place: "lost" }, "close-lost"],
     ["also before the one that the person wants now", { place: "lost", sendNext: "m-1" }, "close-lost"],
+    ["an assistant from outside has time to reply", { outside: true }, rest],
+    ["also when the person wants one now", { outside: true, sendNext: "m-1" }, rest],
+    ["also after an answer of ours that ended with an error", { outside: true, failed: true }, rest],
+    ["and the server of an answer of ours is gone", { outside: true, place: "lost" }, "close-lost"],
     ["the person stopped the answer", { stopped: true }, "hold stopped"],
     ["and an error comes with it", { stopped: true, failed: true }, "hold stopped"],
     ["the answer ended with an error", { failed: true }, "hold error"],
@@ -108,7 +114,7 @@ describe("a look at the messages that wait", () => {
     return lookAtWaiting(place);
   };
   /** The lane was written: held, refused, or sent. */
-  const written = () => [store.holdLane, store.refuseWaitingMessages, answers.sendWaitingMessages].flatMap((one) => one.mock.calls);
+  const written = () => [store.holdLane, store.refuseWaitingMessages, answers.sendWaitingMessages, answers.handOverWaitingMessages].flatMap((one) => one.mock.calls);
 
   beforeEach(() => {
     expect(lookAtWaiting, "the server looks").toBeTypeOf("function");
@@ -118,6 +124,8 @@ describe("a look at the messages that wait", () => {
     store.holdLane.mockResolvedValue(true);
     store.refuseWaitingMessages.mockResolvedValue(true);
     answers.sendWaitingMessages.mockResolvedValue({ runId: "run-1", turnId: "turn-1" });
+    answers.handOverWaitingMessages.mockResolvedValue(true);
+    outsideAssistant.mockResolvedValue(null);
     rightsOfAsker.mockResolvedValue(person);
     describeLlmRuntimeUnavailability.mockResolvedValue(null);
     cardWaitsFor.mockResolvedValue(false);
@@ -181,6 +189,44 @@ describe("a look at the messages that wait", () => {
     expect(answers.sendWaitingMessages).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ version: "8", messageIds: ["m-2"] }));
   });
 
+  describe("for an assistant from outside", () => {
+    const helper = { assistantUserId: "a-9", handle: "helper" };
+    const forHelper = lane({ messages: [message("m-1", { assistant: "helper" }), message("m-2", { assistant: "helper" })], lastQuestion: "q-1" });
+    beforeEach(() => outsideAssistant.mockResolvedValue(helper));
+
+    it("hands them over, without a provider and without an answer of ours", async () => {
+      describeLlmRuntimeUnavailability.mockResolvedValue("no provider");
+      await look(forHelper);
+      expect(outsideAssistant).toHaveBeenCalledExactlyOnceWith("helper", person);
+      expect(written()).toEqual([[{
+        threadId: "t-1", slot: "conversation", version: "7", answers: "seen", newestAnswer: "turn-0", messageIds: ["m-1", "m-2"], after: "q-1", to: helper,
+      }]]);
+      expect(prepareChatTurn).not.toHaveBeenCalled();
+      expect(run.runAnswer).not.toHaveBeenCalled();
+      expect(store.readLane).toHaveBeenCalledOnce();
+    });
+
+    it("asks for the rights and the cards of the person first", async () => {
+      cardWaitsFor.mockResolvedValue(true);
+      await look(forHelper);
+      rightsOfAsker.mockResolvedValueOnce(null);
+      await look(forHelper);
+      expect(written()).toEqual([[place, "7", "card"], [place, "7", ["m-1", "m-2"]]]);
+    });
+
+    it("decides again when somebody changed the lane", async () => {
+      answers.handOverWaitingMessages.mockResolvedValueOnce(false);
+      await look(forHelper, { ...forHelper, version: "8", hold: "stopped" });
+      expect(store.readLane).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not ask for one when the person chose none", async () => {
+      await look(lane());
+      expect(outsideAssistant).not.toHaveBeenCalled();
+      expect(answers.sendWaitingMessages).toHaveBeenCalledOnce();
+    });
+  });
+
   it("holds them while a card waits for the one who wrote them", async () => {
     const messages = [{ id: "a-1", role: "assistant", content: "Shall I?" }];
     reconstructThreadPayload.mockReturnValue({ messages });
@@ -229,8 +275,9 @@ describe("a look at the messages that wait", () => {
     ["the cards", () => cardWaitsFor.mockRejectedValueOnce(new Error("no reply"))],
     ["the conversation", () => reconstructThreadPayload.mockImplementationOnce(() => { throw new Error("no reply"); })],
     ["the assistant", () => prepareChatTurn.mockRejectedValueOnce(new Error("no reply"))],
+    ["the assistant from outside", () => outsideAssistant.mockRejectedValueOnce(new Error("no reply"))],
   ])("stores nothing when the database does not reply to the read of %s", async (_what, given) => {
-    store.readLane.mockResolvedValueOnce(lane());
+    store.readLane.mockResolvedValueOnce(lane({ messages: [message("m-1", { assistant: "writer" })] }));
     given();
     await expect(lookAtWaiting(place)).resolves.toBeUndefined();
     expect(written()).toEqual([]);
@@ -241,13 +288,14 @@ describe("a look at the messages that wait", () => {
     ["the rights is made for two conversations at a time", rightsOfAsker, 2],
     ["the cards is made for two conversations at a time", cardWaitsFor, 2],
     ["the assistant is made for two conversations at a time", prepareChatTurn, 2],
+    ["the assistant from outside is made for two conversations at a time", outsideAssistant, 2],
     // It holds no connection of the sessions, and a provider can be slow.
     ["the provider is made for each conversation", describeLlmRuntimeUnavailability, 3],
   ])("the read of %s", async (_what, read, most) => {
     let reply = (): void => {};
     const silent = new Promise<void>((resolve) => { reply = resolve; });
     read.mockImplementation(() => silent.then(() => { throw new Error("the line broke"); }));
-    const looks = [1, 2, 3].map(() => look(lane()));
+    const looks = [1, 2, 3].map(() => look(lane({ messages: [message("m-1", { assistant: "writer" })] })));
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(most));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(read).toHaveBeenCalledTimes(most);

@@ -1654,6 +1654,19 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
+    // cinatra#7965. The same for an assistant from outside, which answers on its own road.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "handOverWaitingMessages",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT, DELETE and UPDATE; the thread row carries the org axis, and the look checks the rights of the person who wrote the messages)",
+    storageReferences: ["assistant_turns", "assistant_waiting_lanes", "assistant_waiting_messages"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
+  },
+
+  {
     // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
     // fail in the SAME transaction as the save that it refuses.
     module: "src/lib/thread-write-version.ts",

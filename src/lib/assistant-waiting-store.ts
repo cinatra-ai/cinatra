@@ -45,6 +45,10 @@ export const EDIT_LEASE_MS = 120_000;
 /** How long the messages wait for an answer that the page saw and that has no row yet. An
  *  answer waits for its place for less than that. */
 export const BEHIND_MS = 25_000;
+/** How long they wait for the reply of an assistant from outside. Cinatra steps in for one that
+ *  is silent when a page is open (`EXTERNAL_TAKEOVER_MS`). This is longer, so that the messages
+ *  then find that answer, and not the moment before it. */
+export const OUTSIDE_MS = 25_000;
 /** While a card holds the messages, the server looks at each round of its timer, and after
  *  a while more slowly. Its answer often starts no answer of the assistant. */
 const CARD_SOON_MS = 600_000;
@@ -139,6 +143,8 @@ export type Lane = Omit<State, "sent"> & {
   stopped: boolean;
   /** One of the answers that count and that kept their place ended with an error. */
   failed: boolean;
+  /** An assistant from outside was asked and still has time to reply. */
+  outside: boolean;
   /** Every answer as it is now, in one word: it is another one after each change. */
   answers: string | null;
   /** The cards that hold nothing, because they were open before (`waiting-cards.ts`). */
@@ -159,6 +165,13 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
+      EXISTS (SELECT 1 FROM ${TURNS} asked
+               WHERE asked.thread_id = l.thread_id AND asked.run_id IS NULL AND asked.superseded_at IS NULL
+                 AND asked.created_at BETWEEN clock_timestamp() - ${OUTSIDE_MS} * interval '1 millisecond'
+                                          AND clock_timestamp() + ${OUTSIDE_MS} * interval '1 millisecond'
+                 AND asked.content @? '$.mentionState.* ? (@ == "pending")'
+                 AND NOT EXISTS (SELECT 1 FROM ${TURNS} a WHERE a.thread_id = asked.thread_id
+                                    AND a.prompt_message_id = asked.content->>'id')) AS outside,
       ${answersMark("l.thread_id")} AS answers, COALESCE(l.known_cards, '[]'::jsonb) AS "knownCards",
       (SELECT a.id FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "newestAnswer",

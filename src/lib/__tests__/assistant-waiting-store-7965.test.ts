@@ -2,12 +2,14 @@
 // `assistant-waiting-store-7965.integration.test.ts` asks a real Postgres the rest.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EXTERNAL_TAKEOVER_MS } from "../../../packages/chat/src/chat-routing";
+
 const runPostgresQueriesAsync = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync }));
 vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => {} }));
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { addWaitingMessage, changeWaitingMessage } = (await import("@/lib/assistant-waiting-store")
+const { addWaitingMessage, changeWaitingMessage, OUTSIDE_MS } = (await import("@/lib/assistant-waiting-store")
   .catch(() => ({}))) as typeof import("@/lib/assistant-waiting-store");
 
 const lane = { threadId: "t-1", place: "conversation" };
@@ -26,6 +28,10 @@ const add = () => {
     knownCards: [],
   });
 };
+
+it("the messages wait for an assistant from outside until an open page has asked Cinatra instead of it", () => {
+  expect(OUTSIDE_MS).toBeGreaterThanOrEqual(EXTERNAL_TAKEOVER_MS + 5000);
+});
 
 describe("a change of the waiting messages", () => {
   beforeEach(() => runPostgresQueriesAsync.mockReset());

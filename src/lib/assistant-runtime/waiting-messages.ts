@@ -16,6 +16,9 @@ import "server-only";
  * AN OPEN CARD HOLDS THEM until the person has answered it (`waiting-cards.ts`). Only "Send
  * now" goes before it, and then the card goes on holding the others.
  *
+ * AN ASSISTANT FROM OUTSIDE ANSWERS ON ITS OWN ROAD (`outside-answer.ts`). The messages are
+ * handed over to it, and the next ones wait for its reply, but only for a time.
+ *
  * THE MESSAGES ARE NEVER THE ANSWER TO A CARD. Their turn names no card, and without one the
  * server gives no permission to press its buttons.
  */
@@ -24,11 +27,12 @@ import { randomUUID } from "node:crypto";
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
 
 import { describeLlmRuntimeUnavailability, type ChatRequestMessage } from "@/app/api/chat/runner";
-import { closeLostAnswers, sendWaitingMessages } from "@/lib/assistant-answer-store";
+import { closeLostAnswers, handOverWaitingMessages, sendWaitingMessages } from "@/lib/assistant-answer-store";
 import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
 import { amongFewReads } from "@/lib/assistant-runtime/few-reads";
+import { outsideAssistant } from "@/lib/assistant-runtime/outside-answer";
 import { cardWaitsFor } from "@/lib/assistant-runtime/waiting-cards";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
@@ -69,6 +73,8 @@ export function nextStep(lane: Lane): Step {
 
   if (lane.place === "taken") return REST; // Its end looks again.
   if (lane.place === "lost") return { do: "close-lost" };
+  // Nothing of ours runs that "Send now" could stop.
+  if (lane.outside) return REST;
 
   if (ordered) return ordered.beingEdited ? REST : { do: "send", messages: [ordered], ordered: true };
   if (heldForPerson) return REST;
@@ -121,6 +127,19 @@ async function send(lane: WaitingLane, state: Lane, { messages, ordered }: Extra
   const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
   const cards = { threadId, messages: before, known: state.knownCards, userId: askedByUserId, orgId: askedInOrgId };
   if (!ordered && (await amongFewReads(() => cardWaitsFor(cards)))) return holdLane(lane, state.version, "card");
+
+  const waited = {
+    threadId, slot: place, version: state.version, answers: state.answers, newestAnswer: state.newestAnswer,
+    messageIds: messages.map(({ id }) => id), after: lastQuestion(before, state.lastQuestion),
+  };
+  // It needs no provider of ours.
+  const outside = assistant === null ? null : await amongFewReads(() => outsideAssistant(assistant, person));
+  if (outside) {
+    if (!(await handOverWaitingMessages({ ...waited, to: outside }))) return false;
+    touchAssistantThread(threadId);
+    return true;
+  }
+
   // The connector of the provider takes the organization of its settings from this frame. A
   // provider that does not reply keeps no connection to the database, so it takes no place.
   if (await withActorContext(person.actorContext, describeLlmRuntimeUnavailability)) return hold();
@@ -138,17 +157,7 @@ async function send(lane: WaitingLane, state: Lane, { messages, ordered }: Extra
     return turn.why === "hidden" ? refuse() : hold();
   }
 
-  const claimed = await sendWaitingMessages({
-    threadId,
-    assistantUserId: turn.producerAssistantUserId,
-    messageId: randomUUID(),
-    slot: place,
-    version: state.version,
-    answers: state.answers,
-    newestAnswer: state.newestAnswer,
-    messageIds: messages.map(({ id }) => id),
-    after: lastQuestion(before, state.lastQuestion),
-  });
+  const claimed = await sendWaitingMessages({ ...waited, assistantUserId: turn.producerAssistantUserId, messageId: randomUUID() });
   if (!claimed) return false;
   runAnswer({ ...claimed, threadId, produce: turn.runProducer });
   touchAssistantThread(threadId);
