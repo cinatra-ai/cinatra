@@ -570,6 +570,93 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     expect(await add(several, "m-1")).toBe("409 several-assistants");
   }, 60_000);
 
+  it("leaves a conversation alone in which nothing waits, with the page of today", async () => {
+    const thread = await conversation();
+    const first = await question(thread);
+    await stop(thread, "a-1");
+    await first.end();
+    expect(await ask(thread, "m-1", { answer: { takeWaiting: undefined } })).toBe("200 answered");
+    await quiet(thread);
+    const { rows } = await db.query(`SELECT place FROM cinatra."assistant_waiting_lanes" WHERE thread_id = $1`, [thread]);
+    expect([rows, shown(thread)]).toEqual([[], ["question 1", "[answer 1]", "text of m-1", "[re text of m-1]"]]);
+  });
+
+  it("is in one place only: a page that still has a waiting message in its list does not bring it back", async () => {
+    const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
+    const thread = await conversation();
+    const first = await question(thread);
+    /** The page saves its whole list, with the statements of the application. */
+    const pageSaves = async (...ids: string[]) => {
+      const messages = [{ id: "q-1", role: "user", content: "question 1" }, ...ids.map((id) => ({ id, role: "user", content: `text of ${id}` }))];
+      await db.query("BEGIN");
+      for (const { text, values } of buildAssistantThreadMirrorQueries({
+        schemaName: "cinatra", explicitMirrorOrgId: "org-1", actorUserId: "u-1", thread: { id: thread, title: "T", ownerUserId: "u-1", messages },
+      })) await db.query(text, values);
+      await db.query("COMMIT");
+    };
+    // The page saves a new message before it knows that it has to wait.
+    await pageSaves("m-1");
+    expect(shown(thread)).toEqual(["question 1", "text of m-1"]);
+    expect(await add(thread, "m-1", "a-1")).toBe("202 added");
+    expect(shown(thread)).toEqual(["question 1"]);
+    await pageSaves("m-1");
+    expect([shown(thread), await waits(thread)]).toEqual([["question 1"], "free m-1"]);
+    await first.end();
+    await soon(thread, "free");
+    await quiet(thread);
+    await pageSaves("m-1");
+    expect(shown(thread)).toEqual(["question 1", "[answer 1]", "text of m-1", "[re text of m-1]"]);
+    expect(answered(thread)).toEqual(["text of m-1"]);
+  });
+
+  it("loses nothing and sends nothing twice, in whatever order a person adds, stops, sends, deletes and goes on", async () => {
+    const oneConversation = async (seed: number) => {
+      let state = seed + 1;
+      /** The same numbers for the same seed. */
+      const pick = (below: number) => {
+        state = (state * 48271) % 2147483647;
+        return state % below;
+      };
+      const thread = await conversation();
+      const first = await question(thread);
+      const added: string[] = [];
+      const deleted = new Set<string>();
+      const step = async () => {
+        const { rows: [last] } = await db.query(`SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND run_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [thread]);
+        const what = pick(8);
+        if (what < 3 || added.length === 0) {
+          const id = `m-${added.length + 1}`;
+          added.push(id);
+          expect(await add(thread, id, last.message_id), `seed ${seed}`).toBe("202 added");
+          return;
+        }
+        const id = added[pick(added.length)]!;
+        if (what < 5) await stop(thread, last.message_id);
+        else if (what < 6) await sendNow(thread, id);
+        else if (what < 7) await new Promise((resolve) => setTimeout(resolve, pick(120)));
+        else if ((await call("one", "DELETE", thread, id)) === "204") deleted.add(id);
+      };
+      // Two hands at the same time, as in two tabs.
+      for (let n = 0; n < 8; n += 1) await Promise.all([step(), step()]);
+      await first.end();
+      // Whatever holds them now, the person sends one after the other.
+      for (;;) {
+        const [, next] = (await waits(thread)).split(" ");
+        if (!next) break;
+        await sendNow(thread, next);
+        await vi.waitFor(async () => {
+          // As the timer does it, when a look could not read something.
+          await look(thread);
+          expect((await waits(thread)).split(" "), `seed ${seed}`).not.toContain(next);
+        }, { timeout: 20_000, interval: 1_000 });
+      }
+      await quiet(thread);
+      const words = shown(thread).filter((text) => text.startsWith("text of ")).map((text) => text.slice("text of ".length));
+      expect(words.toSorted(), `seed ${seed}`).toEqual(added.filter((id) => !deleted.has(id)).sort());
+    };
+    for (const four of [0, 4, 8]) await Promise.all([0, 1, 2, 3].map((n) => oneConversation(four + n)));
+  }, 120_000);
+
   it("holds a message for a card of the running answer, and not for one from before", async () => {
     for (const [ago, left] of [[30, "free"], [-1, "card m-1"]] as const) {
       const thread = await conversation();

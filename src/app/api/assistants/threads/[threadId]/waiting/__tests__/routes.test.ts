@@ -19,7 +19,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: () => seen.row, reconstructThreadPayload: (id: string) => seen.conversation(id),
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({ CONVERSATION_SLOT: "conversation", answerInPlace: seen.answerInPlace }));
-vi.mock("@/lib/assistant-runtime/answer-run", () => ({ stopAnswer: seen.stop, startAnswer: vi.fn(), answerClosed: vi.fn() }));
+vi.mock("@/lib/assistant-runtime/answer-run", () => ({ stopAnswer: seen.stop, startAnswer: vi.fn() }));
 vi.mock("@/lib/assistant-runtime/waiting-cards", () => ({ cardsFromBefore: async () => ["card-1"], cardWaitsFor: vi.fn() }));
 vi.mock("@/lib/assistant-runtime/watch-waiting-messages", () => ({ lookSoon: seen.look }));
 vi.mock("@/lib/assistant-waiting-store", () => ({
