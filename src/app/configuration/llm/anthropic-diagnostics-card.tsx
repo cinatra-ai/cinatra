@@ -6,7 +6,7 @@
 // inline; nothing here gates setup or any commit.
 
 import { useActionState } from "react";
-import { Check, TriangleAlert } from "lucide-react";
+import { Check, OctagonXIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -48,7 +48,7 @@ export function AnthropicDiagnosticsCard() {
           {result.code === "accepted" ? (
             <Check className="size-4" aria-hidden />
           ) : (
-            <TriangleAlert className="size-4" aria-hidden />
+            <OctagonXIcon className="size-4" aria-hidden />
           )}
           <AlertTitle>
             {result.code === "accepted"
