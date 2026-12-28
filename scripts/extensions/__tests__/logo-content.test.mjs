@@ -173,11 +173,12 @@ describe("a logo that the host does not show", () => {
     await expectReport(files, HINTED);
   }, TIMEOUT);
 
-  it("gives the hint, as the only finding, for a conforming package of every kind", async () => {
+  it("gives the hint, and beyond the size the refusal, as the only finding for a conforming package of every kind", async () => {
     expect(Object.keys(OF_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
     for (const kind of EXTENSION_KINDS) {
       await expectReport(packageOf(GOOD, { kind }), [], kind);
       await expectReport(packageOf("PNG", { kind }), HINTED, kind);
+      await expectReport(packageOf(ofSize(LIMIT + 1), { kind }), REFUSED, kind);
       const [hint] = entry(packageOf("PNG", { kind }));
       expect(hint.detail).toContain("This is a hint and refuses nothing");
       expect(hint.detail).toContain("export it again as a plain SVG");
