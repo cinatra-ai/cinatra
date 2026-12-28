@@ -11,11 +11,11 @@ it("sizes one grid cell to the taller of the sentence and editor", () => {
   for (const slot of ["placeholder", "text"]) {
     const classes = area.split(`data-slot="prompt-field-${slot}"`)[1]?.split('className={cn(')[1]?.split(')}')[0];
     expect(classes).toContain("col-start-1 row-start-1");
-    expect(classes).toContain("py-[3.5px] text-sm leading-[21px]");
+    expect(classes).toContain("py-(--prompt-field-pad-y) text-sm leading-[21px]");
     expect(classes).not.toMatch(/absolute|fixed|truncate|ellipsis|overflow-hidden|nowrap|line-clamp|\bp[lrxy]?-\d/);
   }
   expect(area).toContain("pointer-events-none");
   expect(area).toContain("select-none");
-  expect(SOURCE).toContain("minHeight: minHeightValue");
+  expect(area).toContain("min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y))]");
   expect(SOURCE).toContain("MAX_AUTO_HEIGHT_PX = 240");
 });

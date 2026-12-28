@@ -3,7 +3,7 @@ import { openInPack } from "../pack-state";
 
 const examples = {
   empty: "empty", one: "ready", three: "ready", answering: "answering",
-  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", review: "empty", run: "empty",
+  "pending-run": "disabled", disabled: "disabled", start: "empty", chat: "empty", review: "empty", run: "empty", rows: "empty",
 };
 
 async function measure(field: Locator) {
@@ -116,7 +116,7 @@ for (const pack of ["neutral", "retro"] as const) {
             const m = await measure(field);
             const t = m.tokens;
             // The run's own long sentence wraps in the narrow window, and the box is as high as it needs.
-            const lines = id === "three" ? 3 : id === "run" ? (await wrapped(field)).length : 1;
+            const lines = id === "three" || id === "rows" ? 3 : id === "run" ? (await wrapped(field)).length : 1;
             if (id === "run") expect(lines > 1, id).toBe(width === 360);
             expect(m.height, id).toBe((retro ? 50 : 46) + (lines - 1) * (retro ? 24 : 21));
             expect(m.corner).toBe(retro ? (inChat ? "8px" : "10px") : "18px");
@@ -124,7 +124,7 @@ for (const pack of ["neutral", "retro"] as const) {
             expect(m.edge).toBe(retro ? (inChat ? t.strong : t.line) : "rgba(0, 0, 0, 0)");
             expect(m.ground).toBe(retro ? t.raised : t.ground);
             expect(m.shadow).toBe(retro ? t.small : "none");
-            const padding = retro ? "12px" : "3.5px";
+            const padding = retro ? "12px" : "11.5px";
             const geometry = {
               start: retro ? (menu ? 49 : 17) : (menu ? 38 : 13),
               end: retro ? 57 : 48, top: padding, bottom: padding,
@@ -154,6 +154,31 @@ for (const pack of ["neutral", "retro"] as const) {
           const rowBox = (await row.boundingBox())!;
           const boxBelow = (await example("review").boundingBox())!;
           expect(rowBox.y + rowBox.height).toBeLessThan(boxBelow.y);
+
+          // Every place inside the edge that is no button puts the cursor into the text.
+          for (const id of ["one", "rows", "run"]) {
+            const field = example(id);
+            await field.scrollIntoViewIfNeeded();
+            const box = (await field.boundingBox())!;
+            const send = (await field.locator('[data-slot="prompt-field-send"]').boundingBox())!;
+            const plus = id === "run" ? null : await field.locator('[data-slot="prompt-field-menu"]').boundingBox();
+            const sendMiddle = send.x - box.x + send.width / 2;
+            const places: [string, number, number][] = [
+              ["top", box.width / 2, 2], ["bottom", box.width / 2, box.height - 2],
+              ["left", 2, box.height / 2], ["right", box.width - 2, box.height / 2],
+              ["above send", sendMiddle, 2], ["below send", sendMiddle, box.height - 3],
+              ["before send", send.x - box.x - 3, box.height / 2],
+            ];
+            if (plus) {
+              const plusMiddle = plus.x - box.x + plus.width / 2;
+              places.push(["above plus", plusMiddle, 2], ["below plus", plusMiddle, box.height - 3], ["after plus", plus.x - box.x + plus.width + 2, box.height / 2]);
+            }
+            for (const [name, x, y] of places) {
+              await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+              await page.mouse.click(box.x + x, box.y + y);
+              await expect(field.getByRole("textbox"), `${id}: ${name}`).toBeFocused();
+            }
+          }
 
           const one = example("one");
           await one.locator('[data-slot="prompt-field-send"]').focus();

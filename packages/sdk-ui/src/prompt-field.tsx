@@ -332,7 +332,7 @@ function AttachmentMenu({ disabled, autosave, onUploadClick, uploadDisabled = fa
           size="icon"
           aria-label="Prompt options"
           className={cn(
-            "-mx-[6.5px] size-7 rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
+            "-mx-[6.5px] mb-2 size-7 rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
             "flex items-center justify-center bg-transparent outline-none transition",
             "text-muted-foreground hover:text-primary focus-visible:text-primary aria-expanded:text-primary data-[state=open]:text-primary",
           )}
@@ -707,14 +707,27 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     handleInput();
   }
 
+  // A press beside the text, on no control, belongs to the text box.
+  function handleFieldMouseDown(event: React.MouseEvent<HTMLDivElement>) {
+    const editor = editorRef.current;
+    const target = event.target as Element;
+    if (locked || !editor || event.button !== 0 || editor.contains(target)) return;
+    // Menus are drawn elsewhere on the page, but their events arrive here.
+    if (!event.currentTarget.contains(target) || target.closest("button")) return;
+    event.preventDefault();
+    editor.focus();
+  }
+
   // ---------------------------------------------------------------------------
   // Styles
   // ---------------------------------------------------------------------------
-  const minHeightValue = minHeight ?? (rows > 1 ? `calc(${rows}lh + 7px)` : undefined);
-  const editorStyle: React.CSSProperties = {
-    minHeight: minHeightValue,
+  // The theme sets --prompt-field-pad-y once; the text and its least height
+  // (the rows and that padding) both read it.
+  const editorStyle = {
+    "--prompt-field-rows": rows,
+    minHeight,
     maxHeight: `${MAX_AUTO_HEIGHT_PX}px`,
-  };
+  } as React.CSSProperties;
 
   const hasLeftMenu =
     Boolean(autosave?.canToggle) || Boolean(onAttachmentsSelected) || Boolean(remoteChat);
@@ -723,7 +736,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     <div
       {...(conformanceId ? { "data-conformance-id": conformanceId } : {})}
       data-slot="prompt-field"
-      className="relative flex items-end gap-2.5 rounded-2xl border border-transparent bg-input/50 py-2 pl-3 pr-[9px] has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30 transition-shadow"
+      className="relative flex items-end gap-2.5 rounded-2xl border border-transparent bg-input/50 pl-3 pr-[9px] [--prompt-field-pad-y:11.5px] has-[[role=textbox]:focus-visible]:border-ring has-[[role=textbox]:focus-visible]:ring-3 has-[[role=textbox]:focus-visible]:ring-ring/30 transition-shadow"
+      onMouseDown={handleFieldMouseDown}
     >
       {/* @-mention flyout — anchored inside the field container */}
       <Popover open={mentionOpen && filteredMentionables.length > 0} onOpenChange={setMentionOpen}>
@@ -795,7 +809,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             aria-hidden="true"
             data-slot="prompt-field-placeholder"
             className={cn(
-              "pointer-events-none col-start-1 row-start-1 min-w-0 py-[3.5px] text-sm leading-[21px] text-muted-foreground select-none",
+              "pointer-events-none col-start-1 row-start-1 min-w-0 py-(--prompt-field-pad-y) text-sm leading-[21px] text-muted-foreground select-none",
               state === "disabled" && "opacity-50",
             )}
           >
@@ -823,7 +837,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           onPaste={handlePaste}
           style={editorStyle}
           className={cn(
-            "col-start-1 row-start-1 block min-h-7 w-full min-w-0 overflow-y-auto py-[3.5px] text-sm leading-[21px] text-foreground outline-none",
+            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y))] w-full min-w-0 overflow-y-auto py-(--prompt-field-pad-y) text-sm leading-[21px] text-foreground outline-none",
             locked && "cursor-not-allowed",
             state === "disabled" && "opacity-50",
           )}
@@ -855,7 +869,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         data-state={state}
         disabled={state === "empty" || state === "disabled"}
         aria-label={state === "answering" ? stopAriaLabel : submitAriaLabel}
-        className="size-7 cursor-pointer rounded-full bg-primary text-primary-foreground disabled:cursor-default disabled:data-[state=empty]:opacity-100"
+        className="mb-2 size-7 cursor-pointer rounded-full bg-primary text-primary-foreground disabled:cursor-default disabled:data-[state=empty]:opacity-100"
       >
         {state === "answering" ? (
           <Square className="size-4" fill="currentColor" />

@@ -457,7 +457,7 @@ describe("the sources the readings stand on", () => {
     expect(field).toMatch(
       /const hasLeftMenu =\s*Boolean\(autosave\?\.canToggle\) \|\| Boolean\(onAttachmentsSelected\) \|\| Boolean\(remoteChat\);/,
     );
-    expect(field).toContain('py-2 pl-3 pr-[9px]');
+    expect(field).toContain('bg-input/50 pl-3 pr-[9px]');
     expect(field).toContain('aria-label="Prompt options"');
   });
 

@@ -5,7 +5,7 @@ import { PromptField } from "@cinatra-ai/sdk-ui/prompt-field";
 import { LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER } from "./lifecycle-composer-fixture-data";
 import { ReplyingToReviewRow } from "./lifecycle-composer-fixtures";
 
-const EXAMPLES = ["empty", "one", "three", "answering", "pending-run", "disabled", "start", "chat", "review", "run"];
+const EXAMPLES = ["empty", "one", "three", "answering", "pending-run", "disabled", "start", "chat", "review", "run", "rows"];
 
 const noop = () => {};
 
@@ -26,6 +26,7 @@ export function PromptFieldFixtures() {
               placeholder={id === "start" ? LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER : id === "run" ? RUN_WINDOW_PLACEHOLDERS.review : "…"}
               defaultValue={id === "three" ? "…\n…\n…" : id === "one" ? "…" : ""}
               onAttachmentsSelected={run ? undefined : noop}
+              rows={id === "rows" ? 3 : 1}
               pending={id === "answering" || id === "pending-run"}
               onStop={id === "answering" ? noop : undefined}
               disabled={id === "disabled"}

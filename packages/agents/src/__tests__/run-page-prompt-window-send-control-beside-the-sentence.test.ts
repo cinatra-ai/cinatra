@@ -21,7 +21,7 @@ describe("the send control clears the review sentence", () => {
     expect(before).toContain('data-slot="prompt-field-text"');
     expect(send?.split("</Button>")[0]).not.toMatch(/absolute|fixed/);
     const retro = repoFile("packages/design/src/retro.css");
-    expect(retro).toMatch(/:is\(\[data-slot="prompt-field-text"\], \[data-slot="prompt-field-placeholder"\]\) \{\s*padding: 12px 56px 12px 16px/);
+    expect(retro).toMatch(/:is\(\[data-slot="prompt-field-text"\], \[data-slot="prompt-field-placeholder"\]\) \{\s*padding-inline: 16px 56px/);
   });
 
   it("is the reading whose sentence is long enough to reach the control", () => {
