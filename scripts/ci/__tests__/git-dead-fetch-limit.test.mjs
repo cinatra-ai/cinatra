@@ -84,18 +84,19 @@ describe("a dead git fetch ends before its job does", () => {
 // A job that is split off from another one must not lose the pair. The workflows
 // read are those with a `merge_group` trigger and the local workflows they call.
 //
-// Jobs of these workflows that the queue never runs, each with its reason. Their
-// `if:` must still hold the condition named here.
-const PUSH = "github.event_name == 'push'";
-const MANUAL = "github.event_name == 'workflow_dispatch'";
+// Jobs of these workflows that the queue never runs, each with its reason. The
+// whole `if:` of such a job is recorded here: a changed condition is read again.
+const RELEASE_TAG =
+  "${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'cinatra-ai/cinatra' }}";
 const NOT_IN_THE_QUEUE = {
   // runs on a push that is not a release tag and on a manual run
-  "build-image.yml:publish-nonrelease-image": PUSH,
+  "build-image.yml:publish-nonrelease-image":
+    "${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}",
   // run on a release tag push
-  "build-image.yml:upgrade-proof": PUSH,
-  "build-image.yml:publish-release-image": PUSH,
+  "build-image.yml:upgrade-proof": RELEASE_TAG,
+  "build-image.yml:publish-release-image": RELEASE_TAG,
   // runs on a manual run only
-  "e2e-app-suites.yml:render-smoke-e2e": `\${{ ${MANUAL} }}`,
+  "e2e-app-suites.yml:render-smoke-e2e": "${{ github.event_name == 'workflow_dispatch' }}",
 };
 
 const LOCAL = "./.github/workflows/";
@@ -115,6 +116,9 @@ const queueFiles = (() => {
 
 const isCheckout = (step) => String(step?.uses ?? "").startsWith("actions/checkout@");
 
+/** A condition without its outer blanks and its `${{ }}` wrapper. */
+const bare = (condition) => String(condition).trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+
 /** The `if:` of the repeat: the first try's own condition, and that try not successful. */
 function repeatIf(first) {
   const failed = `steps.${first.id}.outcome != 'success'`;
@@ -131,13 +135,13 @@ function unguardedCheckouts(steps) {
     if (
       isCheckout(first) &&
       first.id &&
-      first["timeout-minutes"] > 0 &&
+      first["timeout-minutes"] === 2 &&
       first["continue-on-error"] === true &&
       isCheckout(again) &&
-      again.if === repeatIf(first) &&
+      bare(again.if) === bare(repeatIf(first)) &&
       again.uses === first.uses &&
       JSON.stringify(again.with) === JSON.stringify(first.with) &&
-      again["timeout-minutes"] > 0 &&
+      again["timeout-minutes"] === 4 &&
       again["continue-on-error"] === undefined
     ) {
       guarded.add(at).add(at + 1);
@@ -157,7 +161,7 @@ describe("a checkout that goes silent ends long before its job does", () => {
   it.each(Object.entries(NOT_IN_THE_QUEUE))("%s is still a job the queue never runs", (name, condition) => {
     const [file, job] = name.split(":");
     expect(queueFiles).toContain(file);
-    expect(workflows.get(file).jobs[job]?.if).toContain(condition);
+    expect(workflows.get(file).jobs[job]?.if).toBe(condition);
   });
 });
 
