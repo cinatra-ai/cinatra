@@ -77,6 +77,7 @@ export async function applyAgentApprovalAccess(input: {
       kind: "agent_template",
       resourceId: input.agentTemplateId,
       policy: agentApprovalAccessPolicy(input.target),
+      installedFor: input.target,
       installedByUserId: input.userId,
     });
     return null;
