@@ -604,11 +604,11 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
   const bundled = (version: string) =>
     ({ ...row(D, version), id: "bundled", source: { type: "bundled", packageName: D, version } }) as InstalledExtension;
   const installed = (version: string, id = "installed") => ({ ...row(D, version), id }) as InstalledExtension;
-  const plan = async (rows: InstalledExtension[]) => {
+  const plan = async (rows: InstalledExtension[], range = "^2.0.0") => {
     const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
       [ROOT]: {
         version: "1.0.0",
-        dependencies: [edge(D, { versionConstraint: { kind: "semver-range", range: "^2.0.0" } })],
+        dependencies: [edge(D, { versionConstraint: { kind: "semver-range", range } })],
       },
       [D]: { version: "2.0.0", dependencies: [] },
     };
@@ -633,6 +633,22 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       action: "update",
       installedRowId: "installed",
       alreadyInstalled: false,
+    });
+  });
+
+  it.each(["*", ">=1.0.0"])("uses the bundled copy when it alone is there and %s accepts it", async (range) => {
+    expect(await plan([bundled("1.0.0")], range)).toMatchObject({ version: "1.0.0", alreadyInstalled: true });
+  });
+
+  it("uses a bundled copy that is newer than the registry", async () => {
+    expect(await plan([bundled("2.1.0")])).toMatchObject({ version: "2.1.0", alreadyInstalled: true });
+  });
+
+  it.each(["no dependent", "a dependent that needs the old version"])("refuses a bundled copy that is too old, with %s", async (state) => {
+    const old = row("@cinatra-ai/old", "1.0.0", [edge(D, { versionConstraint: { kind: "semver-range", range: "^1.0.0" } })]);
+    await expect(plan([bundled("1.0.0"), ...(state === "no dependent" ? [] : [old])])).rejects.toMatchObject({
+      code: "INSTALLED_VERSION_CONFLICT",
+      message: `${ROOT} needs ${D} at ^2.0.0, but ${D} comes with Cinatra at 1.0.0 and is updated together with it.`,
     });
   });
 

@@ -110,7 +110,7 @@ const accessFor = (token: string) => ({
 });
 const installed = vi.hoisted(() => ({
   templates: new Map<string, Template>(),
-  rows: new Map<string, Array<{ status: string; kind: string; source: { version: string } }>>(),
+  rows: new Map<string, Array<{ status: string; kind: string; organizationId: string; source: { version: string } }>>(),
 }));
 vi.mock("../store", () => ({
   readAgentTemplates: vi.fn(async () => ({ items: [], total: 0 })),
@@ -280,7 +280,7 @@ function installAgent(opts: { access?: string; createdInChat?: boolean; version?
     packageVersion: version,
     agentAuthPolicy: accessFor(opts.access ?? "workspace"),
   });
-  installed.rows.set(AGENT, [{ status: "active", kind: "agent", source: { version } }]);
+  installed.rows.set(AGENT, [{ status: "active", kind: "agent", organizationId: "org-1", source: { version } }]);
   // The proposal that created it, published under its name.
   storeMock.listAgentCreationRequests.mockReturnValue(
     opts.createdInChat === false

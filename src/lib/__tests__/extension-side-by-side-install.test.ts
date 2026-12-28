@@ -225,6 +225,15 @@ describe("installExtensionVersionSideBySide — mutation-free preflight", () => 
     });
   });
 
+  it("takes the installed version as the default beside its bundled copy", async () => {
+    canonicalRows = [
+      defaultRow({ id: "bundled", source: { type: "bundled", packageName: PKG, version: "0.2.0" } }),
+      defaultRow(),
+    ];
+    await installExtensionVersionSideBySide(INPUT);
+    expect(installExtensionFromRegistry).toHaveBeenCalledOnce();
+  });
+
   it("REFUSES when the default install's journal is not finalized (broken base)", async () => {
     defaultOpPhase = "materialized";
     await expect(installExtensionVersionSideBySide(INPUT)).rejects.toMatchObject({

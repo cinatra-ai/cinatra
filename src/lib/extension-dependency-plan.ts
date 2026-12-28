@@ -47,7 +47,7 @@ import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
 } from "@cinatra-ai/extensions/dependency-closure";
-import { rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
+import { isStaticBundleAnchorSource, rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 /** One exact-pinned closure member ({name, version}) — structurally identical
  *  to the marketplace authorize closure entries (the vendored
@@ -972,6 +972,23 @@ export async function planDependencyInstall(
         );
       }
       const installedVersion = row ? currentVersionOfRow(row) : null;
+      if (installedVersion && installedVersion !== pin && closure === null && isStaticBundleAnchorSource(row?.source)) {
+        // The registry cannot update a bundled copy, nor install a version beside it.
+        // It is used as it is, or the plan is refused before anything changes.
+        const { from, edge } = requestedBy!;
+        const wanted = edge.versionConstraint;
+        const accepted =
+          wanted.kind === "exact" ? wanted.version === installedVersion
+          : wanted.kind === "semver-range" && (wanted.range === "*" || satisfiesVersionRange(installedVersion, wanted.range));
+        if (!accepted) {
+          throw new DependencyPlanError(
+            "INSTALLED_VERSION_CONFLICT",
+            `${from} needs ${packageName} at ${wanted.kind === "semver-range" ? wanted.range : pin}, but ${packageName} ` +
+              `comes with Cinatra at ${installedVersion} and is updated together with it.`,
+          );
+        }
+        pin = installedVersion;
+      }
       if (row && installedVersion && installedVersion !== pin) {
         // DEDUPE-UPWARD (#1039, Option B): classify the conflict and CARRY the
         // computed evidence. On the non-gatekept path a CLEAN upward-dedupe

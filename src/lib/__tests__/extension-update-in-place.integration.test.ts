@@ -351,6 +351,14 @@ beforeEach(() => {
   failDownload = false;
 });
 
+/** An administrator has approved the ports the connector asks for. */
+async function approvePorts(packageName: string, orgId: string | null) {
+  const { recordRequestedGrant, approveGrant } = await import("@/lib/extension-host-port-grants");
+  const scope = { packageName, orgId, requestedPorts: CONNECTOR_PORTS };
+  await recordRequestedGrant(scope);
+  await approveGrant({ ...scope, approvedPorts: CONNECTOR_PORTS, approvedBy: "admin" });
+}
+
 async function install(
   kind: Kind,
   pkg: string,
@@ -358,17 +366,7 @@ async function install(
   rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
   version = "1.0.0",
 ) {
-  if (kind === "connector") {
-    // An administrator has approved the ports the connector asks for.
-    const { recordRequestedGrant, approveGrant } = await import("@/lib/extension-host-port-grants");
-    const scope = {
-      packageName: pkg,
-      orgId: rowOwnership ? rowOwnership.organizationId : orgId,
-      requestedPorts: CONNECTOR_PORTS,
-    };
-    await recordRequestedGrant(scope);
-    await approveGrant({ ...scope, approvedPorts: CONNECTOR_PORTS, approvedBy: "admin" });
-  }
+  if (kind === "connector") await approvePorts(pkg, rowOwnership ? rowOwnership.organizationId : orgId);
   await registry.install(
     kind,
     ref(pkg, version),
@@ -1481,6 +1479,36 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(batches.rows).toEqual([]);
       expect(requests.filter((url) => url.endsWith(".tgz"))).toEqual([]);
     });
+
+    it.each(KINDS.flatMap((kind) => [[kind, "install"], [kind, "update"]] as const))(
+      "%s: an %s uses a bundled dependency that is new enough and is refused before any change when it is not",
+      async (kind, rootAction) => {
+        const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+        const root = nameOf(kind);
+        const dep = nameOf(kind);
+        await bundledRow(kind, dep, []);
+        await publish(kind, dep, "1.1.0");
+        await publish(kind, root, "1.0.0");
+        if (rootAction === "update") await install(kind, root, ORG_A, WORKSPACE);
+        else if (kind === "connector") await approvePorts(root, ORG_A);
+        await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^1.1.0", kind)] });
+        await publish(kind, root, "2.1.0", { dependencies: [needs(dep, "required", "^1.0.0", kind)] });
+        const run = (version: string) => installExtensionWithDependencies({
+          packageName: root, version, rootAction, actor: adminOf(ORG_A),
+        });
+        const before = await Promise.all([everythingOf(root), everythingOf(dep)]);
+
+        expect(await run("2.0.0").catch((error) => error.cause ?? error)).toMatchObject({
+          code: "INSTALLED_VERSION_CONFLICT",
+          message: expect.stringContaining(`${dep} comes with Cinatra at 1.0.0 and is updated together with it.`),
+        });
+        expect(await Promise.all([everythingOf(root), everythingOf(dep)])).toEqual(before);
+
+        await run("2.1.0");
+        expect(await rowsOf(root)).toMatchObject([{ status: "active", source: { version: "2.1.0" } }]);
+        expect(await everythingOf(dep)).toEqual(before[1]);
+      },
+    );
 
     it.each(KINDS.flatMap((kind) => [[kind, "before"], [kind, "after"]] as const))(
       "%s: a batch updates a dependency installed beside its bundled copy, sorted %s it",

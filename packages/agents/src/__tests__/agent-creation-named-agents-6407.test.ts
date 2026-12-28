@@ -627,6 +627,27 @@ describe("the approval asks again and installs nothing but the new agent (cinatr
       }),
     );
   });
+
+  const row = { status: "active", ownerLevel: "organization", organizationId: "org-1", source: { type: "verdaccio" } };
+  it.each([
+    { there: "its own installation", rows: [row], rootAction: "update" },
+    { there: "an archived installation", rows: [{ ...row, status: "archived" }], rootAction: undefined },
+    { there: "an installation of another organization", rows: [{ ...row, organizationId: "org-2" }], rootAction: undefined },
+    {
+      there: "the bundled copy",
+      rows: [{ ...row, ownerLevel: "platform", organizationId: null, source: { type: "bundled" } }],
+      rootAction: undefined,
+    },
+  ])("beside $there the published agent is installed with the action $rootAction", async ({ rows, rootAction }) => {
+    const store = await import("@cinatra-ai/extensions/canonical-store");
+    vi.mocked(store.readInstalledExtensionsByPackageName).mockResolvedValueOnce(rows as never);
+    await installPublishedAgentThroughPipeline({
+      packageName: "@instance-ns/parent-agent", packageVersion: "0.1.0", integrity: "sha512-abc",
+      publisherUserId: "user-1", publisherOrgId: "org-1",
+    });
+    const [[call]] = pipelineMock.installExtensionWithDependencies.mock.calls as unknown as [[{ rootAction?: string }]];
+    expect(call.rootAction).toBe(rootAction);
+  });
 });
 
 describe("the source tools' private publish returns the install guard's refusal (cinatra#6407)", () => {
