@@ -11,6 +11,7 @@ import { refreshNewestVersions } from "../../../packages/marketplace-sync/src";
 const h = vi.hoisted(() => ({ config: vi.fn(), list: vi.fn(), summary: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForReads: h.config }));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/extension-update-read-model-store", () => ({ getExtensionUpdateReadModelStore: vi.fn() }));
 vi.mock("@cinatra-ai/registries", () => ({ listExtensionPackages: h.list, getPublishedExtensionSummary: h.summary }));
 

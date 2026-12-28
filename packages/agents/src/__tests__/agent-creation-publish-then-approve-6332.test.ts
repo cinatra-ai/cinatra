@@ -732,6 +732,43 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
   });
 
+  // red-first-expect: Cannot find package '@/lib/extension-newest-versions-deps'
+  it("the hourly run stores the private package of this instance's approved vendor, and no other private one", async () => {
+    // The own package takes the real road to its approval and is then marked private.
+    const own = "@fixture-ns/lantern-notes-agent";
+    await decide(rowOf(await propose(proposal("lantern-notes-agent", "0.1.0"), author)), "approve", admin);
+    const approved = packument(own)!.versions["0.1.0"] as { cinatra?: Record<string, unknown> };
+    approved.cinatra = { ...approved.cinatra, origin: { visibility: "private", scope: "@fixture-ns" } };
+    const seed = (slug: string, visibility: string) => {
+      const scope = "@other-ns";
+      const name = `${scope}/${slug}`;
+      const version = "1.4.0";
+      registry.packages.set(name, {
+        name,
+        versions: { [version]: { name, version, cinatra: { kind: "agent", origin: { visibility, scope } } } },
+        "dist-tags": { latest: version },
+      });
+      return name;
+    };
+    const foreign = seed("foreign-private-agent", "private");
+    const open = seed("public-agent", "public");
+    const { buildNewestVersionsDeps } = await import("@/lib/extension-newest-versions-deps");
+    const { refreshNewestVersions } = await import("../../../marketplace-sync/src");
+    const storedFor = async (identity: Record<string, unknown>) => {
+      identityMock.readInstanceIdentity.mockReturnValue(identity as never);
+      const store = new InMemoryExtensionUpdateReadModelStore();
+      await refreshNewestVersions((await buildNewestVersionsDeps({ updateReadModelStore: store }))!);
+      return Object.fromEntries([...(await store.read([own, foreign, open])).values()].map((entry) => [entry.packageName, entry.latestVersion]));
+    };
+    try {
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: "0.1.0", [open]: "1.4.0" });
+      // A name that this instance only chose, without an approved vendor, opens no private package.
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "applied" })).toEqual({ [open]: "1.4.0" });
+    } finally {
+      identityMock.readInstanceIdentity.mockReturnValue({ instanceNamespace: "fixture-ns" });
+    }
+  });
+
   it("a name check that cannot read gives the member a neutral refusal", async () => {
     templateStore.readAgentTemplateByPackageName.mockRejectedValueOnce(new Error("relation agent_templates: connection reset by 10.9.8.7"));
 
