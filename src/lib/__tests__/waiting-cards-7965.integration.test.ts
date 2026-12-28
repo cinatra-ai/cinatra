@@ -271,6 +271,10 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
       const { denied } = await parked();
       return { shown: { content: "Shall I delete it?" }, answered: denied };
     }],
+    ["the same tool, whose time runs out", async () => {
+      const { late } = await parked();
+      return { shown: { content: "Shall I delete it?" }, answered: late };
+    }],
     ["the schedule of an agent", async () => {
       const run = await agent("pending_trigger");
       const ref = refs.encodeScheduleRunRef({ runId: run })!;
@@ -568,6 +572,9 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
       await answer(thread, "a-1", { content }, 60);
       await add(thread, "m-1", { behind: "a-1" });
       expect(await after(thread)).toBe("card m-1");
+      sync.reads = 0;
+      expect(await after(thread)).toBe("card m-1");
+      expect(sync.reads).toBe(0);
       await answer(thread, "a-2", { content }, 0);
       expect(await after(thread)).toBe("card m-1");
       await answer(thread, "a-3", { content: "Thank you." }, -1);
