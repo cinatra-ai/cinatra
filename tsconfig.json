@@ -347,6 +347,7 @@
       "@cinatra-ai/extensions/supplied-install-access": ["./packages/extensions/src/supplied-install-access.ts"],
       "@cinatra-ai/extensions/screens/install-picker-target": ["./packages/extensions/src/screens/install-picker-target.ts"],
       "@cinatra-ai/agents/upload-archive": ["./packages/agents/src/upload-archive.ts"],
+      "@cinatra-ai/agents/import-form": ["./packages/agents/src/import-form.tsx"],
       "@cinatra-ai/agents/supplied-install-actions": ["./packages/agents/src/supplied-install-actions.ts"],
       "@cinatra-ai/skills/skill-package-source": ["./packages/skills/src/skill-package-source.ts"],
       "@cinatra-ai/extensions/lifecycle-target-resolver": ["./packages/extensions/src/lifecycle-target-resolver.ts"],
