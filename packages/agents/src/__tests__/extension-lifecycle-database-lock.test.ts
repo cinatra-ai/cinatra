@@ -73,7 +73,6 @@ it("starts only after the open transactions of an earlier holder have ended", as
 });
 
 it("ties a transaction to the lock first and asks for the lock afterwards", async () => {
-  // red-first-expect: bindToExtensionLifecycleLock is not a function
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
   const { bindToExtensionLifecycleLock, ExtensionLockLost } = await import("../extension-lifecycle-database-lock");
   const tx = vi.fn(async (_text: string) => { db.calls.push("tie"); });
