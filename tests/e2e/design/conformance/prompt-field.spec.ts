@@ -55,7 +55,7 @@ async function measure(field: Locator) {
       button: {
         size: [button.width, button.height], right: rect.right - button.right, bottom: rect.bottom - button.bottom,
         fill: getComputedStyle(send).backgroundColor, ink: getComputedStyle(send).color,
-        opacity: getComputedStyle(send).opacity, cursor: getComputedStyle(send).cursor,
+        opacity: getComputedStyle(send).opacity, pointer: getComputedStyle(send).getPropertyValue("cursor"),
         icon: [getComputedStyle(icon).width, getComputedStyle(icon).height, getComputedStyle(icon).strokeWidth],
       },
       menu: menu && {
@@ -145,7 +145,7 @@ for (const pack of ["neutral", "retro"] as const) {
               opacity: grey || disabled ? "0.5" : "1",
               icon: retro ? (state === "answering" ? ["7.5px", "7.5px", "2.5px"] : ["14px", "14px", "2.5px"]) : waiting ? ["14px", "14px", "1px"] : ["16px", "16px", "2px"],
             });
-            if (!retro && inactive) expect(m.button.cursor).toBe("default");
+            if (!retro && inactive) expect(m.button.pointer).toBe("default");
             expect(m.menu).toEqual(menu ? {
               size: retro ? [32, 32] : [28, 28], bottom: 9, ink: t.grey,
               opacity: disabled && !retro ? "0.5" : "1", icon: retro ? "16px" : "15px", stroke: "2px",
@@ -160,7 +160,7 @@ for (const pack of ["neutral", "retro"] as const) {
           const boxBelow = (await example("review").boundingBox())!;
           expect(rowBox.y + rowBox.height).toBeLessThan(boxBelow.y);
 
-          // Every place inside the edge that is no button puts the cursor into the text.
+          // Every place inside the edge that is no button puts the caret into the text.
           for (const id of ["one", "rows", "run"]) {
             const field = example(id);
             await field.scrollIntoViewIfNeeded();
@@ -197,24 +197,15 @@ for (const pack of ["neutral", "retro"] as const) {
               await page.keyboard.press("Escape");
               await expect(page.getByRole("menu")).toHaveCount(0);
               await expect(editor, `${id}: plus`).not.toHaveAttribute("data-took-focus");
-              if (id === "one") {
-                // So does the send button. The release outside it sends nothing.
-                await page.mouse.move(send.x + send.width / 2, send.y + send.height / 2);
-                await page.mouse.down();
-                await page.mouse.move(box.x + box.width / 2, box.y - 4);
-                await page.mouse.up();
-                await expect(editor, `${id}: send`).not.toHaveAttribute("data-took-focus");
-              }
             }
           }
 
           // A press on a button never gives the focus to the text, also where the button is disabled:
           // a disabled button lets the press through to what lies below it.
-          for (const id of ["empty", "chat", "run", "answering", "pending-run", "pending-text", "disabled"]) {
+          for (const id of ["empty", "one", "chat", "run", "answering", "pending-run", "pending-text", "disabled"]) {
             const field = example(id);
             await field.scrollIntoViewIfNeeded();
             const editor = field.locator('[data-slot="prompt-field-text"]');
-            const outside = (await field.boundingBox())!;
             const press = async (name: string, x: number, y: number) => {
               await editor.evaluate((node) => {
                 (document.activeElement as HTMLElement | null)?.blur();
@@ -232,9 +223,16 @@ for (const pack of ["neutral", "retro"] as const) {
               const box = (await control.boundingBox())!;
               for (const [name, x, y] of [["centre", box.width / 2, box.height / 2], ["corner", 1, 1]] as const) {
                 await press(`${slot} ${name}`, box.x + x, box.y + y);
-                // A release outside does nothing. A disabled button gets the whole click.
-                if (await control.isEnabled()) await page.mouse.move(outside.x + outside.width / 2, outside.y - 4);
+                // The whole click counts: Send and Stop act on the release.
+                await control.evaluate((node) => {
+                  node.removeAttribute("data-clicked");
+                  node.addEventListener("click", () => node.setAttribute("data-clicked", ""), { once: true });
+                });
                 await page.mouse.up();
+                // The corner lies outside the round button, so only the centre clicks it.
+                if (slot === "send" && name === "centre" && await control.isEnabled()) await expect(control, `${id}: ${name}`).toHaveAttribute("data-clicked");
+                // A handler may also move the focus one frame later.
+                await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
                 await expect(editor, `${id}: ${slot} ${name}`).not.toHaveAttribute("data-took-focus");
                 if (slot === "menu" && await control.isEnabled()) {
                   await expect(page.getByRole("menu")).toBeVisible();
