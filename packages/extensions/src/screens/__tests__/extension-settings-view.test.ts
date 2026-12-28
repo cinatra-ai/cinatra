@@ -100,7 +100,6 @@ describe("§V — Marketplace: Publish goes to review, vendor-gated", () => {
     expect(VIEW).toContain("action={actions.publish}");
   });
 
-  // red-first-expect: confirm toasts the returned refusal
   it("shows a returned refusal in the confirmation form", () => {
     const confirm = ACTIONS.slice(
       ACTIONS.indexOf("export function ConfirmActionButton"),
