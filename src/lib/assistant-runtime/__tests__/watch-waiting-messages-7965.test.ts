@@ -16,7 +16,7 @@ vi.mock("node:timers/promises", () => {
 });
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { watchWaitingMessages } = (await import("@/lib/assistant-runtime/watch-waiting-messages")
+const { watchWaitingMessages, lookSoon } = (await import("@/lib/assistant-runtime/watch-waiting-messages")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/watch-waiting-messages");
 
 const lanes = (...names: string[]) => names.map((threadId) => ({ threadId, place: "conversation" }));
@@ -89,6 +89,29 @@ it("looks again in the next round when a slow look has come back", async () => {
   back();
   await seconds(5);
   expect(looksAt("t-1")).toBe(2);
+});
+
+it("looks once more after many clicks of a person, and not once for each", async () => {
+  expect(lookSoon, "an action asks for a look").toBeTypeOf("function");
+  const back: (() => void)[] = [];
+  lookAtWaiting.mockImplementation(({ threadId }) => (threadId === "clicks" ? new Promise<void>((resolve) => void back.push(resolve)) : Promise.resolve()));
+  const [lane] = lanes("clicks");
+  for (let click = 0; click < 10; click += 1) lookSoon(lane!);
+  await seconds(1);
+  expect(looksAt("clicks")).toBe(1);
+  back[0]!();
+  await seconds(1);
+  // This one began after the last click.
+  expect(looksAt("clicks")).toBe(2);
+  back[1]!();
+  await seconds(1);
+  expect(looksAt("clicks")).toBe(2);
+  // A look that hangs keeps the next one back for a moment only.
+  lookSoon(lane!);
+  await seconds(1);
+  lookSoon(lane!);
+  await seconds(5);
+  expect(looksAt("clicks")).toBe(4);
 });
 
 it("looks after the end of an answer, also when another look at the conversation has not come back", async () => {

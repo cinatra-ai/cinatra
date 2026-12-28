@@ -57,9 +57,19 @@ async function lookAtEach(lanes: Promise<WaitingLane[]>): Promise<void> {
   }
 }
 
-/** A person did something in this lane. The person does not wait for the look. */
+/** The lanes with a look for a person. True: the person did something after it had begun. */
+const lookedAt = new Map<string, boolean>();
+/** A person did something in this lane. The person does not wait for the look. A look reads the
+ *  whole conversation, so ten clicks in a second make two looks and not ten. */
 export function lookSoon(lane: WaitingLane): void {
-  void lookAtEach(Promise.resolve([lane]));
+  const name = nameOf(lane);
+  if (lookedAt.has(name)) return void lookedAt.set(name, true);
+  lookedAt.set(name, false);
+  void lookAtEach(Promise.resolve([lane])).then(() => {
+    const again = lookedAt.get(name);
+    lookedAt.delete(name);
+    if (again) lookSoon(lane);
+  });
 }
 
 /** Called once, when the server starts. `signal` ends the timer. */
