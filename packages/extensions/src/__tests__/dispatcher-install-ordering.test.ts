@@ -1170,7 +1170,10 @@ describe("an install request for an extension that is already installed", () => 
     expect(await refusalOf(kind, "0.9.0")).toBe(sentence("1.0.0", "0.9.0"));
   });
 
-  // red-first-pin: an install at the installed version passes
+  // red-first-pin: lets a connector at the installed version pass
+  // red-first-pin: lets a agent at the installed version pass
+  // red-first-pin: lets a skill at the installed version pass
+  // red-first-pin: lets a artifact at the installed version pass
   it.each(KINDS)("lets a %s at the installed version pass; only a connector is loaded again", async (kind) => {
     rows = [row("1.0.0")];
     expect(await refusalOf(kind, "1.0.0")).toBe("no refusal");
@@ -1178,14 +1181,14 @@ describe("an install request for an extension that is already installed", () => 
     expect(rows).toEqual([row("1.0.0")]);
   });
 
-  // red-first-pin: an attempt that never finished is tried again at the requested version
+  // red-first-pin: tries an attempt that never finished again, also at another version
   it("tries an attempt that never finished again, also at another version", async () => {
     rows = [row("1.0.0", { source: { type: "verdaccio", integrity: "dispatcher-install", version: "1.0.0" } })];
     expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
     expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "2.0.0"]]);
   });
 
-  // red-first-pin: only a live installation at the same place counts
+  // red-first-pin: does not count an archived installation, or one of another organization
   it("does not count an archived installation, or one of another organization", async () => {
     rows = [row("1.0.0", { status: "archived" })];
     expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
@@ -1210,7 +1213,7 @@ describe("an install request for an extension that is already installed", () => 
     expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
   });
 
-  // red-first-pin: Update still changes the version
+  // red-first-pin: leaves the change of the version to Update
   it("leaves the change of the version to Update", async () => {
     rows = [row("1.0.0")];
     extensionRegistry.register(makeHandler("connector"));

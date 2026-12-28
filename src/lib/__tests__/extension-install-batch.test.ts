@@ -454,7 +454,7 @@ describe("installExtensionWithDependencies — the root is installed at another 
     expect(h.events.filter((e) => /^(install|update|side-by-side|ledger|uninstall)/.test(e))).toEqual([]);
   });
 
-  // red-first-pin: an update is not asked
+  // red-first-pin: is not asked for an update, which changes the version
   it("is not asked for an update, which changes the version", async () => {
     const h = makeHarness({ preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("update") });
     const asked = vi.fn(async () => {
