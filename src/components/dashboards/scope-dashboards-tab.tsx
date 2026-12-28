@@ -126,7 +126,7 @@ function ScopeRow({
       <span
         aria-hidden
         data-slot="scope-icon"
-        className="grid size-[34px] flex-none place-items-center rounded-lg bg-logo-tile-foreground/14 text-logo-tile-foreground"
+        className="grid size-[34px] flex-none place-items-center rounded-lg bg-surface-muted text-muted-foreground"
       >
         <LayoutDashboard className="size-[17px]" />
       </span>
@@ -324,8 +324,8 @@ export function ScopeDashboardsTabError({ onRetry }: { onRetry?: () => void }) {
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className="mt-2"
+          size="xs"
+          className="mt-2.25"
           onClick={onRetry}
         >
           Retry

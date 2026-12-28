@@ -109,16 +109,22 @@ describe("§IX conformance id: scope-dashboards-tab (the scope's Dashboards tab)
 
   it("keeps the default row and load states and their retro rules", () => {
     expect(TAB).toContain("rounded-2xl border border-border bg-surface-strong");
-    expect(TAB).toContain("bg-logo-tile-foreground/14 text-logo-tile-foreground");
+    expect(TAB).toContain("rounded-lg bg-surface-muted text-muted-foreground");
     expect(TAB).toContain("mt-0.75 text-xs text-muted-foreground");
     expect(TAB).toContain("border-destructive/34 bg-destructive/6");
     expect(TAB.match(/h-\[38px\] bg-surface-muted/g)).toHaveLength(3);
+    expect(TAB).toMatch(/size="xs"\s+className="mt-2\.25"\s+onClick=\{onRetry\}/);
     const retro = read("../../../packages/design/src/retro.css");
     // Each colour is read in the rule of its own slot; other rules use the same ones.
     const rule = (slot: string) => retro.split(`\n[data-theme="retro"] [data-slot="${slot}"] {`)[1]?.split("}")[0] ?? "";
     expect(rule("scope-icon")).toContain("background-color: color-mix(in oklab, var(--primary) 10%, transparent)");
     expect(rule("scope-error")).toContain("border-color: color-mix(in oklab, var(--destructive) 40%, transparent)");
     expect(rule("scope-error")).toContain("background-color: color-mix(in oklab, var(--destructive) 5%, transparent)");
+    expect(retro).toContain(`[data-theme="retro"] [data-slot="scope-error"] [data-slot="button"] {
+  height: 28px;
+  margin-top: 8px;
+  padding-inline: 10px;
+  font-size: 0.8rem;`);
   });
 
   it("wires Open and Remove on the panel and Add in its slot", () => {

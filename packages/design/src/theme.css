@@ -256,7 +256,7 @@
                          row's own rhythm decides.
        --text-reading    a sentence a surface reports back with (role=status)
                          and the readable control text beside it -- the step
-                         between the 12px helper and the 13px caption.
+                         between the 12px helper and the 13px row title.
        --text-fact-line  the mono line of facts under a title: an identifier, a
                          revision, a media type. Its tracking rides on its own
                          size token the way the badge tracking rides on

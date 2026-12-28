@@ -2573,6 +2573,15 @@
   font-size: 12px;
   line-height: calc(16 / 12);
 }
+/* Retry keeps the small button of the retro theme; the default theme draws the
+   extra small one. The corner is the same for both sizes. */
+[data-theme="retro"] [data-slot="scope-error"] [data-slot="button"] {
+  height: 28px;
+  margin-top: 8px;
+  padding-inline: 10px;
+  font-size: 0.8rem;
+  line-height: inherit;
+}
 [data-theme="retro"] [data-slot="scope-loading"] [data-slot="skeleton"] {
   background-color: var(--muted);
 }
