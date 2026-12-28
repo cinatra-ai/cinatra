@@ -461,7 +461,7 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
   });
 
   it("a drift key that IS another scanned package's canonical name cannot vouch", async () => {
-    // Codex round-2 edge: `slugify("@example/list-keeping-skill")` collides
+    // Edge case of the drift key: `slugify("@example/list-keeping-skill")` collides
     // with a package literally NAMED that slug. When the owner has no exact row
     // and the colliding package is itself installed and active, the collision
     // must not read as "the owner is installed".
