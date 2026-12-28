@@ -264,6 +264,10 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // (`MAX_UNSEEN_ANSWERS`). Empty when a person did. A column that may be empty needs
     // no numbered migration (migrations/README.md, "Additive").
     { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS stop_reason text` },
+    // `ran_tools`: the tools of our own MCP server that ran for an answer, as
+    // `[{ id, name, failed? }]` (`noteRanTool`). A column that may be empty needs no
+    // numbered migration (migrations/README.md, "Additive").
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS ran_tools jsonb` },
     // `assistant_thread_pause_state` (cinatra#1037 P5.6 PR1 EXPAND, core__0061):
     // structured pause/resume storage — one row per (thread, paused participant),
     // presence == paused, resume deletes the row. Post-cutover this is the

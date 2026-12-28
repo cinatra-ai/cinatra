@@ -464,20 +464,20 @@ export async function createMcpRuntimeServer(input: {
       const toolEnds = answerRunId
         ? (await import("@/lib/assistant-runtime/answer-limits")).toolWorks(answerRunId)
         : undefined;
-      let result: unknown;
+      let result: unknown = { isError: true };
       try {
         result = await (frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs));
+        return result;
       } finally {
         toolEnds?.();
+        // The answer that made this call can be stopped before it hears the result, so
+        // the server keeps what ran, and the agent that it started (cinatra#7964). Not awaited.
+        if (answerRunId) {
+          void import("@/lib/assistant-runtime/started-agent")
+            .then(({ keepWhatRan }) => keepWhatRan(answerRunId, planned.registeredName, result, planned.declaredChatStep?.hidden))
+            .catch((err) => console.error(`[mcp] what ${name} did is not kept with its answer:`, err));
+        }
       }
-      // The answer that made this call can be stopped before it hears the result, so
-      // the server keeps the agent that the call started (cinatra#7964). Not awaited.
-      if (answerRunId) {
-        void import("@/lib/assistant-runtime/started-agent")
-          .then(({ keepStartedAgent }) => keepStartedAgent(answerRunId, name, result))
-          .catch((err) => console.error(`[mcp] the agent that ${name} started is not kept with its answer:`, err));
-      }
-      return result;
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is
