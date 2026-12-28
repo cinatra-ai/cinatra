@@ -12,7 +12,7 @@ type Schema = { properties: Record<string, Record<string, unknown>>; required: s
 
 /** Whether a required field needs no question: it is there, and it has a default or a value with content. */
 function answered(fieldSchema: Record<string, unknown>, inputParams: Record<string, unknown>, fieldName: string): boolean {
-  if (!(fieldName in inputParams)) return false;
+  if (!Object.hasOwn(inputParams, fieldName)) return false;
   if ("default" in fieldSchema) return true;
   const value = inputParams[fieldName];
   if (value === null || value === undefined) return false;
