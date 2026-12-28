@@ -355,11 +355,12 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await admin.query(`DELETE FROM "${q(TEST_SCHEMA)}"."trigger_schedule_install_outbox"`);
   });
 
-  function mint(nonce: string, opts: { expired?: boolean; original?: boolean } = {}) {
+  type MintOptions = { expired?: boolean; original?: boolean; userId?: string; orgId?: string };
+  function mint(nonce: string, opts: MintOptions = {}) {
     return mintTriggerScheduleProposalToken({
       templateId: TEMPLATE_ID,
-      orgId: ORG_ID,
-      userId,
+      orgId: opts.orgId ?? ORG_ID,
+      userId: opts.userId ?? userId,
       schedule: opts.original
         ? { kind: "scheduled", runAt: "2035-01-01T09:00", timezone: "UTC" }
         : { kind: "immediate" },
@@ -389,8 +390,8 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   }
 
   /** The page's save of an answer with a card: at the call that made it, and in no other place. */
-  const savedCard = (threadId: string, ref: string) =>
-    savedMessage(threadId, 1, {
+  const savedCard = (threadId: string, ref: string, ordinal = 1) =>
+    savedMessage(threadId, ordinal, {
       id: "answered",
       role: "assistant",
       content: "",
@@ -504,6 +505,34 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     });
     await confirm(card);
     expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shows-it"));
+  });
+
+  it.each([
+    ["beside the text", (ref: string) => ({ dataParts: [view(ref)] })],
+    ["at a call", (ref: string) => ({ parts: [{ kind: "tool_call", id: "call-1", name: "schedule_proposal_render", views: [view(ref)] }] })],
+  ])("passes over a newer chat that has the card only in the person's own message, %s", async (_name, place) => {
+    const card = mint("own-message");
+    await chat("chat-shows-it", { minutesOld: 1 });
+    await savedCard("chat-shows-it", card.token);
+    await chat("chat-own-message");
+    await savedMessage("chat-own-message", 1, { id: "asked-again", role: "user", content: "Again.", ...place(card.token) });
+    await savedCard("chat-own-message", mint("another-card").token, 2);
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shows-it"));
+  });
+
+  it.each([
+    ["person", { userId: "somebody-else" }],
+    ["organization", { orgId: "org-other" }],
+  ])("names no chat whose card was made for another %s", async (_name, other) => {
+    const card = mint("made-for");
+    const foreign = mint("made-for", other);
+    expect(foreign.consumeKey).toBe(card.consumeKey);
+    await chat("chat-foreign-card");
+    await savedCard("chat-foreign-card", foreign.token);
+    await confirm(card);
+    expect(cardsOf("chat-foreign-card")).toEqual([view(foreign.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
   });
 
   it("names no chat of another person", async () => {
