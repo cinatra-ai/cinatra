@@ -334,6 +334,23 @@ describe("the wait for an assistant behind an outside service", () => {
     expect(turns).toHaveLength(0);
   });
 
+  it("an edit takes back what stands in the list from there on, not an answer that runs for a kept message", async () => {
+    // red-first-expect: Cannot read properties of undefined
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+    const { editAndResend } = await import("../message-edit-flow");
+    const list = ["kept", "edited", "below"].map((id) => ({ id, role: "user" as const, content: id }));
+    const takeBack = vi.fn();
+    await editAndResend({
+      messages: list, currentMessages: () => list, setMessages: () => {}, isSlackMode: false, hasActiveStream: false,
+      removableTurnIds: () => ["answer-to-kept"], removableRunIds: () => [], condemnedTurnIds: () => [],
+      settleRemovableRunIds: async () => {}, activeThreadId: THREAD, currentThreadId: () => THREAD,
+      loadedThreadCreatedAt: () => null, threads: [], setActiveAssistantHandle: () => {}, taggedAssistantUserIds: [],
+      pausedParticipants: [], assistantHandleMap: new Map(), streamResponse: async () => {},
+      takeBack, isTakenBack: () => false, waitForExternalReply: () => {},
+    } as unknown as Parameters<typeof editAndResend>[0], "edited", "a new text");
+    expect([...takeBack.mock.calls[0]![0]]).toEqual(["edited", "below"]);
+  });
+
   it("in the ordinary layout, an edited message is answered once", async () => {
     // red-first-expect: to have a length of 1 but got 2
     const view = await mount();

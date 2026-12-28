@@ -141,7 +141,9 @@ export async function editAndResend(
   const removedIdSet = new Set(removedMessageIds);
   // Nobody may still take over for a message this edit removes. Before the
   // awaits below, so that the takeover cannot start while one of them is open.
-  deps.takeBack(removedIdSet, editedMessage.id);
+  // Only what stands in the list from the edit on: the set above also names turns
+  // that still run for a message the reader kept.
+  deps.takeBack(new Set(messages.slice(idx).map((m) => m.id)), editedMessage.id);
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit

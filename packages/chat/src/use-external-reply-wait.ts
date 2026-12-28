@@ -109,5 +109,5 @@ export function useExternalReplyWait(
     if (messages.at(-1)?.role === "assistant" && messages.some((m) => m.id === promptId)) endWait(activeThreadId);
   }, [activeThreadId, messages, pendingExternalHandle]);
 
-  return { pendingExternalHandle, startExternalWait: startExternalWait };
+  return { pendingExternalHandle, startExternalWait };
 }
