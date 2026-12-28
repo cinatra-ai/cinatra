@@ -180,6 +180,9 @@ function held(value, scopes, followed = []) {
   return refOf(entry) === undefined ? [{ id: ref, component: entry }] : held(entry, scopes, [...followed, ref]);
 }
 
+/** The registries a component's own references are looked up in: its own first, then those around it. */
+const scopesOf = (component, outer) => [component.$referenced_components, ...outer].filter(isPlainObject);
+
 /** True for a step that reviews an item, or that publishes. */
 function isReviewOrPublishStep(node) {
   const own = node.metadata?.cinatra;
@@ -197,12 +200,12 @@ export function returnedSteps(doc) {
   const out = new Set();
   const visit = (flow, outer, prefix, again, open) => {
     if (!isPlainObject(flow) || flow.component_type !== "Flow" || open.includes(flow)) return;
-    const scopes = [flow.$referenced_components, ...outer].filter(isPlainObject);
-    const endOf = (v) => held(v, scopes)[0]?.id ?? refOf(v);
+    const scopes = scopesOf(flow, outer);
+    const endOf = (v, edge) => held(v, scopesOf(edge, scopes))[0]?.id ?? refOf(v);
     const next = new Map();
     for (const { component: edge } of held(flow.control_flow_connections, scopes)) {
-      const from = endOf(edge.from_node);
-      next.set(from, [...(next.get(from) ?? []), endOf(edge.to_node)]);
+      const from = endOf(edge.from_node, edge);
+      next.set(from, [...(next.get(from) ?? []), endOf(edge.to_node, edge)]);
     }
     const onLoop = (id) => {
       const seen = new Set();
@@ -220,11 +223,12 @@ export function returnedSteps(doc) {
       const repeated = again || onLoop(id);
       const path = `${prefix}${id}`;
       if (repeated && isReviewOrPublishStep(node)) out.add(path);
+      const own = scopesOf(node, scopes);
       const flows = [
-        ...[node.subflow, node.flow].flatMap((f) => held(f, scopes)).map((f) => ["", f.component]),
-        ...held(node.subflows, scopes).map((f, n) => [`[${n}]`, f.component]),
+        ...[node.subflow, node.flow].flatMap((f) => held(f, own)).map((f) => ["", f.component]),
+        ...held(node.subflows, own).map((f, n) => [`[${n}]`, f.component]),
       ];
-      for (const [part, f] of flows) visit(f, scopes, `${path}${part}/`, repeated || MAP_KINDS.has(node.component_type), [...open, flow]);
+      for (const [part, f] of flows) visit(f, own, `${path}${part}/`, repeated || MAP_KINDS.has(node.component_type), [...open, flow]);
     }
   };
   visit(doc, [], "", false, []);

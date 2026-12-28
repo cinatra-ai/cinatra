@@ -284,6 +284,40 @@ describe("a flow that comes back to a review or publish step", () => {
     expect(refused(check({ doc }))).toContain(returned("child/step/review"));
   });
 
+  it("reads the names a node or an edge brings itself", () => {
+    const each = { component_type: "MapNode", subflow: "own", $referenced_components: { own: inner } };
+    expect(refused(check({ doc: graph({ each }, []) }))).toContain(returned("each/review"));
+    const doc = around(REVIEW);
+    for (const edge of doc.control_flow_connections) {
+      edge.$referenced_components = { from: edge.from_node, to: edge.to_node };
+      Object.assign(edge, { from_node: "from", to_node: "to" });
+    }
+    expect(refused(check({ doc }))).toContain(returned("step"));
+  });
+
+  it("takes the nearest of two flows with one name", () => {
+    const plain = graph({ make: STEP }, []);
+    const nested = (near, far) => {
+      const mid = graph({ in: { component_type: "FlowNode", subflow: "same" } }, []);
+      mid.$referenced_components.same = near;
+      const doc = graph({ child: { component_type: "FlowNode", subflow: mid } }, []);
+      doc.$referenced_components.same = far;
+      return doc;
+    };
+    expect(refused(check({ doc: nested(around(REVIEW), plain) }))).toContain(returned("child/in/step"));
+    const r = check({ doc: nested(plain, around(REVIEW)) });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("ends on a flow that holds itself, and still reads its steps", () => {
+    const again = around(REVIEW);
+    again.nodes.push("deeper");
+    again.$referenced_components.deeper = { component_type: "FlowNode", subflow: "again" };
+    const doc = graph({ child: { component_type: "FlowNode", subflow: "again" } }, []);
+    doc.$referenced_components.again = again;
+    expect(refused(check({ doc }))).toContain(returned("child/step"));
+  });
+
   it("ends on entries that refer to each other, and reads no name that nothing holds", () => {
     const doc = graph({ make: STEP }, []);
     Object.assign(doc.$referenced_components, { a: { $component_ref: "b" }, b: { $component_ref: "a" } });
