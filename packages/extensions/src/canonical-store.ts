@@ -202,7 +202,8 @@ async function getCanonicalPool(): Promise<import("pg").Pool> {
     throw new Error("SUPABASE_DB_URL is required for canonical installed_extension store");
   }
   const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString });
+  const { poolTimeLimits } = await import("@/lib/db/pooled");
+  const pool = new Pool({ connectionString, ...poolTimeLimits() });
   if (!pool.listenerCount("error")) {
     pool.on("error", (err) => {
       // eslint-disable-next-line no-console

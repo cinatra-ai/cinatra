@@ -27,7 +27,8 @@ import { getCinatraAssistantRuntimeConfig } from "./cinatra-assistant-config";
 
 export type ResolveRuntimeConfigResult =
   | { ok: true; runtimeConfig: AssistantRuntimeConfig }
-  | { ok: false; code: "ASSISTANT_CONFIG_UNAVAILABLE" };
+  /** `unread`: a read failed, so nobody knows whether the settings are right. */
+  | { ok: false; code: "ASSISTANT_CONFIG_UNAVAILABLE"; unread?: true };
 
 /**
  * Resolve the runtime config for an assistant principal. `handle` is the
@@ -45,7 +46,7 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
   try {
     raw = await readAssistantConfigByPrincipalId(assistantUserId);
   } catch {
-    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
+    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE", unread: true };
   }
 
   if (raw != null) {
@@ -88,7 +89,7 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
       handle.trim().toLowerCase() === BUILT_IN_CINATRA_ASSISTANT_USERNAME &&
       (await isBuiltInCinatraAssistantUserId(assistantUserId));
   } catch {
-    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
+    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE", unread: true };
   }
   if (isBuiltInCinatra) {
     return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
