@@ -10050,7 +10050,7 @@ describe("core/extension border — more vendor name positions", () => {
       'using KINDS = ["quill"]', 'await using KINDS = ["quill"]', 'const [KINDS] = ["quill"]',
     ]],
     ["an object or list inside a list", null, ['const KINDS = [{ id: "quill" }]', 'const KINDS = [["quill", 1]]']],
-    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["qu" + "ill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
+    ["a string that is not written out", null, ["const KINDS = [`quill-${other}`]", 'const KINDS = ["quill" + suffix]', 'const KINDS = [prefix + "quill"]', "const s = z.literal(QUILL)", "const s = z.enum(quillKinds)"]],
     ["a text or a web link", null, ['const KINDS = ["use quill"]', 'const KINDS = ["https://quill.example"]', 'const s = z.string().default("use quill")']],
     ["another text of a schema", null, ['const s = z.string().describe("quill")', 'const s = z.string().startsWith("quill")', 'const s = other.literal("quill")', 'const s = { type: "quill" }']],
     ["a value that only starts with a vendor", null, ['const KINDS = ["quilling", "tranquill"]', 'const s = z.literal("quilling")']],
@@ -10114,10 +10114,15 @@ describe("core/extension border — more vendor name positions", () => {
     ["new", true, ['new run("quill")', 'throw new run("quill", { cause })']],
     ["a template without a substitution", true, ["run(`quill`)"]],
     ["a list or an object", false, ['run(["quill"])', 'run({ kind: "quill" })']],
-    ["a string that is not written out", false, ["run(`quill-${other}`)", 'run("qu" + "ill")', "run(quill)", "run(QUILL)"]],
+    ["a string that is not written out", false, ["run(`quill-${other}`)", 'run("quill" + suffix)', 'run(prefix + "quill")', 'run("quill" + "-next")', "run(quill)", "run(QUILL)"]],
     ["a text or a web link", false, ['run("use quill")', 'run("https://quill.example")', 'run("//cdn.quill.example/x.js")']],
-    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")']],
-    ["a schema", false, ['z.literal("quill")', 'z.string().default("quill")', 'z.string().describe("quill")']],
+    ["an address of a module", false, ['import("./quill")', 'require("./quill")', 'require.resolve("./quill")', 'require("./quill").run()']],
+    ["a call behind a loaded module", true, [
+      'require("./parts").run("quill")', 'require("./quill").run("quill")', '(await import("./parts")).run("quill")',
+      'import("./parts").then((parts) => parts.run("quill"))', 'require.run("quill")', 'require.resolve.run("quill")', 'require.resolve("./parts").run("quill")',
+    ]],
+    ["a value or a description of a schema", false, ['z.literal("quill")', 'z.string().default("quill")', 'z.string().describe("quill")']],
+    ["another call on a schema", true, ['z.string().run("quill")', 'z.run("quill")', 'z.literal("local").run("quill")', 'z.string().default("local").run("quill")']],
     ["a tag or an attribute", false, ["run`quill`", 'const x = <Run kind="quill" />']],
     ["a value that only starts with a vendor", false, ['run("quilling")', 'run("tranquill")']],
   ])("reads %s: %s", (_form, read, texts) => {
@@ -10130,6 +10135,17 @@ describe("core/extension border — more vendor name positions", () => {
 
   it("reads a member that shares its name with the module loader", () => {
     expect(args('slot.require("quill")')).toEqual(["quill of require carries quill"]);
+    expect(args('slot.require.resolve("quill"); path.resolve("sable")')).toEqual(["quill of resolve carries quill", "sable of resolve carries sable"]);
+  });
+
+  it.each([
+    ['import("./parts", "quill")', "quill of a call"], ['require("./parts", "quill")', "quill of require"], ['require.resolve("./parts", "quill")', "quill of resolve"],
+    ['z.literal("local", "quill")', "quill of literal"], ['z.string().default("local", "quill")', "quill of default"], ['z.string().describe("local", "quill")', "quill of describe"],
+    ['new require("quill")', "quill of require"], ['new URL("./quill.js", base)', "./quill.js of URL"], ['other.literal("quill")', "quill of literal"],
+    ['z.string().parse("quill")', "quill of parse"], ['z.string().startsWith("quill")', "quill of startsWith"],
+  ])("exempts only the first argument of the named call: %s", (text, label) => {
+    expect(args(text)).toEqual([`${label} carries quill`]);
+    expect(args(text.replaceAll("quill", "neutral"))).toEqual([]);
   });
 
   it("names each value once per called name and leaves out control characters", () => {

@@ -2107,8 +2107,11 @@ In the same product code roots, the gate reads the plain strings that core hands
 | A string in a list or an object that is handed over | no |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
-| The address of `import("…")`, `require("…")` and `require.resolve("…")` | no, that is an import |
-| A schema that starts with `z.` | no |
+| The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")` | no, that is an import |
+| A call behind a loaded module, such as `require("./parts").getSurface("quill")` | yes |
+| The first argument of `literal` and `default` on a schema that starts with `z.` | no, the permitted value rule reads it |
+| The first argument of `describe` on such a schema | no, that is a text |
+| Any other call on such a schema, such as `z.string().startsWith("quill")` | yes |
 | A tagged template and an attribute of a component | no |
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. Each value gives one place per

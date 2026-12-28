@@ -6055,19 +6055,32 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
-/** One finding per called name and plain string argument of a file, for calls and `new`. An address
- *  of `import(…)` or `require(…)` and a schema built from `z` are no arguments of this reading. */
+/** Is the first argument of this call no name that core hands over? It is the address of `import(…)`,
+ *  `require(…)` or `require.resolve(…)`, the value of a `z` schema's `literal` or `default`, which the
+ *  permitted value rule reads, or the text of its `describe`. */
+function firstArgumentIsExempt(call) {
+  if (!ts.isCallExpression(call)) return false;
+  const callee = call.expression;
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
+  if (ts.isIdentifier(callee)) return callee.text === "require";
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const method = callee.name.text;
+  let root = callee.expression;
+  if (method === "resolve") return ts.isIdentifier(root) && root.text === "require";
+  if (!["literal", "default", "describe"].includes(method)) return false;
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+  return ts.isIdentifier(root) && root.text === "z";
+}
+
+/** One finding per called name and plain string argument of a file, for calls and `new`. */
 function callArgumentFindings(file, sf, combined, baselineKeys) {
   const out = [];
   const seen = new Set();
   const visit = (n) => {
-    if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.expression.kind !== ts.SyntaxKind.ImportKeyword) {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
       const callee = unwrap(n.expression);
       const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
-      let root = callee;
-      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
-      const other = ts.isIdentifier(root) && (root.text === "require" || root.text === "z");
-      for (const arg of other ? [] : (n.arguments ?? [])) {
+      for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
         const value = nameValue(arg);
         if (value === null) continue;
         const label = `argument ${value.replace(/\p{Cc}/gu, "")} of ${called}`;
