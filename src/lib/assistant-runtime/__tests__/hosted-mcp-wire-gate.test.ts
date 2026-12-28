@@ -89,6 +89,7 @@ const state = vi.hoisted(() => ({
 // Assertion 8: the answer of a conversation without its database and its log.
 const answers = vi.hoisted(() => ({
   claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(),
+  answerToolQuietMs: vi.fn(),
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
@@ -174,6 +175,7 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 
 import { runAssistantTurn } from "../runtime";
+import { LENGTH_LIMIT_MS, SILENCE_LIMIT_MS } from "../answer-limits";
 import { buildCinatraAssistantRuntimeConfig } from "../cinatra-assistant-config";
 import {
   registerCapabilityProvider,
@@ -1292,6 +1294,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     answers.checkAnswer.mockResolvedValue("go-on");
     answers.endAnswer.mockResolvedValue(true);
     answers.requestAnswerStop.mockResolvedValue({ runId: "r-1", running: true });
+    answers.answerToolQuietMs.mockResolvedValue(3_600_000);
   });
 
   /** The answer as the route starts it. Comes back when "Half" has arrived. */
@@ -1346,5 +1349,38 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     toolEnds.open();
     await turnOver;
     expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
+  });
+
+  describe("at a limit in time", () => {
+    // The SDK of OpenAI begins a stream with a timer, so the clock goes on by itself too.
+    beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+    afterEach(() => void vi.useRealTimers());
+
+    it("starts no tool and no further paid step after five minutes without a word", async () => {
+      const answer = await ask();
+      await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS - 1_000);
+      expect(answers.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await answer.ended;
+      endedAs("error", "Half");
+      goOn.open();
+      toolEnds.open();
+      await turnOver;
+      expect([lookUp.mock.calls.length, captured.length]).toEqual([0, 1]);
+    });
+
+    it("starts no further paid step after ten minutes, while a tool works", async () => {
+      const answer = await ask();
+      goOn.open();
+      await toolStarts.opened;
+      await vi.advanceTimersByTimeAsync(LENGTH_LIMIT_MS - 1_000);
+      expect(answers.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await answer.ended;
+      endedAs("error", "Half");
+      toolEnds.open();
+      await turnOver;
+      expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
+    });
   });
 });
