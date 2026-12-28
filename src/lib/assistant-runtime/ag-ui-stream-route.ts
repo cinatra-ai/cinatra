@@ -372,7 +372,7 @@ export async function streamAgUiChatTurn(params: {
       const onAbort = (): void => {
         // The request went away without the stream's cancel() firing — tell
         // the run too (never rely on cancel() alone; #503 parity).
-        leave(new Error("assistant chat request aborted"));
+        leave();
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -430,11 +430,10 @@ export async function streamAgUiChatTurn(params: {
         finish();
       }
     },
-    cancel(reason) {
-      // Client went away (refresh / navigation / stop). Tell the run, so that an
-      // assistant that listens stops promptly instead of burning metered work
-      // unheard (#503). Another one goes on, and its answer is stored.
-      leave(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+    cancel() {
+      // The page went away (refresh, navigation, stop). Its answer goes on and is
+      // stored, and it gives up its place in the conversation.
+      leave();
       tailAbort.abort();
     },
   });
