@@ -2584,6 +2584,7 @@ export function scanOasForInstallFindings(
 
 /** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
 export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
+export { CATCH_NODE_KINDS };
 
 /**
  * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a

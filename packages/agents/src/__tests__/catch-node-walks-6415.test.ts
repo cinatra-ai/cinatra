@@ -28,9 +28,9 @@ import {
   hasApiNodeStep,
   scanOasForInstallFindings,
   scanOasForRuntimeInvariantFindings,
+  CATCH_NODE_KINDS,
   OPTIONAL_RESERVED_PREFIX,
 } from "../validate-oas-runtime-invariants";
-import { CATCH_NODE_KINDS } from "../artifact-binding";
 import { collectPublishingSteps } from "../oas-compiler";
 
 type Node = Record<string, unknown>;
