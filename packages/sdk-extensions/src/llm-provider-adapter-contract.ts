@@ -154,21 +154,17 @@ export type LlmWebSearchTool = {
 };
 
 /**
- * A reference to one or more pre-synced Anthropic Custom Skills, delivered via
- * the Anthropic API top-level `container` param (NOT as function tools).
+ * A reference to one or more skills that were synced to the provider before the
+ * call and that the provider applies inside its own code-execution container
+ * (delivery mode `"provider_container"`), NOT as function tools.
  *
- * This is the ONLY way a skill reaches the Anthropic provider. `skillId` +
- * `version` are the Anthropic-side identifiers produced by the sync engine
- * (`POST /v1/skills` → `skill_id` + immutable epoch version). The Anthropic
- * provider translates this into
- * `container.skills[{ type: "custom", skill_id, version }]` + stacked betas +
- * the `code_execution_20250825` tool entry. Function-tool / shell skill
- * delivery for Anthropic is a hard-forbidden standing invariant.
+ * `skillId` + `version` are the identifiers the provider gave the synced skill.
+ * The provider's adapter translates them into its own request format.
  */
 export type LlmContainerSkillsTool = {
   type: "container_skills";
   skills: Array<{
-    /** Anthropic Custom Skill id (`skill_xxx`), from the sync engine. */
+    /** The provider's id of the synced skill. */
     skillId: string;
     /** Immutable epoch version string, or "latest". */
     version: string;
@@ -240,14 +236,13 @@ export type SandboxExecuteOutput = {
 /**
  * The distinct execution-plane tool (epic #1705 / S1 #1706 / S2 #1707).
  * Deliberately NOT the skill-delivery shell (`LlmShellTool`) — it is a
- * separate union member so it (a) survives Anthropic MCP-mode tool stripping
- * (the injectMcpTools function-tool strip only removes `type:"function"`),
- * (b) is protected from MCP dedup (its `type` is not `"mcp"`), and (c) is
- * translated per-provider by a dedicated path (S2): OpenAI renders it as the
- * SINGLE native `type:"shell"` entry for shell-capable models (with skills
- * staged read-only under /skills/<slug> when present) or as a named function
- * tool for models that reject the native shell; Anthropic and Gemini render a
- * named function tool. Model calls dispatch back to `execute`, whose closure
+ * separate union member so it (a) survives the strip of function tools beside
+ * an MCP server (injectMcpTools only removes `type:"function"`), (b) is
+ * protected from MCP dedup (its `type` is not `"mcp"`), and (c) is translated
+ * by the provider's adapter: into the SINGLE native `type:"shell"` entry for a
+ * model that takes one (with skills staged read-only under /skills/<slug> when
+ * present), or into a named function tool for a model that does not. Model
+ * calls dispatch back to `execute`, whose closure
  * holds the sealed session carrier — the carrier itself never crosses the
  * provider boundary.
  */
@@ -263,7 +258,7 @@ export type LlmSandboxExecutionTool = {
   description: string;
   /**
    * Staged skill snapshots bound into this execution session (the merged
-   * skills+execution case). Listed on the OpenAI native shell declaration;
+   * skills+execution case). Listed on the native shell declaration;
    * content resolved lazily by the executor at stage time.
    */
   stagedSkills?: SandboxStagedSkill[];
@@ -408,22 +403,12 @@ export type LlmUsageData = {
  *   boundary → NON-attributable.
  * - `"personal_inline"`      — a personal-delta SKILL.md injected as
  *   system-prompt content (all providers); no per-skill signal → NON-attributable.
- *
- * The three vendor-named members below are the legacy names of the first three
- * transports (SDK ABI 2.7.0, cinatra#5111). The host still accepts them and
- * reads them as their transport name; new adapters report the transport names.
  */
 export type SkillDeliveryMode =
   | "hosted_shell"
   | "system_prompt_inline"
   | "provider_container"
-  | "personal_inline"
-  /** @deprecated legacy name; use `"hosted_shell"`; removed with the next major version (cinatra#5128) */
-  | "openai_shell"
-  /** @deprecated legacy name; use `"system_prompt_inline"`; removed with the next major version (cinatra#5128) */
-  | "gemini_inline"
-  /** @deprecated legacy name; use `"provider_container"`; removed with the next major version (cinatra#5128) */
-  | "anthropic_container";
+  | "personal_inline";
 
 /**
  * One skill made available to the model on a single LLM call, carrying its
@@ -447,11 +432,10 @@ export type LlmResponse = {
   usage?: LlmUsageData;
   model?: string; // Actual model name returned by the provider API
   /**
-   * Set ONLY when the general selectable Anthropic path deterministically
-   * rank-and-truncated an over-cap (>8) resolved skill set. Surfaces the
-   * dropped catalog skill ids + reason so the truncation is visible (the
-   * llm-bridge route returns it in its JSON response). Absent on every
-   * non-truncating call (creation path, ≤8 skills, OpenAI, Gemini).
+   * Set ONLY when more skills were resolved than the delivery transport takes
+   * on one call and the set was ranked and cut. Names the dropped catalog skill
+   * ids and the reason, so that the cut is visible (the llm-bridge route
+   * returns it in its JSON response). Absent on every call that cut nothing.
    */
   skillSelection?: {
     droppedSkillIds: string[];
@@ -466,7 +450,7 @@ export type LlmResponse = {
   skillExposure?: SkillExposureEntry[];
   /**
    * Catalog skill ids the model INVOKED on this call via an attributable mode
-   * (today: OpenAI shell reads of a named `/skills/<slug>` file). Deduped,
+   * (today: hosted shell reads of a named `/skills/<slug>` file). Deduped,
    * stable order of first read. Empty/absent when nothing attributable was
    * invoked (or the only delivery modes were non-attributable). The bridge
    * increments the per-run invocation ledger for each id.

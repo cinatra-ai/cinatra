@@ -182,35 +182,35 @@ describe.skipIf(!hasDb)("injection-drop ledger (real store)", () => {
     expect((await row("skill-later-delivered")).injection_drop_reason).toBe(
       "inline_budget_exhausted",
     );
-    await recordExposure("skill-later-delivered", "openai_shell", true);
+    await recordExposure("skill-later-delivered", "hosted_shell", true);
     const r = await row("skill-later-delivered");
     expect(r.injection_drop_reason).toBeNull();
-    expect(r.delivery_mode).toBe("openai_shell");
+    expect(r.delivery_mode).toBe("hosted_shell");
     expect(r.invocation_attributable).toBe(true);
   });
 
   it("a later drop NEVER erases an already-recorded delivery", async () => {
-    await recordExposure("skill-delivered", "anthropic_container", false);
+    await recordExposure("skill-delivered", "provider_container", false);
     await recordDrop("skill-delivered", "over_cap");
     const r = await row("skill-delivered");
-    expect(r.delivery_mode).toBe("anthropic_container");
+    expect(r.delivery_mode).toBe("provider_container");
     expect(r.injection_drop_reason).toBeNull();
   });
 
   it("neither writer ever resets invocation_count", async () => {
-    await recordExposure("skill-counted", "openai_shell", true);
+    await recordExposure("skill-counted", "hosted_shell", true);
     await client.query(
       `UPDATE ${table()} SET invocation_count = 7 WHERE run_id = $1 AND skill_id = $2`,
       [RUN_ID, "skill-counted"],
     );
     await recordDrop("skill-counted", "over_cap");
-    await recordExposure("skill-counted", "openai_shell", true);
+    await recordExposure("skill-counted", "hosted_shell", true);
     expect((await row("skill-counted")).invocation_count).toBe(7);
   });
 
   it("invocation_attributable stays MONOTONIC across a drop/re-expose cycle", async () => {
-    await recordExposure("skill-sticky", "openai_shell", true);
-    await recordExposure("skill-sticky", "gemini_inline", false);
+    await recordExposure("skill-sticky", "hosted_shell", true);
+    await recordExposure("skill-sticky", "system_prompt_inline", false);
     expect((await row("skill-sticky")).invocation_attributable).toBe(true);
   });
 });

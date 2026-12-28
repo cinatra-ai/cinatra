@@ -31,67 +31,29 @@ const rowFor = (rows: ReturnType<typeof buildTurnSkillDeliveryRows>, skillId: st
 
 describe("vehicleForDeliveryMode", () => {
   it("maps every shipped delivery mode onto an operator-facing vehicle", () => {
-    expect(vehicleForDeliveryMode("anthropic_container")).toBe("container-skills");
-    expect(vehicleForDeliveryMode("openai_shell")).toBe("tool-mount");
-    expect(vehicleForDeliveryMode("gemini_inline")).toBe("inline");
-    expect(vehicleForDeliveryMode("personal_inline")).toBe("inline");
-  });
-
-  it("maps the transport-named modes onto the same vehicles (cinatra#5111)", () => {
     expect(vehicleForDeliveryMode("provider_container")).toBe("container-skills");
     expect(vehicleForDeliveryMode("hosted_shell")).toBe("tool-mount");
     expect(vehicleForDeliveryMode("system_prompt_inline")).toBe("inline");
+    expect(vehicleForDeliveryMode("personal_inline")).toBe("inline");
+  });
+
+  // red-first-expect: a removed mode name is not translated
+  it("a removed mode name has no vehicle and is recorded as reported (cinatra#5111)", () => {
+    for (const mode of ["openai_shell", "gemini_inline", "anthropic_container"]) {
+      expect(vehicleForDeliveryMode(mode), "a removed mode name is not translated").toBeNull();
+      const rows = buildTurnSkillDeliveryRows({
+        provider: "openai",
+        requestedSkillIds: ["@cinatra-ai/a"],
+        exposure: [{ skillId: "@cinatra-ai/a", deliveryMode: mode as never, invocationAttributable: true }],
+      });
+      expect(rowFor(rows, "@cinatra-ai/a")).toMatchObject({ outcome: "delivered", vehicle: "unknown", deliveryMode: mode });
+    }
   });
 
   it("refuses to name a vehicle for a mode this build does not know", () => {
     // Fabricating a transport for an unrecognised mode would put a false claim
     // in an audit record. Null forces the caller into the fail-honest branch.
     expect(vehicleForDeliveryMode("some_future_mode")).toBeNull();
-  });
-});
-
-describe("normalizeDeliveryMode (cinatra#5111)", () => {
-  const load = async () => {
-    const mod = (await import("../skill-delivery-record")) as Record<string, unknown>;
-    expect(typeof mod.normalizeDeliveryMode).toBe("function");
-    return mod.normalizeDeliveryMode as (mode: string) => string;
-  };
-
-  it("maps each legacy vendor-named mode to its transport name", async () => {
-    const normalize = await load();
-    expect(normalize("openai_shell")).toBe("hosted_shell");
-    expect(normalize("gemini_inline")).toBe("system_prompt_inline");
-    expect(normalize("anthropic_container")).toBe("provider_container");
-  });
-
-  it("passes the transport names, personal_inline and an unknown mode through unchanged", async () => {
-    const normalize = await load();
-    for (const mode of [
-      "hosted_shell",
-      "system_prompt_inline",
-      "provider_container",
-      "personal_inline",
-      "some_future_mode",
-      "toString",
-    ]) {
-      expect(normalize(mode)).toBe(mode);
-    }
-    expect(vehicleForDeliveryMode("some_future_mode")).toBeNull();
-  });
-
-  it("records a legacy mode an older adapter returns under its transport name", () => {
-    const rows = buildTurnSkillDeliveryRows({
-      provider: "gemini",
-      requestedSkillIds: ["@cinatra-ai/a"],
-      exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "gemini_inline", invocationAttributable: false },
-      ],
-    });
-    expect(rowFor(rows, "@cinatra-ai/a")).toMatchObject({
-      outcome: "delivered",
-      vehicle: "inline",
-      deliveryMode: "system_prompt_inline",
-    });
   });
 });
 
@@ -139,7 +101,7 @@ describe("a MALFORMED adapter exposure entry cannot corrupt the whole record", (
       requestedSkillIds: ["@cinatra-ai/a", "@cinatra-ai/b"],
       exposure: [
         { skillId: "@cinatra-ai/a", deliveryMode: mode as never, invocationAttributable: true },
-        { skillId: "@cinatra-ai/b", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/b", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
     });
 
@@ -169,9 +131,9 @@ describe("a MALFORMED adapter exposure entry cannot corrupt the whole record", (
       provider: "openai",
       requestedSkillIds: ["@cinatra-ai/a"],
       exposure: [
-        { skillId: null as never, deliveryMode: "openai_shell", invocationAttributable: true },
-        { skillId: "   " as never, deliveryMode: "openai_shell", invocationAttributable: true },
-        { skillId: "@cinatra-ai/a", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: null as never, deliveryMode: "hosted_shell", invocationAttributable: true },
+        { skillId: "   " as never, deliveryMode: "hosted_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/a", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
     });
 
@@ -202,7 +164,7 @@ describe("a MALFORMED adapter exposure entry cannot corrupt the whole record", (
       exposure: [
         {
           skillId: "@cinatra-ai/a",
-          deliveryMode: "openai_shell",
+          deliveryMode: "hosted_shell",
           invocationAttributable: undefined as never,
         },
       ],
@@ -220,7 +182,7 @@ describe("a drop channel that names a skill WITHOUT a reason still gets a row", 
       provider: "openai",
       requestedSkillIds: ["@cinatra-ai/kept"],
       exposure: [
-        { skillId: "@cinatra-ai/kept", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/kept", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
       // Named by the channel, blank reason, and NOT in the resolved set.
       contractDrops: [{ skillId: "@cinatra-ai/silent", reason: "" }],
@@ -259,8 +221,8 @@ describe("a delivered skill OUTSIDE the resolved set is still recorded", () => {
       provider: "openai",
       requestedSkillIds: ["@cinatra-ai/a"],
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "openai_shell", invocationAttributable: true },
-        { skillId: "@rogue/x", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/a", deliveryMode: "hosted_shell", invocationAttributable: true },
+        { skillId: "@rogue/x", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
     });
     expect(rows.map((r) => r.skillId)).toEqual(["@cinatra-ai/a", "@rogue/x"]);
@@ -307,7 +269,7 @@ describe("vehicle: container-skills (Anthropic)", () => {
       provider: "anthropic",
       requestedSkillIds: ["@cinatra-ai/kept", "@cinatra-ai/cut"],
       exposure: [
-        { skillId: "@cinatra-ai/kept", deliveryMode: "anthropic_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/kept", deliveryMode: "provider_container", invocationAttributable: false },
       ],
       tools: [
         {
@@ -363,7 +325,7 @@ describe("vehicle: tool-mount (OpenAI)", () => {
       provider: "openai",
       requestedSkillIds: ["@cinatra-ai/mounted", "@cinatra-ai/ghost"],
       exposure: [
-        { skillId: "@cinatra-ai/mounted", deliveryMode: "openai_shell", invocationAttributable: true },
+        { skillId: "@cinatra-ai/mounted", deliveryMode: "hosted_shell", invocationAttributable: true },
       ],
     });
 
@@ -381,7 +343,7 @@ describe("vehicle: inline (Gemini / personal delta)", () => {
       requestedSkillIds: ["@cinatra-ai/personal", "@cinatra-ai/a", "@cinatra-ai/huge"],
       exposure: [
         { skillId: "@cinatra-ai/personal", deliveryMode: "personal_inline", invocationAttributable: false },
-        { skillId: "@cinatra-ai/a", deliveryMode: "gemini_inline", invocationAttributable: false },
+        { skillId: "@cinatra-ai/a", deliveryMode: "system_prompt_inline", invocationAttributable: false },
       ],
       contractDrops: [{ skillId: "@cinatra-ai/huge", reason: "inline_budget_exceeded" }],
     });
@@ -453,7 +415,7 @@ describe("outcome: refused (the loud no-vehicle path, cinatra#2094 F11)", () => 
       // Even if a stale exposure list were passed, a refusal means NOTHING
       // reached the model; the record must not claim otherwise.
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "anthropic_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/a", deliveryMode: "provider_container", invocationAttributable: false },
       ],
       refusalReason: "no vehicle",
     });
@@ -467,7 +429,7 @@ describe("record shape invariants", () => {
       provider: "anthropic",
       requestedSkillIds: ["@cinatra-ai/a", "@cinatra-ai/a", "@cinatra-ai/b"],
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "anthropic_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/a", deliveryMode: "provider_container", invocationAttributable: false },
       ],
       // The same skill reported through BOTH drop channels must still be one row.
       contractDrops: [{ skillId: "@cinatra-ai/b", reason: "over_cap" }],
@@ -481,8 +443,8 @@ describe("record shape invariants", () => {
       provider: "openai" as const,
       requestedSkillIds: ["@z/one", "@a/two", "@m/three"],
       exposure: [
-        { skillId: "@m/three", deliveryMode: "openai_shell" as const, invocationAttributable: true },
-        { skillId: "@z/one", deliveryMode: "openai_shell" as const, invocationAttributable: true },
+        { skillId: "@m/three", deliveryMode: "hosted_shell" as const, invocationAttributable: true },
+        { skillId: "@z/one", deliveryMode: "hosted_shell" as const, invocationAttributable: true },
       ],
     };
     const first = buildTurnSkillDeliveryRows(input);
@@ -511,7 +473,7 @@ describe("record shape invariants", () => {
       provider: "anthropic",
       requestedSkillIds: ["@cinatra-ai/a"],
       exposure: [
-        { skillId: "@cinatra-ai/a", deliveryMode: "anthropic_container", invocationAttributable: false },
+        { skillId: "@cinatra-ai/a", deliveryMode: "provider_container", invocationAttributable: false },
       ],
       // The adapter reported the delivery but emitted no matching container ref.
       tools: [{ type: "container_skills", skills: [] } as never],
@@ -530,7 +492,7 @@ describe("record shape invariants", () => {
         provider: "anthropic",
         requestedSkillIds: ["@a/1", "@a/2", "@a/3"],
         exposure: [
-          { skillId: "@a/1", deliveryMode: "anthropic_container", invocationAttributable: false },
+          { skillId: "@a/1", deliveryMode: "provider_container", invocationAttributable: false },
           { skillId: "@a/2", deliveryMode: "weird_mode" as never, invocationAttributable: false },
         ],
         tools: [
@@ -562,7 +524,7 @@ describe("record shape invariants", () => {
       requestedSkillIds: requested,
       exposure: requested.map((skillId) => ({
         skillId,
-        deliveryMode: "anthropic_container" as const,
+        deliveryMode: "provider_container" as const,
         invocationAttributable: false,
       })),
     });

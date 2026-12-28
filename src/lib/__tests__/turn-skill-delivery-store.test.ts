@@ -36,7 +36,7 @@ const DELIVERED: TurnSkillDeliveryRow = {
   outcome: "delivered",
   provider: "anthropic",
   vehicle: "container-skills",
-  deliveryMode: "anthropic_container",
+  deliveryMode: "provider_container",
   invocationAttributable: false,
   providerSkillId: "skill_ant_a",
   skillVersion: "3",
@@ -83,7 +83,7 @@ describe("recordTurnSkillDelivery", () => {
     );
     expect(values).toEqual([
       "t1", "@cinatra-ai/a", "delivered", "anthropic", "container-skills",
-      "anthropic_container", false, "skill_ant_a", "3", null,
+      "provider_container", false, "skill_ant_a", "3", null,
       "t1", "@cinatra-ai/b", "refused", "openai", null,
       null, null, null, null, "no vehicle",
     ]);
@@ -171,7 +171,7 @@ describe("read paths", () => {
           outcome: "delivered",
           provider: "anthropic",
           vehicle: "container-skills",
-          delivery_mode: "anthropic_container",
+          delivery_mode: "provider_container",
           invocation_attributable: false,
           provider_skill_id: "skill_ant_a",
           skill_version: "3",
@@ -183,12 +183,9 @@ describe("read paths", () => {
     const rows = await listTurnSkillDelivery("t1", { query });
     expect(calls[0].values).toEqual(["t1"]);
     expect(calls[0].text).toContain("ORDER BY (outcome <> 'delivered'), skill_id ASC");
-    // The stored row carries the legacy vendor-named mode; it is read back
-    // under its transport name (cinatra#5111).
     expect(rows).toEqual([
       {
         ...DELIVERED,
-        deliveryMode: "provider_container",
         turnId: "t1",
         createdAt: "2026-07-30T10:00:00.000Z",
       },

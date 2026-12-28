@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.20.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.21.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -172,6 +172,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   that matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
   provider's declaration and models. It does not yet offer or call that provider
   (cinatra#5115, cinatra#5116). Older hosts do not record it.
+- **`2.21.0`** — removed the three `SkillDeliveryMode` members named after a
+  provider: `openai_shell`, `gemini_inline` and
+  `anthropic_container`. Use the members that name the transport. `2.7.0`
+  planned this for the next MAJOR; it is a MINOR because no extension uses
+  these members (cinatra#5111).
 
 ### ABI-evolution policy
 

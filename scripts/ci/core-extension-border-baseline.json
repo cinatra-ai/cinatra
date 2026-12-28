@@ -6829,21 +6829,6 @@
     },
     {
       "rule": "vendor-name-in-type-union",
-      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member anthropic_container carries anthropic",
-      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
-    },
-    {
-      "rule": "vendor-name-in-type-union",
-      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member gemini_inline carries gemini",
-      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
-    },
-    {
-      "rule": "vendor-name-in-type-union",
-      "key": "packages/sdk-extensions/src/llm-provider-adapter-contract.ts::type union member openai_shell carries openai",
-      "reason": "A skill delivery mode named after one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5111 removes it."
-    },
-    {
-      "rule": "vendor-name-in-type-union",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::type union member nangoFrontendConfig carries nango",
       "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },

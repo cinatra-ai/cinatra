@@ -82,7 +82,7 @@ describe("readSkillExposureAggregates unions the chat delivery record", () => {
     expect(queryTextFor()).toContain("0 AS invocation_count");
   });
 
-  it("maps the aggregate row shape, reading a legacy stored mode as its transport name", () => {
+  it("maps the aggregate row shape", () => {
     runPostgresQueriesSync.mockClear();
     runPostgresQueriesSync.mockReturnValueOnce([
       {
@@ -93,7 +93,7 @@ describe("readSkillExposureAggregates unions the chat delivery record", () => {
             attributable_exposure_run_count: "0",
             invocation_count: "0",
             last_exposed_at: "2026-07-30T10:00:00.000Z",
-            delivery_modes: ["openai_shell"],
+            delivery_modes: ["hosted_shell"],
           },
         ],
       },
@@ -109,32 +109,25 @@ describe("readSkillExposureAggregates unions the chat delivery record", () => {
       },
     ]);
   });
-
-  it("lists one transport once when old and new rows name it differently (cinatra#5111)", () => {
-    runPostgresQueriesSync.mockClear();
-    runPostgresQueriesSync.mockReturnValueOnce([
-      {
-        rows: [
-          {
-            skill_id: "@cinatra-ai/a",
-            exposure_run_count: "3",
-            attributable_exposure_run_count: "1",
-            invocation_count: "0",
-            last_exposed_at: "2026-07-30T10:00:00.000Z",
-            delivery_modes: ["anthropic_container", "hosted_shell", "openai_shell", "personal_inline"],
-          },
-        ],
-      },
-    ]);
-    expect(readSkillExposureAggregates()[0].deliveryModes).toEqual([
-      "hosted_shell",
-      "personal_inline",
-      "provider_container",
-    ]);
-  });
 });
 
 describe("the agent-run writers store transport-named modes (cinatra#5111)", () => {
+  // red-first-expect: a removed mode name is not translated
+  it("a removed mode name is stored and read as it was reported", () => {
+    runPostgresQueriesSync.mockClear();
+    recordSkillExposure({
+      runId: "run-1",
+      exposures: [
+        { skillId: "@cinatra-ai/a", skillKind: "installed", deliveryMode: "openai_shell" as never, invocationAttributable: true },
+      ],
+    });
+    expect(writtenValues(), "a removed mode name is not translated").toContain("openai_shell");
+    runPostgresQueriesSync.mockReturnValueOnce([
+      { rows: [{ skill_id: "@cinatra-ai/a", exposure_run_count: "1", attributable_exposure_run_count: "1", invocation_count: "0", last_exposed_at: "2026-07-30T10:00:00.000Z", delivery_modes: ["openai_shell"] }] },
+    ]);
+    expect(readSkillExposureAggregates()[0].deliveryModes).toEqual(["openai_shell"]);
+  });
+
   const writtenValues = (): unknown[] => runPostgresQueriesSync.mock.calls[0][0].queries[0].values ?? [];
 
   it("an invocation with no mode is stored as hosted_shell", () => {
@@ -143,7 +136,7 @@ describe("the agent-run writers store transport-named modes (cinatra#5111)", () 
     expect(writtenValues()).toEqual(["run-1", "@cinatra-ai/a", "installed", "hosted_shell"]);
   });
 
-  it("an exposure an older adapter reports under a legacy name is stored under its transport name", () => {
+  it("an exposure is stored with the mode the adapter reports", () => {
     runPostgresQueriesSync.mockClear();
     recordSkillExposure({
       runId: "run-1",
@@ -151,7 +144,7 @@ describe("the agent-run writers store transport-named modes (cinatra#5111)", () 
         {
           skillId: "@cinatra-ai/a",
           skillKind: "installed",
-          deliveryMode: "anthropic_container",
+          deliveryMode: "provider_container",
           invocationAttributable: false,
         },
         {
