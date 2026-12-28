@@ -21,15 +21,18 @@ const REPO_ROOT = execSync("git rev-parse --show-toplevel", { encoding: "utf8" }
 const GATE = resolve(REPO_ROOT, "scripts/audit/sdk-public-surface-ban.mjs");
 
 // A test that expects "not flagged" also has something that must be found, so it fails when nothing is read.
+// Results are compared whole, and what must be skipped has a name of its own, so a test also fails when too much is read.
 const LEAK = "export { LLM_TOOLBOX_CAPABILITY } from './x';";
 const LEAKED = ["LLM_TOOLBOX_CAPABILITY"];
+const wrapped = (name, id) => `${name} = …${id}… (wrapper/launder of a fenced constant)`;
+const starred = (spec, as = "") => `export *${as} from "${spec}" (star re-export of host-bus contract module)`;
 
 // ---------------------------------------------------------------------------
 // valueExports — what counts as a runtime VALUE export
 
 test("valueExports captures `export { A, B } from`", () => {
   const names = valueExports('export { A, B } from "./x";');
-  assert.ok(names.has("A") && names.has("B"));
+  assert.deepEqual([...names], ["A", "B"]);
 });
 
 test("valueExports IGNORES `export type { … }` blocks entirely", () => {
@@ -39,8 +42,7 @@ test("valueExports IGNORES `export type { … }` blocks entirely", () => {
 
 test("valueExports drops inline `type X` members from a mixed value block", () => {
   const names = valueExports('export { setFoo, type FooShape } from "./x";');
-  assert.ok(names.has("setFoo"));
-  assert.ok(!names.has("FooShape"));
+  assert.deepEqual([...names], ["setFoo"]);
 });
 
 test("valueExports captures `export const|let|var|function|class NAME`", () => {
@@ -52,8 +54,7 @@ test("valueExports captures `export const|let|var|function|class NAME`", () => {
 
 test("valueExports follows `A as B` re-export (both names tracked — an alias can't launder)", () => {
   const names = valueExports('export { CHAT_USER_CONTEXT_CAPABILITY_ID as X } from "./x";');
-  assert.ok(names.has("CHAT_USER_CONTEXT_CAPABILITY_ID"));
-  assert.ok(names.has("X"));
+  assert.deepEqual([...names], ["CHAT_USER_CONTEXT_CAPABILITY_ID", "X"]);
 });
 
 // ---------------------------------------------------------------------------
@@ -91,6 +92,9 @@ test("findLeaks does NOT flag a TYPE re-export, even with the name of an id", ()
   for (const source of [
     'export type { BlogSystemProvider, EMAIL_SEND_CAPABILITY } from "./x";',
     'export { type EMAIL_SEND_CAPABILITY } from "./x";',
+    "export type EMAIL_SEND_CAPABILITY = string;",
+    "export interface EMAIL_SEND_CAPABILITY {}",
+    'export type * from "./nango-system-contract";',
   ]) assert.deepEqual(findLeaks(`${source}\n${LEAK}`), LEAKED, source);
 });
 
@@ -117,7 +121,7 @@ const exportedModules = (text) => {
 
 test("the host-only entry gives the same ids and modules with comments and in several statements", () => {
   const plain = 'export { A_CAPABILITY, B_CAPABILITY } from "./ids";';
-  const written = '// export { A_CAPABILITY } from "./old";\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
+  const written = '// export { A_CAPABILITY } from "./old"; export { OLD_CAPABILITY } from "./older";\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
   assert.deepEqual(exportedIds(written), exportedIds(plain));
   assert.deepEqual(exportedIds(written), ["A_CAPABILITY", "B_CAPABILITY"]);
   assert.deepEqual(exportedModules(written), ["ids"]);
@@ -135,7 +139,9 @@ test("the host-only entry gives the same ids and modules with comments and in se
     assert.deepEqual(exportedIds(only), ["C_CAPABILITY"], only);
     assert.deepEqual(exportedModules(only), ["more-ids"], only);
   }
-  assert.deepEqual(exportedModules('export { type U, C_CAPABILITY } from "./more-ids";'), ["more-ids"]);
+  const mixed = 'export { type U, C_CAPABILITY } from "./more-ids";';
+  assert.deepEqual(exportedIds(mixed), ["C_CAPABILITY"]);
+  assert.deepEqual(exportedModules(mixed), ["more-ids"]);
   assert.deepEqual(exportedModules('import { A_CAPABILITY } from "./ids"; export { A_CAPABILITY };'), ["ids"]);
 });
 
@@ -144,29 +150,44 @@ test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () =
 });
 
 test("each reader sees no export inside a comment and each export behind one", () => {
-  const id = "EMAIL_SEND_CAPABILITY";
   const forms = [
-    [(t) => [...valueExports(t)], `export { ${id} } from "./x";`, `export {\n  // why\n  ${id}, /* why */\n} from "./x";`],
-    [starReexports, 'export * from "./x";', 'export /* why */ * from "./x"; // why'],
-    [wrapperAliasLeaks, `export const x = ${id};`, `export const x = // why; really\n  ${id};`],
+    [(t) => [...valueExports(t)], (n) => `export { ${n}_CAPABILITY } from "./x";`, 'export {\n  // why\n  LIVE_CAPABILITY, /* why */\n} from "./x";'],
+    [starReexports, (n) => `export * from "./${n}";`, 'export /* why */ * from "./LIVE"; // why'],
+    [wrapperAliasLeaks, (n) => `export const ${n} = ${n}_CAPABILITY;`, "export const LIVE = // why; really\n  LIVE_CAPABILITY;"],
   ];
-  for (const [read, plain, commented] of forms) {
-    assert.equal(read(plain).length, 1, plain);
-    assert.deepEqual(read(commented), read(plain), commented);
-    assert.deepEqual(read(`// ${plain}\n/* ${plain} */\n${plain}`), read(plain), plain);
+  for (const [read, write, commented] of forms) {
+    const live = read(write("LIVE"));
+    assert.equal(live.length, 1, write("LIVE"));
+    assert.deepEqual(read(commented), live, commented);
+    for (const comment of [`// ${write("LINE")}`, `/* ${write("BLOCK")} */`, `/**\n * ${write("DOC")}\n */`]) {
+      assert.deepEqual(read(`${comment}\n${write("LIVE")}`), live, comment);
+      assert.deepEqual(read(`${write("LIVE")} ${comment}`), live, comment);
+    }
   }
 });
 
-test("findLeaks reads an export behind a comment", () => {
-  const leaks = findLeaks("export {\n  // the mail id\n  EMAIL_SEND_CAPABILITY,\n} from './x';");
-  assert.deepEqual(leaks, ["EMAIL_SEND_CAPABILITY"]);
+test("findLeaks reads an export behind a comment and behind a web address on the same line", () => {
+  const url = "export const url = 'https://a.example';";
+  for (const [source, leak] of [
+    ["export {\n  // the mail id\n  EMAIL_SEND_CAPABILITY,\n} from './x';", "EMAIL_SEND_CAPABILITY"],
+    [`${url} export { EMAIL_SEND_CAPABILITY } from './x';`, "EMAIL_SEND_CAPABILITY"],
+    [`${url} export * from './nango-system-contract';`, starred("./nango-system-contract")],
+    [`${url} export const mailId = EMAIL_SEND_CAPABILITY;`, wrapped("mailId", "EMAIL_SEND_CAPABILITY")],
+  ]) assert.deepEqual(findLeaks(source), [leak], source);
 });
 
 test("findLeaks reads no export inside a comment and goes on behind it", () => {
   for (const source of [
-    "// Do not export { EMAIL_SEND_CAPABILITY }\nexport const url = 'https://a.example';",
+    "// Do not export { EMAIL_SEND_CAPABILITY }",
     "/** export const x = EMAIL_SEND_CAPABILITY; export * from './nango-system-contract'; */",
   ]) assert.deepEqual(findLeaks(`${source}\n${LEAK}`), LEAKED, source);
+});
+
+test("findLeaks reads the text in a string like code, as the header says", () => {
+  assert.deepEqual(findLeaks('export const help = "export { EMAIL_SEND_CAPABILITY }";'), [
+    "EMAIL_SEND_CAPABILITY",
+    wrapped("help", "EMAIL_SEND_CAPABILITY"),
+  ]);
 });
 
 // ---------------------------------------------------------------------------
@@ -185,26 +206,23 @@ test("starReexports captures `export * from` and `export * as ns from`", () => {
 
 test("findLeaks flags a bare `export *` from a host-bus contract module", () => {
   const leaks = findLeaks('export * from "./host-connector-services-contract";');
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /star re-export of host-bus contract module/);
+  assert.deepEqual(leaks, [starred("./host-connector-services-contract")]);
 });
 
 test("findLeaks flags a namespace `export * as HostBus` from a host-bus contract module", () => {
   const leaks = findLeaks('export * as HostBus from "./nango-system-contract";');
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /as HostBus/);
+  assert.deepEqual(leaks, [starred("./nango-system-contract", " as HostBus")]);
 });
 
 test("findLeaks flags star re-export regardless of relative path depth / extension", () => {
   for (const path of ["./chat-user-context-contract.ts", "../sdk/chat-user-context-contract", "../sdk/chat-user-context-contract.ts"]) {
-    assert.equal(findLeaks(`export * from "${path}";`).length, 1, path);
+    assert.deepEqual(findLeaks(`export * from "${path}";`), [starred(path)], path);
   }
 });
 
 test("findLeaks does NOT flag a `export *` from a NON host-bus module", () => {
   const leaks = findLeaks('export * from "./register";\nexport * from "./manifest";\nexport * from "./nango-system-contract";');
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /"\.\/nango-system-contract"/);
+  assert.deepEqual(leaks, [starred("./nango-system-contract")]);
 });
 
 test("HOST_BUS_CONTRACT_MODULES lists each module of the host-only entry once, by name", () => {
@@ -218,9 +236,7 @@ test("wrapperAliasLeaks flags `export const X = <FENCED_CONSTANT>`", () => {
   const leaks = wrapperAliasLeaks(
     "export const NANGO_ID = NANGO_SYSTEM_CAPABILITY;",
   );
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /NANGO_ID/);
-  assert.match(leaks[0], /NANGO_SYSTEM_CAPABILITY/);
+  assert.deepEqual(leaks, [wrapped("NANGO_ID", "NANGO_SYSTEM_CAPABILITY")]);
 });
 
 test("findLeaks flags a wrapper alias re-publishing a fenced constant value under a fence-evading name", () => {
@@ -228,13 +244,12 @@ test("findLeaks flags a wrapper alias re-publishing a fenced constant value unde
     'import { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";\n' +
       "export const NANGO_ID = NANGO_SYSTEM_CAPABILITY;",
   );
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /wrapper\/launder/);
+  assert.deepEqual(leaks, [wrapped("NANGO_ID", "NANGO_SYSTEM_CAPABILITY")]);
 });
 
 for (const type of ["string", "Record<string, string>", "() => string", "{ id: string; n: number }", "typeof ids[number]"]) {
   test(`wrapperAliasLeaks reads the value behind the type ${type}`, () => {
-    assert.equal(wrapperAliasLeaks(`export const mailId: ${type} = EMAIL_SEND_CAPABILITY;`).length, 1);
+    assert.deepEqual(wrapperAliasLeaks(`export const mailId: ${type} = EMAIL_SEND_CAPABILITY;`), [wrapped("mailId", "EMAIL_SEND_CAPABILITY")]);
     assert.deepEqual(wrapperAliasLeaks(`export const mailId: ${type} = other;`), []);
   });
 }
@@ -242,12 +257,12 @@ for (const type of ["string", "Record<string, string>", "() => string", "{ id: s
 test("wrapperAliasLeaks does NOT flag a constant that only the type names, but reads the value behind it", () => {
   for (const type of ["typeof EMAIL_SEND_CAPABILITY", "() => typeof EMAIL_SEND_CAPABILITY"]) {
     assert.deepEqual(wrapperAliasLeaks(`export const mailId: ${type} = pick();`), [], type);
-    assert.equal(wrapperAliasLeaks(`export const mailId: ${type} = EMAIL_SEND_CAPABILITY;`).length, 1, type);
+    assert.deepEqual(wrapperAliasLeaks(`export const mailId: ${type} = LLM_TOOLBOX_CAPABILITY;`), [wrapped("mailId", "LLM_TOOLBOX_CAPABILITY")], type);
   }
 });
 
 test("wrapperAliasLeaks flags a constant in the default of a type parameter, as the header says", () => {
-  assert.equal(wrapperAliasLeaks("export const mailId: <T = typeof EMAIL_SEND_CAPABILITY>() => T = pick;").length, 1);
+  assert.deepEqual(wrapperAliasLeaks("export const mailId: <T = typeof EMAIL_SEND_CAPABILITY>() => T = pick;"), [wrapped("mailId", "EMAIL_SEND_CAPABILITY")]);
 });
 
 test("the forms that the header calls not read give no leak", () => {
@@ -268,11 +283,11 @@ test("the forms that the header calls not read give no leak", () => {
 
 test("wrapperAliasLeaks flags a fenced constant inside a larger value", () => {
   for (const source of [
-    "export const BUS = { nango: NANGO_SYSTEM_CAPABILITY, n: 1 };",
-    "export const pick = () => { return NANGO_SYSTEM_CAPABILITY; };",
+    "export const id = { nango: NANGO_SYSTEM_CAPABILITY, n: 1 };",
+    "export const id = () => { return NANGO_SYSTEM_CAPABILITY; };",
     "export let id = NANGO_SYSTEM_CAPABILITY;",
     "export var id = NANGO_SYSTEM_CAPABILITY;",
-  ]) assert.equal(wrapperAliasLeaks(source).length, 1, source);
+  ]) assert.deepEqual(wrapperAliasLeaks(source), [wrapped("id", "NANGO_SYSTEM_CAPABILITY")], source);
 });
 
 test("wrapperAliasLeaks does NOT flag an unrelated value declaration", () => {
@@ -280,22 +295,28 @@ test("wrapperAliasLeaks does NOT flag an unrelated value declaration", () => {
     "export const HOST_PORT_NAMES = ['db', 'settings'];\n" +
       "export const VERSION = '2.2.0';\nexport const mailId = EMAIL_SEND_CAPABILITY;",
   );
-  assert.equal(leaks.length, 1);
-  assert.match(leaks[0], /^mailId /);
+  assert.deepEqual(leaks, [wrapped("mailId", "EMAIL_SEND_CAPABILITY")]);
 });
 
 // ---------------------------------------------------------------------------
 // Integration — the committed index.ts must be clean; the gate must catch a leak
 
 const COMMITTED = readFileSync(resolve(REPO_ROOT, INDEX_REL), "utf8");
+// The entry with everything that must be skipped: ids in comments and in exports of types.
+const SKIPPED = `${COMMITTED}
+// export { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract"; export * from "./nango-system-contract";
+/* export const x = NANGO_SYSTEM_CAPABILITY; */
+export type { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
+export { type NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
+`;
 
-/** Runs `use` with the root of a new repository that holds only `entry` as the public entry. */
+/** Runs `use` with the root of a new repository that holds only `entry` as the public entry, or nothing. */
 function withEntry(entry, use) {
   const root = mkdtempSync(join(tmpdir(), "sdk-public-surface-"));
   try {
     execSync("git init -q", { cwd: root });
     mkdirSync(dirname(join(root, INDEX_REL)), { recursive: true });
-    writeFileSync(join(root, INDEX_REL), entry);
+    if (entry !== undefined) writeFileSync(join(root, INDEX_REL), entry);
     return use(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -304,7 +325,8 @@ function withEntry(entry, use) {
 
 test("runGate PASSES on the committed public root and finds a leak added before or behind its text", () => {
   assert.deepEqual(runGate(REPO_ROOT), { ok: true, leaks: [] });
-  for (const entry of [`${LEAK}\n${COMMITTED}`, `${COMMITTED}\n${LEAK}`]) {
+  assert.deepEqual(withEntry(SKIPPED, runGate), { ok: true, leaks: [] });
+  for (const entry of [`${LEAK}\n${COMMITTED}`, `${COMMITTED}\n${LEAK}`, `${SKIPPED}\n${LEAK}`]) {
     assert.deepEqual(withEntry(entry, runGate), { ok: false, leaks: LEAKED });
   }
 });
@@ -312,16 +334,25 @@ test("runGate PASSES on the committed public root and finds a leak added before 
 test("the committed index.ts re-exports none of the fenced constants as values", () => {
   const fenced = (text) => FENCED_CONSTANTS.filter((id) => valueExports(text).has(id));
   assert.deepEqual(fenced(COMMITTED), []);
+  assert.deepEqual(fenced(SKIPPED), []);
   assert.deepEqual(fenced(`${COMMITTED}\nexport { ${FENCED_CONSTANTS.join(", ")} } from "./x";`), [...FENCED_CONSTANTS]);
 });
 
+// The script reads the entry of the repository it runs in.
+const run = (cwd) => spawnSync("node", [GATE], { cwd, encoding: "utf8" });
+
 test("CLI exits 0 on the committed entry, and 1 with the id when a leak is added to it", () => {
-  // The script reads the entry of the repository it runs in.
-  const run = (cwd) => spawnSync("node", [GATE], { cwd, encoding: "utf8" });
-  const clean = run(REPO_ROOT);
-  assert.equal(clean.status, 0, clean.stderr || clean.stdout);
-  assert.match(clean.stdout, /PASS/);
-  const leaking = withEntry(`${COMMITTED}\n${LEAK}`, run);
+  for (const clean of [run(REPO_ROOT), withEntry(SKIPPED, run)]) {
+    assert.equal(clean.status, 0, clean.stderr || clean.stdout);
+    assert.match(clean.stdout, /PASS/);
+  }
+  const leaking = withEntry(`${SKIPPED}\n${LEAK}`, run);
   assert.equal(leaking.status, 1, leaking.stderr || leaking.stdout);
-  assert.match(leaking.stderr, /- LLM_TOOLBOX_CAPABILITY$/m);
+  assert.deepEqual(leaking.stderr.match(/(?<=^  - )[A-Z_]+$/gm), LEAKED);
+});
+
+test("CLI exits 2 when the entry cannot be read, and names the file", () => {
+  const broken = withEntry(undefined, run);
+  assert.equal(broken.status, 2, broken.stderr || broken.stdout);
+  assert.ok(broken.stderr.includes(`cannot read ${INDEX_REL}`), broken.stderr);
 });

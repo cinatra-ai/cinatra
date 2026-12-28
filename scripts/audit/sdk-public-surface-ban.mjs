@@ -183,12 +183,10 @@ function isHostBusContractSpec(spec) {
   return HOST_BUS_CONTRACT_MODULES.includes(base);
 }
 
-// Wrapper/launder aliases: `export const X = SOME_FENCED_CONSTANT` (or `let|var`),
-// re-publishing a fenced constant's VALUE under a fence-evading name. We catch the
-// case where a value declaration's initializer is exactly (or starts with) a
-// reference to one of the named fenced constants. Conservative: only the explicit
-// FENCED_CONSTANTS identifiers, so legitimate code referencing unrelated values is
-// untouched.
+// Wrapper/launder aliases: an `export const|let|var X` whose value names a capability id, alone or
+// inside a larger value, up to the first semicolon. It re-publishes the id's VALUE under a name that
+// says nothing. A name counts when FENCED_CONSTANTS lists it or when it has the shape of an id
+// (CAPABILITY_IDENT_RE), so a new id is read too.
 export function wrapperAliasLeaks(text) {
   const source = stripComments(text);
   const leaks = [];
