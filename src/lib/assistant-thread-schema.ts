@@ -237,6 +237,90 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // (cinatra#1216 S2). PARTIAL: legacy-mirror rows carry run_id NULL and
     // dominate the table — only runtime-minted turn rows enter the index.
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_run_id_idx ON "${s}"."assistant_turns" (run_id) WHERE run_id IS NOT NULL` },
+    // THE SERVER OWNS THE ANSWER (cinatra#7964). The start-up half of the
+    // migration `server-owned-answers`, which says what each column is for. The
+    // indexes cover only rows with a value in one of the new columns, so answers
+    // that an ended server left on `running` cannot make them fail.
+    { text: `ALTER TABLE "${s}"."assistant_turns"
+      ADD COLUMN IF NOT EXISTS message_id text,
+      ADD COLUMN IF NOT EXISTS prompt_message_id text,
+      ADD COLUMN IF NOT EXISTS answer_slot text,
+      ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
+      ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
+      ADD COLUMN IF NOT EXISTS end_reason text` },
+    { text: `ALTER TABLE "${s}"."assistant_threads"
+      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS last_writer_id text,
+      ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
+    { text: `DO $$
+      BEGIN
+        ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left'))`)}
+      END $$` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
+    { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND end_reason IS DISTINCT FROM 'lost'` },
+    { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
+    // `read_by`: the other requests that read a running answer, each with the time until
+    // when that counts (`readAgain`). A column that may be empty needs no numbered migration
+    // (migrations/README.md, "Additive").
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS read_by jsonb` },
+    // THE WAITING MESSAGES (cinatra#7965): written while an answer runs, and sent by
+    // the server later. Two new tables and two nullable columns, so this start-up DDL
+    // is the whole story, also on an upgrade (migrations/README.md, "Additive").
+    //
+    // A lane is the row of messages of one place in a conversation (`answer_slot` of
+    // `assistant_turns`). Its `version` goes up with every change of the lane or of a
+    // message in it: a write names the version that it has read (assistant-waiting-store.ts).
+    //   hold            why nothing is sent by itself: the last answer was stopped or
+    //                   ended with an error, a card waits for a person, or the question
+    //                   before got no answer at all (`unanswered`, which goes away when
+    //                   that answer still comes). Empty = the end of the answer sends;
+    //   send_next       the message of "Send now". It counts only while it waits;
+    //   behind          the message of the answer that the page saw running;
+    //   passed_turn_id  the person went on after this answer, so only a later one can
+    //                   hold anything;
+    //   known_cards     the cards that were open before the running answer began;
+    //   look_after      when the server looks again.
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."assistant_waiting_lanes" (
+      thread_id text NOT NULL REFERENCES "${s}"."assistant_threads" (id) ON DELETE CASCADE,
+      place text NOT NULL,
+      version bigint NOT NULL DEFAULT 1,
+      hold text CONSTRAINT assistant_waiting_lanes_hold_check CHECK (hold IN ('stopped', 'error', 'card', 'unanswered')),
+      send_next text,
+      behind text,
+      passed_turn_id text,
+      known_cards jsonb,
+      look_after timestamptz,
+      PRIMARY KEY (thread_id, place)
+    )` },
+    // `content` is the whole message with its files. `asked_by_user_id` and
+    // `asked_in_org_id` say under whose rights it runs, `assistant` whom it asks (empty:
+    // as a message that names nobody). A page that changes a message holds it until
+    // `editing_until`. `refused_at`: that person had no right when it was to be sent. It
+    // stands at the message, so the messages of other persons go on.
+    { text: `CREATE TABLE IF NOT EXISTS "${s}"."assistant_waiting_messages" (
+      thread_id text NOT NULL,
+      place text NOT NULL,
+      message_id text NOT NULL,
+      position integer NOT NULL,
+      content jsonb NOT NULL CONSTRAINT assistant_waiting_messages_content_check CHECK (jsonb_typeof(content) = 'object'),
+      asked_by_user_id text NOT NULL,
+      asked_in_org_id text,
+      assistant text,
+      editing_by text,
+      editing_until timestamptz,
+      refused_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (thread_id, message_id),
+      UNIQUE (thread_id, place, position),
+      FOREIGN KEY (thread_id, place) REFERENCES "${s}"."assistant_waiting_lanes" (thread_id, place) ON DELETE CASCADE
+    )` },
+    // `asked_by_user_id`: under whose rights an answer ran that no page asked for.
+    // `after_message_id`: the place of a message that waited and was sent. It names the
+    // last QUESTION before it, because an answer that was lost is not shown.
+    { text: `ALTER TABLE "${s}"."assistant_turns"
+      ADD COLUMN IF NOT EXISTS asked_by_user_id text,
+      ADD COLUMN IF NOT EXISTS after_message_id text` },
     // `assistant_thread_pause_state` (cinatra#1037 P5.6 PR1 EXPAND, core__0061):
     // structured pause/resume storage — one row per (thread, paused participant),
     // presence == paused, resume deletes the row. Post-cutover this is the

@@ -252,6 +252,11 @@ describe("query assembly", () => {
     expect(q.values).toEqual(["tn1", "th1", "run-1", "au1", "assistant", "running", null]);
   });
 
+  it("appendAssistantTurn rejects the id of a message that waited (cinatra#7965)", () => {
+    expect(() => appendAssistantTurn({ id: "sent:2:th:m1", threadId: "th1" })).toThrow(/a message that waited/);
+    expect(runPostgresQueriesSync).not.toHaveBeenCalled();
+  });
+
   it("appendAssistantTurn fail-loud rejects ids in the reserved legacy-mirror namespace (P2b)", async () => {
     // The mirror's reconcile DELETE is scoped to this prefix; a store-minted
     // row inside it could be deleted by a legacy chat_threads write.
@@ -1881,6 +1886,11 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
   });
 
+  it("`ended` as soon as somebody asked the turn to stop (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: new Date() }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+  });
+
   it("`ended` for a run id no row carries, and for an unusable one — without a query", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
     expect(readAssistantTurnActivityByRunId("run-nobody-has")).toBe("ended");
@@ -1902,7 +1912,7 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("unknown");
   });
 
-  it("reads the newest row for the run id, and reads only its status", () => {
+  it("reads the newest row for the run id, and reads only its state", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running" }] }]);
     readAssistantTurnActivityByRunId("  run-7  ");
     const call = runPostgresQueriesSync.mock.calls[0][0] as {
