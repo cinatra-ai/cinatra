@@ -366,6 +366,15 @@
       "remark": "not read by stage 1",
       "crosses": [
         {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/oas-compiler-publishing-steps.test.ts",
+              "name": "a risk class or an approval setting takes no publishing step off the list"
+            }
+          ]
+        },
+        {
           "function": "schedule",
           "tests": [
             {
