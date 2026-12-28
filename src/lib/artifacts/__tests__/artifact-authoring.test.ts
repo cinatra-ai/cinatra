@@ -619,7 +619,7 @@ describe("getArtifactExtension", () => {
     );
     expect(view).not.toBeNull();
     if (!view) return;
-    expect(view.label).toBe("marketing-icp");
+    expect(view.label).toBe("Marketing ICP");
     expect(view.authoringSkillIds).toEqual([
       "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
     ]);
