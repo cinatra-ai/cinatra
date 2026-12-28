@@ -1,5 +1,6 @@
 /**
- * The pool of the sessions gives up on a connection that went silent (cinatra#7965).
+ * The pool of the sessions gives up on a connection that went silent (cinatra#7965), and so do
+ * the others that a read of the rights or of an assistant asks.
  *
  * A real Postgres stands behind a wire that this file can cut off: the connection stays open,
  * and nothing goes through it any more, as when a router forgets it. The pool is the one of
@@ -8,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { sql } from "drizzle-orm";
-import { Client } from "pg";
+import { Client, type Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -60,6 +61,8 @@ let admin: Client;
 let postgres: Awaited<ReturnType<typeof wire>>;
 let sessions: typeof import("@/lib/better-auth-db");
 let page: () => Promise<unknown>;
+/** Past the wire. */
+let direct: string;
 
 /** What came of it: its value, its error, or that it still hangs. */
 const outcome = (work: Promise<unknown>, within = SOON) =>
@@ -75,6 +78,10 @@ const roads: [string, () => Promise<unknown>][] = [
   ["a transaction", () => sessions.betterAuthDb.transaction(async (tx) => (await tx.execute(sql`SELECT 'Ada' AS name`)).rows[0]?.name)],
 ];
 
+const others: [string, () => Promise<Pool>][] = [
+  ["the projects", async () => (await import("@/lib/projects-store")).projectsPool],
+];
+
 describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", () => {
   beforeAll(async () => {
     admin = new Client({ connectionString: SERVER });
@@ -87,7 +94,8 @@ describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", ()
       env: { ...process.env, SUPABASE_DB_URL: own.href },
       stdio: "pipe",
     });
-    postgres = await wire(own.href);
+    direct = own.href;
+    postgres = await wire(direct);
     vi.stubEnv("SUPABASE_DB_URL", postgres.address);
     delete globalThis.__cinatraBetterAuthPool;
     sessions = await import("@/lib/better-auth-db");
@@ -172,11 +180,51 @@ describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", ()
     await full();
   });
 
+  it("leaves nothing behind in Postgres when a lock holds the reads up for longer than the limit", async () => {
+    const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+    const roadsOfLocks = [
+      page,
+      () => sessions.betterAuthDb.execute(sql`INSERT INTO "verification" (id, identifier, value, "expiresAt") VALUES (gen_random_uuid(), 'late', 'x', now())`),
+      () => runPostgresQueriesAsync({ connectionString: postgres.address, queries: [{ text: `SELECT 1 FROM "session"` }] }),
+    ];
+    const behind = async () => (await admin.query(
+      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'", [NAME])).rows[0].n;
+    const holder = new Client({ connectionString: direct });
+    await holder.connect();
+    try {
+      await holder.query(`BEGIN; LOCK TABLE "session", "verification" IN ACCESS EXCLUSIVE MODE`);
+      for (let round = 1; round <= 2; round += 1) {
+        const work = roadsOfLocks.flatMap((road) => many(3, road)).map((one) => outcome(one));
+        await vi.waitFor(async () => expect(await behind()).toBeGreaterThanOrEqual(work.length), { timeout: 2_000 });
+        expect(await Promise.all(work)).toEqual(work.map(() => "an error"));
+      }
+      await vi.waitFor(async () => expect(await behind()).toBe(0), { timeout: LIMIT });
+    } finally {
+      await holder.query("COMMIT");
+      await holder.end();
+    }
+    // A write that ended with an error is not done later, when the lock goes away.
+    expect(await outcome(page(), 2_000)).toBe("Ada");
+    expect((await sessions.betterAuthDb.execute(sql`SELECT 1 FROM "verification" WHERE identifier = 'late'`)).rows).toEqual([]);
+    await full();
+  });
+
   it("lets a slow statement finish, and a refused one keeps its connection", async () => {
     const pid = async () => (await sessions.betterAuthDb.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]?.pid;
     const before = await pid();
     expect(await outcome(sessions.betterAuthDb.execute(sql.raw(`SELECT pg_sleep(${(LIMIT - 1_500) / 1_000})`)))).not.toBe("an error");
     await expect(sessions.betterAuthDb.transaction((tx) => tx.execute(sql`SELECT 1/0`))).rejects.toThrow();
     expect(await pid()).toBe(before);
+  });
+
+  // Last: the wire goes silent for all pools.
+  it.each(others)("ends ten silent reads of %s too, and the next one works", async (_what, load) => {
+    const pool = await load();
+    const read = async () => (await pool.query("SELECT 'Ada' AS name")).rows[0]?.name;
+    expect(await outcome(Promise.all(many(PLACES, read)), 2_000)).toEqual(many(PLACES, () => "Ada" as never));
+    postgres.silence();
+    expect(await Promise.all(many(PLACES, read).map((one) => outcome(one)))).toEqual(many(PLACES, () => "an error" as never));
+    expect(await outcome(Promise.all(many(PLACES, read)), 2_000)).toEqual(many(PLACES, () => "Ada" as never));
+    await pool.end();
   });
 });
