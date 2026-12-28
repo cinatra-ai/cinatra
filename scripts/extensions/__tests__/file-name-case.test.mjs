@@ -3,7 +3,7 @@
 // files, in a folder and in the published files. One test per row of the table.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,13 +48,14 @@ const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-function inFolder(files) {
+function inFolder(files, prepare = () => {}) {
   const root = mkdtempSync(join(tmpdir(), "file-name-case-"));
   roots.push(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
   }
+  prepare(root);
   const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
   return result.blocking;
@@ -226,6 +227,19 @@ describe("the check of a folder", () => {
     const manifest = { files: ["cinatra", "Cinatra"] };
     expect(named(inFolder(packageOf(kind, { manifest, files: { ...files, [spelled]: text } })))).toEqual([[spelled, exact]]);
     expect(named(inFolder(packageOf(kind, { manifest, files: { ...files, [exact]: text } })))).toEqual([]);
+  }, 60_000);
+
+  it.each(["src/Setup-page.tsx", "Src/setup-page.tsx"])("reports the setup page folder %s that holds only a link", (spelled) => {
+    const of = (folder, link) =>
+      named(
+        inFolder(packageOf("skill", { files: { "real.tsx": code } }), (root) => {
+          mkdirSync(join(root, folder), { recursive: true });
+          if (link) symlinkSync(join(root, "real.tsx"), join(root, folder, "index.tsx"));
+        }),
+      );
+    expect(of(spelled, true)).toEqual([[spelled, "src/setup-page.tsx"]]);
+    expect(of(spelled, false)).toEqual([]);
+    expect(of("src/setup-page.tsx", true)).toEqual([]);
   }, 60_000);
 
   it("leaves an old agent definition alone that is not published", () => {

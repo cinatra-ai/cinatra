@@ -229,19 +229,26 @@ function agentShippedFiles(root, published) {
  * The files the setup page files role rule reads (cinatra#3828): every regular
  * file of the package tree (`treeFiles`, the `uiImportFiles` reading: core's
  * reading of the pinned commit, so a page file the package does not publish
- * counts too), each published regular file, and `<path>/` for each exact
+ * counts too), each published regular file, and `<path>/` for each
  * SETUP_PAGE_FILES path that is a folder holding an entry (a link inside it
- * included). A link at an exact path is not read; a folder with no entry (a
- * submodule that is not checked out) holds nothing.
+ * included). A link at such a path is not read; a folder with no entry (a
+ * submodule that is not checked out) holds nothing. A folder is listed as it is
+ * spelled, whatever its capitals: the setup rule judges the exact path, the
+ * names rule (cinatra#7010) the others.
  */
 function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
-  const folders = SETUP_PAGE_FILES.filter((p) => {
+  const entries = (rel) => {
     try {
-      return lstatSync(join(packageDir, p)).isDirectory() && readdirSync(join(packageDir, p)).length > 0;
+      return readdirSync(join(packageDir, rel));
     } catch {
-      return false;
+      return [];
     }
-  }).map((p) => `${p}/`);
+  };
+  const spelled = (p) =>
+    p.split("/").reduce((at, name) => at.flatMap((dir) => entries(dir).filter((e) => e.toLowerCase() === name).map((e) => (dir ? `${dir}/${e}` : e))), [""]);
+  const folders = SETUP_PAGE_FILES.flatMap(spelled)
+    .filter((rel) => lstatSync(join(packageDir, rel), { throwIfNoEntry: false })?.isDirectory() && entries(rel).length > 0)
+    .map((rel) => `${rel}/`);
   return [...new Set([...treeFiles, ...publishedRegular, ...folders])].sort();
 }
 
@@ -1154,12 +1161,30 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     throw err;
   }
 
+  // cinatra#3828: every regular file of the tree, as core reads every file of the
+  // pinned commit, and every published regular file (npm's own list,
+  // `resolvePacklist`; if `npm pack` fails, `checkPacklist` reports that once and
+  // the heuristic list is read instead). Symlinks are not read: whether the
+  // product takes one depends on its target.
+  const setupRuleFiles = setupPageRuleFiles(
+    packageDir,
+    regularFiles,
+    (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+      try {
+        return lstatSync(join(packageDir, rel)).isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+
   const findings = [
     // cinatra#7010: a name that differs from an expected one only in capitals, among the
-    // regular files of the tree and among the published ones. Where npm gives no list,
-    // every file counts as published, as at install.
-    ...fileNameCaseFindings(pkg, regularFiles, {
-      published: resolvePacklist(packageDir).files ?? regularFiles,
+    // files of the tree (the setup rule's list, which holds a folder with only a link
+    // too) and among the published ones. Where npm gives no list, every file counts as
+    // published, as at install.
+    ...fileNameCaseFindings(pkg, setupRuleFiles, {
+      published: resolvePacklist(packageDir).files ?? setupRuleFiles,
       readme: true,
     }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
@@ -1168,26 +1193,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
     ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope),
     ...checkFsAndEnvBans(pkg, inScopeSource),
-    // cinatra#3828: the kind role rules, over this package's manifest and its
-    // files (`setupPageRuleFiles`): every regular file of the tree, as core
-    // reads every file of the pinned commit, and every published regular file
-    // (npm's own list, `resolvePacklist`; if `npm pack` fails, `checkPacklist`
-    // reports that once and the heuristic list is read instead). Symlinks are
-    // not read: whether the product takes one depends on its target.
-    ...checkKindRoles(
-      pkg,
-      setupPageRuleFiles(
-        packageDir,
-        regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
-          try {
-            return lstatSync(join(packageDir, rel)).isFile();
-          } catch {
-            return false;
-          }
-        }),
-      ),
-    ),
+    // cinatra#3828: the kind role rules, over this package's manifest and its files.
+    ...checkKindRoles(pkg, setupRuleFiles),
     // cinatra#3828, second step: the agent role rule (an agent declares no
     // host-run code in its manifest). It reads the manifest only.
     ...checkAgentKindRoles(pkg),
