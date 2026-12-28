@@ -265,10 +265,41 @@ it("focuses on open and thread changes, and respects focus during and after stre
   expect(document.activeElement).toBe(menu);
   rerender(view("second"));
   expect(document.activeElement).toBe(menu);
+  // An answer that starts and ends in the open chat leaves the focus alone.
+  rerender(view("second", true));
+  rerender(view("second"));
+  expect(document.activeElement).toBe(menu);
+});
+
+// The chat being left still answers in the render that opens the next one; the
+// page cancels that answer in the render after it.
+it("focuses the chat opened from one that was still answering", () => {
+  const view = (threadId: string, running = false) => chatSurfaceElement({
+    messages: [], threadId, streamingIds: running ? ["a2"] : [],
+  });
+  const { getByTestId, getByRole, rerender } = render(view("first", true));
+  const editor = () => getByTestId("chat-prompt-input");
+  const menu = getByRole("button", { name: "Prompt options" });
+  menu.focus();
+  rerender(view("second", true));
+  expect(document.activeElement).toBe(menu);
+  rerender(view("second"));
+  expect(document.activeElement).toBe(editor());
+
+  // The focus is owed once: the next answer that ends does not move it.
+  menu.focus();
+  rerender(view("second", true));
+  rerender(view("second"));
+  expect(document.activeElement).toBe(menu);
+
+  // A person who has moved the focus meanwhile keeps it.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  rerender(view("second", true));
   rerender(view("third", true));
-  expect(document.activeElement).toBe(menu);
+  elsewhere.focus();
   rerender(view("third"));
-  expect(document.activeElement).toBe(menu);
+  expect(document.activeElement).toBe(elsewhere);
+  elsewhere.remove();
 });
 
 const COMPOSER = '[data-conformance-id="chat-composer-primary"]';

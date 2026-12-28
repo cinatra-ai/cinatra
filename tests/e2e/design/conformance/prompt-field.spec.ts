@@ -84,6 +84,16 @@ for (const pack of ["neutral", "retro"] as const) {
           await expect(example("three").locator("br")).toHaveCount(2);
           await page.evaluate(() => document.fonts.ready.then(() => true));
 
+          // One entry per line of the sentence: does it end before the button and inside the box?
+          const wrapped = (field: Locator) => field.locator('[data-slot="prompt-field-placeholder"]').evaluate((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const field = node.closest('[data-slot="prompt-field"]')!;
+            const send = field.querySelector('[data-slot="prompt-field-send"]')!.getBoundingClientRect();
+            const bottom = field.getBoundingClientRect().bottom;
+            return Array.from(range.getClientRects(), (line) => line.right <= send.left && line.bottom <= bottom);
+          });
+
           for (const [id, state] of Object.entries(examples)) {
             const field = example(id);
             const send = field.locator('[data-slot="prompt-field-send"]');
@@ -105,7 +115,10 @@ for (const pack of ["neutral", "retro"] as const) {
 
             const m = await measure(field);
             const t = m.tokens;
-            expect(m.height, id).toBe((retro ? 50 : 46) + (id === "three" ? (retro ? 48 : 42) : 0));
+            // The run's own long sentence wraps in the narrow window, and the box is as high as it needs.
+            const lines = id === "three" ? 3 : id === "run" ? (await wrapped(field)).length : 1;
+            if (id === "run") expect(lines > 1, id).toBe(width === 360);
+            expect(m.height, id).toBe((retro ? 50 : 46) + (lines - 1) * (retro ? 24 : 21));
             expect(m.corner).toBe(retro ? (inChat ? "8px" : "10px") : "18px");
             expect(m.gap).toBe(retro ? "4px" : "10px");
             expect(m.edge).toBe(retro ? (inChat ? t.strong : t.line) : "rgba(0, 0, 0, 0)");
@@ -153,17 +166,11 @@ for (const pack of ["neutral", "retro"] as const) {
           // A narrow field must grow with a wrapped placeholder.
           const start = example("start");
           await start.evaluate((node) => { node.style.width = "190px"; });
-          const sentence = start.locator('[data-slot="prompt-field-placeholder"]');
-          const lines = await sentence.evaluate((node) => {
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            const field = node.closest('[data-slot="prompt-field"]')!;
-            const send = field.querySelector('[data-slot="prompt-field-send"]')!.getBoundingClientRect();
-            const bottom = field.getBoundingClientRect().bottom;
-            return Array.from(range.getClientRects(), (line) => line.right <= send.left && line.bottom <= bottom);
-          });
-          expect(lines.length).toBeGreaterThan(1);
-          expect(lines.every(Boolean)).toBe(true);
+          for (const id of width === 360 ? ["start", "run"] : ["start"]) {
+            const lines = await wrapped(example(id));
+            expect(lines.length, id).toBeGreaterThan(1);
+            expect(lines.every(Boolean), id).toBe(true);
+          }
           expect((await measure(start)).height).toBeGreaterThan(retro ? 50 : 46);
 
           for (const id of ["start", "chat", "review", "run"]) {

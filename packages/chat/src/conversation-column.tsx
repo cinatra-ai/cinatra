@@ -59,7 +59,6 @@
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -446,12 +445,27 @@ export function ConversationColumn({
     prevHasActiveStreamRef.current = hasActiveStream;
   }, [hasActiveStream]);
 
-  const focusOnOpen = useEffectEvent(() => {
-    if (!hasActiveStream && !pendingExternalHandle) promptRef.current?.focus();
-  });
+  // The box takes the focus when a chat opens, and only then. A chat left while
+  // it still answers keeps the box locked for a moment after the next chat has
+  // opened: that chat then takes the focus once the box is free, unless the
+  // person has moved the focus since. An answer that ends in the open chat
+  // never moves the focus.
+  const composerLocked = !isSlackMode && (hasActiveStream || !!pendingExternalHandle);
+  const lastOpenRef = useRef<{ threadId: string | null; locked: boolean } | null>(null);
+  const focusOwedFromRef = useRef<Element | null>(null);
   useEffect(() => {
-    focusOnOpen();
-  }, [activeThreadId]);
+    const last = lastOpenRef.current;
+    lastOpenRef.current = { threadId: activeThreadId, locked: composerLocked };
+    if (!last || last.threadId !== activeThreadId) {
+      focusOwedFromRef.current = composerLocked && last?.locked ? document.activeElement : null;
+      if (!composerLocked) promptRef.current?.focus();
+      return;
+    }
+    if (composerLocked || !focusOwedFromRef.current) return;
+    const focused = document.activeElement;
+    if (focused === focusOwedFromRef.current || focused === document.body) promptRef.current?.focus();
+    focusOwedFromRef.current = null;
+  }, [activeThreadId, composerLocked, promptRef]);
 
   const column = (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -529,7 +543,7 @@ export function ConversationColumn({
             canSubmitEmpty={canSubmitEmpty}
             onSubmit={onSubmit}
             submitAriaLabel={submitAriaLabel}
-            pending={isSlackMode ? false : (hasActiveStream || !!pendingExternalHandle)}
+            pending={composerLocked}
             onStop={onStop}
             stopAriaLabel="Stop generating"
             showStatusMessage={false}

@@ -1,5 +1,6 @@
 "use client";
 
+import { RUN_WINDOW_PLACEHOLDERS } from "@cinatra-ai/agents/hitl-conversation-panel";
 import { PromptField } from "@cinatra-ai/sdk-ui/prompt-field";
 import { LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER } from "./lifecycle-composer-fixture-data";
 import { ReplyingToReviewRow } from "./lifecycle-composer-fixtures";
@@ -22,7 +23,7 @@ export function PromptFieldFixtures() {
           >
             <PromptField
               storageKey={`conformance-prompt-${id}`}
-              placeholder={id === "start" ? LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER : "…"}
+              placeholder={id === "start" ? LIFECYCLE_CHAT_COMPOSER_PLACEHOLDER : id === "run" ? RUN_WINDOW_PLACEHOLDERS.review : "…"}
               defaultValue={id === "three" ? "…\n…\n…" : id === "one" ? "…" : ""}
               onAttachmentsSelected={run ? undefined : noop}
               pending={id === "answering" || id === "pending-run"}
