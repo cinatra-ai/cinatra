@@ -1977,6 +1977,8 @@ list stands. A `const` counts as in the rule above.
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
 list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+Limit: lists between a keyword and its object do not count, so the object in
+`items: [[{ enum: ["quill"] }]]` is read as if it stood directly under `items`.
 
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)

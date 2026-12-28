@@ -9831,7 +9831,7 @@ describe("core/extension border — more vendor name positions", () => {
     ...["properties", "$defs"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
       `const s = { ${key}: { kind: { enum: ["quill"] } } }`, `const s = { ${key}: { examples: ({ enum: ["quill"] } as const) } }`,
     ]]),
-    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }']],
+    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }', 'const s = { items: [[{ enum: ["quill"] }]] }']],
     ...["anyOf", "oneOf", "allOf"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
       `const s = { ${key}: [{ enum: ["local"] }, { enum: ["quill"] }] }`,
     ]]),
@@ -9872,6 +9872,13 @@ describe("core/extension border — more vendor name positions", () => {
     ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
   ])("reads the permitted values of %s: %i", (path, count) => {
     expect(values('const KINDS = ["quill"]', path)).toEqual(count ? ["list KINDS value quill carries quill"] : []);
+  });
+
+  it("reads a schema in a source file and not the same schema in a .json file", () => {
+    const schema = '{ "type": "string", "enum": ["quill"] }';
+    expect(values(`export default ${schema}`, "src/lib/schema.ts")).toEqual(["schema value quill carries quill"]);
+    expect(values(schema, "src/lib/schema.json")).toEqual([]);
+    expect(values(schema, "packages/sample/src/schema.json")).toEqual([]);
   });
 
   // The host of public package archives, whose download stays in core.
