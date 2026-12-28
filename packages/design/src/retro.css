@@ -1316,11 +1316,11 @@
   }
   /* The colours of each state: a tint of the status colour, its border and
      its ink. The states at rest keep the muted ink of the component. */
-  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).bg-primary {
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).border-border {
     border-color: color-mix(in oklab, var(--primary) 30%, transparent);
     background-color: color-mix(in oklab, var(--primary) 10%, transparent);
   }
-  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).text-primary-foreground {
+  :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="running"])).text-foreground {
     color: var(--primary);
   }
   :where([data-theme="retro"] [data-slot="status-pill"]:is([data-status="approved"])).bg-secondary {

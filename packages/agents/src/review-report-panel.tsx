@@ -17,44 +17,30 @@ import type { ReviewFindingSeverity } from "./validate-agent-json";
 import type { ReviewReportNotice, ReviewReportView } from "./review-report-view";
 
 /**
- * An alert's status, as the design's Alert section draws it: the title stays
- * ink and the description stays muted, so the body reads as ordinary text; the
- * ground is tinted from the status colour, the border is the status colour at a
- * higher alpha, and the icon is drawn in the status colour. The stock alert in
- * its default variant draws the ink title and the muted description; the
- * ground, the border and the icon's colour are set here (the alert colours its
- * icons with the text colour, so the icon's colour is set as important).
+ * An alert's status, as the panel draws it. A warning, a suggestion and the
+ * notice about an existing package name are the stock Alert in its default
+ * variant: no ground, border or icon colour of their own, so the title and the
+ * icon take the text colour and the description stays muted. They read from
+ * their icon and their words.
+ *
+ * Only an error (a blocker, a review that did not run, a refused approval) adds
+ * to the default variant: the ground is tinted from the destructive colour, the
+ * border is that colour at a higher alpha, and the icon is drawn in it (the
+ * alert colours its icons with the text colour, so the icon's colour is set as
+ * important). The title stays ink and the description stays muted.
  *
  * The tint is as strong as the muted description allows: on the tinted ground
  * of the light neutral pack the description keeps at least 4.5:1 and the icon
- * at least 3:1 (warning /3: description 4.58:1, icon 3.09:1; info /3: 4.54:1,
- * 5.91:1; destructive /2: 4.57:1, 4.60:1). A stronger tint takes the muted
+ * at least 3:1 (/2: 4.57:1, 4.60:1). A stronger tint takes the muted
  * description below 4.5:1.
  */
-type Tone = "destructive" | "warning" | "info";
-
-const TONE_CLASSES: Record<Tone, { alert: string; icon: string }> = {
-  destructive: { alert: "bg-destructive/2 border-destructive/30", icon: "text-destructive!" },
-  warning: { alert: "bg-warning/3 border-warning/30", icon: "text-warning!" },
-  info: { alert: "bg-info/3 border-info/30", icon: "text-info!" },
-};
-
-const SEVERITY_TONE: Record<ReviewFindingSeverity, Tone> = {
-  blocker: "destructive",
-  warning: "warning",
-  suggestion: "info",
-};
+const ERROR_ALERT = "bg-destructive/2 border-destructive/30";
+const ERROR_ICON = "text-destructive!";
 
 const SEVERITY_ICON: Record<ReviewFindingSeverity, typeof Info> = {
   blocker: OctagonX,
   warning: TriangleAlert,
   suggestion: Info,
-};
-
-const NOTICE_TONE: Record<ReviewReportNotice["kind"], Tone> = {
-  "review-error": "destructive",
-  "review-blocked": "destructive",
-  "name-collision": "warning",
 };
 
 const NOTICE_ICON: Record<ReviewReportNotice["kind"], typeof Info> = {
@@ -72,10 +58,10 @@ export function ReviewReportPanel({ view }: { view: ReviewReportView }) {
 
       {view.notices.map((notice) => {
         const Icon = NOTICE_ICON[notice.kind];
-        const tone = TONE_CLASSES[NOTICE_TONE[notice.kind]];
+        const isError = notice.kind !== "name-collision";
         return (
-          <Alert key={notice.kind} className={tone.alert} data-review-notice={notice.kind}>
-            <Icon className={tone.icon} />
+          <Alert key={notice.kind} className={isError ? ERROR_ALERT : undefined} data-review-notice={notice.kind}>
+            <Icon className={isError ? ERROR_ICON : undefined} />
             <AlertTitle>{notice.title}</AlertTitle>
             <AlertDescription>
               <p>{notice.text}</p>
@@ -90,16 +76,16 @@ export function ReviewReportPanel({ view }: { view: ReviewReportView }) {
 
       {view.groups.map((group) => {
         const Icon = SEVERITY_ICON[group.severity];
-        const tone = TONE_CLASSES[SEVERITY_TONE[group.severity]];
+        const isError = group.severity === "blocker";
         return (
           <Alert
             key={group.severity}
-            className={tone.alert}
+            className={isError ? ERROR_ALERT : undefined}
             role="group"
             aria-label={group.title}
             data-review-severity={group.severity}
           >
-            <Icon className={tone.icon} />
+            <Icon className={isError ? ERROR_ICON : undefined} />
             <AlertTitle>
               {group.title} ({group.findings.length})
             </AlertTitle>

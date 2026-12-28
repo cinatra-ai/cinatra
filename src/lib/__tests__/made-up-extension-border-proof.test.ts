@@ -29,7 +29,10 @@
 //                                   return the made-up renderer for its own MIME type, nothing for a type
 //                                   no renderer declares, and leave a system renderer's type with its owner
 //   artifact.create-from-template   "create from template" accepts the made-up package: it answers `auth-required`
-//   agent.extension-tool            `dispatchExtensionTool` runs the declared module from the install
+//   AN AGENT BRINGS NO PROGRAM CODE (cinatra#3828): each is uploaded and refused with the rule named.
+//   agent.tool-module-refused-at-upload          a tool module of its own (`cinatra.tools`)
+//   agent.renderer-component-refused-at-upload   a screen component (`cinatra.fieldRenderers[].component`)
+//   agent.extension-tool-step-refused-at-upload  a flow step that calls `extension_tool`
 //   agent.flow-step-kinds-compile   the install's template seed (`buildAgentTemplateInstallSeed`) compiles the
 //                                   made-up flow from the installed package: one step per node kind the
 //                                   compiler steps (AgentNode, InputMessageNode, FlowNode), each of its kind
@@ -49,7 +52,7 @@
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system / crm-list-reader   pass (cinatra#4850): with two
+//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -154,7 +157,7 @@
 //                                   (its answer is written by hand), and a person's answer
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
-//   Expected failures, all five until cinatra#5459 (the fields reach core for a package installed at run time):
+//   Expected failures, all four until cinatra#5459 (the fields reach core for a package installed at run time):
 //   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
 //                                   and `buildWebhookHandler` builds the made-up handler
@@ -164,9 +167,6 @@
 //   artifact.chat-view              the artifact's `cinatra.views` entry: the chat page's view catalog
 //                                   (`resolveChatViewCatalog`, src/lib/chat-views-catalog.server.ts)
 //                                   holds the made-up component under its view type
-//   agent.field-renderer-component  the agent's `cinatra.fieldRenderers[].component`: the field
-//                                   renderer loader (`loadFieldRendererComponent`,
-//                                   packages/agents/src/field-renderer-components.ts) loads it
 //   artifact.role                   the artifact's `cinatra.roles` claim: the role lookup
 //                                   (`resolveExtensionRole`, src/lib/extension-roles.ts) names the package
 //
@@ -318,7 +318,6 @@ import {
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
@@ -429,7 +428,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "connector.webhook": "cinatra#5459",
   "connector.stream": "cinatra#5459",
   "artifact.chat-view": "cinatra#5459",
-  "agent.field-renderer-component": "cinatra#5459",
   "artifact.role": "cinatra#5459",
 };
 // END EXPECTED-FAILURES
@@ -458,7 +456,6 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
   "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
   "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
-  "agent.field-renderer-component": /^the field renderer component of "@quorvane\/vellith-agent:vellith-pick": not-in-map \(wanted: /,
   "artifact.role": /^the role "vellith-note-keeper" resolves to: none \(wanted: /,
 };
 
@@ -1277,7 +1274,6 @@ import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvide
 import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
-import { resolveCrmListReader } from "@/lib/crm-integration-providers";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
@@ -1296,7 +1292,6 @@ import {
   systemRepresentationProviderSpecs,
 } from "@/lib/artifacts/system-artifact-renderer-registrar";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
-import { dispatchExtensionTool } from "@/lib/extension-tool-dispatch";
 import { buildAgentTemplateInstallSeed } from "../../../packages/agents/src/build-agent-template-seed";
 import { agentPackageManifestSchema } from "../../../packages/agents/src/verdaccio/package-contract";
 import { resolveAgentRuntimeMountDir } from "../../../packages/agents/src/agent-runtime-mount";
@@ -1321,7 +1316,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.server";
 import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server";
 import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
-import { loadFieldRendererComponent } from "../../../packages/agents/src/field-renderer-components";
 import { resolveExtensionRole } from "@/lib/extension-roles";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
@@ -1388,7 +1382,6 @@ const ALL_CAPABILITIES = [
   BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
-  CRM_LIST_READER_CAPABILITY_ID,
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
@@ -1485,9 +1478,6 @@ export function register(ctx) {
   });
   ctx.capabilities.registerProvider(${JSON.stringify(EMAIL_SYSTEM_CAPABILITY)}, {
     impl: { marker: "made-up", sendEmail: async () => ({ providerId: "made-up" }) },
-  });
-  ctx.capabilities.registerProvider(${JSON.stringify(CRM_LIST_READER_CAPABILITY_ID)}, {
-    impl: { marker: "made-up", searchLists: async () => [{ id: "made-up" }] },
   });
 }
 `;
@@ -1721,20 +1711,17 @@ function packageFiles(kind: Kind): PackageFiles {
           // real agents bind theirs (the kind is picked, never brought).
           // The gate is a mid-run gate by its declaration (cinatra#5380), not by
           // the ending of its id.
-          // It also ships its own component for the binding (cinatra#5057).
           fieldRenderers: [
             {
               id: GATE_RENDERER,
               kind: GATE_RENDERER_KIND,
               priority: 70,
               midRunHitl: true,
-              component: { entry: "./renderers/pick.mjs", propsApiVersion: 1 },
             },
           ],
           hasApprovalGates: false,
           toolAccess: [],
           ownerOrgId: null,
-          tools: [{ name: DECLARED_TOOL, module: "./tools/tally.mjs" }],
           // The made-up agent declares the made-up skill as real agents declare
           // a skill: a required run-time skill edge (cinatra#5312).
           dependencies: [
@@ -1744,18 +1731,6 @@ function packageFiles(kind: Kind): PackageFiles {
       },
       files: [
         { name: "cinatra/oas.json", content: AGENT_FLOW },
-        {
-          name: "tools/tally.mjs",
-          content:
-            "export async function extensionTool({ input }) {\n" +
-            "  const items = Array.isArray(input.items) ? input.items : [];\n" +
-            "  return { tally: items.length, by: 'vellith' };\n" +
-            "}\n",
-        },
-        {
-          name: "renderers/pick.mjs",
-          content: `export default function VellithPick() {\n  return ${JSON.stringify(MODULE_ANSWER)};\n}\n`,
-        },
       ],
     };
   }
@@ -1912,10 +1887,6 @@ beforeAll(async () => {
   registerCapabilityProvider(EMAIL_SYSTEM_CAPABILITY, {
     ...incumbent,
     impl: { marker: "incumbent", sendEmail: async () => ({ providerId: "incumbent" }) },
-  });
-  registerCapabilityProvider(CRM_LIST_READER_CAPABILITY_ID, {
-    ...incumbent,
-    impl: { marker: "incumbent", searchLists: async () => [{ id: "incumbent" }] },
   });
   registerCapabilityProvider(LLM_TOOLBOX_CAPABILITY, {
     ...incumbent,
@@ -2373,6 +2344,66 @@ function uploadedAgentFiles(): PackageFiles {
     },
     files: [{ name: "cinatra/oas.json", content: JSON.stringify(flow) }],
   };
+}
+
+// A made-up agent of its own name that brings program code: `declared` in its manifest, the
+// files that names, or a flow step of its own.
+function hostCodeAgentFiles(
+  local: string,
+  declared: Record<string, unknown>,
+  extra: { files?: PackageFiles["files"]; step?: Record<string, unknown> } = {},
+): PackageFiles {
+  const cinatra = packageFiles("agent").manifest.cinatra as Record<string, unknown>;
+  const order = ["start", ...(extra.step ? ["run"] : []), "end"];
+  const node = (component_type: string, id: string, more: Record<string, unknown>) => ({
+    component_type, id: `${SLUG}-${id}`, name: id, inputs: [], outputs: [], ...more,
+  });
+  const flow = {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: `${SLUG}-${local}-flow`,
+    name: "Vellith Code Agent",
+    description: "A made-up agent that brings code of its own.",
+    metadata: { cinatra: { type: "flow" } },
+    inputs: [],
+    outputs: [],
+    start_node: ref("start"),
+    nodes: order.map(ref),
+    control_flow_connections: order.slice(1).map((to, i) => edge(order[i]!, to)),
+    data_flow_connections: [],
+    $referenced_components: {
+      [`${SLUG}-start`]: node("StartNode", "start", { branches: ["next"], metadata: { cinatra: { required: [], hidden: [] } } }),
+      ...(extra.step
+        ? { [`${SLUG}-run`]: node("ApiNode", "run", { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", ...extra.step }) }
+        : {}),
+      [`${SLUG}-end`]: node("EndNode", "end", { branches: [], branch_name: "next" }),
+    },
+  };
+  return {
+    manifest: {
+      name: `${SCOPE}/${SLUG}-${local}`,
+      version: VERSION,
+      cinatra: { ...cinatra, sourceTemplateId: `${SLUG}-${local}-template`, fieldRenderers: undefined, dependencies: [], ...declared },
+    },
+    files: [{ name: "cinatra/oas.json", content: JSON.stringify(flow) }, ...(extra.files ?? [])],
+  };
+}
+
+// Uploads `agent`: the road refuses it with `finding`, and nothing is installed.
+async function expectRefusedAtUpload(agent: PackageFiles, finding: string): Promise<void> {
+  uploadTables.rows.clear();
+  uploadTables.armed = true;
+  try {
+    const answer = await upload(agent).then(
+      () => "installed",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    expect(answer, "the upload is refused with the rule named").toContain(finding);
+    expect(rowsOf(String(agent.manifest.name)), "nothing is installed").toEqual([]);
+  } finally {
+    uploadTables.armed = false;
+    uploadTables.rows.clear();
+  }
 }
 
 // The road behind the upload screen's install button, for a workspace install: the archive
@@ -3135,30 +3166,33 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(result.ok ? null : result.reason, `create from template answered "${answer}"`).toBe("auth-required");
   },
 
-  // (e) The agent's declared tool module is dispatched through `extension_tool`,
-  // loaded from the trusted installation.
-  "agent.extension-tool": async () => {
-    const result = await dispatchExtensionTool({
-      packageName: AGENT,
-      packageVersion: VERSION,
-      orgId: null,
-      cinatra: packageFiles("agent").manifest.cinatra as Record<string, unknown>,
-      request: { name: DECLARED_TOOL, input: { items: ["a", "b", "c"] } },
-      ports: {} as never,
-    });
-    expect(result).toEqual({ tally: 3, by: "vellith" });
-    // The dispatch keys on the declared name: an undeclared name is refused and
-    // runs no module.
-    await expect(
-      dispatchExtensionTool({
-        packageName: AGENT,
-        packageVersion: VERSION,
-        orgId: null,
-        cinatra: packageFiles("agent").manifest.cinatra as Record<string, unknown>,
-        request: { name: `undeclared_${SLUG}`, input: { items: ["a"] } },
-        ports: {} as never,
+  // (e) An agent brings no program code of its own. A connector brings the tool, and the
+  // shared fields draw a step's form (cinatra#3828).
+  "agent.tool-module-refused-at-upload": async () => {
+    await expectRefusedAtUpload(
+      hostCodeAgentFiles("module-agent", { tools: [{ name: DECLARED_TOOL, module: "./tools/tally.mjs" }] }, {
+        files: [{ name: "tools/tally.mjs", content: "export async function extensionTool() {\n  return {};\n}\n" }],
       }),
-    ).rejects.toThrow();
+      "[roles.host-run-code-declared-in-agent] package.json",
+    );
+  },
+
+  "agent.renderer-component-refused-at-upload": async () => {
+    await expectRefusedAtUpload(
+      hostCodeAgentFiles(
+        "screen-agent",
+        { fieldRenderers: [{ id: `${SCOPE}/${SLUG}-screen-agent:pick`, kind: GATE_RENDERER_KIND, component: { entry: "./renderers/pick.mjs", propsApiVersion: 1 } }] },
+        { files: [{ name: "renderers/pick.mjs", content: "export default function VellithPick() {\n  return null;\n}\n" }] },
+      ),
+      "[roles.host-run-code-declared-in-agent] package.json",
+    );
+  },
+
+  "agent.extension-tool-step-refused-at-upload": async () => {
+    await expectRefusedAtUpload(
+      hostCodeAgentFiles("step-agent", {}, { step: { data: { tool: "extension_tool", input: { name: DECLARED_TOOL } } } }),
+      "[roles.extension-tool-step] cinatra/oas.json",
+    );
   },
 
   // The made-up agent's flow compiles through the install's own template seed
@@ -3479,9 +3513,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const receipt = await chosen!.publishPost({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerPostId: "made-up" });
   },
-  // The email-system capability and the CRM list reader (cinatra#5118): the same
-  // rule. Core has no reader of its own for the first one, so the generic chooser
-  // is asked for it.
+  // Core has no email-system reader of its own, so use the generic chooser (cinatra#5118).
   "family.email-system": async () => {
     const resolveEmailSystemFacade = () =>
       chooseCapabilityProvider(
@@ -3495,14 +3527,6 @@ const POINTS: Record<string, () => Promise<void>> = {
     expectObserved(returnedProvider(EMAIL_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
     const receipt = await chosen!.sendEmail({} as never, {} as never);
     expect(receipt, "the call reaches the made-up implementation").toEqual({ providerId: "made-up" });
-  },
-  "family.crm-list-reader": async () => {
-    expect(resolveCrmListReader(), "two CRM list readers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(CRM_LIST_READER_CAPABILITY_ID, CONNECTOR);
-    const chosen = resolveCrmListReader();
-    expectObserved(returnedProvider(CRM_LIST_READER_CAPABILITY_ID, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const lists = await chosen!.searchLists({} as never);
-    expect(lists, "the call reaches the made-up implementation").toEqual([{ id: "made-up" }]);
   },
 
   // The flow step's skill lookup finds the made-up skill (cinatra#5302). The
@@ -3649,22 +3673,6 @@ const POINTS: Record<string, () => Promise<void>> = {
       `the chat view catalog's component for "${CHAT_VIEW_TYPE}": one`,
     );
     expect((view as unknown as () => string)(), "the component is the made-up one").toBe(MODULE_ANSWER);
-  },
-
-  // The agent's field renderer component. A field whose binding ships a
-  // component is drawn by the component the loader gives
-  // (`loadFieldRendererComponent`, read by extension-field-renderer.tsx). For
-  // the made-up gate binding the loader must give the made-up component.
-  // red-first-pin: agent.field-renderer-component — fails as listed
-  "agent.field-renderer-component": async () => {
-    const loaded = await loadFieldRendererComponent({ bindingId: GATE_RENDERER });
-    expectObserved(
-      `the field renderer component of "${GATE_RENDERER}": ${loaded.ok ? "loaded" : loaded.failureClass}`,
-      `the field renderer component of "${GATE_RENDERER}": loaded`,
-    );
-    if (!loaded.ok) return;
-    expect(loaded.entry.packageName).toBe(AGENT);
-    expect((loaded.Component as unknown as () => string)(), "the component is the made-up one").toBe(MODULE_ANSWER);
   },
 
   // The artifact's role. Host code finds the package for a role through
@@ -4494,6 +4502,11 @@ describe("the expected-failure list only shrinks against the base branch", () =>
       result.status === "unreadable" && result.lines.some((l: string) => l.includes(`${THIS_FILE_REL} is not on the base`));
     expect(result.ok || introduced, result.lines.join("\n")).toBe(true);
   }, 90_000);
+});
+
+it("core exports no CRM list reader for extensions", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {

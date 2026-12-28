@@ -259,7 +259,7 @@ async function InstanceTabContent() {
               {isFrozen ? (
                 <Badge variant="secondary">Frozen — first published {frozenDateLabel}</Badge>
               ) : (
-                <Badge>Editable</Badge>
+                <Badge variant="secondary">Editable</Badge>
               )}
             </CardAction>
           </CardHeader>

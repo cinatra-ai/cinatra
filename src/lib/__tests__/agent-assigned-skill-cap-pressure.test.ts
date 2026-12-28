@@ -63,7 +63,7 @@ function ports(input: {
 
 const INTENT = {
   kind: "agent-run" as const,
-  agentId: "@cinatra-ai/web-scrape-agent",
+  agentId: "@example/page-scrape-agent",
   runId: "run-1",
   userId: "owner-1",
 };
