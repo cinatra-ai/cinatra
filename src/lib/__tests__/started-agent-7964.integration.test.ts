@@ -1,6 +1,7 @@
 /**
  * cinatra#7964: an agent that an answer started is shown after a reload, also when the
- * answer was stopped before it heard that the agent runs.
+ * answer was stopped before it heard that the agent runs. The same for every other tool
+ * of our server that ran for an answer.
  *
  * The road of the chat endpoint, the real transport of the tool server with a real
  * token, the statements of a save, the read behind the page, a real Postgres and a
@@ -70,6 +71,15 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
           await delay(toolMs);
           return { content: [{ type: "text", text: JSON.stringify({ runId: agentRunId, status: "queued" }) }] };
         });
+        // The chat shows no step for the second one: its registration says so.
+        for (const [name, hidden] of [["dashboards_create", false], ["dashboards_update", true]] as const) {
+          const config = { description: "A stand-in", inputSchema: z.object({ fails: z.boolean().optional() }), chatStep: { hidden } };
+          server.registerTool(name, config, async ({ fails }) => {
+            await delay(toolMs);
+            if (fails) throw new Error("it does not work");
+            return { content: [{ type: "text", text: "{\"id\":\"d-1\"}" }] };
+          });
+        }
       },
     }).TransportHandlers.POST;
   });
@@ -102,14 +112,14 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
     ]);
 
   /** What the provider does: it calls the tool of our server by itself. */
-  const callAgentRun = async (runId: string): Promise<string> => {
+  const callTool = async (runId: string, name: string, args: object = {}): Promise<string> => {
     const response = await post(new Request(MCP_URL, {
       method: "POST",
       headers: {
         authorization: `Bearer ${tokens.issueChatMcpActorToken(PERSON, { turnRunId: runId })}`,
         "content-type": "application/json", accept: "application/json, text/event-stream",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agent_run", arguments: {} } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     }));
     return response.text();
   };
@@ -125,7 +135,7 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
       answer: { messageId: "a1", promptMessageId: "q1" },
       runProducer: async (send, signal, { runId }) => {
         send("text", { content: "I start it." });
-        const result = callAgentRun(runId);
+        const result = callTool(runId, "agent_run");
         called();
         expect(await result).toContain(agentRunId);
         await Promise.race([step, new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))]);
@@ -195,5 +205,98 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
     const { rows } = await db.query(`SELECT content FROM "${SCHEMA}"."assistant_turns" WHERE run_id IS NOT NULL AND thread_id = $1`, [threadId]);
     expect(rows).toHaveLength(1);
     expect(rows[0].content.dataParts).toEqual([{ kind: "agent_run", toolCallId: "call-1", runId: agentRunId }]);
+  });
+
+  describe("and another tool that ran for the answer", () => {
+    /** One answer whose provider calls these tools of our server and reports them at the end. */
+    async function answer(tools: Array<[string, object?]>, { says = "I look.", ends = false } = {}) {
+      let runId = "";
+      const results: Array<Promise<string>> = [];
+      let called = (): void => {};
+      const calls = new Promise<void>((resolve) => { called = resolve; });
+      const response = await route.streamAgUiChatTurn({
+        request: new Request("https://app.test/api/assistants/chat", { method: "POST" }),
+        threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+        container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
+        answer: { messageId: "a1", promptMessageId: "q1" },
+        runProducer: async (send, signal, identity) => {
+          runId = identity.runId;
+          if (says) send("text", { content: says });
+          results.push(...tools.map(([name, args]) => callTool(runId, name, args)));
+          called();
+          await Promise.all(results);
+          if (!ends) await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+          tools.forEach(([name], at) => {
+            send("tool_call", { id: `call-${at}`, name, serverLabel: "cinatra" });
+            send("tool_result", { id: `call-${at}`, name, serverLabel: "cinatra", result: "{}" });
+          });
+          send("done", {});
+        },
+      } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+      const ended = response.text();
+      await calls;
+      return { results: () => Promise.all(results), ended, runId };
+    }
+    const noted = async (runId: string): Promise<number> =>
+      (await db.query(`SELECT jsonb_array_length(ran_tools) AS n FROM "${SCHEMA}"."assistant_turns" WHERE run_id = $1`, [runId])).rows[0].n ?? 0;
+    const shown = () => load().map(({ id, content, parts }) => [
+      id, content, ((parts ?? []) as Message[]).filter((part) => part.kind === "tool_call").map((part) => [part.name, part.status]),
+    ]);
+    const question = ["q1", "Start the agent", []];
+
+    it("is shown once when it ends after \"Stop\", also when the page saves it again", async () => {
+      toolMs = 1_000;
+      const { results, ended, runId } = await answer([["dashboards_create"], ["dashboards_create", { fails: true }], ["dashboards_update"]]);
+      await delay(300);
+      await stopAnswer({ threadId, answer: "a1" });
+      await ended;
+      await save([{ id: "q1", role: "user", content: "Start the agent" }, { id: "a1", role: "assistant", content: "I look." }]);
+      expect(shown()).toEqual([question, ["a1", "I look.", []]]);
+      await results();
+      await vi.waitFor(async () => expect(await noted(runId)).toBe(2), 5_000);
+      const [first, second] = [shown(), shown()];
+      expect(first[1]!.slice(0, 2)).toEqual(["a1", "I look."]);
+      // The chat shows no step for `dashboards_update`, so it is not here either.
+      expect((first[1]![2] as string[][]).toSorted()).toEqual([["dashboards_create", "completed"], ["dashboards_create", "failed"]]);
+      await save(load());
+      expect([shown(), second]).toEqual([first, first]);
+    });
+
+    it("is all of an answer that was stopped before its first word", async () => {
+      const { results, ended, runId } = await answer([["dashboards_create"]], { says: "" });
+      await results();
+      await vi.waitFor(async () => expect(await noted(runId)).toBe(1), 5_000);
+      expect(shown()).toEqual([question]); // The answer still runs: its log says what happens.
+      await stopAnswer({ threadId, answer: "a1" });
+      await ended;
+      await vi.waitFor(() => expect(shown()).toEqual([question, ["a1", "", [["dashboards_create", "completed"]]]]), 5_000);
+    });
+
+    it("is shown once when the answer names it itself", async () => {
+      const { ended, runId } = await answer([["dashboards_create"]], { ends: true });
+      await ended;
+      await vi.waitFor(async () => expect(await noted(runId)).toBe(1), 5_000);
+      expect(shown()).toEqual([question, ["a1", "I look.", [["dashboards_create", "completed"]]]]);
+    });
+
+    it("is not shown of an older answer to the same question that no page saved", async () => {
+      await db.query(
+        `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, status, message_id, prompt_message_id, ran_tools, created_at)
+         VALUES ('t0', $1, 't0', 'completed', 'a0', 'q1', '[{"id":"ran-0","name":"dashboards_create"}]', now() - interval '1 minute')`, [threadId]);
+      expect(shown()).toEqual([question, ["a0", "", [["dashboards_create", "completed"]]]]);
+      await (await answer([["dashboards_create"]], { says: "The new one.", ends: true })).ended;
+      expect(shown()).toEqual([question, ["a1", "The new one.", [["dashboards_create", "completed"]]]]);
+    });
+
+    it("is not shown any more when a person removed the answer", async () => {
+      const { results, ended, runId } = await answer([["dashboards_create"]]);
+      await results();
+      await stopAnswer({ threadId, answer: "a1" });
+      await ended;
+      await vi.waitFor(async () => expect(await noted(runId)).toBe(1), 5_000);
+      expect(shown()).toHaveLength(2);
+      await db.query(`UPDATE "${SCHEMA}"."assistant_turns" SET superseded_at = now() WHERE run_id = $1`, [runId]);
+      expect(shown()).toEqual([question]);
+    });
   });
 });
