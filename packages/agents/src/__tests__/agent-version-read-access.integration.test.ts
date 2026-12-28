@@ -463,7 +463,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         }
       } finally {
         await elsewhere.end();
-        await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+        await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
       }
     }, 30_000);
 
