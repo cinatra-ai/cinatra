@@ -30,7 +30,15 @@
 //     edge (`border`), a ground (`bg-surface`, `bg-card`, `bg-background`,
 //     `bg-popover`, `bg-muted`) and a corner (`rounded-...`) together.
 //   A class list that `cn()` joins from several strings counts as several
-//   lists, so a frame spread over them is not seen.
+//   lists, so a frame spread over them is not seen;
+//   - one finding `round` is one class list that draws a circle or a pill by
+//     hand: `rounded-full`, centred content, and a ground or an edge;
+//   - one finding `restyle` is one stock component whose class attribute gives
+//     it another look: a ground, an edge, a corner, a shadow, a type size, a
+//     weight or a typeface, also behind a variant (`hover:bg-...`). Its place
+//     and its room (width, margin, padding, flex, gap) and its text colour do
+//     not count. A stock component is one that the file imports from a `ui`
+//     folder. `Skeleton` does not count: its shape is given where it is used.
 //
 // BASELINE: scripts/design/baselines/hand-styles.json holds the counts of each
 // file by kind. `--check` fails when a count grows, and also when it shrinks
@@ -57,7 +65,7 @@ import { listSourceFiles } from "./scan-raw-colors.mjs";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 export const BASELINE_REL = "scripts/design/baselines/hand-styles.json";
-export const KINDS = Object.freeze(["size", "letters", "corner", "shadow", "frame"]);
+export const KINDS = Object.freeze(["size", "letters", "corner", "shadow", "frame", "round", "restyle"]);
 
 const SKIP_DIRS = [`${UI_DIR_REL}/`, `${COPY_DIR_REL}/`, "src/app/design-fixtures/"];
 
@@ -97,10 +105,42 @@ export function isFrame(classList) {
   );
 }
 
+/** Does one class list draw a circle or a pill with centred content? */
+export function isRound(classList) {
+  const names = classList.split(/\s+/).filter((token) => !/:/.test(token));
+  return (
+    names.includes("rounded-full") &&
+    names.some((name) => /^(?:items-center|place-items-center|place-content-center)$/.test(name)) &&
+    names.some((name) => /^(?:bg-(?!transparent$|clip-)|border(?:-[2-8])?$)/.test(name))
+  );
+}
+
+const LOOK =
+  /^(?:bg-(?!clip-)|border(?!-(?:0|collapse|separate|spacing.*)$)(?:-|$)|rounded(?:-|$)|shadow(?:-|$)|font-|text-(?:xs|sm|base|lg|\d?xl|\[[\d.]|(?:badge|page-title|label|caption)(?:-|$)))/;
+
+/** Does one class token give a component another look? */
+export function isLook(token) {
+  return LOOK.test(bareClass(token));
+}
+
+/** The names that a file imports from a folder of stock components. */
+function stockNames(file) {
+  const names = new Set();
+  for (const node of file.statements) {
+    if (!ts.isImportDeclaration(node) || !/(?:^|\/)ui\/[a-z-]+$/.test(node.moduleSpecifier.text)) continue;
+    const bindings = node.importClause?.namedBindings;
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const one of bindings.elements) if ((one.propertyName ?? one.name).text !== "Skeleton") names.add(one.name.text);
+    }
+  }
+  return names;
+}
+
 /** Each finding of one source text. */
 export function findHandStyles(source, fileName = "sample.tsx") {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const findings = [];
+  const stock = stockNames(file);
   const add = (node, kind, literal) =>
     findings.push({ line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, kind, literal });
   const readTokens = (node, text) => {
@@ -109,6 +149,7 @@ export function findHandStyles(source, fileName = "sample.tsx") {
       if (kind) add(node, kind, token);
     }
     if (isFrame(text)) add(node, "frame", text.trim().replace(/\s+/g, " "));
+    if (isRound(text)) add(node, "round", text.trim().replace(/\s+/g, " "));
   };
   const readStyle = (node) => {
     if (ts.isPropertyAssignment(node) && !ts.isComputedPropertyName(node.name)) {
@@ -121,7 +162,26 @@ export function findHandStyles(source, fileName = "sample.tsx") {
     }
     ts.forEachChild(node, readStyle);
   };
+  const readRestyle = (node) => {
+    const name = node.tagName.getText(file);
+    if (!stock.has(name)) return;
+    const attribute = node.attributes.properties.find((one) => ts.isJsxAttribute(one) && one.name.getText(file) === "className");
+    if (!attribute?.initializer) return;
+    const looks = [];
+    const read = (part) => {
+      const texts = ts.isTemplateExpression(part)
+        ? [part.head.text, ...part.templateSpans.map((span) => span.literal.text)]
+        : ts.isStringLiteralLike(part)
+          ? [part.text]
+          : [];
+      for (const text of texts) looks.push(...text.split(/\s+/).filter((token) => token && isLook(token)));
+      ts.forEachChild(part, read);
+    };
+    read(attribute.initializer);
+    if (looks.length > 0) add(node, "restyle", `<${name}> ${looks.join(" ")}`);
+  };
   const visit = (node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) readRestyle(node);
     if (ts.isJsxAttribute(node) && node.initializer) {
       const name = node.name.getText(file);
       if (name === "style") return readStyle(node.initializer);
@@ -143,7 +203,7 @@ export function findHandStyles(source, fileName = "sample.tsx") {
   return findings.sort((a, b) => a.line - b.line);
 }
 
-const QUICK = /text-\[|uppercase|tracking-\[|rounded|shadow-\[|fontSize|letterSpacing|textTransform|borderRadius|boxShadow/;
+const QUICK = /\/ui\/|text-\[|uppercase|tracking-\[|rounded|shadow-\[|fontSize|letterSpacing|textTransform|borderRadius|boxShadow/;
 
 /** `{ totals, files, findings }`; a file without a finding is left out. */
 export function inventory(repoRoot = ROOT) {
@@ -173,7 +233,8 @@ export function baselineDocument(inv) {
   return {
     _doc:
       "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, " +
-      "capitals or letter spacing, a corner, a shadow or a whole card frame itself. Shrink-only: " +
+      "capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component " +
+      "another look. Shrink-only: " +
       "`node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; " +
       "`--write` refreshes it after a cleanup. The counting method is in the script header.",
     totals: inv.totals,
@@ -206,6 +267,8 @@ const HINT = {
   corner: "take a corner of the theme (rounded-md, rounded-lg, rounded-2xl)",
   shadow: "take a shadow of the theme (shadow-xs, shadow-sm)",
   frame: "take the stock Card, Item, Alert or Empty",
+  round: "take the stock Avatar or Badge",
+  restyle: "take a variant or a size of the component; if none fits, the theme must decide",
 };
 
 function main() {

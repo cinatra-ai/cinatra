@@ -1,13 +1,18 @@
 {
-  "_doc": "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow or a whole card frame itself. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
+  "_doc": "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
     "size": 17,
     "letters": 78,
     "corner": 44,
     "shadow": 10,
-    "frame": 232
+    "frame": 232,
+    "round": 37,
+    "restyle": 558
   },
   "files": {
+    "packages/agents/src/a2ui-surface-renderer.tsx": {
+      "restyle": 3
+    },
     "packages/agents/src/agent-hitl-screen-card.tsx": {
       "frame": 2
     },
@@ -16,48 +21,79 @@
       "frame": 5
     },
     "packages/agents/src/context-selector-renderer.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 5
     },
     "packages/agents/src/hitl-conversation-panel.tsx": {
       "frame": 1
     },
     "packages/agents/src/hitl-skill-chips.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 2
+    },
+    "packages/agents/src/import-form.tsx": {
+      "restyle": 4
     },
     "packages/agents/src/instance-screens.tsx": {
       "corner": 1,
       "frame": 2
     },
     "packages/agents/src/integration/renderers.tsx": {
-      "letters": 1
+      "letters": 1,
+      "restyle": 1
+    },
+    "packages/agents/src/orchestrator-run-panel.tsx": {
+      "restyle": 1
+    },
+    "packages/agents/src/orchestrator-screens.tsx": {
+      "restyle": 1
     },
     "packages/agents/src/orchestrator-stepper-panel.tsx": {
       "corner": 4,
-      "frame": 4
+      "frame": 4,
+      "restyle": 7
+    },
+    "packages/agents/src/personal-skill-renderer.tsx": {
+      "restyle": 1
     },
     "packages/agents/src/publish-decision-card-view.tsx": {
       "letters": 1,
-      "frame": 2
+      "frame": 2,
+      "restyle": 2
     },
     "packages/agents/src/registry-version-history-list.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
+    },
+    "packages/agents/src/result-renderers/card-list-renderer.tsx": {
+      "restyle": 3
+    },
+    "packages/agents/src/result-renderers/table-renderer.tsx": {
+      "restyle": 5
     },
     "packages/agents/src/review-decision-bar.tsx": {
       "letters": 1,
       "corner": 1,
-      "frame": 2
+      "frame": 2,
+      "restyle": 5
     },
     "packages/agents/src/review-gate-card.tsx": {
       "letters": 4,
-      "frame": 8
+      "frame": 8,
+      "round": 3
     },
     "packages/agents/src/review-gate-states.tsx": {
       "corner": 1,
-      "frame": 4
+      "frame": 4,
+      "restyle": 1
+    },
+    "packages/agents/src/run-completion-affordances.tsx": {
+      "restyle": 2
     },
     "packages/agents/src/run-made-step-surface.tsx": {
       "corner": 2,
-      "frame": 2
+      "frame": 2,
+      "round": 2
     },
     "packages/agents/src/run-not-authorized-panel.tsx": {
       "frame": 1
@@ -66,49 +102,80 @@
       "frame": 1
     },
     "packages/agents/src/run-recommendation-chip-row.tsx": {
-      "letters": 1
+      "letters": 1,
+      "round": 1,
+      "restyle": 5
     },
     "packages/agents/src/run-step-rail-extra-entry.tsx": {
       "letters": 2,
       "corner": 2,
-      "frame": 1
+      "frame": 1,
+      "round": 1
     },
     "packages/agents/src/run-surface-rail.tsx": {
       "frame": 1
     },
     "packages/agents/src/schedule-proposal-card.tsx": {
-      "frame": 4
+      "frame": 4,
+      "round": 1,
+      "restyle": 6
+    },
+    "packages/agents/src/schema-field-renderer.tsx": {
+      "restyle": 6
     },
     "packages/agents/src/screens.tsx": {
-      "letters": 5
+      "letters": 5,
+      "restyle": 1
+    },
+    "packages/agents/src/skill-selector-renderer.tsx": {
+      "restyle": 2
     },
     "packages/agents/src/trigger-screen-client.tsx": {
-      "frame": 1
+      "frame": 1,
+      "round": 1,
+      "restyle": 7
+    },
+    "packages/agents/src/upload-repository-link-form.tsx": {
+      "restyle": 1
     },
     "packages/agents/src/verification-summary-card.tsx": {
       "letters": 3,
-      "frame": 3
+      "frame": 3,
+      "restyle": 2
     },
     "packages/agents/src/version-diff-view.tsx": {
       "frame": 1
     },
     "packages/agents/src/version-history-list.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
     },
     "packages/agents/src/version-history-panel.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
     },
     "packages/chat/src/chat-messages-view.tsx": {
-      "frame": 1
+      "frame": 1,
+      "round": 2,
+      "restyle": 12
     },
     "packages/chat/src/chat-panel.tsx": {
-      "letters": 1
+      "letters": 1,
+      "restyle": 6
+    },
+    "packages/chat/src/chat-sidebar-bar.tsx": {
+      "restyle": 1
     },
     "packages/chat/src/chat-thread-panel.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 9
     },
     "packages/chat/src/chat-view-panel.tsx": {
-      "letters": 1
+      "letters": 1,
+      "restyle": 3
+    },
+    "packages/chat/src/inline-agent-run-card.tsx": {
+      "restyle": 2
     },
     "packages/chat/src/mermaid-block.tsx": {
       "frame": 3
@@ -133,12 +200,35 @@
     "packages/chat/src/renderer/ag-ui-interactive.tsx": {
       "frame": 1
     },
+    "packages/chat/src/response-action-bar.tsx": {
+      "restyle": 2
+    },
+    "packages/chat/src/skill-badge-cloud.tsx": {
+      "restyle": 1
+    },
+    "packages/connectors/src/connector-badge.tsx": {
+      "restyle": 1
+    },
     "packages/connectors/src/connectors-client.tsx": {
       "corner": 1,
-      "frame": 1
+      "frame": 1,
+      "restyle": 3
     },
     "packages/dashboards/src/components/dashboard-empty-state.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "packages/dashboards/src/components/entity-dashboards-shell.tsx": {
+      "restyle": 2
+    },
+    "packages/dashboards/src/components/organization-manage-panel.tsx": {
+      "restyle": 12
+    },
+    "packages/dashboards/src/components/organization-permissions-panel.tsx": {
+      "restyle": 6
+    },
+    "packages/extensions/src/screens/card-face-switcher.tsx": {
+      "restyle": 1
     },
     "packages/extensions/src/screens/extension-install-scope-panel.tsx": {
       "letters": 1
@@ -150,10 +240,14 @@
       "corner": 2,
       "frame": 2
     },
+    "packages/extensions/src/screens/extensions-marketplace-client.tsx": {
+      "restyle": 1
+    },
     "packages/extensions/src/screens/marketplace-detail-modal.tsx": {
       "letters": 2,
       "corner": 6,
-      "frame": 2
+      "frame": 2,
+      "restyle": 3
     },
     "packages/extensions/src/screens/marketplace-listing-card.tsx": {
       "frame": 2
@@ -173,52 +267,108 @@
     "packages/mcp-server/src/components/mcp-client-manager.tsx": {
       "letters": 2,
       "shadow": 1,
-      "frame": 14
+      "frame": 14,
+      "restyle": 19
     },
     "packages/mcp-server/src/components/mcp-consent-screen.tsx": {
       "letters": 2,
       "shadow": 1,
-      "frame": 3
+      "frame": 3,
+      "round": 2,
+      "restyle": 4
     },
     "packages/mcp-server/src/index.tsx": {
       "letters": 1,
       "shadow": 2,
-      "frame": 11
+      "frame": 11,
+      "restyle": 2
+    },
+    "packages/metric-cost-api/src/components/budget-alert.tsx": {
+      "restyle": 1
+    },
+    "packages/metric-cost-api/src/components/cost-breakdown-tabs.tsx": {
+      "restyle": 2
+    },
+    "packages/metric-cost-api/src/components/cost-by-agent-table.tsx": {
+      "restyle": 6
+    },
+    "packages/metric-cost-api/src/components/cost-by-provider-table.tsx": {
+      "restyle": 10
+    },
+    "packages/metric-cost-api/src/components/cost-by-skill-table.tsx": {
+      "restyle": 6
+    },
+    "packages/metric-cost-api/src/components/cost-summary-cards.tsx": {
+      "restyle": 1
     },
     "packages/metric-cost-api/src/components/cost-time-series-chart.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 2
     },
     "packages/metric-cost-api/src/components/legacy-cost-list.tsx": {
       "letters": 1,
-      "frame": 8
+      "frame": 8,
+      "restyle": 28
     },
     "packages/metric-cost-api/src/components/model-pricing-table.tsx": {
-      "frame": 3
+      "frame": 3,
+      "restyle": 10
     },
     "packages/metric-cost-api/src/components/recent-events-log.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 12
+    },
+    "packages/metric-cost-api/src/components/trace-span-table.tsx": {
+      "restyle": 6
     },
     "packages/metric-cost-api/src/screens.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 3
+    },
+    "packages/metric-usage-api/src/components/token-by-provider-table.tsx": {
+      "restyle": 10
+    },
+    "packages/metric-usage-api/src/components/token-time-series-chart.tsx": {
+      "restyle": 2
     },
     "packages/notifications/src/configuration-needs-row.tsx": {
       "letters": 1
+    },
+    "packages/notifications/src/notifications-provider.tsx": {
+      "restyle": 2
+    },
+    "packages/objects/src/screens/sync-adapter-settings-tab.tsx": {
+      "restyle": 1
+    },
+    "packages/permissions/src/impersonation-banner.tsx": {
+      "restyle": 1
+    },
+    "packages/permissions/src/organization-page.tsx": {
+      "restyle": 1
     },
     "packages/permissions/src/pages.tsx": {
       "letters": 2
     },
     "packages/permissions/src/user-impersonation-panel.tsx": {
       "letters": 1,
-      "frame": 1
+      "frame": 1,
+      "round": 2,
+      "restyle": 3
     },
     "packages/sdk-ui/src/access-combobox.tsx": {
-      "letters": 1
+      "letters": 1,
+      "restyle": 10
+    },
+    "packages/sdk-ui/src/background-process-modal-actions.tsx": {
+      "round": 2,
+      "restyle": 2
     },
     "packages/sdk-ui/src/background-process-modal.tsx": {
       "size": 1
     },
     "packages/sdk-ui/src/connection-status-badge.tsx": {
-      "size": 1
+      "size": 1,
+      "round": 1
     },
     "packages/sdk-ui/src/connection-status-card.tsx": {
       "size": 1,
@@ -233,7 +383,9 @@
       "size": 1,
       "letters": 1,
       "corner": 1,
-      "frame": 2
+      "frame": 2,
+      "round": 2,
+      "restyle": 1
     },
     "packages/sdk-ui/src/extension-name-letter.tsx": {
       "size": 1
@@ -241,7 +393,8 @@
     "packages/sdk-ui/src/inline-page-title.tsx": {
       "size": 4,
       "letters": 3,
-      "frame": 1
+      "frame": 1,
+      "restyle": 3
     },
     "packages/sdk-ui/src/managed-api-card.tsx": {
       "letters": 2,
@@ -251,7 +404,8 @@
       "letters": 1
     },
     "packages/sdk-ui/src/permissions-panel.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 6
     },
     "packages/sdk-ui/src/process-progress.tsx": {
       "size": 1,
@@ -259,32 +413,63 @@
     },
     "packages/sdk-ui/src/prompt-field.tsx": {
       "size": 1,
-      "frame": 1
+      "frame": 1,
+      "restyle": 3
     },
     "packages/sdk-ui/src/section-header.tsx": {
       "letters": 1
     },
+    "packages/sdk-ui/src/tabs.tsx": {
+      "restyle": 1
+    },
     "packages/sdk-ui/src/user-connect-button.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
     },
     "packages/skills/src/plugin-pages.tsx": {
-      "frame": 5
+      "frame": 5,
+      "restyle": 19
     },
     "packages/skills/src/skill-markdown-editor.tsx": {
       "shadow": 1,
-      "frame": 1
+      "frame": 1,
+      "restyle": 2
+    },
+    "packages/skills/src/skills-catalog-rows.tsx": {
+      "restyle": 1
     },
     "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel.tsx": {
-      "frame": 1
+      "frame": 1,
+      "round": 1
+    },
+    "src/app/agents/[vendor]/[packageName]/[instanceId]/skills/page.tsx": {
+      "restyle": 1
+    },
+    "src/app/artifacts/[id]/page.tsx": {
+      "round": 1
     },
     "src/app/artifacts/[id]/read-denied-panel.tsx": {
       "frame": 1
     },
+    "src/app/artifacts/merge-proposals/[proposalId]/page.tsx": {
+      "restyle": 3
+    },
     "src/app/configuration/a2a/create-form.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 5
+    },
+    "src/app/configuration/a2a/service-accounts-table.tsx": {
+      "restyle": 5
+    },
+    "src/app/configuration/access-control/access-control-form.tsx": {
+      "restyle": 3
+    },
+    "src/app/configuration/appearance/appearance-screen.tsx": {
+      "restyle": 4
     },
     "src/app/configuration/appearance/brand-builder.tsx": {
-      "frame": 3
+      "frame": 3,
+      "restyle": 8
     },
     "src/app/configuration/appearance/preview-frame.tsx": {
       "frame": 1
@@ -293,54 +478,103 @@
       "frame": 1
     },
     "src/app/configuration/assistants/assistants-table.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
     },
     "src/app/configuration/development/extensions-tab.tsx": {
-      "frame": 3
+      "frame": 3,
+      "restyle": 3
     },
     "src/app/configuration/development/page.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "src/app/configuration/development/public-base-url-form.tsx": {
+      "restyle": 1
     },
     "src/app/configuration/development/tunnel-tab.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "src/app/configuration/environment/become-a-vendor-card.tsx": {
+      "restyle": 1
+    },
+    "src/app/configuration/environment/marketplace-connection-card.tsx": {
+      "restyle": 3
     },
     "src/app/configuration/environment/marketplace-publish-card.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
     },
     "src/app/configuration/environment/page.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 7
+    },
+    "src/app/configuration/environment/vendor-application-status-card.tsx": {
+      "restyle": 3
     },
     "src/app/configuration/execution/page.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 7
     },
     "src/app/configuration/instance/rename-confirmation.tsx": {
       "frame": 1
     },
+    "src/app/configuration/lifecycle-operations/page.tsx": {
+      "restyle": 14
+    },
     "src/app/configuration/llm/apis-page.tsx": {
-      "frame": 3
+      "frame": 3,
+      "restyle": 5
     },
     "src/app/configuration/marketplace/submissions/admin/admin-action-buttons.tsx": {
       "frame": 1
     },
+    "src/app/configuration/marketplace/submissions/admin/page.tsx": {
+      "restyle": 3
+    },
+    "src/app/configuration/marketplace/submissions/page.tsx": {
+      "restyle": 2
+    },
+    "src/app/configuration/marketplace/vendor-applications/admin-action-buttons.tsx": {
+      "restyle": 6
+    },
+    "src/app/configuration/marketplace/vendor-applications/page.tsx": {
+      "restyle": 4
+    },
     "src/app/configuration/page.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
     },
     "src/app/configuration/permissions/page.tsx": {
       "letters": 1,
-      "frame": 1
+      "frame": 1,
+      "restyle": 7
     },
     "src/app/configuration/skills/_matches-cron-picker.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "src/app/configuration/skills/_matches-status-panel.tsx": {
+      "restyle": 2
     },
     "src/app/configuration/skills/change-repo-modal.tsx": {
       "frame": 1
     },
     "src/app/configuration/skills/page.tsx": {
       "letters": 1,
-      "frame": 2
+      "frame": 2,
+      "restyle": 2
+    },
+    "src/app/configuration/skills/recreate-library-section.tsx": {
+      "restyle": 4
+    },
+    "src/app/configuration/skills/skill-autosave-form.tsx": {
+      "restyle": 3
     },
     "src/app/configuration/webhooks/_components/webhooks-table.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 2
     },
     "src/app/configuration/workspace/members/page.tsx": {
       "shadow": 1,
@@ -351,7 +585,11 @@
       "frame": 3
     },
     "src/app/connectors/email/provider-select.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "src/app/dashboards/[id]/dashboard-detail-screen.tsx": {
+      "restyle": 1
     },
     "src/app/global-error.tsx": {
       "size": 4,
@@ -369,7 +607,8 @@
     "src/app/notifications/notifications-feed.tsx": {
       "corner": 4,
       "shadow": 1,
-      "frame": 3
+      "frame": 3,
+      "restyle": 8
     },
     "src/app/notifications/notifications-skeletons.tsx": {
       "corner": 3,
@@ -379,8 +618,17 @@
       "corner": 1,
       "frame": 2
     },
+    "src/app/projects/new/new-project-form.tsx": {
+      "restyle": 5
+    },
+    "src/app/setup/complete/page.tsx": {
+      "round": 1
+    },
     "src/app/setup/key/page.tsx": {
       "frame": 3
+    },
+    "src/app/setup/model/page.tsx": {
+      "restyle": 1
     },
     "src/app/setup/setup-step-nav.tsx": {
       "letters": 1
@@ -390,30 +638,42 @@
       "frame": 1
     },
     "src/app/users/[userId]/page.tsx": {
-      "letters": 1
+      "letters": 1,
+      "restyle": 1
+    },
+    "src/app/workspace/dashboards/[dashboardId]/page.tsx": {
+      "restyle": 1
     },
     "src/components/account-view-client.tsx": {
-      "frame": 1
+      "frame": 1,
+      "round": 1
     },
     "src/components/app-shell.tsx": {
       "size": 1,
-      "shadow": 1
+      "shadow": 1,
+      "restyle": 5
+    },
+    "src/components/app-sidebar.tsx": {
+      "restyle": 1
     },
     "src/components/artifacts/artifact-inline-preview.tsx": {
       "frame": 1
     },
     "src/components/artifacts/artifact-structured-data-view.tsx": {
-      "frame": 1
+      "frame": 1,
+      "round": 1
     },
     "src/components/artifacts/console/gate-volume-panel.tsx": {
       "letters": 2,
-      "frame": 3
+      "frame": 3,
+      "restyle": 1
     },
     "src/components/artifacts/console/restore-objects-tab.tsx": {
       "frame": 2
     },
     "src/components/artifacts/console/review-policy-editor.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 9
     },
     "src/components/artifacts/console/review-policy-tab.tsx": {
       "frame": 1
@@ -424,19 +684,29 @@
     "src/components/artifacts/console/type-definitions-tab.tsx": {
       "frame": 2
     },
+    "src/components/artifacts/dashboard-library-row.tsx": {
+      "round": 1
+    },
     "src/components/artifacts/library-mode.tsx": {
-      "frame": 2
+      "frame": 2,
+      "round": 2
+    },
+    "src/components/artifacts/library-toolbar.tsx": {
+      "restyle": 1
     },
     "src/components/artifacts/library-upload.tsx": {
       "letters": 3,
       "corner": 2,
-      "frame": 3
+      "frame": 3,
+      "round": 3,
+      "restyle": 12
     },
     "src/components/artifacts/merge-proposals-mode.tsx": {
       "frame": 1
     },
     "src/components/artifacts/raw-objects-mode.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
     },
     "src/components/artifacts/targeted-restore-mode.tsx": {
       "frame": 1
@@ -446,18 +716,64 @@
     },
     "src/components/assistants/assistants-directory-client.tsx": {
       "corner": 1,
-      "frame": 2
+      "frame": 2,
+      "restyle": 3
+    },
+    "src/components/configuration-topbar-cog.tsx": {
+      "restyle": 1
+    },
+    "src/components/dashboards/portlet-host.tsx": {
+      "restyle": 4
+    },
+    "src/components/dashboards/portlets/agent-launcher-portlet.tsx": {
+      "restyle": 1
+    },
+    "src/components/dashboards/portlets/artifact-edit-text-portlet.tsx": {
+      "restyle": 1
+    },
+    "src/components/dashboards/portlets/artifact-list-portlet.tsx": {
+      "restyle": 1
+    },
+    "src/components/dashboards/portlets/object-list-portlet.tsx": {
+      "restyle": 1
     },
     "src/components/dashboards/scope-dashboards-tab.tsx": {
       "frame": 1
     },
+    "src/components/dashboards/scope-reference-section.tsx": {
+      "restyle": 1
+    },
+    "src/components/data-safety/object-history-panel.tsx": {
+      "restyle": 1
+    },
+    "src/components/data-safety/remote-effect-attempts-panel.tsx": {
+      "restyle": 1
+    },
+    "src/components/data-safety/undo-last-action.tsx": {
+      "restyle": 2
+    },
     "src/components/development-logging-settings-panel.tsx": {
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
+    },
+    "src/components/entity-search-combobox.tsx": {
+      "restyle": 4
+    },
+    "src/components/execution/agent-execution-config-client.tsx": {
+      "restyle": 2
     },
     "src/components/extension-card.tsx": {
       "letters": 1,
       "corner": 1,
-      "frame": 2
+      "frame": 2,
+      "round": 2,
+      "restyle": 1
+    },
+    "src/components/extensions/extensions-tab-select.tsx": {
+      "restyle": 1
+    },
+    "src/components/extensions/install-activate-cta.tsx": {
+      "restyle": 1
     },
     "src/components/extensions/install-batch-panel.tsx": {
       "letters": 1
@@ -469,9 +785,19 @@
     "src/components/extensions/installed-status-indicator.tsx": {
       "letters": 1
     },
+    "src/components/extensions/required-dependencies-section.tsx": {
+      "restyle": 2
+    },
     "src/components/extensions/schema-config-connector-form.tsx": {
       "corner": 1,
-      "shadow": 1
+      "shadow": 1,
+      "restyle": 7
+    },
+    "src/components/icon-button.tsx": {
+      "restyle": 1
+    },
+    "src/components/instance-setup-required-card.tsx": {
+      "restyle": 1
     },
     "src/components/list-controls.tsx": {
       "letters": 4,
@@ -481,27 +807,74 @@
       "frame": 2
     },
     "src/components/marketplace-detail-header.tsx": {
-      "letters": 2
+      "letters": 2,
+      "round": 2
     },
     "src/components/marketplace-readme-section.tsx": {
       "corner": 1
+    },
+    "src/components/nav-group.tsx": {
+      "restyle": 1
+    },
+    "src/components/nav-user.tsx": {
+      "restyle": 6
+    },
+    "src/components/page-header-rule.tsx": {
+      "restyle": 1
     },
     "src/components/page-header.tsx": {
       "letters": 1
     },
     "src/components/permissions-form-draft.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 5
+    },
+    "src/components/resource-ownership-panel.tsx": {
+      "restyle": 5
+    },
+    "src/components/reui/stepper.tsx": {
+      "restyle": 1
     },
     "src/components/scope-assignment/scope-assignment-page.tsx": {
       "letters": 2,
       "corner": 1,
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
+    },
+    "src/components/scope-assignment/scope-assignment-skills.tsx": {
+      "restyle": 2
+    },
+    "src/components/scope-assignment/scope-assignment-slot.tsx": {
+      "restyle": 4
     },
     "src/components/scope-badge.tsx": {
-      "letters": 1
+      "letters": 1,
+      "round": 1
+    },
+    "src/components/sidebar-nav.tsx": {
+      "restyle": 1
+    },
+    "src/components/tabs-list-row.tsx": {
+      "restyle": 2
+    },
+    "src/components/theme-switch.tsx": {
+      "restyle": 2
     },
     "src/components/visibility-badge.tsx": {
-      "letters": 1
+      "letters": 1,
+      "round": 1
+    },
+    "src/lib/approvals/agent-decision-actions.tsx": {
+      "restyle": 1
+    },
+    "src/lib/approvals/marketplace-decision-actions.tsx": {
+      "restyle": 1
+    },
+    "src/lib/approvals/promotion-decision-actions.tsx": {
+      "restyle": 1
+    },
+    "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx": {
+      "restyle": 1
     }
   }
 }

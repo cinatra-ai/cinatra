@@ -1,7 +1,8 @@
 // The hand-style inventory (cinatra#6724): the counting method on short
 // sources, and the committed baseline against the working tree. The live
 // comparison is the ratchet: it fails when a component gains an own size,
-// corner, shadow, frame, capitals or letter spacing, and when the baseline is
+// corner, shadow, frame, circle, capitals or letter spacing, or restyles a
+// stock component, and when the baseline is
 // stale after a cleanup.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,13 @@ describe("the counting method", () => {
     ["a template text", "const a = `text-[0.7rem] ${size}`;", ["size: text-[0.7rem]"]],
     ["style properties", '<p style={{ fontSize: 11, textTransform: "uppercase", boxShadow: "0 1px 2px #000", borderRadius: "10px" }} />', ["size: fontSize: 11", 'letters: textTransform: "uppercase"', 'shadow: boxShadow: "0 1px 2px #000"', 'corner: borderRadius: "10px"']],
     ["a card frame", '<div className="rounded-lg border border-line bg-surface-strong p-4" />', ["frame: rounded-lg border border-line bg-surface-strong p-4"]],
+    ["a circle", '<span className="flex size-9 items-center rounded-full bg-muted" />', ["round: flex size-9 items-center rounded-full bg-muted"]],
+    [
+      "a stock component with another look, once for each component",
+      'import { Button } from "@/components/ui/button";\n<Button className={cn("w-full bg-surface", open ? "hover:rounded-lg" : "p-2")} />',
+      ["restyle: <Button> bg-surface hover:rounded-lg"],
+    ],
+    ["the same component under another name", 'import { Badge as Pill } from "../ui/badge";\n<Pill className="text-xs" />', ["restyle: <Pill> text-xs"]],
   ])("counts %s", (_name, source, found) => {
     expect(kinds(source)).toEqual(found);
   });
@@ -49,6 +57,10 @@ describe("the counting method", () => {
     ["a comment", "// text-[11px] uppercase\nconst a = 1;"],
     ["an edge and a ground without a corner", '<div className="border bg-surface p-4" />'],
     ["a round sign", '<span className="size-6 rounded-full border bg-surface" />'],
+    ["a stock component with a place and room of its own", 'import { Button } from "@/components/ui/button";\n<Button className="mt-2 w-full flex-1 gap-2 px-3 text-muted-foreground" />'],
+    ["a stock component without its edge", 'import { Input } from "@/components/ui/input";\n<Input className="border-0" />'],
+    ["a skeleton", 'import { Skeleton } from "@/components/ui/skeleton";\n<Skeleton className="h-4 w-20 rounded-lg" />'],
+    ["a component of the application", 'import { PageHeader } from "@/components/page-header";\n<PageHeader className="text-xs" />'],
     ["a frame that a state draws", '<div className="rounded-lg hover:border hover:bg-surface" />'],
   ])("does not count %s", (_name, source) => {
     expect(kinds(source)).toEqual([]);
@@ -62,7 +74,7 @@ describe("the counting method", () => {
 
 describe("the baseline", () => {
   const files = { "a.tsx": { size: 2 } };
-  const totals = { size: 2, letters: 0, corner: 0, shadow: 0, frame: 0 };
+  const totals = { size: 2, letters: 0, corner: 0, shadow: 0, frame: 0, round: 0, restyle: 0 };
 
   it("names a count that grew, one that shrank, and a new file", () => {
     const now = { totals: { ...totals, size: 1, frame: 1 }, files: { "a.tsx": { size: 1 }, "b.tsx": { frame: 1 } } };
