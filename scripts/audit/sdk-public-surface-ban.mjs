@@ -116,7 +116,9 @@ export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
   "nango-system-contract",
 ]);
 
-// Extract the set of identifiers exported as VALUES from `source`:
+// Each reader below takes the text of a file as it is and strips the comments itself.
+
+// Extract the set of identifiers exported as VALUES from `text`:
 //   - `export { A, B as C } from "…";`   → A, C
 //   - `export const X` / `export function X` / `export class X` → X
 // Deliberately EXCLUDES `export type { … }` and `export type X = …` (TYPE-only
@@ -127,7 +129,8 @@ export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
 // `export type {`). Members written as `type Foo` INSIDE a value block (mixed
 // `export { value, type Foo }` — not used in index.ts but tolerated) are
 // dropped as type-only members.
-export function valueExports(source) {
+export function valueExports(text) {
+  const source = stripComments(text);
   const names = new Set();
 
   // export { ... } [from "..."]; — capture brace body, skip `export type {`.
@@ -160,7 +163,8 @@ export function valueExports(source) {
 // module's ENTIRE value surface (flat, or under a namespace object), which a
 // name-only matcher cannot see into. Returns the list of module specifiers a
 // star re-export targets, paired with the namespace alias (or null for bare `*`).
-export function starReexports(source) {
+export function starReexports(text) {
+  const source = stripComments(text);
   const out = [];
   // export * [as Ns] from "spec";
   const re = /export\s*\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s+)?from\s*["']([^"']+)["']/g;
@@ -185,7 +189,8 @@ function isHostBusContractSpec(spec) {
 // reference to one of the named fenced constants. Conservative: only the explicit
 // FENCED_CONSTANTS identifiers, so legitimate code referencing unrelated values is
 // untouched.
-export function wrapperAliasLeaks(source) {
+export function wrapperAliasLeaks(text) {
+  const source = stripComments(text);
   const leaks = [];
   const fenced = new Set(FENCED_CONSTANTS);
   // export const|let|var NAME[: <type>] = <init...>; the type may hold `=>` and one level of braces.
@@ -206,8 +211,7 @@ export function wrapperAliasLeaks(source) {
   return leaks;
 }
 
-export function findLeaks(text) {
-  const source = stripComments(text);
+export function findLeaks(source) {
   const leaks = [];
   // 1. Direct VALUE re-exports / declarations of a capability id.
   for (const name of valueExports(source)) {

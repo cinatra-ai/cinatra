@@ -87,7 +87,7 @@ test("findLeaks does NOT flag legitimate author value exports", () => {
 
 // The host-only entry exports exactly the fenced ids, each from the module that defines it.
 const INTERNAL = readFileSync(resolve(REPO_ROOT, "packages/sdk-extensions/src/internal.ts"), "utf8");
-const exportedIds = (text) => [...valueExports(stripComments(text))].sort();
+const exportedIds = (text) => [...valueExports(text)].sort();
 const exportedModules = (text) =>
   [...new Set([...stripComments(text).matchAll(/from\s*["']\.\/([^"']+)["']/g)].map((m) => m[1]))].sort();
 
@@ -101,6 +101,20 @@ test("the host-only entry gives the same ids and modules with comments and in se
 
 test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () => {
   assert.deepEqual([...FENCED_CONSTANTS].sort(), exportedIds(INTERNAL));
+});
+
+test("each reader sees no export inside a comment and each export behind one", () => {
+  const id = "EMAIL_SEND_CAPABILITY";
+  const forms = [
+    [(t) => [...valueExports(t)], `export { ${id} } from "./x";`, `export {\n  // why\n  ${id}, /* why */\n} from "./x";`],
+    [starReexports, 'export * from "./x";', 'export /* why */ * from "./x"; // why'],
+    [wrapperAliasLeaks, `export const x = ${id};`, `export const x = // why; really\n  ${id};`],
+  ];
+  for (const [read, plain, commented] of forms) {
+    assert.equal(read(plain).length, 1, plain);
+    assert.deepEqual(read(commented), read(plain), commented);
+    assert.deepEqual(read(`// ${plain}\n/* ${plain} */`), [], plain);
+  }
 });
 
 test("findLeaks reads an export behind a comment", () => {
