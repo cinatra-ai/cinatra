@@ -2780,7 +2780,6 @@ export function scanVendorScreenDecisions({ file, text, vendors, readTags = fals
  *  already ratchets gain an entry, so this reading is seeded once and then only shrinks. */
 export const VENDOR_CODE_DECISION_RULE = "vendor-short-name-decision-in-core-code";
 
-const TAG_NAME_RE = /(?:^(?:type|kind)|(?:Type|Kind))$/;
 const CONNECTION_NAME_RE = /connector|connection/i;
 
 /** True when `node` (after unwrap) is a TAG position: an identifier, or a chain of property accesses
@@ -2797,7 +2796,7 @@ function isTagOperand(node) {
   }
   if (!(ts.isIdentifier(link) || link.kind === ts.SyntaxKind.ThisKeyword)) return false;
   const last = ts.isIdentifier(u) ? u.text : ts.isPropertyAccessExpression(u) ? u.name.text : null;
-  return last !== null && TAG_NAME_RE.test(last);
+  return last !== null && /(?:^(?:type|kind)|(?:Type|Kind))$/.test(last);
 }
 
 /** Does a name or a string in this expression or type say connector or connection? A comment does not. */
@@ -2806,8 +2805,16 @@ function namesConnection(node) {
   return ts.forEachChild(node, namesConnection) ?? false;
 }
 
-/** Does this expression end in a tag of core's own? Its last name is a tag (`row.kind`, `rows[0].kind`,
- *  `getRow().kind`, `row["kind"]`, `rowKind()`), and the expression names no connector and no connection. */
+// The names core gives a tag of its own, one or many: `RowKind`, `ROW_KIND`, `kindOf`, `ROW_KINDS`,
+// `rowKindSchema`, `KIND_ORDER`. A name that says what stands behind a tag (`systemByKind`,
+// `labelForType`, `SYSTEM_PER_KIND`) is none.
+const OWN_TAG_RE = /(?:^(?:type|kind)s?|(?:Type|Kind)s?|(?:^|_)(?:TYPE|KIND)S?)(?:Of|_?(?:Schema|Enum|Set|List|Order|SCHEMA|ENUM|SET|LIST|ORDER))?$/;
+const KEYED_BY_TAG_RE = /(?:^(?:by|for|per)|By|For|Per)(?:Type|Kind)|(?:^|_)(?:BY|FOR|PER)_(?:TYPE|KIND)/;
+const isOwnTagName = (name) => OWN_TAG_RE.test(name) && !KEYED_BY_TAG_RE.test(name);
+
+/** Does this expression end in a tag of core's own? Its last name is one (`row.kind`, `rows[0].kind`,
+ *  `getRow().kind`, `row["kind"]`, `rowKind()`, `ROW_KIND`), and the expression names no connector and
+ *  no connection. */
 function isOwnTagOperand(node) {
   let u = node && unwrap(node);
   if (!u || namesConnection(node)) return false;
@@ -2815,7 +2822,7 @@ function isOwnTagOperand(node) {
   const last = ts.isIdentifier(u) ? u.text
     : ts.isPropertyAccessExpression(u) ? u.name.text
     : ts.isElementAccessExpression(u) ? stringValue(u.argumentExpression) : null;
-  return last !== null && TAG_NAME_RE.test(last);
+  return last !== null && isOwnTagName(last);
 }
 
 function exemptTag(readTags) {
@@ -2829,18 +2836,33 @@ function exemptTag(readTags) {
 function isTagType(type) {
   const t = unwrapType(type);
   if (!t || namesConnection(t)) return false;
-  if (ts.isIndexedAccessTypeNode(t)) return TAG_NAME_RE.test(literalTypeValue(t.indexType) ?? "");
+  if (ts.isIndexedAccessTypeNode(t)) return isOwnTagName(literalTypeValue(t.indexType) ?? "");
   if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName)) return false;
-  return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : TAG_NAME_RE.test(t.typeName.text);
+  return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName(t.typeName.text);
 }
 
-// The names core gives the declaration of a tag: `RowKind`, `ROW_KINDS`, `rowKindSchema`, `KIND_ORDER`.
-const TAG_DECLARATION_RE = /(?:^(?:type|kind)s?|(?:Type|Kind)s?|(?:^|_)(?:TYPE|KIND)S?)(?:_?(?:Schema|Enum|Set|List|Order|SCHEMA|ENUM|SET|LIST|ORDER))?$/;
+const VALUE_TYPES = new Set(["Array", "ReadonlyArray", "Set", "ReadonlySet", "Promise", "Readonly", "NonNullable", "Extract", "Exclude"]);
+const VALUE_CALLS = new Set(["enum", "literal", "union", "or", "array", "set", "optional", "nullable", "nullish", "default", "catch", "freeze"]);
 
-/** Does this string or type stand in the declaration of a tag of core's own? The nearest declared name
- *  is a tag (TAG_DECLARATION_RE; for a return type the function's name) and no name around it is one of
- *  a connector or a connection, or the string picks from a tag (`Extract<Row["kind"], "…">`). Nothing
- *  outside a function's body counts for a declaration in it. */
+/** Is `child` a value of what `n` declares? A union, a list and a schema of values keep the values of
+ *  their parts. Whatever is not listed here, such as `Record<RowKind, "…">`, `Map` or `z.record`, does not. */
+function keepsValues(n, child) {
+  if (ts.isTypeReferenceNode(n)) return ts.isIdentifier(n.typeName) && VALUE_TYPES.has(n.typeName.text);
+  if (ts.isNewExpression(n)) return ts.isIdentifier(n.expression) && n.expression.text === "Set";
+  if (ts.isCallExpression(n)) return n.expression === child || (ts.isPropertyAccessExpression(n.expression) && VALUE_CALLS.has(n.expression.name.text));
+  if (ts.isConditionalTypeNode(n)) return child === n.trueType || child === n.falseType;
+  if (ts.isConditionalExpression(n)) return child !== n.condition;
+  if (ts.isBinaryExpression(n)) return [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(n.operatorToken.kind);
+  if (ts.isFunctionLike(n)) return child === n.type || child === n.body;
+  return ts.isLiteralTypeNode(n) || ts.isUnionTypeNode(n) || ts.isIntersectionTypeNode(n) || ts.isParenthesizedTypeNode(n) || ts.isArrayTypeNode(n) ||
+    ts.isTypeOperatorNode(n) || ts.isArrayLiteralExpression(n) || ts.isObjectLiteralExpression(n) || ts.isPropertyAccessExpression(n) ||
+    ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isNonNullExpression(n);
+}
+
+/** Is this string or type a value of a tag of core's own that is declared here? The nearest declared
+ *  name is a tag (isOwnTagName; for a return type the function's name), the string is a value of it
+ *  (keepsValues), and no name around it is one of a connector or a connection; or the string picks from
+ *  a tag (`Extract<Row["kind"], "…">`). Nothing outside a function's body counts for a declaration in it. */
 function declaresOwnTag(node) {
   let tag = null;
   for (let n = node.parent, child = node; n; child = n, n = n.parent) {
@@ -2853,9 +2875,12 @@ function declaresOwnTag(node) {
       ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isMethodSignature(n) || ts.isGetAccessor(n);
     const name = named ? n.name?.text : undefined;
     // `enum` is the keyword of a JSON schema, no name.
-    if (name === undefined || (ts.isPropertyAssignment(n) && name === "enum")) continue;
+    if (name === undefined || (ts.isPropertyAssignment(n) && name === "enum")) {
+      if (tag === null && name === undefined && !keepsValues(n, child)) return false;
+      continue;
+    }
     if (CONNECTION_NAME_RE.test(name)) return false;
-    tag ??= TAG_DECLARATION_RE.test(name);
+    tag ??= isOwnTagName(name);
     if (!tag) return false;
   }
   return tag === true;

@@ -2049,8 +2049,9 @@ reads it only as a whole string literal:
 | A value that a schema or a top-level constant list permits | `z.enum(["plane"])` | finding |
 | A member of a type union | `type System = "plane" \| "none"` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
-| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"`, `rows[0].kind`, `getRow().kind`, `rowKind()` | none |
-| The declaration of such a type or kind: a type, a schema, a constant, a list | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]`, `rowKindSchema`, `function rowKind(): "plane" \| "run"` | none |
+| Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"`, `rows[0].kind`, `getRow().kind`, `rowKind()`, `ROW_KIND`, `kindOf(row)`, `ROW_KINDS.includes("plane")` | none |
+| A value of such a type or kind where core declares it: a union, a list, a schema, a constant | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]`, `rowKindSchema = z.enum(["plane"])`, `function rowKind(): "plane" \| "run"` | none |
+| Any other string in such a declaration | `type RowKind = Record<OtherKind, "plane" \| "none">`, `rowKindSchema = z.record(z.string(), z.enum(["plane"]))` | finding |
 | A pick from such a type or kind | `Extract<Row["kind"], "plane">` | none |
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
@@ -2060,10 +2061,17 @@ reads it only as a whole string literal:
 A type or kind belongs to a connector or a connection when its own name or a name around it says so:
 `connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`,
 `function openConnector(kind: …)`. Stated limits: a kind of anything else, `providerKind` too, is
-core's own. A declaration counts as one of a kind when its name ends in `type` or `kind`, also in the
-plural or with `Schema`, `Enum`, `Set`, `List` or `Order` after it; a list with another ending, such
-as `ROW_KIND_VALUES`, is a finding. So is a kind that is changed before the comparison, such as
-`(row.kind ?? "run") === "plane"`.
+core's own. A name is one of a kind when it ends in `type` or `kind`, in any case, also in the plural or
+with `Of`, `Schema`, `Enum`, `Set`, `List` or `Order` after it. Any other name is judged like the rest:
+`ROW_KIND_VALUES`, and a name that says what stands behind a kind, with `By`, `For` or `Per` before it,
+such as `SystemByKind` or `labelForKind(row.kind)`. So is a kind that is changed before the comparison,
+such as `(row.kind ?? "run") === "plane"`.
+
+In a declaration the name is not enough: the string has to be a value of the kind. Unions, arrays, `Set`,
+`Promise`, `Readonly`, `NonNullable`, `Extract`, `Exclude`, a returned value, a list in `Object.freeze` or
+`new Set`, and the schema calls `enum`, `literal`, `union`, `or`, `array`, `set`, `optional`, `nullable`,
+`nullish`, `default` and `catch` keep it one. Behind anything else, such as `Record`, `Map`, `z.record` or
+a mapped type, a string is judged like any other.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 

@@ -156,8 +156,11 @@ describe("the outside system a connector declares", () => {
   const hit = (reading: string, name: string) => [expect.stringMatching(new RegExp(`^${RULE}: .*\\b${name}\\b.* \\[${reading}\\]$`))];
   const at = (files: Files, reading: string) => found(files).filter((f) => f.endsWith(`[${reading}]`));
 
-  const OWN_TAGS = ["rows[0].kind", "rows[0]?.kind", "getRow().kind", "row!.kind", "(row as Row).kind", 'row["kind"]', "(await load()).kind", "row.getKind()", "rowKind()", "row /* connector */.kind", "rows[0] /* connection */.kind"];
-  const CONNECTION_TAGS = ["connectors[0].kind", "getConnection().kind", "connector!.kind", "(row as ConnectorRow).kind", 'connection["kind"]', "row.getConnectorKind()"];
+  const OWN_TAGS = ["rows[0].kind", "rows[0]?.kind", "getRow().kind", "row!.kind", "(row as Row).kind", 'row["kind"]', "(await load()).kind", "row.getKind()", "rowKind()", "row /* connector */.kind", "rows[0] /* connection */.kind",
+    "ROW_KIND", "ROW_TYPE", "KIND", "rows.ROW_KIND", "kindOf(row)", "rowTypeOf(row)"];
+  const CONNECTION_TAGS = ["connectors[0].kind", "getConnection().kind", "connector!.kind", "(row as ConnectorRow).kind", 'connection["kind"]', "row.getConnectorKind()", "CONNECTOR_KIND", "connectionKindOf(row)"];
+  // A name that says what stands behind a kind is no kind.
+  const KEYED_BY_TAG = ["systemByKind(row.kind)", "row.systemByType", "SYSTEM_BY_KIND", "labelForKind(row.kind)", "SYSTEM_PER_TYPE", "SYSTEMS[row.kind]", "kinds.system"];
   const compared = (tag: string, name: string): [string, string][] => ["ts", "tsx"].flatMap((kind) =>
     [`const a = ${tag} === "${name}";`, `switch (${tag}) { case "${name}": break; }`].map((text): [string, string] => [`src/lib/mark.${kind}`, text]));
 
@@ -166,12 +169,28 @@ describe("the outside system a connector declares", () => {
     for (const [file, text] of compared(tag, "quill")) expect(found({ [file]: text }), file).toHaveLength(1);
   });
 
-  it.each(CONNECTION_TAGS)("refuses an ordinary word where core compares %s", (tag) => {
+  it.each([...CONNECTION_TAGS, ...KEYED_BY_TAG])("refuses an ordinary word where core compares %s", (tag) => {
     for (const [file, text] of compared(tag, "lane")) expect(found({ [file]: text }), file).toHaveLength(1);
   });
 
+  it("accepts an ordinary word where core asks its own list of kinds", () => {
+    for (const list of ["ROW_KINDS", "ROW_TYPES", "rowKinds", "ROW_KIND_LIST"]) {
+      expect(found(code(`const a = ${list}.includes("lane");`)), list).toEqual([]);
+      expect(found(code(`const a = ${list}.includes("quill");`)).length, list).toBeGreaterThan(0);
+    }
+    for (const list of ["ROW_KINDS", "rowKindSet"]) expect(found(code(`const a = ${list}.has("lane");`)), list).toEqual([]);
+    for (const list of ["SYSTEMS", "CONNECTOR_KINDS", "SYSTEMS_BY_KIND"]) expect(found(code(`const a = ${list}.includes("lane");`)), list).toHaveLength(1);
+  });
+
   it.each([
-    'export const rowKindSchema = z.enum(["lane", "run"]);', 'const ROW_KIND_SCHEMA = z.enum(["lane"]);', 'function rowKind(): "lane" | "run" { return "run"; }',
+    'export const rowKindSchema = z.enum(["lane", "run"]);',
+    'const ROW_KIND = "lane";', 'type RowKind = ("lane" | "run")[];', 'type RowKind = readonly ("lane" | "run")[];', 'type RowKinds = ReadonlySet<"lane" | "run">;',
+    'type RowKind = "lane" | (string & {});', 'type RowKind<T> = T extends string ? "lane" | "run" : never;', 'type RowKind = Exclude<"lane" | "run", "run">;',
+    'const ROW_KINDS = new Set(["lane", "run"]);', 'const ROW_KINDS = Object.freeze(["lane", "run"] as const);',
+    'const rowKindSchema = z.union([z.literal("lane"), z.literal("run")]);', 'const rowKindSchema = z.enum(["lane", "run"]).optional().default("lane");',
+    'const rowKindsSchema = z.array(z.enum(["lane"])).min(1);', 'const row = z.object({ kind: z.enum(["lane"]).nullable() });',
+    'const rowKind = (row: Row): "lane" | "run" => row.k;', 'async function rowKind(): Promise<"lane" | "run"> { return "run"; }', 'const rowKind = (row.k as "lane" | "run") ?? "run";',
+    'interface Row { kind: (row: Row) => "lane" | "run" }', 'const ROW_KIND_SCHEMA = z.enum(["lane"]);', 'function rowKind(): "lane" | "run" { return "run"; }',
     'class Row { rowKind(): "lane" | "run" { return "run"; } }', 'interface Row { getKind(): "lane" | "run" }', 'type A = Extract<NonNullable<Row["kind"]>, "lane" | "run">;',
     'function listConnectors() { type RowKind = "lane" | "run"; }',
     'type A = Extract<Row /* connector */["kind"], "lane" | "run">;',
@@ -183,6 +202,11 @@ describe("the outside system a connector declares", () => {
   it.each([
     'type A = Record<RowKind, "lane" | "none">;', 'const a = new Map<RowKind, "lane" | "none">();', 'function openConnector(kind: "lane" | "none") {}',
     'interface Port { openConnection(kind: "lane" | "none"): void }', 'function connectorKind(): "lane" | "none" { return "none"; }', 'function rowKind() { let a: "lane" | "none"; }',
+    // The name of the declaration says kind, the string is no value of it.
+    'type SystemByKind = Record<RowKind, "lane" | "none">;', 'type SystemByKind = "lane" | "none";', 'type RowKind = Record<OtherKind, "lane" | "none">;',
+    'type RowKind = { [K in OtherKind]: "lane" | "none" };', 'type RowKind = Map<OtherKind, "lane" | "none">;', 'type RowKind<T extends "lane" | "none"> = T;',
+    'const rowKinds = new Map<string, "lane" | "none">();', 'function rowKind(): Record<string, "lane" | "none"> { return {}; }', 'const SYSTEM_BY_KIND = "lane";',
+    'const rowKindSchema = z.record(z.string(), z.enum(["lane"]));', 'const rowKindSchema = z.map(z.string(), z.literal("lane"));', 'const systemForType = z.enum(["lane"]);',
   ])("refuses an ordinary word in the declaration %s", (text) => {
     expect(found(code(text))).toHaveLength(1);
   });
