@@ -198,6 +198,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/capability-lookup-gate.mjs` (cinatra#7808). The root
+     Vitest suite checks SDK capability ids against core and pinned pack
+     code. The recorded list may only shrink within a stage. See
+     `scripts/audit/capability-lookup-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
@@ -215,6 +219,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      also be absent from the base jobs. The list requires stage 3.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
+   - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
+     string literals, template pieces and regular expressions in core's product
+     code that are core's own package scope or an open name in it. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
+     place. See
+     [core-own-scope-gate.md](core-own-scope-gate.md) for what it reads and
+     its limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -2664,8 +2677,8 @@ The rules the helper holds for every gate:
 - **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
   gate with a line that names the reason — a flag-like or malformed reference, a merge
   group's event file that is unreadable or names no base commit,
-  a reference that does not resolve, a floor file that is not on the base, a
-  base copy that does not parse. The guard never passes in silence.
+  a reference that does not resolve, a floor file that is not on the base or
+  cannot be read there, a base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
 - **A base that moved** (cinatra#5743): growth against the base's head is
@@ -2987,7 +3000,7 @@ SANCTIONED extension→host paths, each grant- or contract-guarded:
   no SDK type import is needed to compile against an older host.
 - **Frozen pure-data contract ids** (queue names, config keys): inlined
   connector-local constants documented as serialization contracts (e.g. the
-  `twenty-pointer-repair` job name), with the host registry
+  `crm-pointer-repair` job name), with the host registry
   (`BACKGROUND_JOB_NAMES`, …) staying the single authority.
 
 ## Scanner correctness (historical)
