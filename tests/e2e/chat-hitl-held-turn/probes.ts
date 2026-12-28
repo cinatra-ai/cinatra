@@ -175,15 +175,22 @@ export async function addAssistant(handle: string, organizationId: string): Prom
   const userId = `e2e-${handle}`;
   const packageName = `@example/${handle}`;
   const s = `"${SCHEMA}"`;
-  const remove = () =>
+  /** All or nothing: the connection ends after a failure, and with it what it has begun. */
+  const atOnce = (change: (c: Client) => Promise<void>) =>
     withClient(async (c) => {
+      await c.query("BEGIN");
+      await change(c);
+      await c.query("COMMIT");
+    });
+  const remove = () =>
+    atOnce(async (c) => {
       for (const table of ["assistant_audience", "installed_extension", "agent_templates", "assistant_handles"]) {
         await c.query(`DELETE FROM ${s}."${table}" WHERE package_name = $1`, [packageName]);
       }
       await c.query(`DELETE FROM public."user" WHERE id = $1`, [userId]);
     });
   await remove(); // What a run left behind that was ended in the middle.
-  await withClient(async (c) => {
+  await atOnce(async (c) => {
     const row = (text: string, ...values: unknown[]) => c.query(`INSERT INTO ${text}`, values);
     await row(
       `public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt", "userType", role) VALUES ($1, 'Helper', $2, true, now(), now(), 'assistant', 'user')`,
