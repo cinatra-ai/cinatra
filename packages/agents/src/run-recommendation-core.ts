@@ -749,7 +749,15 @@ async function resolveDecisionHold(
   runId: string,
   holdRef: string | undefined,
 ): Promise<{ ok: true; holdId: string | null } | { ok: false }> {
-  const park = await readRecommendationParkForRun(runId).catch(() => null);
+  let park: ParkRow | null;
+  try {
+    park = await readRecommendationParkForRun(runId);
+  } catch (err) {
+    // An unread hold is not "no hold": without its offer a confirm would
+    // replace the whole choice. Refuse before anything is written.
+    console.error("[resolveDecisionHold] hold read failed for run=%s:", runId, err);
+    return { ok: false };
+  }
   if (!holdRef) return { ok: true, holdId: park?.id ?? null };
   const claimed = decodeRecommendationHoldRef(holdRef);
   const matches =

@@ -247,12 +247,24 @@ describe("releaseAndDispatch — a live park is never reported as dispatched (ci
   it("FAIL-CLOSED: an UNREADABLE park after release is treated as still-held", async () => {
     // "I could not confirm the release" must never become "dispatched".
     releaseRecommendationParkForRun.mockResolvedValue(false);
-    readRecommendationParkForRun.mockImplementation(async () => {
-      throw new Error("park read down");
-    });
+    readRecommendationParkForRun
+      .mockResolvedValueOnce({ id: "park-1", checkpoint: "recommendation", status: "parked" })
+      .mockRejectedValue(new Error("park read down"));
     const res = await skipRunRecommendationAction({ runId: "run-1" });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error).toMatch(/could not release/i);
+    expect(triggerAgentRun).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: an unread hold lets the skip be written
+  it("FAIL-CLOSED: an UNREADABLE park before the decision writes no skip", async () => {
+    readRecommendationParkForRun.mockRejectedValue(new Error("park read down"));
+    const res = await skipRunRecommendationAction({ runId: "run-1" });
+    expect(
+      writeRunRecommendationSkip.mock.calls, "an unread hold lets the skip be written",
+    ).toEqual([]);
+    expect(res.ok).toBe(false);
+    expect(releaseRecommendationParkForRun).not.toHaveBeenCalled();
     expect(triggerAgentRun).not.toHaveBeenCalled();
   });
 

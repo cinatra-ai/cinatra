@@ -167,10 +167,29 @@ describe("RESUME rides the VERIFIED release, never the call", () => {
   });
 
   it("an UNREADABLE park emits NO resume (fail-closed: unconfirmed ≠ released)", async () => {
-    readRecommendationParkForRun.mockRejectedValue(new Error("park read down"));
+    readRecommendationParkForRun
+      .mockResolvedValueOnce({ id: "park-1", checkpoint: "recommendation", status: "parked" })
+      .mockRejectedValue(new Error("park read down"));
     const res = await skipRunRecommendationAction({ runId: "run-1" });
     expect(res.ok).toBe(false);
     expect(publishRecommendationHoldResume).not.toHaveBeenCalled();
+  });
+
+  // red-first-expect: an unread hold lets the decision through
+  it.each([
+    { name: "confirm", decide: () => confirmRunRecommendationAction(CONFIRM_INPUT) },
+    { name: "skip", decide: () => skipRunRecommendationAction({ runId: "run-1" }) },
+  ])("a $name without a hold reference writes nothing when the hold read fails", async ({ decide }) => {
+    // Only the first read fails; every later one would answer.
+    readRecommendationParkForRun.mockRejectedValueOnce(new Error("park read down"));
+    const res = await decide();
+    expect(res, "an unread hold lets the decision through").toEqual({
+      ok: false, error: RECOMMENDATION_DECISION_REFUSAL,
+    });
+    expect(confirmRunSkillSelectionAction).not.toHaveBeenCalled();
+    expect(writeRunRecommendationSkip).not.toHaveBeenCalled();
+    expect(releaseRecommendationParkForRun).not.toHaveBeenCalled();
+    expect(triggerAgentRun).not.toHaveBeenCalled();
   });
 
   it("an UNAUTHORIZED confirm never touches the wire", async () => {

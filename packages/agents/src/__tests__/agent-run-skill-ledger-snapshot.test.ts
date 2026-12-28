@@ -217,7 +217,7 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
 
     expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledTimes(1);
     expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledWith(
-      run, "@example/notes",
+      run, "@example/notes", { failOnReadError: true },
     );
 
     // The writer is invoked with the run id + the resolved skills, kind=installed.
@@ -242,7 +242,9 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     );
     skillLedgerMock.resolveAssignedSkillIdsForRun.mockResolvedValue(["leaf", "twig"]);
     await runAgentBuilderExecutionJob({ runId: run.id }, "job-choice");
-    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledExactlyOnceWith(run, "made-up-agent");
+    expect(skillLedgerMock.resolveAssignedSkillIdsForRun).toHaveBeenCalledExactlyOnceWith(
+      run, "made-up-agent", { failOnReadError: true },
+    );
   }
 
   it("snapshots only the selected skills", async () => {
@@ -281,6 +283,41 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     });
     await startWithSkills();
     expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
+  });
+
+  async function startWithUnreadAssignments() {
+    const run = makeRun();
+    storeMock.readAgentRunById.mockResolvedValue(run);
+    storeMock.readAgentTemplateById.mockResolvedValue(
+      makeTemplate("made-up-agent", {
+        properties: { topic: { type: "string" } },
+        required: ["topic"],
+      }),
+    );
+    skillLedgerMock.resolveAssignedSkillIdsForRun.mockRejectedValue(new Error("assignments unavailable"));
+    await runAgentBuilderExecutionJob({ runId: run.id }, "job-unread");
+  }
+
+  // red-first-expect: an unread assignment rewrites the record
+  it.each([
+    { kind: "unanswered" },
+    { kind: "selected", selections: [{ skillId: "leaf" }] },
+  ])("leaves the record alone when the assigned skills cannot be read: $kind", async (choice) => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue(choice);
+    await startWithUnreadAssignments();
+    expect(
+      skillLedgerMock.snapshotSkillsAtRunStart.mock.calls,
+      "an unread assignment rewrites the record",
+    ).toEqual([]);
+  });
+
+  // red-first-pin: clears the record after a skip even when the assigned skills cannot be read
+  it("clears the record after a skip even when the assigned skills cannot be read", async () => {
+    skillLedgerMock.readRunSkillChoice.mockReturnValue({ kind: "none" });
+    await startWithUnreadAssignments();
+    expect(skillLedgerMock.snapshotSkillsAtRunStart).toHaveBeenCalledWith({
+      runId: "run-ledger-1", skills: [],
+    });
   });
 
   it("skips the snapshot for templates without a packageName (legacy / DB-only)", async () => {

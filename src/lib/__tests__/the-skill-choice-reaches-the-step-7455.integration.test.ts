@@ -495,6 +495,48 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     }
   });
 
+  it("A choice changed while the run waits replaces the stored record -7455", async () => {
+    const { recordSkillExposure } = await import("@/lib/agent-run-skills-used");
+    // Back to the wait for input, as after a pause during setup.
+    const wait = (id: string) => admin.query(
+      `UPDATE "${schema}".agent_runs SET status = 'pending_input', error = NULL WHERE id = $1`, [id]);
+    const runId = await newRun();
+    keep(runId, [alpha, beta]);
+    expect(await recordedByTheWorker(runId)).toEqual([alpha, beta]);
+
+    await wait(runId);
+    keep(runId, [beta]);
+    expect(await recordedByTheWorker(runId)).toEqual([beta]);
+
+    await wait(runId);
+    await clearEveryBox(runId);
+    expect(await recordedByTheWorker(runId)).toEqual([]);
+
+    // A skill the model already received stays in the record.
+    const stepped = await newRun();
+    keep(stepped, [alpha, beta]);
+    expect(await recordedByTheWorker(stepped)).toEqual([alpha, beta]);
+    recordSkillExposure({ runId: stepped, exposures: [{
+      skillId: alpha, skillKind: "installed", deliveryMode: "system_prompt_inline", invocationAttributable: false,
+    }] });
+    await wait(stepped);
+    await clearEveryBox(stepped);
+    expect(await recordedByTheWorker(stepped)).toEqual([alpha]);
+  });
+
+  it("A failed assignment read leaves the stored record alone -7455", async () => {
+    const runId = await newRun();
+    keep(runId, [alpha]);
+    expect(await recordedByTheWorker(runId)).toEqual([alpha]);
+    await admin.query(`UPDATE "${schema}".agent_runs SET status = 'pending_input' WHERE id = $1`, [runId]);
+    await admin.query(`ALTER TABLE "${schema}".custom_skill_assignments RENAME TO unavailable`);
+    try {
+      expect(await recordedByTheWorker(runId)).toEqual([alpha]);
+    } finally {
+      await admin.query(`ALTER TABLE "${schema}".unavailable RENAME TO custom_skill_assignments`);
+    }
+  });
+
   it("The step rejects a failed selection read -7455", async () => {
     await expectFailedRead("run_selected_skill_revisions");
   });

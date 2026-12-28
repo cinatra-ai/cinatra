@@ -4653,8 +4653,8 @@ async function runAgentBuilderExecutionJobInner(
   //
   // This is the single per-run seam: every producer (LangGraph/MCP `agent_run`,
   // WayFlow/A2A) enqueues AGENT_BUILDER_EXECUTION, which this worker consumes
-  // exactly once per dispatch. The write is idempotent (ON CONFLICT DO NOTHING)
-  // so re-entry on resume is safe, and best-effort — a ledger write must never
+  // exactly once per dispatch. The write replaces the plan of an earlier start, so
+  // re-entry on resume is safe, and best-effort — a ledger write must never
   // fail a run.
   // ---------------------------------------------------------------------------
   // Point R — headless skill RECOMMENDATION (cinatra#2041, epic #2037 S3).
@@ -4667,9 +4667,13 @@ async function runAgentBuilderExecutionJobInner(
     // is auto-applied, which would otherwise fail delivery), AND it is the
     // computed fallback the snapshot uses for an unanswered run.
     let assignedSkillIds: string[] = [];
+    let assignedRead = true;
     try {
-      assignedSkillIds = await resolveAssignedSkillIdsForRun(run, template.packageName);
+      assignedSkillIds = await resolveAssignedSkillIdsForRun(run, template.packageName, {
+        failOnReadError: true,
+      });
     } catch (err) {
+      assignedRead = false;
       console.warn(
         `[agent-builder] assigned-skill resolve failed for run ${runId}:`,
         err instanceof Error ? err.message : String(err),
@@ -4711,13 +4715,16 @@ async function runAgentBuilderExecutionJobInner(
       });
       const permitted = choice.kind === "selected" ? new Set(assignedSkillIds) : null;
       const recorded = permitted ? skillIds.filter((id) => permitted.has(id)) : skillIds;
-      await snapshotSkillsAtRunStart({
-        runId,
-        skills: recorded.map((skillId) => ({
-          skillId,
-          skillKind: "installed" as const,
-        })),
-      });
+      // Unread assignments are not "no skills": keep the record as it is.
+      if (assignedRead || choice.kind === "none") {
+        await snapshotSkillsAtRunStart({
+          runId,
+          skills: recorded.map((skillId) => ({
+            skillId,
+            skillKind: "installed" as const,
+          })),
+        });
+      }
     } catch (err) {
       console.warn(
         `[agent-builder] skill-usage ledger snapshot failed for run ${runId}:`,
