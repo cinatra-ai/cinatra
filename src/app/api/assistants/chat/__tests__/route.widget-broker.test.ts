@@ -337,6 +337,16 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     );
   });
 
+  it("says that the window cannot join a running answer, and the signed-in page does not (cinatra#7964)", async () => {
+    await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz" }));
+    await POST(new Request("https://app.test/api/assistants/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "th-1", messages: [{ role: "user", content: "hi" }] }),
+    }));
+    expect(streamAgUiChatTurn.mock.calls.map(([asked]) => asked.cannotJoin)).toEqual([true, undefined]);
+  });
+
   it("supplies a mintResumeToken callback that mints a RUN-BOUND resume token from the server-verified principal (S5 #1221)", async () => {
     const priorSecret = process.env.BETTER_AUTH_SECRET;
     process.env.BETTER_AUTH_SECRET = "test-secret-broker-mint";

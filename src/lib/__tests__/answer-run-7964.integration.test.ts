@@ -34,13 +34,14 @@ async function conversation(scalars: Record<string, unknown> = {}): Promise<stri
 }
 
 /** One question of the page. `messageId` undefined: a page from before this change. */
-function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal): Promise<Response> {
+function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal, window = false): Promise<Response> {
   return route.streamAgUiChatTurn({
     request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),
     threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
     container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
     runProducer,
     ...(messageId ? { answer: { messageId, promptMessageId: "p-1" } } : {}),
+    ...(window ? { cannotJoin: true } : {}),
   } as Parameters<Route["streamAgUiChatTurn"]>[0]);
 }
 
@@ -210,17 +211,20 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(JSON.stringify(reconstructThreadPayload(threadId))).toContain("agent-run-1");
   });
 
-  it("gives up the place of an answer whose page is from before the change, and lets it go on", async () => {
+  it.each([
+    ["is from before the change", undefined, false],
+    ["is the window on a public site", "m-1", true],
+  ])("gives up the place of an answer whose page %s, and lets it go on", async (_, messageId, window) => {
     const threadId = await conversation();
     const page = new AbortController();
     const first = held("The first answer");
-    await (await ask(threadId, first.producer, undefined, page.signal)).body!.getReader().read();
+    await (await ask(threadId, first.producer, messageId, page.signal, window)).body!.getReader().read();
     page.abort();
     await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("left");
     const from = Date.now();
     const next = held("The next answer");
     next.release();
-    expect(await (await ask(threadId, next.producer)).text()).toContain("The next answer");
+    expect(await (await ask(threadId, next.producer, messageId && "m-2", undefined, window)).text()).toContain("The next answer");
     expect(Date.now() - from).toBeLessThan(2_000);
     first.release();
     await expect.poll(async () => turns(threadId)).toMatchObject([

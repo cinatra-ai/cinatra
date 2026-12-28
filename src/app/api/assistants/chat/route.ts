@@ -681,6 +681,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // turn keeps its attribution.
     producerAssistantUserId: assistantUserId,
     answer: parsed.data.answer,
+    cannotJoin: true,
     // cinatra#2650 — the widget's container comes from the SERVER-VERIFIED
     // principal this branch already built (the CLOSED widget binding's reserved
     // built-in package + the canonical instance the dual-token sequence pinned).

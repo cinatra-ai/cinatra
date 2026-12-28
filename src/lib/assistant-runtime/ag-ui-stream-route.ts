@@ -157,6 +157,10 @@ export async function streamAgUiChatTurn(params: {
   userId: string;
   isAdmin: boolean;
   runProducer: AgUiChatRunProducer;
+  /** After it was opened again, this page cannot join a running answer and has no
+   *  "Stop" for it: the window on a public site. So its answer gives up its place when
+   *  the page goes away, and the person can ask at once (cinatra#7964). */
+  cannotJoin?: boolean;
   /**
    * OPTIONAL resume-credential mint (S5 broker-auth widget path, cinatra#1221).
    * Given the freshly-minted `runId`, returns a DISTINCT run-bound resume token
@@ -284,12 +288,13 @@ export async function streamAgUiChatTurn(params: {
   }
   touchAssistantThread(threadId);
   // cinatra#7964: the run owns its answer, and this response only reads its log. A page
-  // that goes away changes nothing: the answer goes on, and the next page joins it.
+  // that goes away changes nothing: the answer goes on, and the next page joins it. The
+  // answer of a page that cannot do so goes on too, but it holds up nobody.
   //
   // 2026-12-28, for one release: a page from before "Stop" was a request names no
   // message. It stops by closing its connection, so its answer then gives up its place
   // and does not hold up the next question. It goes on as the others do.
-  const closingFreesPlace = !params.answer;
+  const closingFreesPlace = params.cannotJoin === true || !params.answer;
   let answer: Awaited<ReturnType<typeof startAnswer>>;
   try {
     answer = await startAnswer({
