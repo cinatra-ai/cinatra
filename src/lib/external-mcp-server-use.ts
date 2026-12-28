@@ -1,7 +1,7 @@
 import "server-only";
 
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
-import { readNangoConnectionById, type NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
+import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 import {
   enforceConnectionUseForCall,
   refuseConnectionForCall,
@@ -21,8 +21,9 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-conf
  * May this call use a registered outside server (cinatra#7169)?
  *
  * One statement reads the registration, the record of its saved connection and
- * the membership of the person. The answer rests on that one reading, and the
- * caller uses only what is returned: the address, the settings and the key.
+ * the membership of the person. The teams, the projects and the sharing setting
+ * are read right after it, and the role once more for the projects. The caller
+ * uses only what is returned: the address, the settings and the key.
  *
  * The organization that counts is the one on the record of the connection; the
  * registration itself has none. A registration of one person serves that
@@ -46,20 +47,30 @@ type UseRow = ExternalMcpServerRow & {
 
 const CONNECTOR_KEY = "externalMcp";
 
+const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
+const database = () => getPooledDb({ name: "external-mcp-server-use", connectionString: getPostgresConnectionString });
+
 async function readForUse(serverId: string, call: ConnectionCall): Promise<UseRow | null> {
-  const s = `"${postgresSchema.replaceAll('"', '""')}"`;
-  const pool = getPooledDb({ name: "external-mcp-server-use", connectionString: getPostgresConnectionString });
-  const { rows } = await pool.query<UseRow>(
+  const { rows } = await database().query<UseRow>(
     `SELECT r.*,
-            (SELECT to_jsonb(c) FROM ${s}."nango_connection" c
+            (SELECT to_jsonb(c) FROM ${SCHEMA}."nango_connection" c
               WHERE c.connector_key = $2 AND c.connection_id = r.nango_connection_id AND c.deleted_at IS NULL LIMIT 1) AS connection,
             (SELECT m.role FROM public."member" m
               WHERE m."organizationId" = $3 AND m."userId" = $4 LIMIT 1) AS member_role
-       FROM ${s}."external_mcp_servers" r
+       FROM ${SCHEMA}."external_mcp_servers" r
       WHERE r.id = $1`,
     [serverId, CONNECTOR_KEY, call.organizationId, call.userId],
   );
   return rows[0] ?? null;
+}
+
+/** Is the record of a connection, with every field it has, still the one that was read? */
+async function stillStands(record: NonNullable<UseRow["connection"]>): Promise<boolean> {
+  const { rows } = await database().query(
+    `SELECT 1 FROM ${SCHEMA}."nango_connection" c WHERE c.id = $1 AND to_jsonb(c) = $2::jsonb`,
+    [record.id, JSON.stringify(record)],
+  );
+  return rows.length === 1;
 }
 
 /**
@@ -88,7 +99,7 @@ function isOpenToCall(row: ExternalMcpServerRow, call: ConnectionCall): boolean 
  *
  * `readKey` refuses too. The key store knows a connection by an id that can be
  * given out again, so the key counts only when the record this call was decided
- * on still stands after the key was read.
+ * on still stands, unchanged, after the key was read.
  */
 export async function decideExternalMcpServerUse(
   serverId: string,
@@ -147,13 +158,7 @@ export async function decideExternalMcpServerUse(
   await enforceConnectionUseForCall({ identity, call, orgRole, source: "external-mcp-server-use" });
   const readKey = async () => {
     const key = await readExternalMcpServerKey(server);
-    const now = await readNangoConnectionById(identity.id);
-    const unchanged =
-      now?.connectorKey === identity.connectorKey &&
-      now.connectionId === identity.connectionId &&
-      now.organizationId === identity.organizationId &&
-      now.ownerUserId === identity.ownerUserId;
-    if (unchanged) return key;
+    if (await stillStands(c)) return key;
     return refuse("connection_changed", "The connection of this server changed during the call. Start the call again.");
   };
   return { server, readKey };

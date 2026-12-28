@@ -379,6 +379,9 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ["another owner", "owner_user_id", OUTSIDER],
     ["another connection id", "connection_id", randomUUID()],
     ["another connector", "connector_key", "another"],
+    ["another package", "connector_package_id", "another"],
+    ["another time of its making", "created_at", "2026-01-01T00:00:00Z"],
+    ["the mark of a disconnect", "deleted_at", "2026-01-01T00:00:00Z"],
   ])("refuses a call whose record got %s before its key arrived", async (_name, column, value) => {
     const { server, recordId } = await register(true, "organization");
     onTestFinished(() => deleteExternalMcpServer(server.id));
