@@ -500,24 +500,26 @@ export type ExtensionSearchResult = {
   score: number;
 };
 
+/**
+ * The words of a question or a name that this search compares. The word
+ * "artifact" says the kind, which every result has, so it tells no extension
+ * from another and counts on neither side.
+ */
 function tokenize(s: string): string[] {
   return s
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/g, " ")
     .split(/\s+/)
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2 && t !== "artifact" && t !== "artifacts");
 }
 
 /**
  * The words a question is compared with: the extension's name, and the package
  * without its scope, so a package is still found by its own words when it
- * declares another name. The word "artifact" says the kind, which every result
- * of this search has, so it tells no extension from another.
+ * declares another name.
  */
 function searchWords(packageName: string, label: string): string[] {
-  return tokenize(`${label} ${derivedKindLabel(packageName)}`).filter(
-    (word) => word !== "artifact" && word !== "artifacts",
-  );
+  return tokenize(`${label} ${derivedKindLabel(packageName)}`);
 }
 
 export async function searchArtifactExtensions(opts: {

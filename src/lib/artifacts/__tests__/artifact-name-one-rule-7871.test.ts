@@ -64,7 +64,7 @@ const found = async (query: string) =>
 
 beforeEach(() => {
   listArtifactsMock.mockReturnValue(
-    [...both("field-note-artifact"), ...both("trip-log-artifact")].map((name) => ({
+    [...both("field-note-artifact"), ...both("trip-log-artifact"), ...both("art-artifact")].map((name) => ({
       type: `${name}:artifact`,
       isArtifact: { accepts: { file: { mimeTypes: ["text/markdown"] } }, skills: {} },
     })),
@@ -102,11 +102,14 @@ describe("one name rule for the artifact extensions of every vendor", () => {
 
   // red-first-expect: to deeply equal
   it("finds the extensions of both vendors by the declared name, with the same label and score", async () => {
-    const results = await searchArtifactExtensions({ query: "journey" });
-    expect(results.map((r) => ({ label: r.label, score: r.score }))).toEqual([
-      { label: "Journey", score: 1 },
-      { label: "Journey", score: 1 },
-    ]);
+    for (const query of ["journey", "journey artifact"]) {
+      const results = await searchArtifactExtensions({ query });
+      expect(results.map((r) => r.packageName).sort()).toEqual(both("trip-log-artifact"));
+      expect(results.map((r) => ({ label: r.label, score: r.score }))).toEqual([
+        { label: "Journey", score: 1 },
+        { label: "Journey", score: 1 },
+      ]);
+    }
   });
 
   // red-first-pin: finds both by a word of the package that the declared name does not hold
@@ -120,5 +123,6 @@ describe("one name rule for the artifact extensions of every vendor", () => {
     expect(await found("acme")).toEqual([]);
     expect(await found("cinatra")).toEqual([]);
     expect(await found("artifact")).toEqual([]);
+    expect(await found("artifacts")).toEqual([]);
   });
 });
