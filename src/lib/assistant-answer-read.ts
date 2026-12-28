@@ -172,25 +172,25 @@ export function showRanTools(messages: Message[], ran: ReadonlyArray<RanAnswer>,
 /**
  * A call that the provider reported has an id of the provider, and the server never sees
  * that id. So the calls are counted by name: only when a tool ran more often than the
- * answer says is there one to add. No call is there twice.
+ * answer says is there one to add. No call is there twice, also when a page saved one
+ * that was added before.
  */
 function withRanTools(message: Message, ran: RanTool[], several: boolean): Message {
   const trace = listOf(message.parts);
   const [group, ...groups] = listOf(message.thoughtGroups);
   const traced = trace.filter((part) => part.kind === "tool_call");
   const calls = traced.length > 0 ? traced : listOf(group?.toolCalls);
-  const shown = new Set(calls.map((call) => call.id));
-  const own = new Set<unknown>(ran.map((tool) => tool.id));
   // An agent has its own way into the answer, and another server can have a tool of this name.
-  const reported = calls.filter((call) =>
-    !own.has(call.id) && !call.runId && (call.serverLabel === undefined || call.serverLabel === "cinatra"));
+  const shown = calls.filter((call) => !call.runId && (call.serverLabel === undefined || call.serverLabel === "cinatra"));
   const ended = new Set<unknown>();
   const added: Message[] = [];
   for (const { id, name, failed } of ran) {
-    const at = reported.findIndex((call) => call.name === name);
-    const call = at < 0 ? undefined : reported.splice(at, 1)[0]!;
-    if (call && call.status !== "completed" && !failed) ended.add(call.id);
-    if (!call && !shown.has(id)) added.push({ id, name, status: failed ? "failed" : "completed" });
+    const at = shown.findIndex((call) => call.name === name);
+    if (at < 0) added.push({ id, name, status: failed ? "failed" : "completed" });
+    else {
+      const [call] = shown.splice(at, 1);
+      if (!failed && call!.status !== "completed") ended.add(call!.id);
+    }
   }
   if (added.length === 0 && ended.size === 0) return message;
   const end = (call: Message): Message => (ended.has(call.id) ? { ...call, status: "completed" } : call);

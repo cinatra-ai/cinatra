@@ -279,6 +279,15 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
       expect(shown()).toEqual([question, ["a1", "I look.", [["dashboards_create", "completed"]]]]);
     });
 
+    it("is not shown of an older answer to the same question that no page saved", async () => {
+      await db.query(
+        `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, status, message_id, prompt_message_id, ran_tools, created_at)
+         VALUES ('t0', $1, 't0', 'completed', 'a0', 'q1', '[{"id":"ran-0","name":"dashboards_create"}]', now() - interval '1 minute')`, [threadId]);
+      expect(shown()).toEqual([question, ["a0", "", [["dashboards_create", "completed"]]]]);
+      await (await answer([["dashboards_create"]], { says: "The new one.", ends: true })).ended;
+      expect(shown()).toEqual([question, ["a1", "The new one.", [["dashboards_create", "completed"]]]]);
+    });
+
     it("is not shown any more when a person removed the answer", async () => {
       const { results, ended, runId } = await answer([["dashboards_create"]]);
       await results();

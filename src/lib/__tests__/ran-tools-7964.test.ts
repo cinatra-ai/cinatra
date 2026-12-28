@@ -56,6 +56,25 @@ describe("a tool of our own server that ran", () => {
   it("is not added again when the page has saved it", () => {
     const once = shown(saved(call("mcp_1")), [ran("ran-1"), ran("ran-2")]);
     expect(shown(once, [ran("ran-1"), ran("ran-2")])).toEqual(once);
+    expect(calls(shown(once, [ran("ran-1"), ran("ran-2"), ran("ran-3", { failed: true })])))
+      .toEqual([["mcp_1", "completed"], ["ran-2", "completed"], ["ran-3", "failed"]]);
+  });
+
+  it("does not take the error away that the page got before the first word", async () => {
+    const { assembleThreadPayloadFromParts } = await import("@/lib/assistant-thread-store");
+    expect(read.ranAnswersOf, "what ran can be read").toBeTypeOf("function");
+    const turn = { threadId: "t-1", runId: null, assistantUserId: null, status: "completed" as const, createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z" };
+    const payload = assembleThreadPayloadFromParts(
+      { id: "t-1" } as never,
+      [
+        { ...turn, id: "legacy:t-1:q1", role: "user", content: { id: "q1", role: "user", content: "Save it" } },
+        { ...turn, id: "legacy:t-1:a1", role: "assistant", content: { id: "a1", role: "assistant", content: "", error: "The connection was lost." } },
+      ],
+      [], null, new Map(),
+      read.ranAnswersOf([{ id: "turn-1", message_id: "a1", prompt_message_id: "q1", stopped: false, ran_tools: [ran("ran-1")] }]),
+    );
+    const [, answer] = payload!.messages as Part[];
+    expect(answer).toMatchObject({ id: "a1", error: "The connection was lost.", parts: [call("ran-1")] });
   });
 
   it("is added beside a tool of the same name on another server, and beside an agent", () => {
