@@ -1,5 +1,6 @@
 /**
- * cinatra#7964: after "Stop" no further tool starts, also when the provider calls it.
+ * cinatra#7964: after the end of an answer, or a request to stop it, no further tool
+ * starts, also when the provider calls it.
  *
  * The real transport of the tool server, the real tokens and a real Postgres. The
  * tool is a stand-in, and so is the membership of the person, whose table belongs to
@@ -57,7 +58,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
       loadDelegatedChatAdmissionSnapshot: async () => coreDelegatedChatAdmissionSnapshot(),
       // The same order as in `src/lib/mcp-server.ts`.
       verifyDelegatedActorToken: async (input) =>
-        resolveChatDelegatedActorForTransport(input) ?? (await verifyAgentRunMcpActorToken(input)),
+        (await resolveChatDelegatedActorForTransport(input)) ?? (await verifyAgentRunMcpActorToken(input)),
       registerCapabilities: (srv) => {
         srv.registerTool("agent_run", { description: "A stand-in", inputSchema: z.object({}) }, async () => {
           began();
@@ -100,7 +101,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     return (await response.json()).result.content[0].text;
   }
 
-  it("runs while the answer runs, and does not start after Stop", async () => {
+  it("runs while the answer runs, and does not start after a request to stop it", async () => {
     const { threadId, runId, token } = await answer();
     expect(await callTool(token)).toBe("the tool ran");
     await store.requestAnswerStop({ threadId, runId });
@@ -122,7 +123,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect(await callTool(token)).toBe("401");
   });
 
-  it("goes on to its end when Stop comes during the call", async () => {
+  it("goes on to its end when the request to stop comes during the call", async () => {
     const { threadId, runId, token } = await answer();
     let release = (): void => {};
     finish = new Promise((resolve) => { release = resolve; });
@@ -150,7 +151,33 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect((await ask(agent, "tools/list", {})).status).toBe(200);
   });
 
-  it("does not start for the window of a website after Stop: it asks the same function", async () => {
+  it("runs until the end of an answer whose page went away, as before", async () => {
+    const { runId, token } = await answer();
+    await store.checkAnswer(runId, { renew: true, left: true });
+    expect(await callTool(token)).toBe("the tool ran");
+    await store.endAnswer({ runId, reason: "done", left: true, content: null });
+    expect(await callTool(token)).toBe("401");
+  });
+
+  it("does not stop the whole process while the database does not reply", async () => {
+    const { token } = await answer();
+    await db.query("BEGIN");
+    await db.query(`LOCK TABLE "${SCHEMA}"."assistant_turns" IN ACCESS EXCLUSIVE MODE`);
+    let beats = 0;
+    const heart = setInterval(() => { beats += 1; }, 20);
+    try {
+      const call = callTool(token);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(beats).toBeGreaterThan(10);
+      await db.query("COMMIT");
+      expect(await call).toBe("the tool ran");
+    } finally {
+      clearInterval(heart);
+      await db.query("ROLLBACK");
+    }
+  });
+
+  it("does not start for the window of a website after a request to stop its answer", async () => {
     const { readAssistantTurnActivityByRunId } = await import("@/lib/assistant-thread-store");
     const { threadId, runId } = await answer();
     expect(readAssistantTurnActivityByRunId(runId)).toBe("active");

@@ -11,8 +11,8 @@ vi.mock("@cinatra-ai/mcp-server/credentials", () => ({
   getLocalMcpServerUrl: (route: string) => `http://localhost:3000${route}`,
   getPublicMcpServerUrl: () => MCP_URL,
 }));
-const activity = vi.fn<(runId: unknown) => "active" | "ended" | "unknown">(() => "active");
-vi.mock("@/lib/assistant-thread-store", () => ({ readAssistantTurnActivityByRunId: (runId: unknown) => activity(runId) }));
+const order = vi.fn<(runId: string, how: object) => Promise<"go-on" | "stop" | "ended">>();
+vi.mock("@/lib/assistant-answer-store", () => ({ checkAnswer: (runId: string, how: object) => order(runId, how) }));
 
 import { issueChatMcpActorToken, verifyChatMcpActorToken, type ChatMcpActor } from "../chat-mcp-actor-token";
 // Loaded here, so a missing module is a failed test and not a file that does not load.
@@ -26,7 +26,7 @@ const present = (token: string) => ({
   expectedAudience: MCP_URL,
   expectedIssuer: "https://app.test/api/auth",
 });
-const admitted = (token: string) => {
+const admitted = async (token: string) => {
   expect(resolveChatDelegatedActorForTransport, "the check exists").toBeTypeOf("function");
   return resolveChatDelegatedActorForTransport(present(token));
 };
@@ -45,50 +45,56 @@ afterAll(() => {
   if (before === undefined) delete process.env.BETTER_AUTH_SECRET;
   else process.env.BETTER_AUTH_SECRET = before;
 });
-beforeEach(() => activity.mockReset().mockReturnValue("active"));
+beforeEach(() => {
+  order.mockReset().mockResolvedValue("go-on");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
 
 describe("the token of the signed-in chat", () => {
-  it("names the person, and hands the run on to nobody", () => {
-    expect(admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toStrictEqual(PERSON);
-    expect(activity.mock.calls).toEqual([["run-1"]]);
+  it("names the person, and hands the run on to nobody", async () => {
+    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toStrictEqual(PERSON);
+    // It only asks: the renewal belongs to the run.
+    expect(order.mock.calls).toEqual([["run-1", { renew: false }]]);
   });
 
-  it("is refused when its answer has ended, and when nobody can say so", () => {
+  it("is refused when its answer has ended or has to stop, and when nobody can say so", async () => {
     const token = issueChatMcpActorToken(PERSON, { turnRunId: "run-1" });
-    for (const state of ["ended", "unknown"] as const) {
-      activity.mockReturnValue(state);
-      expect(admitted(token), state).toBeNull();
+    for (const state of ["ended", "stop"] as const) {
+      order.mockResolvedValue(state);
+      expect(await admitted(token), state).toBeNull();
     }
+    order.mockRejectedValue(new Error("no database"));
+    expect(await admitted(token)).toBeNull();
     // The signature is not the reason.
     expect(verifyChatMcpActorToken(present(token))).toMatchObject(PERSON);
   });
 
-  it("asks about its own answer, also while another one of the same person runs", () => {
-    activity.mockImplementation((runId) => (runId === "run-2" ? "active" : "ended"));
-    expect(admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toBeNull();
-    expect(admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-2" }))).toStrictEqual(PERSON);
+  it("asks about its own answer, also while another one of the same person runs", async () => {
+    order.mockImplementation(async (runId) => (runId === "run-2" ? "go-on" : "ended"));
+    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-1" }))).toBeNull();
+    expect(await admitted(issueChatMcpActorToken(PERSON, { turnRunId: "run-2" }))).toStrictEqual(PERSON);
   });
 
-  it("cannot be made to name another run, or none", () => {
-    activity.mockImplementation((runId) => (runId === "run-2" ? "active" : "ended"));
+  it("cannot be made to name another run, or none", async () => {
+    order.mockImplementation(async (runId) => (runId === "run-2" ? "go-on" : "ended"));
     const token = issueChatMcpActorToken(PERSON, { turnRunId: "run-1" });
-    expect(admitted(withClaims(token, { run: "run-2" }))).toBeNull();
-    expect(admitted(withClaims(token, { run: undefined }))).toBeNull();
+    expect(await admitted(withClaims(token, { run: "run-2" }))).toBeNull();
+    expect(await admitted(withClaims(token, { run: undefined }))).toBeNull();
   });
 
-  it("stays valid without a run: a server from before this rule made it", () => {
-    activity.mockReturnValue("ended");
+  it("stays valid without a run: a server from before this rule made it", async () => {
+    order.mockResolvedValue("ended");
     const token = issueChatMcpActorToken(PERSON);
     expect(claimsOf(token)).not.toHaveProperty("run");
-    expect(admitted(token)).toStrictEqual(PERSON);
-    expect(activity).not.toHaveBeenCalled();
+    expect(await admitted(token)).toStrictEqual(PERSON);
+    expect(order).not.toHaveBeenCalled();
   });
 
-  it("is refused when its run is there and names nothing", () => {
+  it("is refused when its run is there and names nothing", async () => {
     for (const run of ["", null, 7]) {
-      expect(admitted(withClaims(issueChatMcpActorToken(PERSON), { run }, SECRET)), String(run)).toBeNull();
+      expect(await admitted(withClaims(issueChatMcpActorToken(PERSON), { run }, SECRET)), String(run)).toBeNull();
     }
-    expect(activity).not.toHaveBeenCalled();
+    expect(order).not.toHaveBeenCalled();
   });
 
   it("is checked at one place only: nobody else calls the check of the signature", () => {
