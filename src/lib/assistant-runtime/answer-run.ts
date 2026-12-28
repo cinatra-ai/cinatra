@@ -7,9 +7,10 @@ import "server-only";
  * writes the end: text, state and reason. Whoever wants to read reads the log.
  * The response to the page is one such reader, and nothing here depends on it.
  *
- * A PAGE THAT GOES AWAY (`readAnswer`): its assistant is told, as before. Most do
- * not listen and go on, so the answer gives up its place and goes on without it. Its
- * text and its cards are stored at its end, and it holds up nobody.
+ * A PAGE THAT GOES AWAY (`readAnswer`): the answer gives up its place, so that it
+ * holds up nobody, and goes on without it. Its assistant is not told: a page that is
+ * only loaded again looks the same, and its answer must not be cut. The text and the
+ * cards are stored at the end.
  *
  * AN ANSWER THAT WAS CLOSED, OR WHOSE LOG BROKE, ends at once. Nobody waits for its
  * assistant, and what that still says is ignored.
@@ -90,7 +91,7 @@ export async function stopAnswer(input: { threadId: string; answer: string; wait
 }
 
 /** The answers that run in this process, and how many pages read each of them. */
-const answersHere = new Map<string, { readers: number; leave: (reason: Error) => void }>();
+const answersHere = new Map<string, { readers: number; leave: () => void }>();
 
 /**
  * A page reads the answer of a run. Call the result when that page goes away: the
@@ -99,16 +100,16 @@ const answersHere = new Map<string, { readers: number; leave: (reason: Error) =>
  *
  * It does nothing for an answer that has ended, or that another server runs.
  */
-export function readAnswer(runId: string): (reason: Error) => void {
+export function readAnswer(runId: string): () => void {
   const answer = answersHere.get(runId);
   if (!answer) return () => {};
   answer.readers += 1;
   let gone = false;
-  return (reason) => {
+  return () => {
     if (gone) return;
     gone = true;
     answer.readers -= 1;
-    if (answer.readers === 0) answer.leave(reason);
+    if (answer.readers === 0) answer.leave();
   };
 }
 
@@ -268,11 +269,10 @@ export async function startAnswer(
   });
   answersHere.set(runId, {
     readers: 0,
-    leave: (reason) => {
+    leave: () => {
       if (adapter.terminal) return; // It has said its end, and is about to be closed.
       left = true;
       keeping.leave();
-      abort.abort(reason);
     },
   });
 
