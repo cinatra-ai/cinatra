@@ -29,6 +29,7 @@ vi.mock("@/lib/artifacts/attachment-resolver-ports", () => ({ buildAttachmentRes
 
 /** What the provider does with a question. */
 let provider: (input: {
+  messages: Array<{ role: string; content: string }>;
   signal?: AbortSignal;
   onStepStart: (step: number) => void;
   onStepEnd: (step: number) => void;
@@ -61,13 +62,13 @@ import { runAssistantTurn } from "../runtime";
 const { readAnswer, startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
-async function ask() {
+async function ask(messages: Array<{ role: "user" | "assistant"; content: string }> = [{ role: "user", content: "Start the agent" }]) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
     threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
     produce: (send, stopSignal, turnIdentity, beforeTool) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
-        messages: [{ role: "user", content: "Start the agent" }],
+        messages,
         actorContext: { actorType: "user", userId: "u-1" } as never,
         userId: "u-1", platformRole: "member", sessionOrgId: null, send, stopSignal, turnIdentity, beforeTool,
       }),
@@ -113,6 +114,20 @@ describe("an answer of the real runtime whose page goes away", () => {
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),
     });
     expect(JSON.stringify(store.endAnswer.mock.calls[0]![0].content)).toContain("agent-run-1");
+  });
+
+  it("is asked for without the earlier answers that have no word", async () => {
+    let asked: string[] = [];
+    provider = async (input) => { asked = input.messages.map((message) => `${message.role}: ${message.content}`); };
+    const { ended } = await ask([
+      { role: "user", content: "Save it" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "Is it saved?" },
+      { role: "assistant", content: "Yes." },
+      { role: "user", content: "Good" },
+    ]);
+    await ended;
+    expect(asked).toEqual(["user: Save it", "user: Is it saved?", "assistant: Yes.", "user: Good"]);
   });
 
   it("asks a provider that does not listen for no further step after the answer has to end", async () => {

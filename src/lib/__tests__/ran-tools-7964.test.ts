@@ -83,8 +83,23 @@ describe("a tool of our own server that ran", () => {
     expect(calls(shown(saved(call("mcp_1", { serverLabel: "cinatra" })), [ran("ran-1")]))).toEqual([["mcp_1", "completed"]]);
   });
 
-  it.each([[undefined, "completed"], [true, "running"]])("ends the call that the answer had begun (failed: %s)", (failed, status) => {
-    expect(calls(shown(saved(call("mcp_1", { status: "running" })), [ran("ran-1", failed ? { failed } : {})]))).toEqual([["mcp_1", status]]);
+  const open = { status: "running" };
+  const failed = { failed: true };
+  it.each([
+    ["that is done", [open], [ran("ran-1")], ["completed"]],
+    ["that failed", [open], [ran("ran-1", failed)], ["failed"]],
+    ["and not the one that has an end", [{}, open], [ran("ran-1", failed), ran("ran-2")], ["completed", "failed"]],
+    ["when its end was reported as another one", [{}, open], [ran("ran-1", failed)], ["completed", "failed"]],
+  ])("ends the call that the answer had begun, %s", (_, begun, tools, ends) => {
+    const message = shown(saved(...begun.map((more, at) => call(`mcp_${at}`, more))), tools);
+    expect(calls(message)).toEqual(ends.map((end, at) => [`mcp_${at}`, end]));
+  });
+
+  it("keeps the calls of an answer that has only a summary, and is there once after a save", () => {
+    const { parts: _, ...summary } = saved(call("mcp_1"));
+    const once = shown(summary, [ran("ran-1"), ran("ran-2")]);
+    expect(once.parts).toEqual([call("mcp_1"), text, call("ran-2")]);
+    expect(shown(once, [ran("ran-1"), ran("ran-2")])).toEqual(once);
   });
 
   it("stands only in the summary where several assistants answer", () => {

@@ -88,11 +88,15 @@ export type RanTool = { id: string; name: string; failed?: boolean };
 /** An ended answer for which tools ran. `message`: when it has no word, it is only them. */
 export type RanAnswer = { answer: StoredAnswer; message: Message; tools: RanTool[] };
 
-/** `$1` is the conversation, `$2` its {@link pageCopyPrefix}. */
+/**
+ * Ended answers, and one whose server is gone: its row says "running" until the next
+ * question. `$1` is the conversation, `$2` its {@link pageCopyPrefix}.
+ */
 export const ranAnswersSql = (turns: string): string => `SELECT id, assistant_user_id, ran_tools,
        message_id, prompt_message_id, stop_requested_at IS NOT NULL AS stopped
   FROM ${turns}
- WHERE thread_id = $1 AND ran_tools IS NOT NULL AND status <> 'running' AND superseded_at IS NULL
+ WHERE thread_id = $1 AND ran_tools IS NOT NULL AND superseded_at IS NULL
+   AND (status <> 'running' OR lease_expires_at < clock_timestamp())
    AND ${namesItsMessage(turns)} AND ${newestAnswerSql(turns)}
  ORDER BY created_at, id`;
 
@@ -169,6 +173,15 @@ export function showRanTools(messages: Message[], ran: ReadonlyArray<RanAnswer>,
   return messages.map((message) => withRanTools(message, tools.get(message.id) ?? [], several));
 }
 
+const endOf = (tool: RanTool): string => (tool.failed ? "failed" : "completed");
+
+/** Which call of the answer a tool that ran was: the first line that finds one counts. */
+const SAME_CALL: ReadonlyArray<(call: Message, tool: RanTool) => boolean> = [
+  (call, tool) => call.status === endOf(tool),
+  (call) => call.status === "running",
+  () => true,
+];
+
 /**
  * A call that the provider reported has an id of the provider, and the server never sees
  * that id. So the calls are counted by name: only when a tool ran more often than the
@@ -182,20 +195,26 @@ function withRanTools(message: Message, ran: RanTool[], several: boolean): Messa
   const calls = traced.length > 0 ? traced : listOf(group?.toolCalls);
   // An agent has its own way into the answer, and another server can have a tool of this name.
   const shown = calls.filter((call) => !call.runId && (call.serverLabel === undefined || call.serverLabel === "cinatra"));
-  const ended = new Set<unknown>();
-  const added: Message[] = [];
-  for (const { id, name, failed } of ran) {
-    const at = shown.findIndex((call) => call.name === name);
-    if (at < 0) added.push({ id, name, status: failed ? "failed" : "completed" });
-    else {
+  /** The end of each call that the answer had begun. */
+  const ends = new Map<unknown, string>();
+  let left = ran;
+  for (const same of SAME_CALL) {
+    left = left.filter((tool) => {
+      const at = shown.findIndex((call) => call.name === tool.name && same(call, tool));
+      if (at < 0) return true;
       const [call] = shown.splice(at, 1);
-      if (!failed && call!.status !== "completed") ended.add(call!.id);
-    }
+      if (call!.status === "running") ends.set(call!.id, endOf(tool));
+      return false;
+    });
   }
-  if (added.length === 0 && ended.size === 0) return message;
-  const end = (call: Message): Message => (ended.has(call.id) ? { ...call, status: "completed" } : call);
-  // A message without a trace is drawn from its text; with one, only from the trace.
-  const drawn = trace.length === 0 && message.content ? [{ kind: "text", content: message.content }] : trace.map(end);
+  if (left.length === 0 && ends.size === 0) return message;
+  const added = left.map((tool): Message => ({ id: tool.id, name: tool.name, status: endOf(tool) }));
+  const end = (call: Message): Message => (ends.has(call.id) ? { ...call, status: ends.get(call.id) } : call);
+  // A message without a trace is drawn from its summary and its text; with one, only from it.
+  const drawn = trace.length > 0 ? trace.map(end) : [
+    ...calls.map((call) => ({ kind: "tool_call", ...end(call) })),
+    ...(message.content ? [{ kind: "text", content: message.content }] : []),
+  ];
   return {
     ...message,
     // Where several assistants answer, a message has no trace.
