@@ -75,15 +75,33 @@ export type CallerEnvelope = {
   oboCeiling?: unknown;
 };
 
-/** Whether the call is made for a person by something else: an agent, a run, a bounded or borrowed identity. */
-function actsOnBehalf(actor: CallerEnvelope): boolean {
-  if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) return true;
+/** Whether a person calls for themselves, directly or in the chat: no agent, no run, no bounded or borrowed identity. */
+function isPersonalCall(actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
-  return Boolean(
-    frame &&
-      (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor || frame.a2aActorContext ||
-        frame.userIsCaller === false),
-  );
+  return actor.actorType !== "a2a" &&
+    actor.tokenScopes === undefined &&
+    actor.oboCeiling === undefined &&
+    !frame?.runId && !frame?.runAttempt && !frame?.oboCeiling &&
+    !frame?.a2aActorContext && frame?.userIsCaller !== false &&
+    (!frame?.delegatedActor || frame.delegatedActor.delegation === "chat");
+}
+
+/** Whether the call is made for a person by something else, the chat's model included. */
+function actsOnBehalf(actor: CallerEnvelope): boolean {
+  return !isPersonalCall(actor) || Boolean(mcpRequestContextStorage.getStore()?.delegatedActor);
+}
+
+/**
+ * Whether the roles a person holds in `organizationId` count for this call: the
+ * person calls for themselves, never when the request names another person, and in
+ * the chat only in the organization the chat acts in.
+ */
+export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  const delegated = frame?.delegatedActor;
+  return isPersonalCall(actor) &&
+    (!frame?.userId || frame.userId === actor.userId) &&
+    (!delegated || delegated.orgId === organizationId);
 }
 
 /**

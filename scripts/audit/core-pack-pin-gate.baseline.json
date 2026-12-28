@@ -524,9 +524,6 @@
     "packages/objects/src/__tests__/blog-image-artifact-manifest.test.ts": {
       "@cinatra-ai/blog-image-artifact": 2
     },
-    "packages/objects/src/__tests__/register-types-wordpress.test.ts": {
-      "@cinatra-ai/wordpress-mcp-connector": 1
-    },
     "packages/objects/src/__tests__/registry-package-provenance.test.ts": {
       "@cinatra-ai/email-artifacts": 2
     },
@@ -1181,10 +1178,6 @@
       "@cinatra-ai/blog-idea-artifact": 1,
       "@cinatra-ai/blog-post-artifact": 2
     },
-    "src/lib/__tests__/integration/dashboard-twin-scope-tuple-core0082.integration.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 1,
-      "@cinatra-ai/pdf-artifact": 1
-    },
     "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
       "@cinatra-ai/blog-connector": 2,
       "@cinatra-ai/crm-connector": 2,
@@ -1217,9 +1210,6 @@
     },
     "src/lib/__tests__/marketplace-detail-view.test.ts": {
       "@cinatra-ai/email-connector": 3
-    },
-    "src/lib/__tests__/migration-nango-connection-core0014.test.ts": {
-      "@cinatra-ai/gmail-connector": 1
     },
     "src/lib/__tests__/nango-system.test.ts": {
       "@cinatra-ai/nango-connector": 1
