@@ -34,6 +34,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
+import { removeNewAgentTemplate } from "./remove-new-agent-template";
 import { readZipBytes, readZipFiles } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
@@ -387,6 +388,9 @@ export async function importAgentTemplateCore(
   // cinatra#4264 A1b: the lifecycle column a row write of this import changed,
   // with the value to restore when the runtime files are rolled back.
   let lifecycleWritten: { templateId: string; prior: string | null } | null = null;
+  // cinatra#7661: the template a first install created, until that install is
+  // complete. There was none, so a failure in between takes it back.
+  let createdTemplateId: string | null = null;
 
   /** cinatra#3493 — the LAST durable step of a supplied install: finalize the
    *  materialize (drop the prior-version backup) and tell the runtime to mount
@@ -697,10 +701,7 @@ export async function importAgentTemplateCore(
         ? serializeArtifactBindingDeclaration(compiled.artifactBindings)
         : null,
     });
-    // cinatra#4264 A1b: a fresh row has no prior declaration to restore.
-    if (manifestLifecycleConfig !== undefined && manifestLifecycleConfig !== null) {
-      lifecycleWritten = { templateId: newId, prior: null };
-    }
+    createdTemplateId = newId;
 
     const snapshotObj = {
       compiledPlan: [],
@@ -743,6 +744,7 @@ export async function importAgentTemplateCore(
 
     // cinatra#3493 — mount and reload before this import can claim success.
     await finalizeRuntimeMount();
+    createdTemplateId = null;
 
     if (options?.redirect !== false) {
       redirect("/agents");
@@ -779,6 +781,7 @@ export async function importAgentTemplateCore(
         }
       }
     }
+    if (createdTemplateId) await removeNewAgentTemplate(createdTemplateId);
     if (
       err instanceof Error &&
       err.message.includes("agent_templates_package_name_idx")

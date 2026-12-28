@@ -29,11 +29,11 @@ import {
 // formatVersion:2 payload is read, synthesized, or re-parsed on the install path.
 import { buildAgentTemplateInstallSeed } from "./build-agent-template-seed";
 import { createLocalAgentTemplateVersion } from "./import-export-actions";
+import { removeNewAgentTemplate } from "./remove-new-agent-template";
 import {
   updateAgentTemplate,
   readAgentTemplateByPackageName,
   createAgentVersion,
-  deleteAgentTemplate,
   type AgentTemplateRecord,
   type CompiledStep,
   type CreateAgentTemplateInput,
@@ -660,6 +660,7 @@ async function _installAgentFromPackageImpl(
     // The template as it stood before this install rewrote it, put back when a
     // later step fails and the files roll back (cinatra#4264 A1b, cinatra#5567).
     let templateRestore: { templateId: string; prior: Partial<CreateAgentTemplateInput> } | null = null;
+    // The template this install created: there was none, so it goes again.
     let createdTemplateId: string | null = null;
     let edgesTouched = false;
     try {
@@ -673,11 +674,7 @@ async function _installAgentFromPackageImpl(
       if (claimed.mode === "created") {
         templateId = claimed.created.templateId;
         versionId = claimed.created.versionId;
-        // Before this install there was no row, so a later failure removes it.
-        // What the next install would keep or act on is cleared first, for a row
-        // that a run already uses (cinatra#4264 A1b, cinatra#7661).
         createdTemplateId = templateId;
-        templateRestore = { templateId, prior: { lifecycleConfig: null, installedFor: null } };
       } else {
         const existing = claimed.row;
         versionId = randomUUID();
@@ -828,17 +825,7 @@ async function _installAgentFromPackageImpl(
           );
         }
       }
-      if (createdTemplateId) {
-        try {
-          await deleteAgentTemplate(createdTemplateId);
-        } catch (removeErr) {
-          console.warn(
-            `[installAgentFromPackage] could not remove the new template of ` +
-              `'${extracted.packageName}' after the rollback:`,
-            removeErr,
-          );
-        }
-      }
+      if (createdTemplateId) await removeNewAgentTemplate(createdTemplateId);
       if (edgesTouched) {
         for (const target of dependencyEdgeTargets) {
           if (!target.priorEdges) continue;

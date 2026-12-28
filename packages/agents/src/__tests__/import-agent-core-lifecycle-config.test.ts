@@ -1,4 +1,4 @@
-// red-first-expect: agent.json not found
+// red-first-expect: to deeply equal
 import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
 /**
  * cinatra#2044 GAP 2, hop 2 of 2 — `importAgentTemplateCore` must compile the
@@ -106,7 +106,9 @@ vi.mock("../store", () => ({
     (await updateTemplate(...(a as []))) ?? { id: (a as [string])[0] },
   createAgentVersion: (...a: unknown[]) => createVersion(...(a as [])),
   updateAgentTemplateOrigin: vi.fn(async () => {}),
+  deleteAgentTemplate: (...a: unknown[]) => deleteTemplate(...a),
 }));
+const deleteTemplate = vi.fn(async (..._a: unknown[]) => true);
 // cinatra#4264 A1b review 1 finding 5: the supplied-install road's runtime
 // mount, observed so a failure after the row write can be seen to roll the
 // files back (and, with them, the lifecycle column).
@@ -483,6 +485,7 @@ describe("cinatra#4264 A1b — a rolled-back import restores the lifecycle colum
     createVersion.mockReset();
     createVersion.mockRejectedValue(new Error("version insert failed"));
     rollbackMaterialize.mockClear();
+    deleteTemplate.mockClear();
   });
 
   it("UPSERT: version creation fails after the row write -> the files roll back AND the prior column is written back", async () => {
@@ -493,15 +496,27 @@ describe("cinatra#4264 A1b — a rolled-back import restores the lifecycle colum
     expect(updateTemplate.mock.calls[0]?.[1]).toHaveProperty("lifecycleConfig", '{"repairCapable":true}');
     expect(updateTemplate.mock.calls[1]?.[0]).toBe("tpl-existing");
     expect(updateTemplate.mock.calls[1]?.[1]).toEqual({ lifecycleConfig: PRIOR });
+    expect(deleteTemplate).not.toHaveBeenCalled();
   });
 
-  it("CREATE: version creation fails after the fresh row -> the files roll back AND the column is cleared", async () => {
-    await expect(supplied()).rejects.toThrow(/version insert failed/);
-    expect(rollbackMaterialize).toHaveBeenCalledTimes(1);
+  it.each([
+    ["with its runtime files", supplied, 1],
+    ["without runtime files", () => importAgentTemplateCore(zip({ lifecycle: { repairCapable: true } }), undefined, { redirect: false }), 0],
+  ])("CREATE %s: version creation fails after the fresh row -> the row is removed again (cinatra#7661)", async (_road, install, rollbacks) => {
+    await expect(install()).rejects.toThrow(/version insert failed/);
+    expect(rollbackMaterialize).toHaveBeenCalledTimes(rollbacks);
     const newId = createInput().id;
+    expect(deleteTemplate.mock.calls).toEqual([[newId]]);
     expect(updateTemplate).toHaveBeenCalledTimes(1);
     expect(updateTemplate.mock.calls[0]?.[0]).toBe(newId);
-    expect(updateTemplate.mock.calls[0]?.[1]).toEqual({ lifecycleConfig: null });
+    expect(updateTemplate.mock.calls[0]?.[1]).toEqual({ lifecycleConfig: null, installedFor: null });
+  });
+
+  it("CREATE: a complete first install keeps its row", async () => {
+    createVersion.mockResolvedValue(undefined);
+    await importAgentTemplateCore(zip({}), undefined, { redirect: false });
+    expect(createInput().id).toBeTruthy();
+    expect(deleteTemplate).not.toHaveBeenCalled();
   });
 
   it("control: with no runtime mount (nothing rolled back) the column the import wrote is left as written", async () => {

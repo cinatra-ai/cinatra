@@ -272,7 +272,6 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
   });
 
   it("a FRESH install whose row cannot be removed leaves no place and no declaration on it", async () => {
-    // red-first-expect: installedFor
     deleteTemplate.mockRejectedValueOnce(new Error("a run uses the row"));
     vi.mocked(writeDependencyEdgesToCanonicalRows).mockRejectedValueOnce(new Error("edge write failed"));
     await expect(install({ installedFor: TEAM })).rejects.toThrow(/edge write failed/);

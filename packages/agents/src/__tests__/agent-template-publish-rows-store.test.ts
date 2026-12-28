@@ -26,13 +26,16 @@ vi.mock("../db", () => ({
   agentBuilderPool: { on: () => {}, listenerCount: () => 1, end: vi.fn() },
 }));
 
+const removeNewTemplate = vi.fn(async (_id: string) => {});
+vi.mock("../remove-new-agent-template", () => ({ removeNewAgentTemplate: (id: string) => removeNewTemplate(id) }));
+const createVersion = vi.fn(async () => {});
 const createTemplate = vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(async () => ({ id: "tmpl-1" }));
 vi.mock("../store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../store")>();
   return {
     ...actual,
     createAgentTemplate: (...a: unknown[]) => createTemplate(...(a as [])),
-    createAgentVersion: vi.fn(async () => {}),
+    createAgentVersion: () => createVersion(),
     readAgentTemplateById: vi.fn(async () => null),
   };
 });
@@ -396,6 +399,14 @@ describe("cinatra#7661 — the file with the function that writes a new agent", 
   it("does not offer its exports to a browser", () => {
     // red-first-expect: not to match
     expect(readFileSync(join(PACKAGE_SRC, "import-export-actions.ts"), "utf8")).not.toMatch(/^\s*["']use server["']/m);
+  });
+});
+
+describe("cinatra#7661 — a new agent whose first version cannot be written", () => {
+  it("is removed again", async () => {
+    createVersion.mockRejectedValueOnce(new Error("version insert failed"));
+    await expect(createLocalAgentTemplateVersion({ seed: seedWith(null) })).rejects.toThrow("version insert failed");
+    expect(removeNewTemplate.mock.calls).toEqual([["tmpl-1"]]);
   });
 });
 

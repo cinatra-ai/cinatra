@@ -38,6 +38,7 @@ import {
 } from "./store";
 import type { AgentInstallPlace } from "./auth-policy-types";
 import type { CreateAgentTemplateInput } from "./store";
+import { removeNewAgentTemplate } from "./remove-new-agent-template";
 import { importAgentTemplateCore } from "./import-agent-core";
 import { isCompiledPublishRows } from "./oas-compiler";
 import { publishAgentTemplateAndBindVersion } from "./publish-template";
@@ -245,12 +246,18 @@ export async function createLocalAgentTemplateVersion(input: {
     status: (input.seed.status as "draft" | "published") ?? "draft",
   });
 
-  await createAgentVersion({
-    id: versionId,
-    templateId: template.id,
-    contentHash: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
-    snapshot,
-  });
+  try {
+    await createAgentVersion({
+      id: versionId,
+      templateId: template.id,
+      contentHash: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
+      snapshot,
+    });
+  } catch (err) {
+    // The caller never learns this template's id, so it is taken back here.
+    await removeNewAgentTemplate(template.id);
+    throw err;
+  }
 
   return { templateId: template.id, versionId };
 }
