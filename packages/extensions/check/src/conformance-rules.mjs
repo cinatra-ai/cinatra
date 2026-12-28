@@ -2235,7 +2235,13 @@ function readConnectorCode(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const bindings = localBindings(ts);
+  // A `declare` declares a type of what exists elsewhere, no value of this file.
+  const isDeclare = (node) => Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword));
+  // The names under which this file imports `createRequire`.
+  const requireMakers = new Set(["createRequire"]);
   const collect = (node) => {
+    if (isDeclare(node)) return;
+    if (ts.isImportSpecifier(node) && node.propertyName?.text === "createRequire") requireMakers.add(node.name.text);
     bindings.collect(node);
     ts.forEachChild(node, collect);
   };
@@ -2282,7 +2288,11 @@ function readConnectorCode(rel, text) {
     return clause.isTypeOnly || Boolean(!clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) && allTypes(clause.namedBindings));
   };
   const nameOf = (callee) => (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined);
-  const makesRequire = (node) => Boolean(node) && ts.isCallExpression(node) && nameOf(node.expression) === "createRequire";
+  const makesRequire = (node) => {
+    let made = node;
+    while (made && (ts.isParenthesizedExpression(made) || ts.isAsExpression(made) || ts.isSatisfiesExpression(made) || ts.isNonNullExpression(made))) made = made.expression;
+    return Boolean(made) && ts.isCallExpression(made) && requireMakers.has(nameOf(made.expression));
+  };
   // A name is read as its own scope declares it: a parameter called `require` loads nothing. `__require` is what a
   // bundler declares.
   const loads = (callee) => {
@@ -2301,7 +2311,7 @@ function readConnectorCode(rel, text) {
       return;
     } else if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && node.isTypeOnly) {
       return;
-    } else if (node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword)) {
+    } else if (isDeclare(node)) {
       return;
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       if (node.isTypeOnly) return;
