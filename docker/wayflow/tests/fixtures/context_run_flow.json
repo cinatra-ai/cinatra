@@ -2,7 +2,7 @@
   "installed": {
     "component_type": "Flow",
     "id": "composite",
-    "metadata": {"cinatra":{"packageName":"@example/composite"}},
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example/composite"}},
     "start_node": {"$component_ref":"composite-start"},
     "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
     "control_flow_connections": [
@@ -36,7 +36,7 @@
   "stored": {
     "component_type": "Flow",
     "id": "composite",
-    "metadata": {"cinatra":{"packageName":"@example/composite"}},
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example/composite"}},
     "start_node": {"$component_ref":"composite-start"},
     "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
     "control_flow_connections": [
