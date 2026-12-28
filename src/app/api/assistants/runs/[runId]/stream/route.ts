@@ -2,6 +2,7 @@ import "server-only";
 
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { findAssistantTurnByRunId, getAssistantThread } from "@/lib/assistant-thread-store";
+import { READER_WAITS_MS } from "@/lib/assistant-runtime/answer-limits";
 import { answerClosed } from "@/lib/assistant-runtime/answer-run";
 import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
@@ -246,6 +247,7 @@ export async function GET(request: Request, context: RouteContext) {
         void answerClosed(decodedRunId, tail.signal).then(() => tail.abort());
         for await (const { id, event } of subscribeToAgUiEventsWithId(decodedRunId, {
           signal: tail.signal,
+          inactivityTimeoutMs: READER_WAITS_MS,
           fromId,
         })) {
           if (closed) break;

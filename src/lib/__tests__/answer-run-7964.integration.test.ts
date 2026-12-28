@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
 
@@ -33,6 +33,9 @@ async function conversation(scalars: Record<string, unknown> = {}): Promise<stri
   return id;
 }
 
+/** Each answer has a question of its own: "p-1" for "m-1". */
+const questionOf = (messageId: string) => messageId.replace("m-", "p-");
+
 /** One question of the page. `messageId` undefined: a page from before this change. */
 function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal, window = false): Promise<Response> {
   return route.streamAgUiChatTurn({
@@ -40,7 +43,7 @@ function ask(threadId: string, runProducer: Producer, messageId?: string, signal
     threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
     container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
     runProducer,
-    ...(messageId ? { answer: { messageId, promptMessageId: "p-1" } } : {}),
+    ...(messageId ? { answer: { messageId, promptMessageId: questionOf(messageId) } } : {}),
     ...(window ? { cannotJoin: true } : {}),
   } as Parameters<Route["streamAgUiChatTurn"]>[0]);
 }
@@ -48,7 +51,7 @@ function ask(threadId: string, runProducer: Producer, messageId?: string, signal
 /** An answer that gave up its place when its page closed, as on a server from before. */
 async function leftAnswer(threadId: string, messageId: string, produce: Producer): Promise<string> {
   const { readAnswer, startAnswer } = await import("@/lib/assistant-runtime/answer-run");
-  const answer = await startAnswer({ threadId, assistantUserId: null, messageId, promptMessageId: "p-1", several: false, produce });
+  const answer = await startAnswer({ threadId, assistantUserId: null, messageId, promptMessageId: questionOf(messageId), several: false, produce });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   await delay(50);
   readAnswer(answer.runId)();
@@ -269,7 +272,8 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     release();
     expect(await two.text()).toContain("RUN_FINISHED");
     expect(again.asked()).toBe(0);
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "One answer" }]);
+    // The second page only reads the log, and its last word comes before the row is closed.
+    await expect.poll(() => turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "One answer" }]);
   });
 
   it("tells a second reader that the answer was closed when its log has no end", async () => {
@@ -334,6 +338,57 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
     await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]), { timeout: 4_000 })
       .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
+  });
+
+  it("lets three answers run that nobody sees, and asks the oldest one to stop for the next question", async () => {
+    const [threadId, elsewhere] = [await conversation(), await conversation()];
+    const hangs = (messageId: string) => held(`Half of ${messageId}`).producer;
+    await leftAnswer(elsewhere, "m-1", hangs("m-1"));
+    for (const messageId of ["m-1", "m-2", "m-3"]) await leftAnswer(threadId, messageId, hangs(messageId));
+    const states = async (id: string) => (await turns(id)).map((turn) => [turn.status, turn.text]);
+    await delay(1_500);
+    expect(await states(threadId)).toEqual([["running", null], ["running", null], ["running", null]]);
+
+    await leftAnswer(threadId, "m-4", hangs("m-4"));
+    await expect.poll(() => states(threadId), { timeout: 5_000 })
+      .toEqual([["completed", "Half of m-1"], ["running", null], ["running", null], ["running", null]]);
+    expect(await states(elsewhere)).toEqual([["running", null]]);
+
+    // A question that gets no answer of its own stops nothing.
+    const five = held("The fifth answer");
+    const open = await ask(threadId, five.producer, "m-5");
+    await expect.poll(async () => (await states(threadId)).filter(([status]) => status === "running").length, { timeout: 5_000 }).toBe(3);
+    expect((await ask(threadId, hangs("m-6"), "m-6")).status).toBe(409);
+    await delay(1_500);
+    expect((await states(threadId)).filter(([status]) => status === "running")).toHaveLength(3);
+    five.release();
+    await open.text();
+  });
+
+  it("ends an answer whose provider says nothing, tells its page why, and takes the next question", async () => {
+    const threadId = await conversation();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"], shouldAdvanceTime: true });
+    try {
+      const one = await ask(threadId, held("Half an answer").producer, "m-1");
+      await expect.poll(async () => (await turns(threadId)).length).toBe(1);
+      // A tool of the application, which the provider called on another server, works.
+      await db.query(`UPDATE ${TURNS} SET updated_at = now() WHERE thread_id = $1`, [threadId]);
+      await vi.advanceTimersByTimeAsync(125_000);
+      await delay(500);
+      expect(await turns(threadId)).toMatchObject([{ status: "running" }]);
+      // It has ended, and nothing more is heard.
+      await db.query(`UPDATE ${TURNS} SET updated_at = now() - interval '3 minutes' WHERE thread_id = $1`, [threadId]);
+      await vi.advanceTimersByTimeAsync(125_000);
+      const page = await one.text();
+      expect(page).toContain("Half an answer");
+      expect(page).toContain("The assistant said nothing for 2 minutes.");
+      expect(await turns(threadId)).toMatchObject([{ status: "error", end_reason: "error", text: "Half an answer" }]);
+      const next = held("The second answer");
+      next.release();
+      expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The second answer");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops only the answer that was left when the request names its run, not the newer one to the same message", async () => {
@@ -454,7 +509,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const threadId = await conversation();
     const { startAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const ran: string[] = [];
-    const tool = async (name: string, beforeTool: () => Promise<void>) => {
+    const tool = async (name: string, beforeTool: () => Promise<() => void>) => {
       await beforeTool();
       ran.push(name);
     };

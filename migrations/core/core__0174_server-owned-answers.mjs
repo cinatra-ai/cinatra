@@ -23,9 +23,13 @@
 // and conversation, the second one answer per message. An answer that was lost or
 // left keeps its message, and does not stand in the way of a new one.
 //
+// ONE PLAIN INDEX for the read of a conversation, which asks for each answer whether
+// its message has another one. The unique index cannot serve it: it leaves out the
+// answers that were lost or left.
+//
 // OLD ROWS CANNOT MAKE THEM FAIL. An ended server can have left several answers
 // of one conversation on `running`. Each index covers only rows with a value in a
-// column that this migration creates, and no old row has one. So both indexes
+// column that this migration creates, and no old row has one. So all three indexes
 // start empty, and no old row changes.
 //
 // WHY `destructive` IN THE FRAGMENT. migrations/README.md counts a unique index
@@ -34,9 +38,11 @@
 //
 // LOCKS. As core__0126: `up` runs outside a transaction, one statement at a time.
 // The columns and the CHECK change only the catalog: the CHECK goes in NOT VALID
-// and is then validated, and reads and writes go on during that. Each index is
-// built from no rows; writes to the table wait for the time of one scan, reads do
-// not.
+// and is then validated, and reads and writes go on during that. Each unique index
+// is built from no rows; writes to the table wait for the time of one scan, reads do
+// not. The plain index is built CONCURRENTLY as in core__0128, so nothing waits. A
+// build of this kind that fails leaves an INVALID index of its name, which `IF NOT
+// EXISTS` would keep, so such a one is dropped first.
 //
 // LOCK WAIT. `up` sets lock_timeout on its session first and resets it last. The
 // limit is per statement. A statement that waits longer behind a long reader fails
@@ -53,6 +59,8 @@
 
 /** The longest wait for a lock that `up` takes (LOCK WAIT above), in ms. */
 export const SERVER_OWNED_ANSWERS_LOCK_TIMEOUT_MS = 5_000;
+
+const MESSAGE_INDEX = "assistant_turns_message_idx";
 
 /** Idempotent DDL mirroring the bootstrap leaf: safe to run before or after it. */
 export const serverOwnedAnswersUpSql = [
@@ -85,10 +93,22 @@ export const serverOwnedAnswersUpSql = [
   `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq
     ON assistant_turns (thread_id, message_id)
     WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')`,
+  `DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_index
+         WHERE indexrelid = to_regclass(format('%I.%I', current_schema(), '${MESSAGE_INDEX}')) AND NOT indisvalid
+      ) THEN
+        EXECUTE format('DROP INDEX %I.%I', current_schema(), '${MESSAGE_INDEX}');
+      END IF;
+    END $$`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${MESSAGE_INDEX}
+    ON assistant_turns (thread_id, message_id) WHERE message_id IS NOT NULL`,
 ];
 
 /** The statements of `down`: they remove only what `up` added. */
 export const serverOwnedAnswersDownSql = [
+  `DROP INDEX IF EXISTS ${MESSAGE_INDEX}`,
   "DROP INDEX IF EXISTS assistant_turns_answer_message_uniq",
   "DROP INDEX IF EXISTS assistant_turns_one_running_answer_uniq",
   `ALTER TABLE assistant_turns

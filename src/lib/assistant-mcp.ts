@@ -17,7 +17,7 @@ import {
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
 import { claimAnswer, CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
-import { closeAnswer, keepAnswer } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerEnd, closeAnswer, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
   resolveAssistantMcpPolicy,
@@ -703,14 +703,14 @@ async function driveTurn(args: {
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   const abort = new AbortController();
   // An order does not wait for the assistant (cinatra#7964). After "Stop" the text so
-  // far counts. An answer that somebody closed ends as a failure.
-  let order: "stop" | "ended" | null = null;
+  // far counts. An answer that somebody closed, or that took too long, is a failure.
+  let order: AnswerEnd | null = null;
   let obey = (): void => {};
   const ordered = new Promise<void>((resolve) => { obey = resolve; });
   const keeping = keepAnswer(runId, (given) => {
     order = given;
     obey();
-    abort.abort(new Error(`assistant answer ${given}`));
+    abort.abort(given instanceof Error ? given : new Error(`assistant answer ${given}`));
   });
   try {
     // The caller's FULL actor context (teams, project grants) — resolved
@@ -734,6 +734,7 @@ async function driveTurn(args: {
       signal: abort.signal,
       beforeTool: keeping.beforeTool,
       send: (event, data) => {
+        keeping.heard();
         if (order) return;
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
@@ -763,9 +764,9 @@ async function driveTurn(args: {
   }
 
   // Read again: an order can come at any moment, which the compiler cannot see.
-  const given = order as "stop" | "ended" | null;
-  if (given === "ended") {
-    const message = "the answer was closed before its end";
+  const given = order as AnswerEnd | null;
+  if (given !== null && given !== "stop") {
+    const message = given === "ended" ? "the answer was closed before its end" : given.message;
     await finalizeTurn(runId, { error: message });
     return { ok: false, code: "TURN_FAILED", message };
   }

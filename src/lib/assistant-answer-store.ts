@@ -43,6 +43,9 @@ export const ANSWER_RENEW_MS = 3_000;
  *  living server stands still for that time. When its server is gone, a claim after
  *  that time closes it. */
 export const LEFT_LEASE_MS = 600_000;
+/** So many answers that nobody sees run in one conversation at the most. Each costs
+ *  money to its end, so the next question asks the oldest ones to stop. */
+export const MAX_UNSEEN_ANSWERS = 3;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -160,6 +163,16 @@ export function buildAnswerClaim(request: AnswerRequest): {
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
       },
+      {
+        // The new answer can lose its page too, so it takes one of the places.
+        text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp()
+                WHERE stop_requested_at IS NULL
+                  AND EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
+                  AND id IN (SELECT id FROM ${TURNS}
+                              WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
+                              ORDER BY created_at DESC, id DESC OFFSET $3)`,
+        values: [request.threadId, turnId, MAX_UNSEEN_ANSWERS - 1],
+      },
     ],
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
@@ -263,6 +276,26 @@ export async function answerRuns(runId: string): Promise<boolean> {
     ],
   });
   return found?.rowCount === 1;
+}
+
+/** A tool works for this answer (`assistant-runtime/answer-limits.ts`). While an answer
+ *  runs, `updated_at` of its row says only this. False: it does not run any more. */
+export async function noteAnswerTool(runId: string): Promise<boolean> {
+  const [noted] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `UPDATE ${TURNS} SET updated_at = clock_timestamp() WHERE run_id = $1 AND status = 'running'`, values: [runId] }],
+  });
+  return noted?.rowCount === 1;
+}
+
+/** How long ago a tool noted that it works for this answer, or how long the answer
+ *  runs when none did. */
+export async function answerToolQuietMs(runId: string): Promise<number> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT extract(epoch FROM clock_timestamp() - updated_at) * 1000 AS ms FROM ${TURNS} WHERE run_id = $1`, values: [runId] }],
+  });
+  return Number(found?.rows[0]?.ms ?? Infinity);
 }
 
 /** An answer that still runs, for a page that wants to join it. */

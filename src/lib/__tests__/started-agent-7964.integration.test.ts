@@ -170,6 +170,25 @@ describe.skipIf(!RUN)("an agent that an answer started", () => {
     await vi.waitFor(() => expect(reload()).toEqual([["q1", "Start the agent", []], ["a1", "I start it.", card()]]), 6_000);
   });
 
+  it("notes in the row of its answer that it works, so the answer does not count as silent", async () => {
+    const { answerToolQuietMs, noteAnswerTool } = await import("@/lib/assistant-answer-store");
+    toolMs = 1_000;
+    const runId = randomUUID();
+    await db.query(
+      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at, updated_at)
+       VALUES ($1, $2, $1, 'running', 'a1', 'q1', 'conversation', now() + interval '1 minute', now() - interval '5 minutes')`, [runId, threadId]);
+    expect(await answerToolQuietMs(runId)).toBeGreaterThan(299_000);
+    const called = callAgentRun(runId);
+    await vi.waitFor(async () => expect(await answerToolQuietMs(runId)).toBeLessThan(900), 5_000);
+    await db.query(`UPDATE "${SCHEMA}"."assistant_turns" SET updated_at = now() - interval '5 minutes' WHERE run_id = $1`, [runId]);
+    await called;
+    await vi.waitFor(async () => expect(await answerToolQuietMs(runId)).toBeLessThan(900), 5_000);
+    // An answer that has ended keeps the time of its end.
+    await db.query(`UPDATE "${SCHEMA}"."assistant_turns" SET status = 'completed', updated_at = now() - interval '5 minutes' WHERE run_id = $1`, [runId]);
+    expect(await noteAnswerTool(runId)).toBe(false);
+    expect(await answerToolQuietMs(runId)).toBeGreaterThan(299_000);
+  });
+
   it("is shown also when the server of the answer stood still, and wrote its end after that", async () => {
     const { changeEndedAnswer, endAnswer } = await import("@/lib/assistant-answer-store");
     const { keepStartedAgent } = await import("@/lib/assistant-runtime/started-agent");

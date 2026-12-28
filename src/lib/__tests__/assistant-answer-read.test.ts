@@ -43,8 +43,15 @@ describe("an answer that no page saved", () => {
   });
 
   it("is added beside a card that the server put behind the same message", () => {
-    const shown = showStoredAnswers([question("q1"), said("turn-old", "")], [stored("a1", "q1", "one")], false, new Set(["turn-old"]));
+    const shown = showStoredAnswers([question("q1"), said("turn-old", "")], [stored("a1", "q1", "one")], false, new Set(["q1"]));
     expect(ids(shown)).toEqual(["q1", "turn-old", "a1"]);
+  });
+
+  it("is added in front of a card whose own question is gone", () => {
+    const card = stored("a2", "q-gone", "");
+    const messages = [question("q1"), card.message, question("q3")];
+    const shown = showStoredAnswers(messages, [stored("a1", "q1", "one"), card], false, new Set(["q1", "q3"]));
+    expect(ids(shown)).toEqual(["q1", "a1", "a2", "q3"]);
   });
 
   it("where several assistants answer, stands behind the answers of the others", () => {

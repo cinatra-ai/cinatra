@@ -458,11 +458,20 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      const result = await (frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs));
-      // The answer that made this call can be stopped before it hears the result, so
-      // the server keeps the agent that the call started (cinatra#7964). Not awaited.
       const actor = ctx?.delegatedActor;
       const answerRunId = actor && "answerRunId" in actor ? actor.answerRunId : undefined;
+      // The answer that made this call waits for it, and must not count as silent.
+      const toolEnds = answerRunId
+        ? (await import("@/lib/assistant-runtime/answer-limits")).toolWorks(answerRunId)
+        : undefined;
+      let result: unknown;
+      try {
+        result = await (frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs));
+      } finally {
+        toolEnds?.();
+      }
+      // The answer that made this call can be stopped before it hears the result, so
+      // the server keeps the agent that the call started (cinatra#7964). Not awaited.
       if (answerRunId) {
         void import("@/lib/assistant-runtime/started-agent")
           .then(({ keepStartedAgent }) => keepStartedAgent(answerRunId, name, result))

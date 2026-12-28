@@ -1,5 +1,6 @@
 import "server-only";
 
+import { READER_WAITS_MS } from "@/lib/assistant-runtime/answer-limits";
 import { answerClosed, type AnswerProducer, readAnswer, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
@@ -396,6 +397,7 @@ export async function streamAgUiChatTurn(params: {
         // id as SSE `id:` (the S1 resume cursor).
         for await (const { id, event } of subscribeToAgUiEventsWithId(runId, {
           signal: tailAbort.signal,
+          inactivityTimeoutMs: READER_WAITS_MS,
         })) {
           if (closed) break;
           sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";

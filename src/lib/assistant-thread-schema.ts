@@ -238,7 +238,7 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // dominate the table — only runtime-minted turn rows enter the index.
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_run_id_idx ON "${s}"."assistant_turns" (run_id) WHERE run_id IS NOT NULL` },
     // THE SERVER OWNS THE ANSWER (cinatra#7964). The start-up half of the
-    // migration `server-owned-answers`, which says what each column is for. Both
+    // migration `server-owned-answers`, which says what each column is for. The
     // indexes cover only rows with a value in one of the new columns, so answers
     // that an ended server left on `running` cannot make them fail.
     { text: `ALTER TABLE "${s}"."assistant_turns"
@@ -259,6 +259,7 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     { text: `ALTER TABLE "${s}"."assistant_turns" VALIDATE CONSTRAINT assistant_turns_end_reason_check` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')` },
+    { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
     // `assistant_thread_pause_state` (cinatra#1037 P5.6 PR1 EXPAND, core__0061):
     // structured pause/resume storage — one row per (thread, paused participant),
     // presence == paused, resume deletes the row. Post-cutover this is the

@@ -139,4 +139,10 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
       expect.objectContaining({ fromId: undefined }),
     );
   });
+
+  it("waits for a silent answer as long as an answer may take, not for the two minutes of every log", async () => {
+    await (await GET(...req("r1"))).text();
+    const { inactivityTimeoutMs } = subscribeToAgUiEventsWithId.mock.calls[0]![1] as { inactivityTimeoutMs?: number };
+    expect(inactivityTimeoutMs).toBeGreaterThan(600_000);
+  });
 });
