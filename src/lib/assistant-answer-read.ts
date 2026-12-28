@@ -18,7 +18,9 @@ import "server-only";
  *
  * THE NEWEST ANSWER OF A QUESTION COUNTS. The window on a public site keeps the id of
  * a question that is written anew, so an older answer can belong to the old text. Without
- * a copy of the page nothing of it is shown, also while the newer one still runs.
+ * a copy of the page nothing of it is shown, also while the newer one still runs. So a
+ * row that is no answer must never name a question (`prompt_message_id`): it would count
+ * as the newest answer and hide the real one.
  */
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 

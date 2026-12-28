@@ -414,6 +414,47 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await askedNow()).toEqual(asked);
   });
 
+  it("tells the stop of a person from the end of an answer that nobody sees", async () => {
+    const threadId = await conversation();
+    await unseen(threadId, ["left", "left", "left"]);
+    const order = (at: number) => store.checkAnswer(`${threadId}-${at}`, { renew: false });
+    await start(threadId);
+    expect([await order(0), await order(1)]).toEqual(["unseen", "go-on"]);
+    // The word of the person counts, whichever came first.
+    await store.requestAnswerStop({ threadId, answer: `${threadId}-0` });
+    await store.requestAnswerStop({ threadId, answer: `${threadId}-1` });
+    expect([await order(0), await order(1)]).toEqual(["stop", "stop"]);
+  });
+
+  it("leaves an answer that nobody sees as it is when it ends or a person stops it at the same moment", async () => {
+    const threadId = await conversation();
+    await unseen(threadId, ["left", "left", "left", "left"]);
+    const other = new Client({ connectionString: DB_URL });
+    await other.connect();
+    try {
+      await other.query("BEGIN");
+      await other.query(`UPDATE ${TURNS} SET status = 'completed', lease_expires_at = NULL WHERE run_id = $1`, [`${threadId}-0`]);
+      await other.query(`UPDATE ${TURNS} SET stop_requested_at = now() WHERE run_id = $1`, [`${threadId}-1`]);
+      const next = start(threadId);
+      await expect.poll(async () => (await db.query(
+        "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1", [`%${SCHEMA}%`],
+      )).rows.length, { timeout: 3_000 }).toBe(1);
+      await other.query("COMMIT");
+      await next;
+    } finally {
+      await other.end();
+    }
+    const { rows } = await db.query(
+      `SELECT status, stop_requested_at IS NOT NULL AS asked, to_jsonb(turn)->>'stop_reason' AS stop_reason FROM ${TURNS} turn
+        WHERE run_id = ANY($1) ORDER BY created_at`,
+      [[`${threadId}-0`, `${threadId}-1`]],
+    );
+    expect(rows).toEqual([
+      { status: "completed", asked: false, stop_reason: null },
+      { status: "running", asked: true, stop_reason: null },
+    ]);
+  });
+
   it("stops no answer that nobody sees for a question that is refused or was asked before", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1" });

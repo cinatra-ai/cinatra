@@ -9,6 +9,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { Redis } from "ioredis";
 import { Client } from "pg";
@@ -24,6 +25,25 @@ const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
 const SCHEMA = `t7964d_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const TURNS = `"${SCHEMA}"."assistant_turns"`;
 const THREADS = `"${SCHEMA}"."assistant_threads"`;
+
+/** Set `keepsTheEnd` and a page reads all events but the last one, as when its connection
+ *  to Redis breaks. */
+const log = vi.hoisted(() => ({ keepsTheEnd: false }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (original) => {
+  const real = await original<typeof import("@cinatra-ai/agent-ui-protocol/server")>();
+  return {
+    ...real,
+    async *subscribeToAgUiEventsWithId(...[runId, options]: Parameters<typeof real.subscribeToAgUiEventsWithId>) {
+      for await (const entry of real.subscribeToAgUiEventsWithId(runId, options)) {
+        if (log.keepsTheEnd && entry.event.type === "RUN_FINISHED") {
+          await new Promise((resolve) => options?.signal?.addEventListener("abort", resolve, { once: true }));
+          return;
+        }
+        yield entry;
+      }
+    },
+  };
+});
 
 let db: Client;
 let route: Route;
@@ -348,6 +368,57 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await expect.poll(async () => turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "Half an answer" }]);
   });
 
+  it("ends without an error when the window closes its reading first and then asks for the stop, over HTTP", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const server = createServer((request, response) => void (async () => {
+      const messageId = request.url!.slice(-3);
+      if (request.url!.startsWith("/stop")) return void response.end(String(await stopAnswer({ threadId, answer: messageId })));
+      const gone = new AbortController();
+      response.on("close", () => gone.abort());
+      const answer = await ask(threadId, held("Half an answer").producer, messageId, gone.signal, true);
+      for await (const part of answer.body!) response.write(part);
+      response.end();
+    })());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      for (const messageId of ["m-1", "m-2", "m-3"]) {
+        const page = new AbortController();
+        await (await fetch(`${address}/ask/${messageId}`, { method: "POST", signal: page.signal })).body!.getReader().read();
+        page.abort();
+        expect(await (await fetch(`${address}/stop/${messageId}`, { method: "POST" })).text()).toBe("true");
+      }
+      const found = async () =>
+        (await db.query(`SELECT status, content->>'content' AS text, content->'error' AS error FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rows;
+      await expect.poll(async () => (await found()).filter(({ status }) => status === "running"), { timeout: 4_000 }).toEqual([]);
+      const stopped = { status: "completed", text: "Half an answer", error: null };
+      expect(await found()).toEqual([stopped, stopped, stopped]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("ends for its page 5 s after the answer when the page does not get the end of the log", async () => {
+    const threadId = await conversation();
+    log.keepsTheEnd = true;
+    try {
+      const answer = held("The whole answer");
+      const page = (await ask(threadId, answer.producer, "m-1")).text();
+      await delay(200);
+      const from = Date.now();
+      answer.release();
+      const got = await Promise.race([page, delay(8_000, "still open")]);
+      expect(got).toContain("The whole answer");
+      expect(got).toContain("The assistant stream failed. Please try again.");
+      expect(Date.now() - from).toBeGreaterThan(4_500);
+      expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "The whole answer" }]);
+    } finally {
+      log.keepsTheEnd = false;
+    }
+  });
+
   it("stops both answers of a message when one of them was left", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
@@ -355,7 +426,10 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await ask(threadId, held("Half an answer").producer, "m-1");
     expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(true);
     await expect.poll(async () => (await turns(threadId)).map((turn) => [turn.status, turn.end_reason, turn.text]), { timeout: 4_000 })
-      .toEqual([["error", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
+      .toEqual([["completed", "left", "Half an answer"], ["completed", "stopped", "Half an answer"]]);
+    // A person stopped them, so neither has an error.
+    const { rows } = await db.query(`SELECT content->'error' AS error FROM ${TURNS} WHERE thread_id = $1`, [threadId]);
+    expect(rows).toEqual([{ error: null }, { error: null }]);
   });
 
   it("lets three answers run that nobody sees, and asks the oldest one to stop for the next question", async () => {
@@ -384,6 +458,19 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect((await states(threadId)).filter(([status]) => status === "running")).toHaveLength(3);
     five.release();
     await open.text();
+  });
+
+  it("never stops an answer that somebody reads for the sake of a newer question", async () => {
+    const threadId = await conversation({ slackMode: true });
+    const read = await Promise.all(["m-1", "m-2"].map((messageId) => ask(threadId, held(`Half of ${messageId}`).producer, messageId, undefined, true)));
+    for (const messageId of ["m-3", "m-4", "m-5", "m-6"]) await leftAnswer(threadId, messageId, held(`Half of ${messageId}`).producer);
+    const running = async () => (await db.query(
+      `SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND status = 'running' ORDER BY created_at`, [threadId],
+    )).rows.map((row) => row.message_id);
+    await expect.poll(running, { timeout: 5_000 }).toEqual(["m-1", "m-2", "m-4", "m-5", "m-6"]);
+    await delay(1_500);
+    expect(await running()).toEqual(["m-1", "m-2", "m-4", "m-5", "m-6"]);
+    await Promise.all(read.map((response) => response.body!.cancel()));
   });
 
   it("ends an answer whose provider says nothing, tells its page why, and takes the next question", async () => {
@@ -419,7 +506,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const newer = held("The newer answer");
     const reading = await ask(threadId, newer.producer, "m-1");
     expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
-    await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["error", "running"]);
+    await expect.poll(async () => (await turns(threadId)).map((turn) => turn.status), { timeout: 4_000 }).toEqual(["completed", "running"]);
     // A second request for it, now that it has ended, does not reach the newer one either.
     expect(await stopAnswer({ threadId, answer: gone })).toBe(true);
     // Longer than the newer answer needs to read an order from its row.
@@ -427,7 +514,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     newer.release();
     expect(await reading.text()).toContain("RUN_FINISHED");
     expect(await turns(threadId)).toMatchObject([
-      { status: "error", end_reason: "left", text: "The first answer" },
+      { status: "completed", end_reason: "left", text: "The first answer" },
       { status: "completed", end_reason: "done", text: "The newer answer" },
     ]);
     const { rows } = await db.query(`SELECT stop_requested_at IS NOT NULL AS asked FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at`, [threadId]);

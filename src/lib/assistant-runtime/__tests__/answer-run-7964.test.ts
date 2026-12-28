@@ -248,7 +248,7 @@ describe("the run of an answer", () => {
   it("does not look complete when it was ended because nobody sees it and newer questions came", async () => {
     const answer = await run(hangs);
     answer.pageGoes();
-    store.checkAnswer.mockResolvedValue("stop");
+    store.checkAnswer.mockResolvedValue("unseen");
     await vi.advanceTimersByTimeAsync(1_100);
     await answer.ended;
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
@@ -258,6 +258,19 @@ describe("the run of an answer", () => {
         error: expect.objectContaining({ message: "This answer was ended before it was complete." }),
       }),
     });
+  });
+
+  it("ends without an error when a person stops it after its page went away", async () => {
+    // The window on a public site ends its reading first and then asks for the stop.
+    const answer = await run(hangs);
+    answer.pageGoes();
+    store.checkAnswer.mockResolvedValue("stop");
+    await vi.advanceTimersByTimeAsync(1_100);
+    await answer.ended;
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "stopped", left: true, content: expect.objectContaining({ content: "Half an answer" }),
+    });
+    expect(store.endAnswer.mock.calls[0]![0].content).not.toHaveProperty("error");
   });
 
   it("waits for an answer that has not started yet, and stops it then", async () => {

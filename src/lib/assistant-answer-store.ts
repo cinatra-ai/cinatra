@@ -164,12 +164,15 @@ export function buildAnswerClaim(request: AnswerRequest): {
         values: [request.threadId, request.messageId, request.slot],
       },
       {
-        // The new answer can lose its page too, so it takes one of the places.
-        text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp()
+        // The new answer can lose its page too, so it takes one of the places. The last
+        // line looks again when the row had to be waited for: an answer that ended whole
+        // in that moment, or that a person stopped, stays as it is.
+        text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp(), stop_reason = 'unseen'
                 WHERE EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
                   AND id IN (SELECT id FROM ${TURNS}
                               WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
-                              ORDER BY created_at DESC, id DESC OFFSET $3)`,
+                              ORDER BY created_at DESC, id DESC OFFSET $3)
+                  AND status = 'running' AND stop_requested_at IS NULL`,
         values: [request.threadId, turnId, MAX_UNSEEN_ANSWERS - 1],
       },
     ],
@@ -228,6 +231,8 @@ export type AnswerOrder =
   | "go-on"
   /** Somebody pressed "Stop". */
   | "stop"
+  /** Nobody sees the answer, and newer questions came ({@link MAX_UNSEEN_ANSWERS}). */
+  | "unseen"
   /** The answer was closed, or its conversation deleted: write nothing more. */
   | "ended";
 
@@ -244,7 +249,7 @@ export async function checkAnswer(
   options: { renew: boolean; left?: boolean; leaseMs?: number },
 ): Promise<AnswerOrder> {
   const read = {
-    text: `SELECT status, stop_requested_at IS NOT NULL AS stopping FROM ${TURNS} WHERE run_id = $1`,
+    text: `SELECT status, stop_requested_at IS NOT NULL AS stopping, stop_reason FROM ${TURNS} WHERE run_id = $1`,
     values: [runId] as unknown[],
   };
   const renew = {
@@ -258,7 +263,8 @@ export async function checkAnswer(
   });
   const row = results.at(-1)?.rows[0];
   if (row?.status !== "running") return "ended";
-  return row.stopping === true ? "stop" : "go-on";
+  if (row.stopping !== true) return "go-on";
+  return row.stop_reason === "unseen" ? "unseen" : "stop";
 }
 
 /** Whether an answer still runs, and a living server renews it. One without a lease is
@@ -404,7 +410,7 @@ export async function changeEndedAnswer(
 }
 
 /**
- * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
+ * A person asks the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.
  */
@@ -421,7 +427,7 @@ export async function requestAnswerStop(input: {
         // answer ended in the meantime, this is the only place that knows it.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
-                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
+                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp()), stop_reason = NULL
                   WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND status = 'running'
                  RETURNING run_id)
                SELECT run_id, true AS running FROM asked
