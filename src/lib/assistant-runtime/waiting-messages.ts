@@ -25,6 +25,7 @@ import { closeLostAnswers, sendWaitingMessages } from "@/lib/assistant-answer-st
 import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
+import { amongFewReads } from "@/lib/assistant-runtime/few-reads";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
   holdLane, readLane, refuseWaitingMessages, type Lane, type LaneHold, type WaitingLane, type WaitingMessage,
@@ -110,20 +111,21 @@ async function send(lane: WaitingLane, state: Lane, messages: WaitingMessage[]):
     return false;
   };
 
-  const person = await rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId });
+  const person = await amongFewReads(() => rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId }));
   if (!person) return refuse();
-  // The connector of the provider takes the organization of its settings from this frame.
+  // The connector of the provider takes the organization of its settings from this frame. A
+  // provider that does not reply keeps no connection to the database, so it takes no place.
   if (await withActorContext(person.actorContext, describeLlmRuntimeUnavailability)) return hold();
 
   const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
-  const turn: ChatTurn = await prepareChatTurn({
+  const turn: ChatTurn = await amongFewReads(() => prepareChatTurn({
     person,
     threadId,
     messages: [...before.map(asAsked), ...messages.map(({ content }) => ({ ...asAsked(content as StoredMessage), role: "user" as const }))],
     assistant: assistant ?? undefined,
     boundCard: null,
     withoutSession: true,
-  });
+  }));
   if (!turn.ok) {
     if (turn.why === "unread") throw new Error("the settings of the assistant could not be read");
     return turn.why === "hidden" ? refuse() : hold();

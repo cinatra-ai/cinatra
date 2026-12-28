@@ -101,11 +101,13 @@ let watch: typeof import("@/lib/assistant-runtime/watch-waiting-messages");
 
 /**
  * Stands before a real server, so that a connection to it can break. `silence` takes the next
- * connection that sends such words: it stays open, and nothing goes through it any more.
+ * connection that sends such words, or each one: it stays open, and nothing goes through it
+ * any more.
  */
 async function wire(address: string) {
   const { hostname, port } = new URL(address);
   let words: RegExp | null = null;
+  let each = false;
   let closed = false;
   const open = new Set<Socket>();
   const silent: (() => void)[] = [];
@@ -119,8 +121,9 @@ async function wire(address: string) {
     }
     let held: Buffer[] | null = null;
     client.on("data", (data) => {
-      if (words?.test(data.toString("latin1"))) {
-        [words, held] = [null, []];
+      if (!held && words?.test(data.toString("latin1"))) {
+        held = [];
+        if (!each) words = null;
         silent.push(() => { for (const part of held?.splice(0) ?? []) behind.write(part); held = null; });
       }
       if (held) held.push(data); else behind.write(data);
@@ -132,7 +135,7 @@ async function wire(address: string) {
   here.port = String((listener.address() as AddressInfo).port);
   return {
     address: here.href,
-    silence: (what: RegExp) => { words = what; },
+    silence: (what: RegExp, all = false) => { [words, each] = [what, all]; },
     /** How many went silent. */
     silent: () => silent.length,
     speak: () => { words = null; for (const go of silent.splice(0)) go(); },
@@ -842,6 +845,38 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
         reply();
       }
       for (const thread of [hanging, other]) {
+        await settled(thread);
+        expect(await shown(thread)).toEqual(["text of m-1", "[re text of m-1]"]);
+      }
+    });
+
+    it.each([
+      ["the person", /from "member"/i, null, 2],
+      ["the chosen assistant", /select "handle".* from [^ ]*"assistant_handles"/i, "writer", 2],
+      ["the assistants of the person, three at once", /from [^ ]*"assistant_(tag_alias|audience|pause)"/i, "writer", 6],
+    ])("leaves connections to the pages when Postgres is silent at the read of %s, however often it looks", async (_what, words, assistant, most) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const pool = globalThis.__cinatraBetterAuthPool!;
+      const threads = await Promise.all(Array.from({ length: 12 }, () => conversation()));
+      for (const thread of threads) await add(thread, "m-1", { assistant });
+      postgres.silence(words, true);
+      try {
+        for (let round = 0; round < 3; round += 1) {
+          const looks = threads.map(look);
+          await vi.waitFor(() => expect(postgres.silent()).toBeGreaterThan(0), { timeout: 5_000 });
+          await Promise.race([Promise.all(looks), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+        }
+        expect(postgres.silent(), "connections that the looks keep").toBe(most);
+        // Somebody signs in.
+        const page = pool.query("SELECT 1 AS here").then(({ rows }) => rows);
+        expect(await Promise.race([page, new Promise((resolve) => setTimeout(resolve, 2_000, "no connection"))])).toEqual([{ here: 1 }]);
+      } finally {
+        postgres.speak();
+      }
+      // The connections are back, and nothing was lost or is sent twice.
+      await vi.waitFor(() => expect(pool.waitingCount).toBe(0), { timeout: 5_000 });
+      for (const thread of threads) {
+        await look(thread);
         await settled(thread);
         expect(await shown(thread)).toEqual(["text of m-1", "[re text of m-1]"]);
       }
