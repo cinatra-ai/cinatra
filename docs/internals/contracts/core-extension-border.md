@@ -1132,7 +1132,7 @@ Next stage.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
 
-### `single-family-field-name-in-core` (stage 1)
+### `single-family-field-name-in-core`
 
 The gate collects field names from the components of a pinned flow (the flow itself, its
 `$referenced_components`, subflows and inline nodes), by position and never by a key name
@@ -1202,10 +1202,101 @@ a nullable `Note`.
 | Non-null write | `bag.ink! = 1` | None |
 | Rest target | `[...bag.ink] = rows` | None |
 
+In the same files the gate reads a string whose whole text is such a name, in quotes or in
+backticks without a placeholder. There are two questions.
+
+Where the string is a key of a value, the question is the one above: is that property declared
+anywhere else than in an inline type at the read itself? For `in` on a union, one member that
+declares it is enough. In every other position of the table the question is whether a literal
+type names the string at that place: the type the compiler expects there or, for a comparison
+and a `case`, the type of the other side. A name of the platform's own protocol has such a type
+and passes. The cure for a refused platform name is that type.
+
+The string is read directly in the position or through parentheses, a type wrapper, a branch of
+a conditional and an operand of `??`, `||` or `&&`. In the table `name` is a `string`, `part` is
+a nullable `Part`, `Part` is `"ink" | "lid"`, `own` takes a `string` and `pick` takes a `Part`.
+
+| Position of the string | Refused example | Accepted example |
+|---|---|---|
+| Element access | `bag["ink"]` | `note["ink"]` |
+| Optional element access | `x?.["ink"]` | `maybe?.["ink"]` |
+| Compound assignment to an element | `x["ink"] += 1` | `note["ink"] += 1` |
+| Plain write to an element | None | `bag["ink"] = 1` |
+| Delete of an element | None | `delete bag["ink"]` |
+| Inline type under an element access | `(x as { ink: number })["ink"]` | `(x as Note)["ink"]` |
+| `in` | `"ink" in bag` | `"ink" in note` |
+| `in` on a union | `"ink" in (x as { ink: number } \| { lid: number })` | `"ink" in either`, one member is `Note` |
+| Quoted key of a binding | `const { "ink": n } = x` | `const { "ink": n } = note` |
+| Call argument | `own("ink")` | `pick("ink")` |
+| Argument of a generic call | `free("ink")` with `K extends string` | `keyed("ink")` with `K extends keyof Note` |
+| List element | `["ink", "lid"]` | `["ink", "lid"] satisfies Part[]` |
+| List element of a set | `new Set(["ink"])` | `new Set<Part>(["ink"])` |
+| List under a const assertion | `["ink"] as const` | `["ink"] as const satisfies readonly Part[]` |
+| Initializer of a variable | `const field = "ink"` | `const field: Part = "ink"` |
+| Default of a parameter | `function f(field = "ink") {}` | `function g(field: Part = "ink") {}` |
+| Default of a binding | `const { field = "ink" } = x` | `const { field = "ink" } = x as { field?: Part }` |
+| Comparison (`===`, `!==`, `==`, `!=`), either side | `name === "ink"` | `part === "ink"` |
+| Comparison with the tag of a union | `x.part === "ink"` | `kind.part === "ink"` |
+| `case` | `switch (name) { case "ink": }` | `switch (part) { case "ink": }` |
+| Fallback | `own(name \|\| "ink")` | `pick(part ?? "ink")` |
+| Logical and | `own((flag && "ink") \|\| name)` | `pick((flag && "ink") \|\| "lid")` |
+| Conditional | `const field = flag ? "ink" : name` | `const field: Part = flag ? "ink" : "lid"` |
+| Parentheses and a type wrapper | `own(("ink" as string))` | `own(("ink" as Part))` |
+| Template without a placeholder | `` own(`ink`) `` | `` pick(`ink`) `` |
+| Key of a generic call, as a key of its value | None | `take(note, "ink")` with `K extends keyof T` |
+| A value, parameter or other side typed `any`, `unknown`, `string` or by an index signature | `x["ink"]`, `"ink" in x`, `raw === "ink"`, `own("ink")`, `bag["ink"]`, `name === "ink"` | None |
+| Any position whose type holds a type parameter from around the string | None, but see the limit on a constraint that is a union | `"ink" in v`, `v["ink"]`, `const { "ink": n } = v`, `v === "ink"`, `v("ink")`, see the next table |
+| Property value | None | `({ code: "ink" })` |
+| Return value | None | `return "ink"` |
+| Constructor argument | None | `new Error("ink")` |
+| Assignment | None | `x.name = "ink"` |
+| Quoted or bracketed key of an object | None | `({ "ink": 1 })`, `({ ["ink"]: 1 })` |
+| Key of a type | None | `type Drawn = { "ink": number }` |
+| Part of a longer string | None | `own("ink pot")` |
+| Template with a placeholder | None | `` own(`ink${name}`) `` |
+
+The type that judges a string has one of these forms. `T` and `K extends string` are type parameters
+around the string, `Lid` is an interface without `ink`, and `v` has the type of the row.
+
+| Type of the value in `"ink" in v`, `v["ink"]` or `const { "ink": n } = v` | Outcome |
+|---|---|
+| `any`, `object` | Refused |
+| `Record<string, unknown>`, `{ [key: string]: unknown }`, `Record<string, Record<string, unknown>>` | Refused |
+| `Note`, `Note \| Lid` (`in` only), `Lid & Note`, `Partial<Note>` | Accepted |
+| `Lid`, `{ lid: number }`, `Lid \| Record<string, unknown>`, `Lid & Record<string, unknown>`, `Partial<Lid>` | Refused |
+| A mapped type over written names: `Record<Part, number>`, `Record<"lid", number>` | Refused |
+| `Lid[]`, `Lid[] & Record<"lid", unknown>`, `Row<any>`, a function, a type that holds itself | Refused |
+| A type whose only type parameters are its own: `{ get<Q>(value: Q): Q }` | Refused |
+| `T & Lid`, `(T & object) \| Lid`, `T[keyof T]`, `this` | Accepted |
+| `Record<string, T>`, `Record<K, unknown>`, `{ [key: string]: T }`, `{ [P in K]: 1 }`, `T[]`, `[T, number]` | Accepted |
+| `Row<T>`, `Props<T>`, `{ lid: { value: T } }`, `(value: T) => void`, `{ get<Q>(value: Q): T }` | Accepted |
+| An interface, alias or class declared inside the generic function | Accepted |
+
+| Type of the other side in `v === "ink"`, or of the parameter in `v("ink")` | Outcome |
+|---|---|
+| `any`, `unknown`, `string`, `string \| null \| undefined`, `string \| number \| symbol` | Refused |
+| `string \| Lid`, `string \| string[] \| undefined`, a type that holds itself | Refused |
+| `Part`, `Part \| null \| undefined`, `Part \| number`, `Part \| ((before: Part) => Part)`, `Names[number]` | Accepted |
+| `"ink" \| (string & {})`, `` `${string}_run` \| "ink" `` | Accepted |
+| `"lid" \| (string & {})`, `` `${string}k` \| "lid" `` | Refused |
+| A template type or a changed spelling without a type parameter: `` `${string}k` ``, `Lowercase<string>` | Refused |
+| `K`, `K \| null`, `keyof T`, `` `${K}k` ``, `Lowercase<K>`, a conditional type on `T`, `Record<Part, string>[K & Part]` | Accepted |
+
 Stated limits.
 
-- The gate skips strings, computed keys, element access, and the names inside assignment and
-  nested patterns.
+- The gate skips a string in any position the table does not list, a bracketed key in a binding,
+  and the names inside assignment and nested patterns.
+- A property value and a constructor argument are where the checked files write states, error
+  codes and message kinds, so the gate does not read them.
+- A literal type passes wherever it is written. After a comparison has narrowed a value to the
+  string, a second comparison in that branch passes; the first one is refused.
+- The gate does not judge a string by a type that holds a type parameter from around it, also when
+  the parameter stands in a part of the type that has nothing to do with the string.
+- At an element access and at a quoted key of a binding with an initializer, the compiler gives a
+  type parameter whose constraint is a union (also with `null` or `undefined`) as that constraint.
+  The gate judges the string by it, so `v?.["ink"]` with `T extends Record<string, unknown> | undefined`
+  is refused.
+- It refuses a platform name that is compared with, or passed to, a plain `string`.
 - A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
 - It refuses even valid properties without declarations, such as those created by mapped types.
 - An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
@@ -1926,8 +2017,31 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL,
-local functions and schema values.
+Later stages cover web links, migrations, call arguments, table names in raw SQL
+and schema values.
+
+### `vendor-name-in-local-function`
+
+In the same product code roots, the gate reads the name of each function that a file declares and
+does not export under that name. The rule `vendor-short-name-in-core-export` reads an exported name.
+Whole word parts count, and a name gives one place per file, with the ledger rules above.
+
+| Written form | Read |
+| --- | --- |
+| `function quillRun() {}` in a file, a function or a block, also `async` and a generator | yes |
+| A variable that holds an arrow function or a `function` | yes |
+| A variable that holds a function inside `useCallback(…)` or `React.useCallback(…)` | yes |
+| A variable whose function stands after `??` or `\|\|`, or in a condition | yes |
+| `export default function quillRun() {}` | yes |
+| A function exported under another name | yes |
+| A function exported under its own name | no, the export rule reads it |
+| A variable that holds something else, also the result of a call | no |
+| A method, or a property that holds a function | no |
+| A parameter or a destructured name with a function as default | no |
+| A variable that gets its function in a later assignment | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
+and properties that hold a function.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
@@ -2001,7 +2115,7 @@ only the hand-kept list, `nextServerExternalPackages` in
 a missing or non-array list gives this rule nothing to read. The generator
 in `scripts/config/generate-build-config.mjs` validates the manifest.
 
-The rule reports a package when either condition holds.
+The rule reports a package when one of these conditions holds.
 
 - A pinned extension with `cinatra.kind` equal to `connector` lists it in
   `dependencies` and the `dependencies` map in
@@ -2010,13 +2124,19 @@ The rule reports a package when either condition holds.
 - It appears in `dependencies[].name` in
   `scripts/audit/core-outside-system-gate.recorded.json` or belongs to the npm
   scope of an unscoped name recorded there. For example, `quill` covers `@quill/core`.
+- It is not in the `dependencies` map of the allow list, and no package of that map
+  brings it. `pnpm-lock.yaml` gives what they bring: the rule starts at the
+  `dependencies` of the root and of `packages/*` that the map holds, and follows
+  `dependencies` and `optionalDependencies` of `snapshots` at any depth. It reads the
+  lockfile only when a name is not in the map, and stops when the lockfile gives no
+  `dependencies` for the root or no `snapshots`.
 
 This rule starts with no recorded places. The gate fails closed on unreadable
 pinned manifests or either unreadable list.
 Each reported package has one key,
 `config/build-config.manifest.json::external package <name>`, at line 1.
-**Stated limit.** Helper packages identified by neither source
-produce no finding.
+**Stated limit.** A package that an allowed dependency brings and no connector
+names produces no finding.
 
 ### `connector-short-name-in-core-address` (cinatra#7772)
 
