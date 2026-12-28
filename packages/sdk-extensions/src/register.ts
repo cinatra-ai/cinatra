@@ -88,8 +88,10 @@ import type { ExtensionHostContext } from "./host-context";
  *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
  *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
  *   the payload must send both, using `null` for `workspaceId` when the CRM
- *   names no workspace (cinatra#7129). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
+ *   names no workspace (cinatra#7129).
+ * 2.21.0: added LlmToolAnswer, optional toolAnswerInput on LLM adapters
+ *   and helpers to validate the rules and prepare tool answers (cinatra#7742). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.21.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

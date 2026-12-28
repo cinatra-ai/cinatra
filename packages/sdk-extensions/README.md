@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.21.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -168,6 +168,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
   must send both, using `null` for `workspaceId` when the CRM names no workspace
   (cinatra#7129).
+- **`2.21.0`** — a function tool can return an `LlmToolAnswer` with text,
+  images and files. The optional `toolAnswerInput` on an LLM adapter states
+  which media types each model accepts in tool answers or in a following
+  message, and the largest file it takes (`maxBytes`). `validateLlmToolAnswerInput` checks the rules and
+  `prepareLlmToolAnswer` applies them (cinatra#7742).
 
 ### ABI-evolution policy
 
