@@ -16,7 +16,16 @@ const never = () => false;
 
 function joins() {
   expect(join.createAnswerJoins, "answers can be joined").toBeTypeOf("function");
-  return join.createAnswerJoins();
+  let found: import("../join-running-answer").AnswersToJoin | null = null;
+  const page = join.createAnswerJoins((answers) => { found = answers; });
+  return {
+    opened: page.opened,
+    next: (...read: Parameters<typeof page.next>) => {
+      found = null;
+      page.next(...read);
+      return found as import("../join-running-answer").AnswersToJoin | null;
+    },
+  };
 }
 
 describe("the answers to join", () => {
