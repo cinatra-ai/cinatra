@@ -385,18 +385,18 @@ const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.e
 /** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; orgId: string | null; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
+  input: { storeDir: string; packageName: string; orgId?: string | null; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
 ): Promise<void> {
   let findings: KindRoleFinding[] = [];
   let failure: unknown = null;
   try {
     findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind, input.wholeTree);
     // cinatra#7137: a category has one category connector. Read only for a package
-    // whose own form is right.
+    // whose own form is right. Without an organization it counts for everybody.
     if (findings.length === 0) {
       const detail = await categoryTakenProblem({
         packageName: input.packageName,
-        organizationId: input.orgId,
+        organizationId: input.orgId ?? null,
         declaration: await readConnectorConnectionDeclarationFromStore(input.storeDir),
       });
       if (detail) findings = [{ rule: "category.one-connector", file: "package.json", detail }];

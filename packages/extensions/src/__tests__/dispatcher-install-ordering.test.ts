@@ -1155,9 +1155,11 @@ describe("an archived category connector comes back only while its category is f
     return handler;
   }
 
+  const refusalOf = (run: Promise<unknown>) => run.then(() => "not refused", (error: Error) => error.message);
+
   it("the restore is refused before anything changes", async () => {
     const handler = seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
-    await expect(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(`Cannot restore ${ARCHIVED}: ${TAKEN}`);
+    expect(await refusalOf(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor))).toContain(`Cannot restore ${ARCHIVED}: ${TAKEN}`);
     expect(handler.restore).not.toHaveBeenCalled();
     expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
     expect(fireExtensionActivate).not.toHaveBeenCalled();
@@ -1165,7 +1167,7 @@ describe("an archived category connector comes back only while its category is f
 
   it("installing it again is refused before its record is live", async () => {
     seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
-    await expect(extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(TAKEN);
+    expect(await refusalOf(extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor))).toContain(TAKEN);
     expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
     expect(fireExtensionActivate).not.toHaveBeenCalled();
   });
@@ -1173,7 +1175,7 @@ describe("an archived category connector comes back only while its category is f
   it("a built-in one is judged by what this image ships, not by its old record", async () => {
     generatedDeclarations[ARCHIVED] = declares("parcel");
     seed(record(ARCHIVED, "archived", null, "bundled"), record("@v/other-connector", "active", declares("parcel")));
-    await expect(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor)).rejects.toThrow(TAKEN);
+    expect(await refusalOf(extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor))).toContain(TAKEN);
   });
 
   it("beside a connector of another category it is restored", async () => {
