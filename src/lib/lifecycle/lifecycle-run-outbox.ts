@@ -76,6 +76,7 @@ import {
   recognizeLifecycleViewEnvelope,
   type LifecycleViewType,
 } from "@/lib/assistant-runtime/lifecycle-view-envelope";
+import { isSentMessage } from "@/lib/assistant-sent-messages";
 import {
   RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX,
   findAssistantTurnForAgentRun,
@@ -401,7 +402,8 @@ export function injectionForTurn(
   // a card belongs in the record the server wrote, and writing into the copy
   // would put it somewhere the reload does not read it from and somewhere a
   // client save can overwrite.
-  if (turn.id.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX)) return null;
+  // The same for a message that waited (cinatra#7965): a person wrote all of it.
+  if (turn.id.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX) || isSentMessage(turn.id)) return null;
   // …AND ONLY INTO A TURN THAT CARRIES THIS RUN'S OWN DISPATCH (finding 5). The
   // lookup matches on content, so "which turn is this" and "is this really the
   // turn that started the run" have to be two checks rather than one: the

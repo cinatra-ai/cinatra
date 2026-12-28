@@ -53,6 +53,7 @@ import { environmentExecutionServicePhases } from "@/lib/boot/phases/environment
 import { executionBrokerPhases } from "@/lib/boot/phases/execution-broker";
 import { systemServicesPhases } from "@/lib/boot/phases/system-services";
 import { systemLoopPhases } from "@/lib/boot/phases/system-loops";
+import { waitingMessagesPhases } from "@/lib/boot/phases/waiting-messages";
 import {
   devAgentIngestPhases,
   devAwaitedPhases,
@@ -314,6 +315,7 @@ async function runBootSequence(deps: RunBootDeps, watchdog: BootStallWatchdog): 
 
   // ── system loops: 7 BullMQ seeds + eager worker + workflows + relocation ─────
   await run(systemLoopPhases());
+  await run(waitingMessagesPhases());
 
   // ── deploy-robustness readiness signals (cinatra#789 items 3+5+1) ────────────
   // All NON-deploy-blocking (retryable) except the double-armed degrade probe:

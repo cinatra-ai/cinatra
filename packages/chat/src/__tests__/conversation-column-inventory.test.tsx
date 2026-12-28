@@ -131,6 +131,7 @@ import {
   installWidgetServiceStub,
   mountRefusedSurface,
   measureConversationColumn,
+  FIXTURE_THREAD_ID,
   mountRunningSurface,
   mountSurface,
   PARITY_MENTIONABLES,
@@ -253,6 +254,19 @@ describe.each(SURFACES)("conversation column on %s (#2683)", (surface) => {
     const m = measureConversationColumn(root(surface, running.container));
     expect(m.hasStopControl).toBe(true);
     running.stream?.close();
+  });
+
+  it("6b: Stop tells the server, with the proof of the window and without its cookie", async () => {
+    if (surface === "chat") return; // `/chat` mounts its own page: edit-and-resend-thread-switch.test.tsx
+    const running = await mountRunningSurface(surface);
+    const asked = vi.fn(async (..._call: [RequestInfo | URL, RequestInit?]) => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", asked);
+    fireEvent.click(running.container.querySelector('button[aria-label="Stop generating"]')!);
+    const stops = asked.mock.calls.filter(([url]) => String(url).endsWith("/stop"));
+    vi.unstubAllGlobals();
+    expect(stops).toHaveLength(1);
+    expect(String(stops[0][0])).toBe(`/api/assistants/threads/${FIXTURE_THREAD_ID}/stop`);
+    expect(stops[0][1]).toMatchObject({ credentials: "omit", headers: { "X-Cinatra-Widget-User-Token": "cwu_user" } });
   });
 
   it("7 — the composer is the multi-line editor, not a single-line input", async () => {
