@@ -8,6 +8,9 @@
 // one of the two records held it, or held its file as a whole and the change
 // leaves that file as it is. --write moves it there, and adds nothing without a
 // base. A type and an export of one name are one entry.
+// An entry is the file and the name of the declaration, the same whoever imports
+// it and under whatever name. A re-export that stands in another file can be
+// removed by itself, so it is an entry of that file.
 // Not read: members of enums and namespaces (a next stage), exports of a
 // package's entry file, extensions, and what knip leaves out as tagged
 // @internal (kept for helpers that exist only for tests).
@@ -76,7 +79,10 @@ export function scan(source = runKnip) {
           continue;
         }
         if (!nonempty(item?.name)) throw new Error(`Missing ${kind} name in ${row.file}`);
-        const name = item.namespace ? `${item.namespace}.${item.name}` : item.name;
+        // Of a member, knip's namespace is the declared enum or namespace. Of an export or a type it is
+        // the name that some importer gave to the whole module, which says nothing about the declaration.
+        const parent = kind.endsWith("Members") ? item.namespace : undefined;
+        const name = parent ? `${parent}.${item.name}` : item.name;
         keys.add(JSON.stringify([kind, row.file, name]));
       }
     }

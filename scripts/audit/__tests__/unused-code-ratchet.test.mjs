@@ -522,6 +522,33 @@ test("when production starts to use one export of such a file, the other export 
   }
 }, 120_000);
 
+// Each row is another way in which the test reaches `second`: what it imports, and a file between it and the declaration.
+// red-first-expect: to deeply equal
+test.each([
+  ["a plain import", 'import { second } from "../lib.ts";\nsecond();\n'],
+  ["an import under another name", 'import { second as other } from "../lib.ts";\nother();\n'],
+  ["the whole module", 'import * as lib from "../lib.ts";\nlib.second();\n'],
+  ["the whole module under another name", 'import * as module from "../lib.ts";\nmodule.second();\n'],
+  ["a re-export", 'import { second } from "../barrel.ts";\nsecond();\n', 'export { second } from "./lib.ts";\n'],
+  ["a re-export under another name", 'import * as barrel from "../barrel.ts";\nbarrel.two();\n', 'export { second as two } from "./lib.ts";\n'],
+  ["a re-export of everything", 'import * as barrel from "../barrel.ts";\nbarrel.second();\n', 'export * from "./lib.ts";\n'],
+  ["a re-export of the module under a name", 'import * as barrel from "../barrel.ts";\nbarrel.inner.second();\n', 'export * as inner from "./lib.ts";\n'],
+])("a declaration is one entry with the same name when a test reaches the file through %s", (_, calls, barrel) => {
+  const project = madeUpProject();
+  const ofLib = (name) => project.read(name).findings.filter(([, path]) => path === "src/lib.ts");
+  try {
+    project.write("src/lib.ts", `${lib}export function third() {}\n`);
+    project.write("src/main.ts", 'import { first } from "./lib.ts";\nfirst();\n');
+    project.write("src/__tests__/lib.test.ts", calls);
+    if (barrel) project.write("src/barrel.ts", barrel);
+    expect(project.main("--init").status).toBe(0);
+    expect(ofLib(record)).toEqual([exported("third"), ["types", "src/lib.ts", "Shape"]]);
+    expect(ofLib(testOnlyRecord)).toEqual([exported("second")]);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
 // The whole road once, through `main` with a base.
 test("--write moves the names that stood on the base and refuses a new export the test calls", () => {
   const project = madeUpProject();

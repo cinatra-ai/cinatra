@@ -54,11 +54,6 @@
     [
       "exports",
       "packages/agent-ui-protocol/src/conformance.ts",
-      "EventLogEntry"
-    ],
-    [
-      "exports",
-      "packages/agent-ui-protocol/src/conformance.ts",
       "analyzeEventLog"
     ],
     [
@@ -69,22 +64,7 @@
     [
       "exports",
       "packages/agent-ui-protocol/src/contract.ts",
-      "AssistantStreamSurface"
-    ],
-    [
-      "exports",
-      "packages/agent-ui-protocol/src/contract.ts",
-      "TerminalEventType"
-    ],
-    [
-      "exports",
-      "packages/agent-ui-protocol/src/contract.ts",
       "normalizeResumeCursor"
-    ],
-    [
-      "exports",
-      "packages/agent-ui-protocol/src/renderable-views.ts",
-      "RenderableView"
     ],
     [
       "exports",
@@ -698,26 +678,6 @@
     ],
     [
       "exports",
-      "packages/dashboards/src/store/schema.ts",
-      "DashboardEntityLinkRow"
-    ],
-    [
-      "exports",
-      "packages/dashboards/src/store/schema.ts",
-      "DashboardRevisionRow"
-    ],
-    [
-      "exports",
-      "packages/dashboards/src/store/schema.ts",
-      "NewDashboardEntityLinkRow"
-    ],
-    [
-      "exports",
-      "packages/dashboards/src/store/schema.ts",
-      "NewDashboardRevisionRow"
-    ],
-    [
-      "exports",
       "packages/dashboards/src/twin-writer-seam.ts",
       "NOOP_DASHBOARD_TWIN_WRITER"
     ],
@@ -725,11 +685,6 @@
       "exports",
       "packages/dashboards/src/twin-writer-seam.ts",
       "resetDashboardArtifactTwinWriter"
-    ],
-    [
-      "exports",
-      "packages/dashboards/src/twin-writer-seam.ts",
-      "resetDashboardTwinProducerRunLock"
     ],
     [
       "exports",
@@ -2359,12 +2314,12 @@
     [
       "exports",
       "src/lib/authz/delegated-agent-run.ts",
-      "authz.detectRevokedGrants"
+      "detectRevokedGrants"
     ],
     [
       "exports",
       "src/lib/authz/delegated-agent-run.ts",
-      "authz.reconstructActorFromSnapshot"
+      "reconstructActorFromSnapshot"
     ],
     [
       "exports",
@@ -2374,7 +2329,7 @@
     [
       "exports",
       "src/lib/authz/resource-ref.ts",
-      "authz.ProjectRefinementTarget"
+      "ProjectRefinementTarget"
     ],
     [
       "exports",
@@ -3543,11 +3498,6 @@
     ],
     [
       "exports",
-      "src/lib/lifecycle/widget-lifecycle-actor.ts",
-      "WidgetLifecycleGrant"
-    ],
-    [
-      "exports",
       "src/lib/llm-purpose-policy.ts",
       "LLM_PURPOSE_INVENTORY"
     ],
@@ -3599,11 +3549,6 @@
     [
       "exports",
       "src/lib/nango-system.ts",
-      "CINATRA_NANGO_CONNECTION_IDS"
-    ],
-    [
-      "exports",
-      "src/lib/nango-system.ts",
       "clearNangoConnectionRecords"
     ],
     [
@@ -3613,28 +3558,8 @@
     ],
     [
       "exports",
-      "src/lib/nango-system.ts",
-      "ensureNangoConnectorIntegration"
-    ],
-    [
-      "exports",
-      "src/lib/nango-system.ts",
-      "getNangoOAuth2IntegrationCredentials"
-    ],
-    [
-      "exports",
-      "src/lib/nango-system.ts",
-      "getNangoSettings"
-    ],
-    [
-      "exports",
-      "src/lib/nango-system.ts",
-      "getNangoSettingsEnvManaged"
-    ],
-    [
-      "exports",
       "src/lib/object-history/canonical-writer.ts",
-      "writer.historyAwareTombstone"
+      "historyAwareTombstone"
     ],
     [
       "exports",
@@ -3664,7 +3589,7 @@
     [
       "exports",
       "src/lib/object-history/errors.ts",
-      "errors.isVersionConflictError"
+      "isVersionConflictError"
     ],
     [
       "exports",
@@ -3719,12 +3644,12 @@
     [
       "exports",
       "src/lib/objects-store.ts",
-      "objects.OBJECTS_UPSERT_CHANGE_COLUMNS"
+      "OBJECTS_UPSERT_CHANGE_COLUMNS"
     ],
     [
       "exports",
       "src/lib/objects-store.ts",
-      "objects.OBJECTS_WRITE_COLUMNS"
+      "OBJECTS_WRITE_COLUMNS"
     ],
     [
       "exports",
