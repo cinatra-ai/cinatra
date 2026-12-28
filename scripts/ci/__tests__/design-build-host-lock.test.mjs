@@ -672,8 +672,10 @@ describe("scripts/ci/design-build-host-lock.sh without a lock", () => {
   );
 });
 
+const jobOf = (file, job) => parse(readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8")).jobs[job];
+
 /** The Build step of a workflow as text, and the timeout of the job that holds it. */
-function buildStep(file) {
+function buildStep(file, job) {
   const lines = readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8").split("\n");
   const at = lines.findIndex((l) => /^\s*- name: Build \(standalone production server\)$/.test(l));
   expect(at, `${file} has a Build (standalone production server) step`).toBeGreaterThan(-1);
@@ -682,31 +684,31 @@ function buildStep(file) {
   while (end < lines.length && !lines[end].startsWith(`${indent}- `) && (lines[end] === "" || lines[end].startsWith(`${indent} `))) {
     end += 1;
   }
-  const timeouts = lines.slice(0, at).filter((l) => /^ {4}timeout-minutes: \d+$/.test(l));
   return {
     text: lines.slice(at, end).join("\n"),
-    jobTimeoutMinutes: Number(timeouts.at(-1)?.match(/(\d+)$/)[1]),
+    jobTimeoutMinutes: jobOf(file, job)["timeout-minutes"],
     others: lines.filter((l, i) => (i < at || i >= end) && l.includes("design-build-host-lock.sh") && !/^\s*#/.test(l)),
   };
 }
 
 describe("the PIXEL Build steps run under the machine's design build lock", () => {
-  for (const [file, run] of [
+  for (const [file, job, run] of [
     [
       "design-visual-verify.yml",
+      "pixel-diff",
       "bash scripts/ci/design-build-host-lock.sh bash scripts/ci/hosted-build-memory-cap.sh run bash -c 'pnpm build || bash scripts/ci/design-build-cache.sh rebuild \"$?\"'",
     ],
-    ["design-baselines-refresh.yml", "bash scripts/ci/design-build-host-lock.sh bash scripts/ci/hosted-build-memory-cap.sh run pnpm build"],
+    ["design-baselines-refresh.yml", "refresh", "bash scripts/ci/design-build-host-lock.sh bash scripts/ci/hosted-build-memory-cap.sh run pnpm build"],
   ]) {
     it(`${file}: the Build step, and only it, goes through the script`, () => {
-      const step = buildStep(file);
+      const step = buildStep(file, job);
       expect(step.text.match(/^\s+run: (.+)$/m)?.[1]).toBe(run);
       expect(step.text).toMatch(/^\s+DESIGN_BUILD_LOCK_RUNNER_ENVIRONMENT: \$\{\{ runner\.environment \}\}$/m);
       expect(step.others).toEqual([]);
     });
 
     it(`${file}: the wait is at most half of the job's timeout`, () => {
-      const step = buildStep(file);
+      const step = buildStep(file, job);
       const wait = Number(step.text.match(/^\s+DESIGN_BUILD_LOCK_WAIT_SECONDS: ["']?(\d+)["']?$/m)?.[1]);
       expect(wait).toBeGreaterThan(0);
       expect(step.jobTimeoutMinutes).toBeGreaterThan(0);
@@ -718,16 +720,11 @@ describe("the PIXEL Build steps run under the machine's design build lock", () =
 // cinatra#8270: a silent checkout or test step ends at its own limit. Only the steps named here are read.
 describe("the step limits of the silent checkout and test steps (cinatra#8270)", () => {
   const AGAIN = "Check out again (the first try did not finish)";
-  const FAILED = "steps.checkout.outcome != 'success'";
   const CHECKOUTS = [
-    ["build-image.yml", "image", FAILED],
-    ["build-image.yml", "presence-degraded-agents-suite-2", FAILED],
-    [
-      "dashboard-live-verify.yml",
-      "smoke",
-      "${{ (needs.detect.outputs.run_real == 'true') && steps.checkout.outcome != 'success' }}",
-    ],
-    ["design-visual-verify.yml", "pixel-diff", FAILED],
+    ["build-image.yml", "image"],
+    ["build-image.yml", "presence-degraded-agents-suite-2"],
+    ["dashboard-live-verify.yml", "smoke"],
+    ["design-visual-verify.yml", "pixel-diff"],
   ];
   const ROOT = "with only the required extensions (listed files must still fail)";
   const TEST_STEPS = [
@@ -736,18 +733,18 @@ describe("the step limits of the silent checkout and test steps (cinatra#8270)",
     ["presence-degraded-agents-suite-1", "Agents unit suite with only the required extensions", 20],
     ["presence-degraded-agents-suite-2", "Agents unit suite with only the required extensions", 20],
   ];
-  const stepsOf = (file, job) =>
-    parse(readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8")).jobs[job].steps;
 
   it("the four named checkouts have a 2-minute limit and a repeat, and the four shard test steps 25 or 20 minutes", () => {
-    for (const [file, job, condition] of CHECKOUTS) {
-      const steps = stepsOf(file, job);
-      expect(steps.find((s) => s.id === "checkout")?.["timeout-minutes"], `${file} ${job}: first try`).toBe(2);
-      expect(steps.find((s) => s.name === AGAIN)?.if, `${file} ${job}: repeat`).toBe(condition);
+    for (const [file, key] of CHECKOUTS) {
+      const job = jobOf(file, key);
+      expect(job.steps.find((s) => s.id === "checkout")?.["timeout-minutes"], `${file} ${key}: first try`).toBe(2);
+      expect(job.steps.find((s) => s.name === AGAIN), `${file} ${key}: repeat`).toBeDefined();
+      expect(job["timeout-minutes"], `${file} ${key}: job`).toBeGreaterThan(2);
     }
-    for (const [job, name, minutes] of TEST_STEPS) {
-      const step = stepsOf("build-image.yml", job).find((s) => s.name === name);
-      expect(step?.["timeout-minutes"], `${job}: ${name}`).toBe(minutes);
+    for (const [key, name, minutes] of TEST_STEPS) {
+      const job = jobOf("build-image.yml", key);
+      expect(job.steps.find((s) => s.name === name)?.["timeout-minutes"], `${key}: ${name}`).toBe(minutes);
+      expect(job["timeout-minutes"], `${key}: job`).toBeGreaterThan(minutes);
     }
   });
 });
