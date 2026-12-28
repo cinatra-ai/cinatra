@@ -110,7 +110,7 @@ export function readChatThreadPayloadById(
 
 /**
  * Raw ownership-axis lookup for a chat thread by id. Returns the persisted
- * `ownerUserId` / `teamId` (or `null` when the row does not exist) WITHOUT any
+ * `ownerUserId` / `teamId` / `orgId` (or `null` when the row does not exist) WITHOUT any
  * authorization — the write path (POST /api/assistants/threads) uses this to decide
  * overwrite authorization from the EXISTING row rather than from client-supplied
  * body fields (so the body can never spoof ownership). Distinguishing "missing"
@@ -119,14 +119,14 @@ export function readChatThreadPayloadById(
  */
 export function readChatThreadOwnershipById(
   threadId: string,
-): { ownerUserId: string | null; teamId: string | null } | null {
+): { ownerUserId: string | null; teamId: string | null; orgId: string | null } | null {
   // PR2 CUTOVER (cinatra#1037 P5.6): ownership axes from the structured mirror,
   // NOT chat_threads.payload. A missing mirror row is null == "create" for the
   // write path (POST /api/assistants/threads decides overwrite authz from the
   // EXISTING row; a null result means there is nothing to overwrite yet).
   const thread = getAssistantThread(threadId);
   if (!thread) return null;
-  return { ownerUserId: thread.ownerUserId, teamId: thread.teamId };
+  return { ownerUserId: thread.ownerUserId, teamId: thread.teamId, orgId: thread.orgId };
 }
 
 /**

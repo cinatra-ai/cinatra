@@ -181,9 +181,15 @@ export function resultsOrThrow(payload: {
     if (payload.error.stack) {
       error.stack = payload.error.stack;
     }
+    if (payload.error.code) Object.assign(error, { code: payload.error.code });
     throw error;
   }
   return payload.results ?? [];
+}
+
+/** A statement that stops its transaction on purpose divides by zero. */
+export function isStatementAbort(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === "22012";
 }
 
 const workerSource = `

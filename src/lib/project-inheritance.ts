@@ -474,6 +474,44 @@ export function buildMirrorAssignmentScopeSnapshotText(args: {
   }
 }
 
+/** Who a chat belongs to: its person, its team, and the organization it is stored under. */
+export type StoredThreadOwnership = {
+  ownerUserId: string | null;
+  teamId: string | null;
+  orgId: string | null;
+};
+
+/**
+ * Makes the thread upsert write only for the ownership its caller was checked
+ * against, and abort its transaction otherwise (cinatra#7807).
+ *
+ * `checked` is what the check read: a chat's ownership, or null for "no such
+ * chat". A checked chat must still be there with that ownership; it is not
+ * created again. A new chat may meet a row that appeared meanwhile only when that
+ * row has the ownership the new one would get, as when the person's own turn
+ * creates it first. The row stays locked for the statements that follow. The
+ * abort is a division by zero, SQLSTATE 22012 (`isStatementAbort`).
+ */
+function guardThreadUpsert(
+  upsert: { text: string; values: unknown[] },
+  checked: StoredThreadOwnership | null,
+  created: StoredThreadOwnership,
+): { text: string; values: unknown[] } {
+  const n = upsert.values.length;
+  const allowed = checked ?? created;
+  return {
+    text: `WITH written AS (
+${upsert.text}
+  WHERE assistant_threads.owner_user_id IS NOT DISTINCT FROM $${n + 1}::text
+    AND assistant_threads.team_id IS NOT DISTINCT FROM $${n + 2}::text
+    AND assistant_threads.org_id IS NOT DISTINCT FROM $${n + 3}::text
+  RETURNING (xmax = 0) AS created
+)
+SELECT 1 / count(*) AS written FROM written WHERE $${n + 4}::boolean OR NOT created`,
+    values: [...upsert.values, allowed.ownerUserId, allowed.teamId, allowed.orgId, checked === null],
+  };
+}
+
 /**
  * Build the assistant_threads mirror upsert. Semantics (codex-converged):
  *   - title mirrors the server-sanitized payload wholesale (the payload is the
@@ -811,8 +849,20 @@ export function buildAssistantThreadMirrorQueries(args: {
    *  principal — NEVER a payload field. Only the tombstone reads it, and only
    *  to refuse itself on a thread this actor does not personally own. */
   actorUserId?: string | null;
+  /** What the caller's check read (`guardThreadUpsert`). Absent: no check to hold. */
+  checked?: StoredThreadOwnership | null;
 }): Array<{ text: string; values: unknown[] }> {
   const { schemaName, thread } = args;
+  const ownership: StoredThreadOwnership = {
+    ownerUserId: extractRawStringFieldFromThread(thread, "ownerUserId"),
+    // Team ownership axis (cinatra#1037 P5.6 PR2 team-axis extension): same
+    // trimmed source as the org-null resolution (resolveAssistantMirrorOrgId
+    // reads payload.teamId). SET-ONCE at the SQL layer, so a write that omits
+    // teamId (a personal thread, a partial writer) never NULLs an established
+    // team thread's ownership.
+    teamId: extractStringFieldFromThread(thread, "teamId"),
+    orgId: resolveAssistantMirrorOrgId(thread, args.explicitMirrorOrgId),
+  };
   // Structured pause set (PR1 EXPAND): null == payload omitted the field, so
   // the rows stay untouched (presence-gated write-through, never a blind clear).
   const pausedParticipants = extractPausedParticipantsFromThread(thread);
@@ -821,30 +871,24 @@ export function buildAssistantThreadMirrorQueries(args: {
   // content. The dormant-backfill `stripTurnContent` identity-only shadow path
   // was retired with the boot backfill it existed for.
   const turns = extractAssistantTurnMirrorRowsFromThread(thread);
+  const upsert = buildAssistantThreadMirrorUpsertQuery({
+    schemaName,
+    threadId: thread.id,
+    ...ownership,
+    // Same source + trimming as buildChatThreadUpsertQuery's project_id.
+    projectId: extractStringFieldFromThread(thread, "projectId"),
+    // The creator's teams, from the route's membership read. Never a payload
+    // field: a team list a request could name would be a scope the caller
+    // granted itself, frozen for the life of the conversation.
+    creatorTeamIds: args.creatorTeamIds ?? null,
+    // Durable render-state scalars (activeAssistantHandle/tagged/slackMode).
+    scalars: extractThreadScalarsFromThread(thread),
+    title: extractRawStringFieldFromThread(thread, "title"),
+    createdAt: extractTimestampFieldFromThread(thread, "createdAt"),
+    updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
+  });
   return [
-    buildAssistantThreadMirrorUpsertQuery({
-      schemaName,
-      threadId: thread.id,
-      ownerUserId: extractRawStringFieldFromThread(thread, "ownerUserId"),
-      orgId: resolveAssistantMirrorOrgId(thread, args.explicitMirrorOrgId),
-      // Same source + trimming as buildChatThreadUpsertQuery's project_id.
-      projectId: extractStringFieldFromThread(thread, "projectId"),
-      // The creator's teams, from the route's membership read. Never a payload
-      // field: a team list a request could name would be a scope the caller
-      // granted itself, frozen for the life of the conversation.
-      creatorTeamIds: args.creatorTeamIds ?? null,
-      // Team ownership axis (cinatra#1037 P5.6 PR2 team-axis extension): same
-      // trimmed source as the org-null resolution above (resolveAssistantMirrorOrgId
-      // reads payload.teamId). SET-ONCE at the SQL layer, so a write that omits
-      // teamId (a personal thread, a partial writer) never NULLs an established
-      // team thread's ownership.
-      teamId: extractStringFieldFromThread(thread, "teamId"),
-      // Durable render-state scalars (activeAssistantHandle/tagged/slackMode).
-      scalars: extractThreadScalarsFromThread(thread),
-      title: extractRawStringFieldFromThread(thread, "title"),
-      createdAt: extractTimestampFieldFromThread(thread, "createdAt"),
-      updatedAt: extractTimestampFieldFromThread(thread, "updatedAt"),
-    }),
+    args.checked === undefined ? upsert : guardThreadUpsert(upsert, args.checked, ownership),
     // The thread row precedes its turn rows + pause rows (both FK → threads).
     ...buildAssistantTurnMirrorReconcileQueries({
       schemaName,

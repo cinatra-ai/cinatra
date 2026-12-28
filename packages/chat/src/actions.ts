@@ -20,6 +20,7 @@ import {
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
   reconstructThreadPayload,
+  renameAssistantThread,
 } from "@/lib/assistant-thread-store";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
@@ -169,21 +170,6 @@ export async function fetchChatThread(threadId: string): Promise<Thread | null> 
   return (reconstructThreadPayload(threadId) as Thread | null) ?? null;
 }
 
-export async function saveChatThread(thread: Thread): Promise<void> {
-  // Pass the auth-derived orgId so `upsertChatThreadInDatabase` can sync the
-  // artifact_refs pin table for this thread's current attachment set. Without
-  // orgId the ref-sync is skipped for callers that don't have a session
-  // context.
-  const session = await requireAuthSession();
-  const orgId =
-    (session.session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
-  // assistantMirrorOrgId: org tenancy anchor for the structured
-  // assistant_threads mirror (cinatra#1037 P2b) — distinct from the pin-sync
-  // orgId option; team threads resolve to NULL centrally from the payload.
-  upsertChatThreadInDatabase(thread, { orgId, assistantMirrorOrgId: orgId });
-}
-
 export async function deleteChatThread(threadId: string): Promise<void> {
   const session = await requireAuthSession();
   const callerId = session.user.id;
@@ -254,19 +240,14 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct the thread from the structured
-  // store, re-title, and re-persist through the promoted structured writer
-  // (chat_threads is no longer read or written).
-  const thread = reconstructThreadPayload(threadId);
-  if (!thread) return;
-  // A title-only rename is not conversational activity — preserve the existing
-  // updatedAt (carried in the reconstructed payload) so renaming does NOT bump
-  // the thread to the top of the activity-sorted sidebar (#283). createdAt is
-  // likewise preserved.
-  upsertChatThreadInDatabase({
-    ...thread,
-    id: threadId,
+  // The person's right and the write are one statement; a chat that is absent or
+  // not this person's to rename stays as it is (cinatra#7807).
+  const session = await requireAuthSession();
+  renameAssistantThread({
+    threadId,
     title: newTitle,
+    actorUserId: session.user.id,
+    isPlatformAdmin: isPlatformAdmin(session),
   });
 }
 

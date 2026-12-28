@@ -107,10 +107,18 @@ describe("the widget thread write — what it accepts", () => {
     // truncation tombstone authorizes against it, and the write above already
     // proved this thread is personally owned BY that principal.
     expect(options).toEqual({
+      checked: { ownerUserId: "widget-user", teamId: null, orgId: "org-A" },
       orgId: "org-A",
       assistantMirrorOrgId: "org-A",
       actorUserId: "widget-user",
     });
+  });
+
+  it("answers a conflict in the write as every other refusal: 404 (cinatra#7807)", async () => {
+    getAssistantThread.mockReturnValue(OWN_ROW);
+    upsertChatThreadInDatabase.mockReturnValueOnce("conflict");
+    const { handleSaveAssistantThreadForWidget } = await import("@/lib/assistant-thread-http");
+    expect((await handleSaveAssistantThreadForWidget(post(TRANSCRIPT), PRINCIPAL)).status).toBe(404);
   });
 
   // ── THE TRUNCATION INTENT REACHES THE WRITE (cinatra#2823 S9j) ───────────

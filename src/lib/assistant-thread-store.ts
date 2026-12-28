@@ -1663,6 +1663,37 @@ export function listPausedParticipants(threadId: string): string[] {
   return (res?.rows ?? []).map((r) => String((r as Record<string, unknown>).participant_id));
 }
 
+/** Give a thread another title (cinatra#7807). One statement: the rule a save
+ *  follows stands in its WHERE clause, and nothing but the title is written — not
+ *  the messages, and not updated_at, so a rename never moves the thread in the
+ *  activity-sorted sidebar (#283). */
+export function renameAssistantThread(input: {
+  threadId: string;
+  title: string;
+  actorUserId: string;
+  isPlatformAdmin: boolean;
+}): void {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."assistant_threads" AS at SET title = $2
+               WHERE at.id = $1
+                 AND (at.owner_user_id = $3
+                      OR (at.owner_user_id IS NULL
+                          AND (at.team_id IS NULL
+                               OR $4::boolean
+                               OR EXISTS (SELECT 1 FROM public."team" t
+                                          JOIN public."member" m ON m."organizationId" = t."organizationId"
+                                          WHERE t.id = at.team_id AND m."userId" = $3))))`,
+        values: [input.threadId, input.title, input.actorUserId, input.isPlatformAdmin],
+      },
+    ],
+  });
+}
+
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),
  *  writing DIRECTLY to the structured `assistant_thread_pause_state` table — the
  *  ATOMIC replacement for setAssistantPauseState's read-chat_threads +

@@ -1363,6 +1363,22 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
+    // cinatra#7807: the rename. Title only; the person's right to the thread is
+    // the statement's own WHERE clause. Same family, axis and exemption.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "renameAssistantThread",
+    capability: "content.write",
+    orgIdExtractor: "none (title-only UPDATE by thread id; the thread row and its team carry the org axis)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
     // cinatra#2642: the implicit-default BINDING REPAIR — makes an unbound
     // thread's already-implicit binding explicit on the owner's own access
     // (best-effort; the /chat route resolves the row read-only either way).

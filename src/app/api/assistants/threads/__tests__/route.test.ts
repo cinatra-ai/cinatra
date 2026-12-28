@@ -151,13 +151,23 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
-  it("lets a platform admin save another user's thread (owner preserved)", async () => {
+  it("DENIES a platform admin saving another user's personal thread (403, no write)", async () => {
     getAuthSession.mockResolvedValue(sessionFor("admin-1", "org-1"));
     isPlatformAdmin.mockReturnValue(true);
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-other", teamId: null });
     const res = await POST(saveReq({ id: "t1", title: "edit" }));
-    expect(res.status).toBe(200);
-    expect(persistedThread().ownerUserId).toBe("user-other");
+    expect(res.status).toBe(403);
+    expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
+  });
+
+  it("hands the write what the check read, organization included, and answers 409 to a conflict (cinatra#7807)", async () => {
+    getAuthSession.mockResolvedValue(sessionFor("user-self", "org-9"));
+    const stored = { ownerUserId: "user-self", teamId: null, orgId: "org-1" };
+    readChatThreadOwnershipById.mockReturnValue(stored);
+    upsertChatThreadInDatabase.mockReturnValueOnce("conflict");
+    const res = await POST(saveReq({ id: "t1", title: "edit" }));
+    expect(upsertChatThreadInDatabase.mock.calls[0][1]).toMatchObject({ checked: stored, orgId: "org-9" });
+    expect(res.status).toBe(409);
   });
 
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
@@ -173,6 +183,8 @@ describe("POST /api/assistants/threads (save)", () => {
       // They are the membership read above, resolved under this very org, and
       // the mirror reads them only on the INSERT that creates the row.
       {
+        // No such chat, as the check read it (cinatra#7807).
+        checked: null,
         orgId: "org-9",
         assistantMirrorOrgId: "org-9",
         actorUserId: "user-self",

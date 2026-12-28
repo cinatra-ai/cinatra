@@ -50,6 +50,8 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
+      // cinatra#7807 — a chat is saved and renamed for the person who was checked.
+      "src/lib/__tests__/personal-chat-writes-7807.integration.test.ts",
       // cinatra#3044 — the same tier, one leg further along: the moment the
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
