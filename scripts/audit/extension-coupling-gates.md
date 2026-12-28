@@ -113,7 +113,32 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
      is seeded once. `core-app-file-imports-vendor-named-module` reads, the
      same way, the product code files under `src/app` that are no route entry
-     file. Its tests run in the job "Canonical
+     file.
+
+     `vendor-short-name-key-in-core` reads vendor keys in declared identity
+     tables. Without a declared table type, it looks for a computed read in
+     the same file, such as `NAME[id]` or `this.table[id]`, and for one member
+     level: the element access `NAME.inner[id]` or `NAME["inner"][id]` in reading
+     position, where NAME is a variable without a declared type, its initializer
+     is an object literal as written, and the member is written there under a
+     plain identifier, string or number name as an object literal as written. Every
+     declaration of NAME that is so written is read. The
+     table is named `NAME.inner`. On a table read by its own name, string
+     literal indices and tag operands do not establish a vendor lookup. On the
+     member form only what is written at the place counts: one bare string or
+     number literal is a fixed key, every other key (a tag operand, a name of a
+     number or literal type, an asserted literal, a negative number, a
+     calculation) is computed. A
+     plain write and a delete are no read; `+=` and `++` are. Host port names stay
+     exempt on this path. `vendor-connection-key-name-in-core` reuses this
+     reading for connection keys with its own tag handling.
+     Next stage (cinatra#7325): a declared type or a wrapper on either object,
+     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
+     literal keys in type arguments, computed destructuring
+     (`const { [id]: value } = NAME.inner`) and computed member names
+     (`["inner"]`, `[-1]`), and a value assigned after the declaration.
+
+     Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
@@ -418,18 +443,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      no list of known findings. It judges the kind the product treats the
      package as: the install's expected kind, else the manifest's, which the
      store has accepted (it refuses a contradicting or missing kind first).
-     Not yet at install: an agent's tool module and its renderer component,
-     which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
+     An agent's tool module and its renderer component are refused (a connector
+     brings the tool; the shared fields draw a step's form). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
      at boot without it. It also runs the UI imports rule and the program file
      rule over every file of the package, with the TypeScript parser the
-     application already runs. The files a declared
-     tool module or renderer component names are left out of the program file
-     rule only.
+     application already runs.
      It also runs the sharing panels rule and, of the five more role rules below
      (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
-     and a screen file (cinatra#5421, cinatra#3828). The `extension_tool` step
-     rule and the UI dependency rule are not yet at install (cinatra#5107).
+     and a screen file (cinatra#5421, cinatra#3828), and the `extension_tool`
+     step rule, which at install reads only the agent's definition file, the one
+     flow the compiler reads. The UI dependency rule is not yet at install
+     (cinatra#5107).
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
