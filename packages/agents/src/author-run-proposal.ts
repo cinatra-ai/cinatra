@@ -31,6 +31,7 @@
  *     the approvals screen.
  */
 
+import type { PersonSend } from "./person-sent-answer";
 import "server-only";
 
 import { requireAgentRole } from "./agent-roles";
@@ -141,6 +142,8 @@ export async function fileAuthorRunProposal(params: {
   draft: unknown;
   /** The primitive actor of the run's owner (built from the run row). */
   actor: Record<string, unknown>;
+  /** Without a publish card (cinatra#6472): proves the person's send, which the save of the proposal uses up. */
+  provePersonSend?: () => Promise<PersonSend>;
 }): Promise<AuthorRunProposalOutcome> {
   const { actor } = params;
   const checked = await checkAuthorRunProposal({ run: params.run, draft: params.draft });
@@ -163,7 +166,7 @@ export async function fileAuthorRunProposal(params: {
     // drafted proposal waits at `proposed` like every proposal from the chat.
     actor: { ...(actor as { actorType: string; source: string }), delegatedRestricted: true },
     mode: "agentic",
-  })) as {
+  }, params.provePersonSend ? { provePersonSend: params.provePersonSend } : undefined)) as {
     error?: unknown;
     structuredContent?: {
       request?: { id?: unknown; status?: unknown } | null;

@@ -321,6 +321,32 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
 }
 
 /**
+ * The single use of a person's send on a paused step (cinatra#6472), as the SQL that writes it. Unlike a released
+ * decision it is used up in the statement that saves what the person sent (`createAgentCreationRequest`), so a refusal
+ * before the save leaves it unused. It writes nothing, and the save then saves nothing, when the send was used before or
+ * the run no longer runs the attempt the person was asked in. The row's primary key is the fence between two uses.
+ * `first` is the number of the statement's next free parameter.
+ */
+export function usedSendSql(use: { gateId: string; runId: string; orgId: string; taskId: string; stepId: string;
+  executionAttemptId: string; toolIdentity: Record<string, unknown>; executedSourceSha256: string }):
+  (schema: string, first: number) => { text: string; values: string[] } {
+  return (schema, first) => {
+    const p = (offset: number) => `$${first + offset}::text`;
+    return {
+      text: `INSERT INTO "${schema}"."artifact_review_action_consumptions"
+  (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
+SELECT ${p(0)}, run.id, run.org_id, ${p(1)}, ${p(2)}::jsonb, ${p(3)} FROM "${schema}"."agent_runs" AS run
+WHERE run.id = ${p(4)} AND run.org_id = ${p(5)} AND run.status = 'running' AND run.a2a_task_id = ${p(6)}
+  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)} AND run.execution_deadline_at > now()
+FOR UPDATE
+ON CONFLICT DO NOTHING RETURNING gate_id`,
+      values: [use.gateId, use.stepId, JSON.stringify(use.toolIdentity), use.executedSourceSha256, use.runId, use.orgId,
+        use.taskId, use.executionAttemptId],
+    };
+  };
+}
+
+/**
  * Check the person's recorded, affirmative decision for exactly this run, step and action, and record its single
  * consumption, in one transaction. Returns the consumption; throws a RunStepToolPolicyRefusal otherwise:
  *

@@ -34,6 +34,8 @@ import {
   type AgentApprovalAccessTarget,
 } from "../auth-policy-types";
 import { reviewApprovalRefusal, reviewFilingRefusal } from "../review-merge";
+import { RunStepToolPolicyRefusal } from "../agent-run-serde";
+import type { PersonSend } from "../person-sent-answer";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -265,6 +267,8 @@ function toEnvelope(
 // ---------------------------------------------------------------------------
 export async function handleAgentCreationRequestPropose(
   req: PrimitiveReq,
+  /** cinatra#6472: an author run's proposal is saved only on the person's send, proven again right before the save. */
+  options?: { provePersonSend?: () => Promise<PersonSend> },
 ): Promise<unknown> {
   const input = ProposeInput.parse(req.input);
   const userId = actorUserIdOrThrow(req.actor);
@@ -389,15 +393,28 @@ export async function handleAgentCreationRequestPropose(
     return { ...blocked };
   }
 
-  const saved = recordReviewRun(allowed.ticket, () => createAgentCreationRequest({
-    orgId,
-    authorId: userId,
-    packageSlug: input.packageSlug,
-    packageName: input.packageName,
-    packageVersion: input.packageVersion,
-    proposalSnapshot: snapshot,
-    reviewReport: withReviewRun(reviewReport),
-  }));
+  let personSend: PersonSend | undefined;
+  try {
+    personSend = await options?.provePersonSend?.();
+  } catch (err) {
+    spendReviewRun(allowed.ticket);
+    throw err;
+  }
+  const saved = recordReviewRun(allowed.ticket, () => {
+    const written = createAgentCreationRequest({
+      orgId,
+      authorId: userId,
+      packageSlug: input.packageSlug,
+      packageName: input.packageName,
+      packageVersion: input.packageVersion,
+      proposalSnapshot: snapshot,
+      reviewReport: withReviewRun(reviewReport),
+      ...(personSend ? { onlyWith: personSend } : {}),
+    });
+    // The send was used, or the run stopped, between the proof and the save.
+    if (!written) throw new RunStepToolPolicyRefusal("passthrough_step_answer_already_filed");
+    return written;
+  });
   // cinatra#6332 — the proposal is published to the local registry now, not
   // installed; a build error is answered here, before an admin decides. (The
   // instant grant below publishes it before its approval is recorded.)

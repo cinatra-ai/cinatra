@@ -87,7 +87,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   // No person sent an answer on in these runs (cinatra#6472).
-  consumePersonSentAnswer: async () => { throw new h.RunStepToolPolicyRefusal("passthrough_step_answer_not_sent"); },
+  provePersonSentAnswer: async () => { throw new h.RunStepToolPolicyRefusal("passthrough_step_answer_not_sent"); },
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
   consumeRunActionDecision: async (input: Record<string, unknown>) => {
     h.consumed.push(input);

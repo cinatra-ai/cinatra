@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
   fileAuthorRunProposal: vi.fn(),
   checkAuthorRunProposal: vi.fn(),
-  consumePersonSentPassthroughAnswer: vi.fn(),
+  provePersonSentPassthroughAnswer: vi.fn(),
   genericHandler: vi.fn(),
 }));
 
@@ -53,7 +53,7 @@ vi.mock("@cinatra-ai/llm/actor-context", () => ({
 }));
 vi.mock("@/lib/extension-host-context", () => ({
   prepareDeclaredRunToolArguments: async (_tool: string, input: unknown) => input,
-  consumePersonSentPassthroughAnswer: h.consumePersonSentPassthroughAnswer,
+  provePersonSentPassthroughAnswer: h.provePersonSentPassthroughAnswer,
   runActionRefusalClassCode: (err: { code?: string }) => err.code ?? null,
   OutwardActionRefusal: class OutwardActionRefusal extends Error {
     constructor(readonly code: string) { super(code); this.name = "OutwardActionRefusal"; }
@@ -81,7 +81,7 @@ beforeEach(() => {
   h.readAgentRunById.mockReset().mockImplementation(async () => ({ ...RUN }));
   h.genericHandler.mockReset().mockResolvedValue({ ok: true });
   h.checkAuthorRunProposal.mockReset().mockResolvedValue({ ok: true, draft: {} });
-  h.consumePersonSentPassthroughAnswer.mockReset().mockResolvedValue(undefined);
+  h.provePersonSentPassthroughAnswer.mockReset().mockResolvedValue(undefined);
   h.fileAuthorRunProposal.mockReset().mockResolvedValue({
     ok: true,
     result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" },
@@ -108,15 +108,20 @@ describe("cinatra#6472: without a publish card the author run's draft is filed o
   it("files the draft once the person's send is proven for exactly this input", async () => {
     const res = await POST(proposeRequest());
     expect(res.status).toBe(200);
-    expect(h.consumePersonSentPassthroughAnswer).toHaveBeenCalledExactlyOnceWith("agent_creation_request_propose", { draft: DRAFT });
+    expect(h.provePersonSentPassthroughAnswer).toHaveBeenCalledExactlyOnceWith("agent_creation_request_propose", { draft: DRAFT });
     expect(h.fileAuthorRunProposal).toHaveBeenCalledTimes(1);
-    expect(h.consumePersonSentPassthroughAnswer.mock.invocationCallOrder[0]).toBeLessThan(h.fileAuthorRunProposal.mock.invocationCallOrder[0]!);
+    // The filing proves it once more, right before the proposal is saved.
+    const { provePersonSend } = h.fileAuthorRunProposal.mock.calls[0]![0] as { provePersonSend: () => Promise<unknown> };
+    await provePersonSend();
+    expect(h.provePersonSentPassthroughAnswer).toHaveBeenCalledTimes(2);
+    expect(h.provePersonSentPassthroughAnswer).toHaveBeenLastCalledWith("agent_creation_request_propose", { draft: DRAFT });
+    expect(h.provePersonSentPassthroughAnswer.mock.invocationCallOrder[0]).toBeLessThan(h.fileAuthorRunProposal.mock.invocationCallOrder[0]!);
     // Never the generic handler: that would skip the role check.
     expect(h.genericHandler).not.toHaveBeenCalled();
   });
 
   it("files nothing when the send is not proven, and says why", async () => {
-    h.consumePersonSentPassthroughAnswer.mockRejectedValue(
+    h.provePersonSentPassthroughAnswer.mockRejectedValue(
       Object.assign(new Error("refused"), { name: "RunStepToolPolicyRefusal", code: "passthrough_step_answer_not_sent" }));
     const res = await POST(proposeRequest());
     expect(res.status).toBe(403);
@@ -125,11 +130,11 @@ describe("cinatra#6472: without a publish card the author run's draft is filed o
     expect(h.genericHandler).not.toHaveBeenCalled();
   });
 
-  it("does not use the send for a draft the host refuses", async () => {
+  it("does not ask for the send for a draft the host refuses", async () => {
     h.checkAuthorRunProposal.mockResolvedValue({ ok: false, status: 422, code: "draft_not_typed", error: "not a typed draft" });
     const res = await POST(proposeRequest());
     expect(res.status).toBe(422);
-    expect(h.consumePersonSentPassthroughAnswer).not.toHaveBeenCalled();
+    expect(h.provePersonSentPassthroughAnswer).not.toHaveBeenCalled();
     expect(h.fileAuthorRunProposal).not.toHaveBeenCalled();
   });
 });

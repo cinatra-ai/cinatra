@@ -167,7 +167,7 @@ function rowToRecord(row: Row): AgentCreationRequestRow {
   };
 }
 
-export function createAgentCreationRequest(input: {
+type NewAgentCreationRequest = {
   orgId: string;
   authorId: string;
   packageSlug: string;
@@ -176,35 +176,46 @@ export function createAgentCreationRequest(input: {
   proposalSnapshot: AgentCreationRequestSnapshot;
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
-}): AgentCreationRequestRow {
+};
+/** An insert that ends in `RETURNING`, written in the statement that saves the request; `first` is its first parameter. */
+type OnlyWith = (schema: string, first: number) => { text: string; values: unknown[] };
+
+export function createAgentCreationRequest(input: NewAgentCreationRequest): AgentCreationRequestRow;
+/** With `onlyWith` (cinatra#6472) both rows are written or neither: null when that insert wrote nothing. */
+export function createAgentCreationRequest(input: NewAgentCreationRequest & { onlyWith?: OnlyWith }): AgentCreationRequestRow | null;
+export function createAgentCreationRequest(input: NewAgentCreationRequest & { onlyWith?: OnlyWith }): AgentCreationRequestRow | null {
   ensurePostgresSchema();
   const schema = q();
   const id = randomUUID();
   const snapshotHash = computeSnapshotHash(input.proposalSnapshot);
+  const values = [
+    id,
+    input.orgId,
+    input.authorId,
+    input.packageSlug,
+    input.packageName,
+    input.packageVersion,
+    JSON.stringify(input.proposalSnapshot),
+    input.reviewReport ? JSON.stringify(input.reviewReport) : null,
+    snapshotHash,
+    input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
+  ];
+  const other = input.onlyWith?.(schema, values.length + 1);
   runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `INSERT INTO "${schema}"."agent_creation_request" (
+        text: `${other ? `WITH other AS (${other.text})\n` : ""}INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,
   status, proposal_snapshot, review_report, snapshot_hash, resolved_approver_ids
-) VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9, $10)`,
-        values: [
-          id,
-          input.orgId,
-          input.authorId,
-          input.packageSlug,
-          input.packageName,
-          input.packageVersion,
-          JSON.stringify(input.proposalSnapshot),
-          input.reviewReport ? JSON.stringify(input.reviewReport) : null,
-          snapshotHash,
-          input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
-        ],
+) SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text,
+  'proposed', $7::jsonb, $8::jsonb, $9::text, $10::jsonb${other ? " WHERE EXISTS (SELECT 1 FROM other)" : ""}`,
+        values: [...values, ...(other?.values ?? [])],
       },
     ],
   });
-  return readAgentCreationRequestById(id, input.orgId)!;
+  const saved = readAgentCreationRequestById(id, input.orgId);
+  return other ? saved : saved!;
 }
 
 export function readAgentCreationRequestById(

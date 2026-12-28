@@ -44,3 +44,56 @@ describe("the person is asked between the model step and the filing step", () =>
     expect(flowAsksBeforeFiling(source, "ask", new Set(["write"]), "file")).toBe(expected);
   });
 });
+
+type Wires = Array<[string, string, string, string]>;
+const FORM = { title: { type: "string", readOnly: true }, summary: { type: "string", readOnly: true }, decision: { type: "string" } };
+const input = (...titles: string[]) => titles.map((title) => ({ title, type: "string" }));
+const WIRES: Wires = [["write", "title", "wrap", "title"], ["write", "summary", "wrap", "summary"], ["wrap", "output", "read", "text"],
+  ["read", "title", "ask", "title"], ["read", "summary", "ask", "summary"], ["write", "draft", "file", "draft"]];
+/** The question shows two texts of the model step's answer, after two steps that only rewrite text. */
+function question(change: (refs: Record<string, Record<string, unknown>>, document: Record<string, unknown>) => void = () => undefined, wires: Wires = WIRES): string {
+  return flow(ROAD, (refs, document) => {
+    const steps = refs as Record<string, Record<string, unknown>>;
+    steps.wrap = { id: "wrap", component_type: "PluginTemplateNode", inputs: input("title", "summary") };
+    steps.read = { id: "read", component_type: "PluginExtractNode", inputs: input("text") };
+    steps.other = { id: "other", component_type: "ApiNode", inputs: input("title") };
+    steps.ask = { id: "ask", component_type: "InputMessageNode", inputs: input("title", "summary"),
+      metadata: { cinatra: { surfaceGateInputs: true, inputMessageSchema: { type: "object", properties: structuredClone(FORM) } } } };
+    document.nodes = Object.keys(steps).map(ref);
+    document.data_flow_connections = wires.map(([from, output, to, name]) => ({ component_type: "DataFlowEdge", source_node: ref(from),
+      source_output: output, destination_node: ref(to), destination_input: name }));
+    change(steps, document);
+  });
+}
+type Declared = { cinatra: { surfaceGateInputs?: unknown; inputMessageSchema: { properties: Record<string, unknown> } } };
+const declared = (refs: Record<string, Record<string, unknown>>) => (refs.ask!.metadata as Declared).cinatra;
+const without = (...ends: string[]) => WIRES.filter(([from, , to, name]) => !ends.includes(`${from}>${to}.${name}`));
+
+describe("the person is asked about the answer it files, and about nothing else", () => {
+  it.each<[string, string, boolean]>([
+    ["shows texts of the answer", question(), true],
+    ["takes them from the model step directly", question(undefined, [...without("read>ask.title", "read>ask.summary"),
+      ["write", "title", "ask", "title"], ["write", "summary", "ask", "summary"]]), true],
+    ["shows a text of another step", question(undefined, [...without("read>ask.title"), ["other", "title", "ask", "title"]]), false],
+    ["shows a text that another step rewrote", question(undefined, [...without("write>wrap.title"), ["other", "title", "wrap", "title"]]), false],
+    ["shows a text of the start", question(undefined, [...without("read>ask.title"), ["start", "title", "ask", "title"]]), false],
+    ["shows a text that two steps write", question(undefined, [...WIRES, ["other", "title", "ask", "title"]]), false],
+    ["shows a text that comes from nowhere", question(undefined, without("read>ask.title")), false],
+    ["shows a text that goes round in a circle", question(undefined, [...without("write>wrap.title"), ["read", "title", "wrap", "title"]]), false],
+    ["shows nothing", question((refs) => { refs.ask!.inputs = []; declared(refs).inputMessageSchema.properties = { decision: {} }; }), false],
+    ["does not hand its texts to the form", question((refs) => { delete declared(refs).surfaceGateInputs; }), false],
+    ["leaves a text out of the form", question((refs) => { delete declared(refs).inputMessageSchema.properties.title; }), false],
+    ["asks for a second field", question((refs) => { declared(refs).inputMessageSchema.properties.note = { type: "string" }; }), false],
+    ["lets the person change a text", question((refs) => { declared(refs).inputMessageSchema.properties.title = { type: "string" }; }), false],
+    ["does not ask for the decision", question((refs) => { delete declared(refs).inputMessageSchema.properties.decision; }), false],
+    ["has a connection that cannot be read", question((_refs, document) => { (document.data_flow_connections as unknown[]).push("x"); }), false],
+  ])("the question %s", async (_name, source, expected) => {
+    const { readQuestionAboutAnswer } = await import("../person-sent-answer");
+    expect(readQuestionAboutAnswer(source, "ask", new Set(["write"]))).toEqual(expected ? ["title", "summary"] : null);
+  });
+
+  it("the question about one of two answers is not the question about both", async () => {
+    const { readQuestionAboutAnswer } = await import("../person-sent-answer");
+    expect(readQuestionAboutAnswer(question(), "ask", new Set(["write", "other"]))).toBeNull();
+  });
+});
