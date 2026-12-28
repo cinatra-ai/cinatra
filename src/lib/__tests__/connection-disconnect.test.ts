@@ -10,13 +10,9 @@ const { PACKAGE, KEY, ID } = vi.hoisted(() => ({
 }));
 const ORG = "org-1";
 
-type Row = {
-  id: string; organization_id: string | null; connector_package_id: string; connector_key: string;
-  connection_id: string; owner_user_id: string; created_at: Date; deleted_at: Date | null;
-};
 const state = vi.hoisted(() => ({
   user: "admin-a",
-  rows: [] as Row[],
+  rows: [] as ConnectionRow[],
   policies: new Map<string, Record<string, unknown>>(),
   saved: [] as string[],
   role: "disconnect" as string | undefined,
@@ -25,39 +21,11 @@ const state = vi.hoisted(() => ({
   connectedMeanwhile: false,
 }));
 
-/** The table under the real store: the statements it sends, on a list of rows. */
-async function query(sql: string, values: unknown[]): Promise<{ rows: Row[] }> {
-  const live = (key: unknown, id: unknown) =>
-    state.rows.filter((row) => !row.deleted_at && row.connector_key === key && row.connection_id === id);
-  if (sql.includes("INSERT INTO")) {
-    const [organization_id, connector_package_id, connector_key, connection_id, owner_user_id] = values as string[];
-    if (live(connector_key, connection_id).length > 0) return { rows: [] };
-    const row: Row = {
-      id: `row-${state.rows.length + 1}`, organization_id, connector_package_id, connector_key, connection_id,
-      owner_user_id, created_at: new Date(), deleted_at: null,
-    };
-    state.rows.push(row);
-    return { rows: [row] };
-  }
-  if (sql.includes("SET deleted_at = NULL")) {
-    const [, , key, id, owner] = values;
-    if (live(key, id).length > 0) return { rows: [] };
-    const former = state.rows.filter((row) => row.connector_key === key && row.connection_id === id && row.owner_user_id === owner);
-    const last = former.at(-1);
-    if (last) last.deleted_at = null;
-    return { rows: last ? [last] : [] };
-  }
-  if (sql.includes("SET deleted_at = now()")) {
-    if (state.storeFails === "ending") throw new Error("the store is unreachable");
-    for (const row of state.rows) if (row.id === values[0]) row.deleted_at = new Date();
-    return { rows: [] };
-  }
-  if (sql.includes("connector_package_id = $1")) {
-    if (state.storeFails === "reading") throw new Error("the store is unreachable");
-    return { rows: state.rows.filter((row) => !row.deleted_at && row.connector_package_id === values[0]) };
-  }
-  return { rows: live(values[0], values[1]) };
-}
+const query = async (sql: string, values: unknown[]) => {
+  if (state.storeFails === "ending" && sql.includes("SET deleted_at = now()")) throw new Error("the store is unreachable");
+  if (state.storeFails === "reading" && sql.includes("connector_package_id = $1")) throw new Error("the store is unreachable");
+  return queryConnectionTable(state.rows, sql, values);
+};
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>, _by: string, options?: { replaceUntouched?: boolean }) => {
@@ -116,6 +84,7 @@ import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/ext
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { __resetExtensionUiRegistry, registerExtensionUiAction } from "@/lib/extension-ui-registry";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { queryConnectionTable, type ConnectionRow } from "./connection-identity-table";
 
 type Surface = {
   saveNangoConnectionRecord(key: string, record: { connectionId: string; providerConfigKey: string; scope?: "user" }): Promise<void>;

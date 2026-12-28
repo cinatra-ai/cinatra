@@ -26,12 +26,21 @@ it("brings the former identity of the same owner back instead of writing a new o
   // owner, and only while no live row holds the connection.
   const table = `"cinatra"."nango_connection"`;
   expect(sql.replace(/\s+/g, " ").replace(/ RETURNING .*/, "")).toBe(
-    `UPDATE ${table} SET deleted_at = NULL WHERE deleted_at IS NOT NULL AND id = (SELECT id FROM ${table} ` +
+    `UPDATE ${table} SET deleted_at = NULL, ended_by_disconnect = NULL WHERE deleted_at IS NOT NULL AND ended_by_disconnect AND id = (SELECT id FROM ${table} ` +
       "WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2 AND connector_key = $3 " +
       "AND connection_id = $4 AND owner_user_id = $5 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 1) " +
       `AND NOT EXISTS (SELECT 1 FROM ${table} WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL)`,
   );
   expect(values).toEqual([null, "@example/a", "a", "c-1", "u-1"]);
+});
+
+it.each([
+  ["the declared disconnect", { byDisconnect: true }, "SET deleted_at = now(), ended_by_disconnect = true WHERE"],
+  ["every other road", undefined, "SET deleted_at = now() WHERE"],
+])("marks the end of an identity by %s", async (_, options, statement) => {
+  query.mockResolvedValueOnce({ rows: [] });
+  await (await import("../connection-identity-store")).softDeleteNangoConnection("row-1", undefined, options);
+  expect(query.mock.calls[0][0]).toContain(statement);
 });
 
 it("writes a new identity when there is no former one", async () => {

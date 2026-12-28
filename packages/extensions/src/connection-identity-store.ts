@@ -215,7 +215,8 @@ export async function listConnectionIdentitiesOfConnector(
 
 /**
  * Make the last retired row of the same connection and the same owner live
- * again. Null when there is none, or when a live row holds the connection.
+ * again, when the declared disconnect ended it. Null when there is none, when
+ * another road ended it, or when a live row holds the connection.
  */
 async function reviveFormerIdentity(
   pool: import("pg").Pool,
@@ -223,8 +224,8 @@ async function reviveFormerIdentity(
 ): Promise<RawRow | null> {
   try {
     const result = await pool.query<RawRow>(
-      `UPDATE ${TABLE} SET deleted_at = NULL
-        WHERE deleted_at IS NOT NULL
+      `UPDATE ${TABLE} SET deleted_at = NULL, ended_by_disconnect = NULL
+        WHERE deleted_at IS NOT NULL AND ended_by_disconnect
           AND id = (SELECT id FROM ${TABLE}
                      WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2
                        AND connector_key = $3 AND connection_id = $4 AND owner_user_id = $5
@@ -250,9 +251,10 @@ async function reviveFormerIdentity(
  * row is returned, so a double-fired connect callback never duplicates
  * identity.
  *
- * When the same owner connects the same connection again after a disconnect,
- * the former row comes back instead of a new one, and with it the sharing and
- * the co-owners he had set on it. `created` is true then as well: this call put
+ * When the same owner connects the same connection again after the declared
+ * disconnect (`byDisconnect` below), the former row comes back instead of a new
+ * one, and with it the sharing and the co-owners he had set on it. After every
+ * other end of a registration a new row is written. `created` is true then as well: this call put
  * the live row there. `revived` says that it is a former one.
  */
 export async function insertNangoConnection(input: {
@@ -313,15 +315,19 @@ export async function insertNangoConnection(input: {
  * process runs between the answer and the write. What remains is the store's
  * own window, which only a guard inside this one statement could close, and
  * that would put the caller's own tables inside this file.
+ *
+ * `byDisconnect` is for the declared disconnect of the host action route only:
+ * it lets the same owner's next connect bring this row back.
  */
 export async function softDeleteNangoConnection(
   id: string,
   onlyWhile?: () => boolean,
+  options: { byDisconnect?: boolean } = {},
 ): Promise<void> {
   const pool = await getPool();
   if (onlyWhile !== undefined && !onlyWhile()) return;
   await pool.query(
-    `UPDATE ${TABLE} SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`,
+    `UPDATE ${TABLE} SET deleted_at = now()${options.byDisconnect ? ", ended_by_disconnect = true" : ""} WHERE id = $1 AND deleted_at IS NULL`,
     [id],
   );
 }
