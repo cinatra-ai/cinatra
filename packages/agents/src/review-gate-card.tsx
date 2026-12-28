@@ -184,7 +184,7 @@ import {
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { Button } from "@/components/ui/button";
-import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
 import {
   REGENERATE_MULTI_TARGET_REASON,
   reviewGateHeaderTitle,
@@ -219,6 +219,7 @@ import {
 import { lifecycleRequestCredential } from "./lifecycle-card-runtime";
 import { ReviewDecisionBar, type SubmitReviewDecisionAction } from "./review-decision-bar";
 import { useIslandOpenRecordRoad } from "./review-island-open-record";
+import { ReviewTickedRowsContext, useIslandTickedRowsRoad } from "./review-island-ticked-rows";
 import {
   ReviewGateBlocked,
   ReviewGateLoading,
@@ -813,6 +814,20 @@ export function ReviewGateCard({
     binding = { ref: view.ref, auth, generation: binding.generation + 1 };
     setDecisionBinding(binding);
   }
+  // The rows ticked in the reviewed list, as its view last sent them (cinatra#7947),
+  // under the SAME binding as the decision. When the person changes, the earlier frame
+  // can still stand for a moment: no row counts as ticked, so Continue waits until the
+  // frame reports again. Dropping the ticks there would let every row go on.
+  const [heldTicks, setTicks] = useState({ binding, ticked: null as TickedRowsOfRevision | null });
+  let ticks = heldTicks;
+  if (ticks.binding !== binding) {
+    ticks = {
+      binding,
+      ticked: ticks.ticked && ticks.binding.ref === binding.ref ? { ...ticks.ticked, rows: [] } : null,
+    };
+    setTicks(ticks);
+  }
+  const onTickedRows = useCallback((ticked: TickedRowsOfRevision) => setTicks({ binding, ticked }), [binding]);
   const [decisionReading, setDecisionReading] = useState({
     binding, resolved, generation: 0, inFlight: false, outcome: null as ReviewSettledOutcome | null,
   });
@@ -1071,6 +1086,7 @@ export function ReviewGateCard({
       comment: string | null;
       regeneratePrompt?: string | null;
       suggestionDecisions?: SuggestionDecisionPartition | null;
+      tickedRows?: TickedRowsOfRevision | null;
     }): Promise<ReviewSubmitOutcome> => {
       try {
         // A broker declaration with no widget user token now sends nothing,
@@ -1106,6 +1122,7 @@ export function ReviewGateCard({
             ...(input.suggestionDecisions
               ? { suggestionDecisions: input.suggestionDecisions }
               : {}),
+            ...(input.tickedRows ? { tickedRows: input.tickedRows } : {}),
           }),
         });
         if (!response.ok) {
@@ -1429,6 +1446,7 @@ export function ReviewGateCard({
         return { ...current, dismissed: next, cleared: false };
       }),
     suggestionDecisionsFor,
+    tickedRows: ticks.ticked,
     focusBinding,
   });
   // The SECOND absence: the reader may not read the target (or there is nothing
@@ -1462,7 +1480,9 @@ export function ReviewGateCard({
       data-conformance-id="review-gate-card"
     >
       <div className="contents" data-conformance-id={reading ?? undefined}>
-        <IslandFramingContext.Provider value={islandFraming}>{body}</IslandFramingContext.Provider>
+        <ReviewTickedRowsContext.Provider value={onTickedRows}>
+          <IslandFramingContext.Provider value={islandFraming}>{body}</IslandFramingContext.Provider>
+        </ReviewTickedRowsContext.Provider>
       </div>
     </div>
   );
@@ -1620,6 +1640,7 @@ function renderState(args: {
   marksCleared: boolean;
   onToggleMark: (id: string) => void;
   suggestionDecisionsFor: (action: ReviewFloorAction) => SuggestionDecisionPartition | null;
+  tickedRows: TickedRowsOfRevision | null;
   focusBinding: ComposerFocusBinding;
 }): ReactElement | null {
   const {
@@ -1640,6 +1661,7 @@ function renderState(args: {
     marksCleared,
     onToggleMark,
     suggestionDecisionsFor,
+    tickedRows,
     focusBinding,
   } = args;
 
@@ -1826,6 +1848,7 @@ function renderState(args: {
             // refuses with.
             regenerateRefusal={(targetHeaders?.length ?? 0) > 1 ? REGENERATE_MULTI_TARGET_REASON : null}
             suggestionDecisionsFor={suggestionDecisionsFor}
+            tickedRows={tickedRows}
             suggestionSummary={
               state.canDecide && suggestions.length > 0
                 ? {
@@ -2597,6 +2620,8 @@ function ReviewTargetIsland({
   // THE OPEN-IN-THE-CMS ROAD (cinatra#3092): the frame names an item, this card
   // opens the address the server gave for it. The sandbox stays as it is.
   useIslandOpenRecordRoad(frameRef, headers);
+  // The ticked rows of a list, kept by the review this island stands in (cinatra#7947).
+  useIslandTickedRowsRoad(frameRef);
 
   const state: IslandLoadState = refused
     ? "timed-out"

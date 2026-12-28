@@ -7,7 +7,7 @@ import { ArrowRight, CheckCheck, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
-import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, TickedRowsOfRevision } from "@/lib/artifacts/artifact-review-decision";
 import {
   REVIEW_FLOOR_LABELS,
   reviewDecideDisabledReason,
@@ -49,6 +49,8 @@ export type SubmitReviewDecisionAction = (input: {
    * of the decision the floor submits, never on its own.
    */
   suggestionDecisions?: SuggestionDecisionPartition | null;
+  /** The rows left ticked in the review of a list (cinatra#7947), on Continue only. */
+  tickedRows?: TickedRowsOfRevision | null;
 }) => Promise<ReviewSubmitOutcome>;
 
 /**
@@ -80,6 +82,7 @@ export function ReviewDecisionBar({
   submitAction,
   suggestionDecisionsFor,
   suggestionSummary,
+  tickedRows = null,
   recordedPrompt = null,
   regenerateRefusal = null,
 }: {
@@ -114,6 +117,9 @@ export function ReviewDecisionBar({
    * no suggestions or the reader cannot decide.
    */
   suggestionSummary?: { accepted: number; total: number };
+  /** The rows ticked in the reviewed list, as its view last sent them (cinatra#7947).
+   *  Null for an item whose view sends no ticks. */
+  tickedRows?: TickedRowsOfRevision | null;
   /**
    * WHY REGENERATE CANNOT BE PRESSED ON THIS GATE, when it cannot (cinatra#3080
    * item 4) — the surface model's own sentence, carried verbatim. When set,
@@ -137,6 +143,8 @@ export function ReviewDecisionBar({
   const regenerateRefused = typeof regenerateRefusal === "string" && regenerateRefusal.length > 0;
   // Whether the review OPENED with recorded producer words in the note field.
   const openedWithPrompt = recordedPrompt !== null && recordedPrompt !== "";
+  // A list with no ticked row leaves nothing to go on with.
+  const noRowTicked = tickedRows?.rows.length === 0;
   const decided = outcome?.kind === "decided";
   // A landed `changes-requested` (Regenerate) also RESOLVES the gate — as
   // superseded — so it settles the bar exactly like a Continue.
@@ -178,7 +186,10 @@ export function ReviewDecisionBar({
         ...(() => {
           if (action !== "continue") return {};
           const suggestionDecisions = suggestionDecisionsFor?.(action) ?? null;
-          return suggestionDecisions ? { suggestionDecisions } : {};
+          return {
+            ...(suggestionDecisions ? { suggestionDecisions } : {}),
+            ...(tickedRows ? { tickedRows } : {}),
+          };
         })(),
       });
       setOutcome(result);
@@ -293,8 +304,8 @@ export function ReviewDecisionBar({
                 size="sm"
                 className="border-primary"
                 data-action="continue-review -> resolved"
-                disabled={!permissions.canDecide || pending}
-                aria-disabled={!permissions.canDecide}
+                disabled={!permissions.canDecide || noRowTicked || pending}
+                aria-disabled={!permissions.canDecide || noRowTicked}
                 onClick={() => submit("continue")}
               >
                 {REVIEW_FLOOR_LABELS.continue}
