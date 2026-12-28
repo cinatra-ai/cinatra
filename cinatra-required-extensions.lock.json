@@ -5,9 +5,9 @@
     {
       "packageName": "@cinatra-ai/anthropic-connector",
       "repo": "cinatra-ai/anthropic-connector",
-      "resolvedSha": "db732ddb217f289443b85855ea41e385a9a33a2a",
+      "resolvedSha": "bbf292d2b302012250828a10989b092f6a940663",
       "packageVersion": "0.1.8",
-      "treeSha256": "863d87c9d77e5e23603ee335dcf47e693bd16a6feff13a557abe57b4dc585378"
+      "treeSha256": "a0dcd5a0143a23d720db7eb70b17d7a271f2521eb5011d2992334be5038378a1"
     },
     {
       "packageName": "@cinatra-ai/audio-artifact",
