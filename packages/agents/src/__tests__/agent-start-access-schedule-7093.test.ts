@@ -3,7 +3,7 @@
  * is asked there too, and a refused choice leaves nothing behind.
  *
  * Real: the schedule setter and the access decision. Doubles: the stores, the queue, the
- * memberships, the session authority and the readiness check. All people are made up.
+ * memberships, the session authority and the trigger gate. All people are made up.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { triggerConfigSetSchema } from "../../../trigger/src/mcp/schemas";
@@ -63,6 +63,7 @@ vi.mock("../trigger-claim", async (importOriginal) => ({
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => triggerStore);
 vi.mock("../trigger-schedule", () => schedule);
+vi.mock("../trigger-gate", () => ({ clearTriggerReleased: async () => undefined, openTriggerGateFlag: async () => undefined }));
 vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: vi.fn(async () => ({ held: false })) }));
 vi.mock("@/lib/org-write/authority", () => ({ verifySessionAuthority: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/lib/pm-integration-providers", () => ({
@@ -70,7 +71,6 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   deleteRunTriggerPmTask: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/agent-run-enqueue", () => enqueue);
-vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
 vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: vi.fn(async () => ({ orgRole: "member", teamIds: [], projectGrants: [] })),
 }));
