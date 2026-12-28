@@ -1730,7 +1730,7 @@ export function selectGateSurface(args: {
   return step === null ? undefined : { kind: "form", frames, step };
 }
 
-/** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
+/** What a surface's pressed action sends: the step's payload. Which waiting files it carries is read from it (`waiting-files.ts`). */
 export type GateSurfaceSend = { payload: Record<string, unknown> };
 
 /**

@@ -761,8 +761,9 @@ describe("the server never turns a missing answer into an approval", () => {
   });
 });
 
-// A FILE GOES WITH THE ANSWER, WHATEVER THE FIELD IS NAMED (cinatra#7570). The run page and its stepper are where a
-// person can attach a file to an answer; the conversation card has no place for one.
+// A FILE GOES WITH THE ANSWER, WHATEVER THE FIELD IS NAMED (cinatra#7570). The run panel and the stepper keep
+// the files that come with a message of the box under the run. That box draws no paperclip today, so these cases hand
+// the file to the action the screens lend it (`windowScreen.current.onSubmit`). The conversation card keeps no files.
 const ATTACHED = {
   artifactId: "file-1",
   representationRevisionId: "file-rev-1",
@@ -771,7 +772,7 @@ const ATTACHED = {
   originKind: "upload",
 };
 const withFile = (words: string) => JSON.stringify({ text: words, attachments: [ATTACHED] });
-/** Attaches the file as the page's window does: beside a message to the assistant. */
+/** Hands the file over as the page's window would: beside a message to the assistant. */
 async function attachFile() {
   await waitFor(() => expect(windowScreen.current).not.toBeNull());
   await act(async () => {
@@ -915,26 +916,31 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: no
     gateRow.surfaces = undefined;
   });
 
-  it(`${surface}: an answer that is full is not sent, and its file goes with the next one`, async () => {
-    const FULL = "@cinatra-test/drawn-agent:full";
-    const waiting = { ...ATTACHED, artifactId: "file-21" };
-    let written = JSON.stringify({ text: "Two words", attachments: files(20) });
+  /** A component of its own that writes a whole answer. */
+  const WRITES = "@cinatra-test/drawn-agent:full";
+  let written = "Two words";
+  const registerWriter = () =>
     fieldRendererRegistry.register({
-      id: FULL,
+      id: WRITES,
       priority: 100,
       a2uiTranslator: "drafts-output",
-      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === FULL,
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === WRITES,
       renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
         <Button type="button" onClick={() => void onChange({ userResponse: written })}>
           Write it
         </Button>
       )) as never,
     });
-    const write = async () => {
-      await waitFor(() => expect(document.body.textContent).toContain("Write it"));
-      fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Write it")!);
-    };
-    ask(FULL, ADDRESS);
+  const write = async () => {
+    await waitFor(() => expect(document.body.textContent).toContain("Write it"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Write it")!);
+  };
+
+  it(`${surface}: an answer that is full is not sent, and its file goes with the next one`, async () => {
+    const waiting = { ...ATTACHED, artifactId: "file-21" };
+    written = JSON.stringify({ text: "Two words", attachments: files(20) });
+    registerWriter();
+    ask(WRITES, ADDRESS);
     draw();
     await attach([waiting]);
     await write();
@@ -958,35 +964,40 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: no
     expect(JSON.parse(sentText()!)).toEqual({ text: "Two words", attachments: files(19) });
   });
 
-  it(`${surface}: a file goes with the pick after Try again, whose question has a new review task`, async () => {
-    const list = (task: string, read: "ok" | "failed") => {
-      const surfaceId = a2uiGateSurfaceId(RUN.id, task);
-      gateRow.task = task;
-      gateRow.surfaces = {
-        [surfaceId]: translateChoiceGateToA2Ui({
-          surfaceId,
-          question: "Which one?",
-          rows: read === "ok" ? [{ id: "row-a", title: "One" }] : [],
-          selection: "one",
-          minSelected: 1,
-          emptyText: "Nothing to pick yet.",
-          read,
-          retryAction: { name: "retry", label: "Try again" },
-          retryValue: "read-again",
-          submitAction: { name: "submit", label: "Continue" },
-        }).map((m) => readA2UiFrame(m, RUN.id)),
-      };
-      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: {} });
+  /** A list the run asks to pick from; a failed read of it offers Try again. */
+  const list = (task: string, read: "ok" | "failed") => {
+    const surfaceId = a2uiGateSurfaceId(RUN.id, task);
+    gateRow.task = task;
+    gateRow.surfaces = {
+      [surfaceId]: translateChoiceGateToA2Ui({
+        surfaceId,
+        question: "Which one?",
+        rows: read === "ok" ? [{ id: "row-a", title: "One" }] : [],
+        selection: "one",
+        minSelected: 1,
+        emptyText: "Nothing to pick yet.",
+        read,
+        retryAction: { name: "retry", label: "Try again" },
+        retryValue: "read-again",
+        submitAction: { name: "submit", label: "Continue" },
+      }).map((m) => readA2UiFrame(m, RUN.id)),
     };
-    const button = (name: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes(name));
-    list("wayflow-task-1", "failed");
-    draw();
-    await attachFile();
-    await waitFor(() => expect(button("Try again")).toBeDefined());
-    await act(async () => fireEvent.click(button("Try again")!));
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: {} });
+  };
+  const pressTryAgain = async () => {
+    const button = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Try again"));
+    await waitFor(() => expect(button()).toBeDefined());
+    await act(async () => fireEvent.click(button()!));
     await waitFor(() => expect(flow.sendTask).toHaveBeenCalledTimes(1));
     expect(sentText()).toBe("read-again");
     flow.sendTask.mockClear();
+  };
+
+  it(`${surface}: a file goes with the pick after Try again, whose question has a new review task`, async () => {
+    list("wayflow-task-1", "failed");
+    draw();
+    await attachFile();
+    await pressTryAgain();
     // The run asks the same step again: a new review task of the same step.
     list("wayflow-task-2", "ok");
     await act(async () => redraw());
@@ -994,6 +1005,57 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: no
     fireEvent.click(document.querySelector('[role="radio"]')!);
     await pressContinue();
     expect(JSON.parse(sentText()!).attachments).toEqual([ATTACHED]);
+  });
+
+  it(`${surface}: a file does not go with the answer to another step that follows Try again`, async () => {
+    list("wayflow-task-1", "failed");
+    draw();
+    await attachFile();
+    await pressTryAgain();
+    written = "Two words";
+    registerWriter();
+    gateRow.task = "wayflow-task-2";
+    gateRow.surfaces = undefined;
+    ask(WRITES, ADDRESS);
+    await act(async () => redraw());
+    await write();
+    await pressContinue();
+    expect(sentText()).toBe("Two words");
+  });
+
+  it(`${surface}: a file does not go with the answer to the next question when its own went away`, async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ADDRESS);
+    draw();
+    await attachFile();
+    // Another person answered: the same step asks a new question, and nothing was sent from here.
+    gateRow.task = "wayflow-task-2";
+    await act(async () => redraw());
+    await fill({ userResponse: "Two words" });
+    await pressContinue();
+    expect(sentText()).toBe("Two words");
+  });
+
+  it(`${surface}: an accepted answer takes its file off the list, and a file added meanwhile waits on`, async () => {
+    const LATER = { ...ATTACHED, artifactId: "file-2" };
+    written = "Two words";
+    registerWriter();
+    ask(WRITES, ADDRESS);
+    draw();
+    await attachFile();
+    await write();
+    const lent = windowScreen.current!;
+    flow.sendTask.mockImplementationOnce(async () => {
+      void lent.onSubmit("One more", [LATER] as never[]).catch(() => undefined);
+      return { id: "task-next", status: { state: "completed" }, contextId: "ctx-1" };
+    });
+    await pressContinue();
+    expect(sentText()).toBe(withFile("Two words"));
+    flow.sendTask.mockClear();
+    // The same question still stands, and a second answer goes out.
+    await act(async () => redraw());
+    await write();
+    await pressContinue();
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Two words", attachments: [LATER] });
   });
 });
 
