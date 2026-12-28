@@ -427,9 +427,15 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     }));
   }
 
-  /** Whether the chat, rebuilt from the store, holds this card. */
-  const shows = (threadId: string, ref: string) =>
-    (JSON.stringify(reconstructThreadPayload(threadId)) ?? "").includes(ref);
+  /** The cards of the chat, rebuilt from the store: beside an answer, and at the call that made them. */
+  function cardsOf(threadId: string): unknown[] {
+    type Message = { dataParts?: unknown[]; parts?: Array<{ kind: string; views?: unknown[] }> };
+    const messages = (reconstructThreadPayload(threadId)?.messages ?? []) as Message[];
+    return messages.flatMap((message) => [
+      ...(message.dataParts ?? []),
+      ...(message.parts ?? []).flatMap((part) => (part.kind === "tool_call" ? part.views ?? [] : [])),
+    ]);
+  }
 
   it.each([
     ["the server recorded", serverCard],
@@ -441,7 +447,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await chat("chat-shown");
     await put("chat-shown", card.token);
     await confirm(card);
-    expect(shows("chat-shown", card.token)).toBe(true);
+    expect(cardsOf("chat-shown")).toEqual([view(card.token)]);
     expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shown"));
   });
 
@@ -484,8 +490,20 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await confirm(card);
     expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-replaced"));
     await admin.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE run_id IS NOT NULL`);
-    expect(shows("chat-replaced", card.token)).toBe(false);
+    expect(cardsOf("chat-replaced")).toEqual([]);
     expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
+  });
+
+  it("passes over a newer chat whose card has a version that the chat cannot show", async () => {
+    const card = mint("other-version");
+    await chat("chat-shows-it", { minutesOld: 1 });
+    await savedCard("chat-shows-it", card.token);
+    await chat("chat-cannot-show-it");
+    await savedMessage("chat-cannot-show-it", 1, {
+      id: "answered", role: "assistant", content: "", dataParts: [{ ...view(card.token), schemaVersion: 99 }],
+    });
+    await confirm(card);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(pathOf("chat-shows-it"));
   });
 
   it("names no chat of another person", async () => {
@@ -493,7 +511,7 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
     await chat("chat-shared", { owner: "somebody-else" });
     await serverCard("chat-shared", card.token);
     await confirm(card);
-    expect(shows("chat-shared", card.token)).toBe(true);
+    expect(cardsOf("chat-shared")).toEqual([view(card.token)]);
     expect(findChatConversationPathForAgentRun(RUN)).toBeNull();
   });
 
@@ -507,6 +525,9 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
       await chat(`chat-older-${n}`, { minutesOld: 10 + n });
       await savedCard(`chat-older-${n}`, card.token);
       await chat(`chat-without-card-${n}`);
+      await savedMessage(`chat-without-card-${n}`, 1, {
+        id: "answered", role: "assistant", content: "A trigger schedule proposal, or trigger_schedule_proposal.",
+      });
       await chat(`chat-of-another-${n}`, { owner: "somebody-else" });
       await serverCard(`chat-of-another-${n}`, card.token);
     }

@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { parseRenderableView } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import {
   proposalConsumeKey,
   verifyTriggerScheduleProposalTokenDetailed,
@@ -1558,9 +1559,11 @@ const SCHEDULE_CARD_VIEW_TYPE = "trigger_schedule_proposal";
  * the run, so no turn names it; the record of Confirm names the person and the
  * proposal.
  *
- * The query only picks the person's own chats that name a schedule card anywhere.
- * Whether a chat SHOWS the card is answered by `reconstructThreadPayload`, the
- * reading the chat itself is served from. Newest chat first, up to the first hit.
+ * The query only picks the person's own chats that hold a schedule card at one of
+ * its two places: beside the answer, or at the call that made it. Whether a chat
+ * SHOWS the card is answered by the readings the chat itself uses:
+ * `reconstructThreadPayload` for its messages, `parseRenderableView` for the card.
+ * Newest chat first, up to the first hit.
  * A changed or expired card keeps its proposal, so both still count.
  */
 function readConfirmedProposalThread(agentRunId: string): Record<string, unknown> | null {
@@ -1579,9 +1582,13 @@ function readConfirmedProposalThread(agentRunId: string): Record<string, unknown
                  WHERE c.run_id = $1
                    AND EXISTS (SELECT 1 FROM "${schema}"."assistant_turns" tt
                                WHERE tt.thread_id = th.id
-                                 AND tt.content::text LIKE '%${SCHEDULE_CARD_VIEW_TYPE}%')
+                                 AND (tt.content @> $2::jsonb OR tt.content @> $3::jsonb))
                  ORDER BY th.updated_at DESC, th.id`,
-          values: [id],
+          values: [
+            id,
+            JSON.stringify({ dataParts: [{ viewType: SCHEDULE_CARD_VIEW_TYPE }] }),
+            JSON.stringify({ parts: [{ views: [{ viewType: SCHEDULE_CARD_VIEW_TYPE }] }] }),
+          ],
         },
       ],
     });
@@ -1595,10 +1602,11 @@ function showsConfirmedCard(row: Record<string, unknown>): boolean {
   const messages = reconstructThreadPayload(String(row.thread_row_id))?.messages;
   if (!Array.isArray(messages)) return false;
   return messages.filter(isRecord).some((message) =>
-    [...allLifecycleViewRefsOf(message)].some((view) => {
-      if (!view.startsWith(`${SCHEDULE_CARD_VIEW_TYPE}|`)) return false;
+    [...(Array.isArray(message.dataParts) ? message.dataParts : []), ...slottedViewsOf(message.parts)].some((raw) => {
+      const view = parseRenderableView(raw);
+      if (view?.viewType !== SCHEDULE_CARD_VIEW_TYPE) return false;
       const verified = verifyTriggerScheduleProposalTokenDetailed({
-        token: view.slice(SCHEDULE_CARD_VIEW_TYPE.length + 1),
+        token: view.ref,
         expectedUserId: String(row.consumed_by),
         expectedOrgId: String(row.org_id),
       });
