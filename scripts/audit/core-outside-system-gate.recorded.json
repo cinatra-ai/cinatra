@@ -34,6 +34,12 @@
       "issue": "cinatra#4520"
     },
     {
+      "file": "src/lib/drupal-mcp-connection.ts",
+      "name": "resolveDrupalMcpServerUrl",
+      "path": "/_mcp_tools",
+      "issue": "cinatra#4520"
+    },
+    {
       "file": "src/lib/external-mcp-registry.ts",
       "name": "canonicalizeMcpEndpointUrl",
       "path": "/index.php",

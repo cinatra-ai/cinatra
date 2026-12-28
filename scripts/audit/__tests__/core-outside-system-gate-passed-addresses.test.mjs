@@ -103,6 +103,24 @@ describe("compared path names", () => {
   ])("accepts %s", (_, source) => accepts(source));
 });
 
+describe("a path held in a constant", () => {
+  it.each([
+    ["added", 'const VIEW = "/kites/view"; const open = () => siteUrl.slice(0, 9) + VIEW;'],
+    ["in a template", 'const VIEW = `/kites/view`; const open = () => `${siteUrl}${(VIEW)}`;'],
+    ["in new URL", 'const VIEW = "/kites/view" as const; const open = () => new URL(VIEW, siteUrl);'],
+    ["in parts, declared below", 'const open = () => siteUrl + KITES + "/view"; const KITES = "/kites";'],
+    ["of the inner scope", 'const VIEW = "/api/flight"; function open() { const VIEW = "/kites/view"; return siteUrl + VIEW; }'],
+  ])("refuses a path %s", (_, source) => refuses(source));
+
+  it.each([
+    ["a served path", 'const VIEW = "/api/flight"; siteUrl + VIEW;'],
+    ["another base", 'const VIEW = "/kites/view"; other + VIEW;'],
+    ["a value that can change", 'let VIEW = "/kites/view"; siteUrl + VIEW;'],
+    ["an imported name", 'import { VIEW } from "./view"; siteUrl + VIEW;'],
+    ["a parameter of the same name", 'const VIEW = "/kites/view"; const open = (VIEW) => siteUrl + VIEW;'],
+  ])("accepts %s", (_, source) => accepts(source));
+});
+
 describe("address names of record types", () => {
   const use = 'function open(row) { return row.kiteUrl + "/kites/view"; }';
   it.each([

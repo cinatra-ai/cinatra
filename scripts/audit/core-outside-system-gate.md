@@ -232,6 +232,9 @@ Stage 5 also reads comparisons with a fixed path.
 Every template is checked independently against A, even at the start of an excluded chain.
 B checks each left spine once. In A–C, an expression after a slash contributes
 one marker (shown as `${}`). Elsewhere it ends the read and leaves the prefix.
+In A–C, the plain name of a `const` counts as its text if this file declares the
+`const` with a written text (stage 5): `const VIEW = "/kites/view"`, then
+`siteUrl + VIEW`. A `let`, a value that is put together and an import do not count so.
 
 A, B and E require the text to start with `/`. C resolves the first argument
 against `http://core.invalid/` and keeps only same-origin results. The URL class
@@ -311,7 +314,7 @@ that core does not serve.
   a function's body to decide what its call returns.
 - Arguments of a method, of a function called from another file, and spread arguments;
   parameters taken apart in place; assignments other than `=`.
-- Declarations in other files.
+- Declarations in other files, a path in an imported constant included.
 - Origin comparisons.
 - Address names outside the three listed above and the record types: a record without
   a connection or a key, a type made from other types, a type in a client file or in a

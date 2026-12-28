@@ -92,6 +92,9 @@ const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.P
 // A template that holds values only, no text.
 const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
 
+const isConst = (decl) => ts.isVariableDeclarationList(decl.parent) &&
+  (decl.parent.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
+
 function addressReader(sf, unwrap, names) {
   let checker;
   let given;
@@ -181,9 +184,19 @@ function addressReader(sf, unwrap, names) {
     return names.has(property);
   }
 
-  return (expr) => {
-    seen = new Set();
-    return isAddress(expr);
+  return {
+    savedAddress(expr) {
+      seen = new Set();
+      return isAddress(expr);
+    },
+    /** The text that a `const` of this file gives to a plain name. */
+    constantText(expr) {
+      const e = unwrap(expr);
+      if (!ts.isIdentifier(e)) return;
+      if (!checker) collect();
+      const decl = symbolOf(e)?.valueDeclaration;
+      if (decl && ts.isVariableDeclaration(decl) && isConst(decl)) return literal(unwrap(decl.initializer));
+    },
   };
 }
 
@@ -218,10 +231,10 @@ function operands(e, unwrap, leftSpine) {
   return parts.reverse();
 }
 
-function pieces(e) {
-  if (!ts.isTemplateExpression(e)) return [literal(e) ?? e];
+function pieces(e, constantText) {
+  if (!ts.isTemplateExpression(e)) return [literal(e) ?? constantText(e) ?? e];
   const parts = [e.head.text];
-  for (const span of e.templateSpans) parts.push(span.expression, span.literal.text);
+  for (const span of e.templateSpans) parts.push(constantText(span.expression) ?? span.expression, span.literal.text);
   return parts;
 }
 
@@ -254,8 +267,7 @@ export const FILE_FOLDERS = new Set([
 
 /** The path tables of one file: `[node, name, path]` for each path text in the object of a const. */
 function tablePaths(n, unwrap) {
-  if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !ts.isVariableDeclarationList(n.parent) ||
-      (n.parent.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) return [];
+  if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !isConst(n)) return [];
   const found = [];
   const read = (expr) => {
     const e = unwrap(expr);
@@ -284,7 +296,8 @@ function foreignPathname(e, unwrap) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
-  const savedAddress = addressReader(sf, unwrap, new Set([...fields, ...recordNames]));
+  const { savedAddress, constantText } = addressReader(sf, unwrap, new Set([...fields, ...recordNames]));
+  const read = (e) => pieces(e, constantText);
   const findings = [];
   const leftSpine = new WeakSet();
   function report(n, path, name = enclosingName(n)) {
@@ -303,14 +316,14 @@ export function readPaths(sf, serves, unwrap, enclosingName, recordNames) {
     }
     if (ts.isTemplateExpression(n) && !n.head.text && n.parent.template !== n &&
         savedAddress(n.templateSpans[0].expression)) {
-      report(n, readPath(pieces(n).slice(2), true));
+      report(n, readPath(read(n).slice(2), true));
     } else if (addition(n) && !leftSpine.has(n)) {
       const [first, ...rest] = operands(n, unwrap, leftSpine);
-      if (savedAddress(first)) report(n, readPath(rest.flatMap(pieces), true));
+      if (savedAddress(first)) report(n, readPath(rest.flatMap(read), true));
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
       const arg = unwrap(n.arguments[0]);
-      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(pieces), false));
+      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(read), false));
     }
   });
   return findings;
