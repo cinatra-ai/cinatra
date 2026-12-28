@@ -1557,11 +1557,11 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "checkAnswer",
     capability: "content.write",
     orgIdExtractor:
-      "none at the store boundary (run-scoped renewal of the lease; the caller is the run itself)",
+      "none at the store boundary (run-scoped renewal of the lease by the run itself; the token check of a tool call only reads, with renew: false)",
     storageReferences: ["assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: true,
-    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/chat-mcp-actor-authorization.ts"],
   },
 
   {
