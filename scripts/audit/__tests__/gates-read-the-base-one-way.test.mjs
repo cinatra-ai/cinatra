@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const GATES = [
@@ -24,6 +25,11 @@ const GATES = [
   ["extension-import-ban", "IMPORT_BAN_BASE"],
   ["file-size-ratchet", "WORKSPACE_FILE_SIZE_RATCHET_BASE"],
 ];
+// These gates count the extensions first and stop when one is missing, so they
+// never reach the read of the base. Their cases skip only in the suite that has
+// just the required extensions; every other run keeps them (cinatra#7543).
+const NEEDS_EVERY_EXTENSION = new Set(["core-extension-import-ban", "core-extension-instance-coupling-ban", "extension-import-ban"]);
+const REQUIRED_ONLY = requiredOnlyTree();
 const listOf = (gate) => `scripts/audit/${gate}.baseline.json`;
 // The id of a content that no object folder holds.
 const NOWHERE = "7543".repeat(10);
@@ -58,14 +64,15 @@ function run(gate, variable, base) {
 }
 
 describe.each(GATES)("%s", (gate, variable) => {
-  it("ends red and names the file when the list is on the base and cannot be read", () => {
+  const inThisTree = it.skipIf(REQUIRED_ONLY && NEEDS_EVERY_EXTENSION.has(gate));
+  inThisTree("ends red and names the file when the list is on the base and cannot be read", () => {
     const base = baseThatLists([`${gate}.baseline.json`]);
     const r = run(gate, variable, base);
     expect(r.out).toContain(`FAIL — ${listOf(gate)} cannot be read on the base "${base}"`);
     expect(r.status).toBe(1);
   }, 120_000);
 
-  it(`passes when the list of ${gate} is not on the base`, () => {
+  inThisTree(`passes when the list of ${gate} is not on the base`, () => {
     const r = run(gate, variable, baseThatLists([]));
     expect(r.status, r.out).toBe(0);
   }, 120_000);
