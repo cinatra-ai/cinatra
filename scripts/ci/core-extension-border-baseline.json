@@ -6407,12 +6407,12 @@
     {
       "rule": "vendor-name-in-type-union",
       "key": "src/lib/extension-capabilities-registry.ts::type union member deleteNangoConnectionStrict carries nango",
-      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+      "reason": "A name of the connection service's contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
     {
       "rule": "vendor-name-in-type-union",
       "key": "src/lib/extension-capabilities-registry.ts::type union member getNangoSettingsEnvManaged carries nango",
-      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+      "reason": "A name of the connection service's contract. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
     {
       "rule": "vendor-name-in-type-union",

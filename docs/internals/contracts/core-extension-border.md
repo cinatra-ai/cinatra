@@ -1844,6 +1844,7 @@ word parts.
 | A single string type outside a union | no |
 | A template with a substitution | no |
 | A member that is a name | no |
+| A member that is an intersection | no |
 | An enum member | no |
 | A value in code | no |
 | A comment, also a JSDoc type | no |
@@ -1853,8 +1854,12 @@ union as a closed set of extensions, the plain names of that set stay with that 
 reads the other members. Any other place that a second rule also records stands in both lists, and
 goes from both when it is removed.
 
-Next stage: the rows with a string type outside a union, a template with a substitution and an enum
-member.
+The rule cannot tell an outside system's name in a decision from the same word as an origin, a theme
+of a library or a share network. Six such places are recorded and stay in core. A new file uses the
+type that exists and does not write the union again; a new value of that kind in core is refused.
+
+Next stage: the rows with a string type outside a union, a template with a substitution, an
+intersection and an enum member.
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 

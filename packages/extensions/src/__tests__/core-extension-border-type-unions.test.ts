@@ -91,6 +91,7 @@ describe("vendor names in the members of a type union", () => {
     "A single string type outside a union": [['type Mode = "quill_shell"', 'interface Skill { mode: "quill_shell" }', 'type Mode = ("quill_shell")'], false],
     "A template with a substitution": [["type Mode = `quill_${string}` | `inline`"], false],
     "A member that is a name": [['type Mode = Quill | "inline"', 'type Mode = Quill["shell"] | "inline"'], false],
+    "A member that is an intersection": [['type Mode = ("quill_shell" & {}) | "inline"'], false],
     "An enum member": [['enum Mode { A = "quill_shell", B = "inline" }'], false],
     "A value in code": [['const mode = on ? "quill_shell" : "inline"', 'const mode = a || "quill_shell"'], false],
     "A comment, also a JSDoc type": [['/** @type {"inline" | "quill_shell"} */\nconst mode = "inline"', '// type Mode = "inline" | "quill_shell"'], false],
