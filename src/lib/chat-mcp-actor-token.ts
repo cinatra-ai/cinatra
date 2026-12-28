@@ -101,8 +101,8 @@ const TOKEN_TTL_SECONDS = 30 * 60;
  * value, so the token's lifetime is exactly `TOKEN_TTL_SECONDS` as before and
  * its wall-clock expiry is never LATER than an unquantized mint's would be:
  * at worst it is one bucket EARLIER. Worst-case remaining validity at mint is
- * therefore 25 minutes, still an order of magnitude beyond the 120 s turn
- * ceiling. Nothing about the claims, the signature, or the verifier changes.
+ * therefore 25 minutes, still well beyond the 10 minutes that an answer may take
+ * (`answer-limits.ts`). Nothing about the claims, the signature, or the verifier changes.
  *
  * IT IS A BOUND, NOT A GUARANTEE. Two turns 2 s apart that straddle a bucket
  * boundary still get different bytes, whatever the length of the bucket.

@@ -27,8 +27,9 @@ async function stopAnswer(threadId: string, messageId: string, transport?: Trans
   console.error("[chat] the server could not be told to stop an answer");
 }
 
-/** Tell the server to stop these answers, each named by the message that shows it. A
- *  new try of the person gets a new message, so this never stops that one. */
+/** Tell the server to stop these answers, each named by the message that shows it. So
+ *  a new question must never use the message of an answer that is on the page, also of
+ *  one that the page only joined: "Stop" would mean both. */
 export function stopAnswers(threadId: string | null, messageIds: string[], transport?: Transport): void {
   if (!threadId) return;
   for (const messageId of messageIds) void stopAnswer(threadId, messageId, transport);

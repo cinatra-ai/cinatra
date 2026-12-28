@@ -260,6 +260,10 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_one_running_answer_uniq ON "${s}"."assistant_turns" (thread_id, answer_slot) WHERE status = 'running' AND answer_slot IS NOT NULL` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq ON "${s}"."assistant_turns" (thread_id, message_id) WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')` },
     { text: `CREATE INDEX IF NOT EXISTS assistant_turns_message_idx ON "${s}"."assistant_turns" (thread_id, message_id) WHERE message_id IS NOT NULL` },
+    // `stop_reason`: 'unseen' when the server asked an answer to stop that nobody sees
+    // (`MAX_UNSEEN_ANSWERS`). Empty when a person did. A column that may be empty needs
+    // no numbered migration (migrations/README.md, "Additive").
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS stop_reason text` },
     // THE WAITING MESSAGES (cinatra#7965): written while an answer runs, and sent by
     // the server later. Two new tables and two nullable columns, so this start-up DDL
     // is the whole story, also on an upgrade (migrations/README.md, "Additive").

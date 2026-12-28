@@ -54,12 +54,13 @@ import {
 // Chat persistence/replay must carry artifact refs alongside text. Adding to
 // the Message shape lets the bridge resolve them without the chat path
 // importing @/lib directly.
-import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
+import type { JoinableAnswer, UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import { stopAnswers } from "./stop-answer";
+import { type AnswersToJoin, createAnswerJoins, repairBrokenAnswers } from "./join-running-answer";
 import {
   saveChatThreadInOrder,
   fetchThreadList,
@@ -237,6 +238,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const loadedThreadCreatedAtRef = useRef<string | null>(null);
   // In-flight turns + ended-but-uncommitted ones (./turn-stream-registry).
   const streams = useMemo(() => createTurnStreamRegistry(), []);
+  const joins = useMemo(() => createAnswerJoins(), []);
+  const [toJoin, setToJoin] = useState<AnswersToJoin | null>(null);
   // Latest-value ref for messages so re-entrant senders never read a stale
   // snapshot when building the next request's context.
   const messagesRef = useRef<Message[]>([]);
@@ -457,6 +460,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
           (thread as unknown as { createdAt?: string }).createdAt ?? null;
         // Mark this thread's data as fully loaded — unblocks the persist effect.
         loadedThreadIdRef.current = activeThreadId;
+        joins.opened();
+        const running = joins.next(thread, loadedMessages, streams.has);
+        if (running) setToJoin(running);
       }
     });
   }, [activeThreadId, releaseHeldTranscript, startThreadNameRead]);
@@ -473,7 +479,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         noteThreadName(thread); // a rename or a deletion by another writer reaches the crumb
         if (!thread) return;
         setMessages((prev) => {
-          if (thread.messages.length <= prev.length) return prev;
+          if (thread.messages.length <= prev.length) return repairBrokenAnswers(prev, thread.messages);
           // Backfill missing ids — same pattern as the thread-load effect.
           return thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
         });
@@ -485,6 +491,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
             return serverIds;
           });
         }
+        const running = joins.next(thread, messagesRef.current, streams.has);
+        if (running) setToJoin(running);
       });
     }, 3000);
 
@@ -616,8 +624,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   // AG-UI stream driver (cinatra#1218) — the turn drive lives headlessly in
   // ./ag-ui-chat-client. This wrapper owns registry + guard.
-  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
-    const assistantId = generateId();
+  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, join?: JoinableAnswer) {
+    const assistantId = join?.messageId ?? generateId();
     const abortController = new AbortController();
     // The ORIGIN thread this turn was dispatched FOR (captured BEFORE the handshake
     // await — re-reading the ref would guard the WRONG thread after a mid-await switch).
@@ -631,7 +639,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         authorUserId,
         // Host-runtime assistant: explicit producer endpoint + selector; @cinatra/default neither. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
-        slack: isSlackModeRef.current,
+        slack: !join && isSlackModeRef.current, ...(join ? { joinRunId: join.runId } : {}),
         signal: abortController.signal,
         messages: contextMessages.map((m) => ({
           role: m.role,
@@ -669,6 +677,15 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       endStream(token);
     }
   }
+
+  // Read the answers that still run at the server (cinatra#7964, ./join-running-answer).
+  useEffect(() => {
+    if (!toJoin) return;
+    void ensureAssistantChatWireNegotiated().then((ready) => {
+      if (!ready || activeThreadIdRef.current !== toJoin.threadId) return;
+      for (const answer of toJoin.answers) if (!streams.has(answer.messageId)) void streamAgUiResponse([], toJoin.threadId, undefined, answer.authorUserId ?? undefined, undefined, undefined, answer.promptMessageId, undefined, answer);
+    });
+  }, [toJoin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The /chat turn dispatcher — AG-UI is the ONLY wire (cinatra#1218 delete
   // stage). The S1 capability handshake stays fail-closed: a failed

@@ -1,5 +1,7 @@
 import "server-only";
+import { setTimeout as delay } from "node:timers/promises";
 
+import { READER_WAITS_MS } from "@/lib/assistant-runtime/answer-limits";
 import { answerClosed, type AnswerProducer, readAnswer, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
@@ -41,6 +43,8 @@ import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token"
 // ---------------------------------------------------------------------------
 
 const KEEPALIVE_MS = 15_000;
+/** How long the last events may take to a page after the answer is stored. */
+const LAST_EVENTS_MS = 5_000;
 
 /** The refusal of a question while another answer runs (cinatra#7964). */
 const ANSWER_RUNNING_CODE = "answer-running";
@@ -157,6 +161,10 @@ export async function streamAgUiChatTurn(params: {
   userId: string;
   isAdmin: boolean;
   runProducer: AgUiChatRunProducer;
+  /** After it was opened again, this page cannot join a running answer and has no
+   *  "Stop" for it: the window on a public site. So its answer gives up its place when
+   *  the page goes away, and the person can ask at once (cinatra#7964). */
+  cannotJoin?: boolean;
   /**
    * OPTIONAL resume-credential mint (S5 broker-auth widget path, cinatra#1221).
    * Given the freshly-minted `runId`, returns a DISTINCT run-bound resume token
@@ -283,7 +291,14 @@ export async function streamAgUiChatTurn(params: {
     freezeAssistantThreadAssignmentScopeIfAbsent(threadId);
   }
   touchAssistantThread(threadId);
-  // cinatra#7964: the run owns its answer, and this response only reads its log.
+  // cinatra#7964: the run owns its answer, and this response only reads its log. A page
+  // that goes away changes nothing: the answer goes on, and the next page joins it. The
+  // answer of a page that cannot do so goes on too, but it holds up nobody.
+  //
+  // 2026-12-28, for one release: a page from before "Stop" was a request names no
+  // message. It stops by closing its connection, so its answer then gives up its place
+  // and does not hold up the next question. It goes on as the others do.
+  const closingFreesPlace = params.cannotJoin === true || !params.answer;
   let answer: Awaited<ReturnType<typeof startAnswer>>;
   try {
     answer = await startAnswer({
@@ -292,12 +307,12 @@ export async function streamAgUiChatTurn(params: {
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
       several: params.answer?.several === true,
-      signal: request.signal,
+      ...(closingFreesPlace ? { signal: request.signal } : {}),
       produce: runProducer,
     });
   } catch (err) {
     // The page went away while its question waited for the answer before it.
-    if (request.signal.aborted) return new Response(null, { status: 499 });
+    if (closingFreesPlace && request.signal.aborted) return new Response(null, { status: 499 });
     throw err;
   }
   if (answer.kind === "gone") {
@@ -313,7 +328,7 @@ export async function streamAgUiChatTurn(params: {
   const { runId } = answer;
   const running = answer.kind === "started" ? answer : null;
   /** This page went away. The run hears it when no other page reads the answer. */
-  const leave = readAnswer(runId);
+  const leave = closingFreesPlace ? readAnswer(runId) : () => {};
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -331,14 +346,16 @@ export async function streamAgUiChatTurn(params: {
   }
 
   // Ends the reading of the log: the page went away, or the log broke and its end
-  // can never arrive.
+  // can never arrive. A log that is complete can lose its end on the way to this
+  // reader, for example when the connection to Redis broke for a moment.
   const tailAbort = new AbortController();
   // An ALREADY-aborted request signal fires no further events — check first.
   if (request.signal.aborted) tailAbort.abort();
   request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
   if (running) {
-    void running.ended.then(({ logComplete }) => {
-      if (!logComplete) tailAbort.abort();
+    void running.ended.then(async ({ logComplete }) => {
+      if (logComplete) await delay(LAST_EVENTS_MS, undefined, { ref: false });
+      tailAbort.abort();
     });
   } else {
     void answerClosed(runId, tailAbort.signal).then(() => tailAbort.abort());
@@ -385,6 +402,7 @@ export async function streamAgUiChatTurn(params: {
         // id as SSE `id:` (the S1 resume cursor).
         for await (const { id, event } of subscribeToAgUiEventsWithId(runId, {
           signal: tailAbort.signal,
+          inactivityTimeoutMs: READER_WAITS_MS,
         })) {
           if (closed) break;
           sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
@@ -431,8 +449,7 @@ export async function streamAgUiChatTurn(params: {
       }
     },
     cancel() {
-      // The page went away (refresh, navigation, stop). Its answer goes on and is
-      // stored, and it gives up its place in the conversation.
+      // The page went away (refresh, navigation). Its answer goes on and is stored.
       leave();
       tailAbort.abort();
     },

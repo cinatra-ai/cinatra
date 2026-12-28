@@ -111,6 +111,14 @@ export async function __disconnectSharedEventLogPublisher(): Promise<void> {
 export async function xaddRunEvent(
   runId: string,
   payload: Record<string, unknown>,
+  options: {
+    /** The most entries that the log keeps, in place of 1000. For a run whose
+     *  readers need its first event (cinatra#7964). */
+    maxEntries?: number;
+    /** Let the log end this long after its last event. Then it also ends when the
+     *  server of the run is gone and nobody calls `expireRunStream`. */
+    ttlSeconds?: number;
+  } = {},
 ): Promise<string> {
   const r = getPublisher();
   const json = JSON.stringify(payload);
@@ -120,11 +128,12 @@ export async function xaddRunEvent(
       streamKey(runId),
       "MAXLEN",
       "~",
-      String(STREAM_MAXLEN),
+      String(options.maxEntries ?? STREAM_MAXLEN),
       "*",
       "data",
       json,
     );
+    if (options.ttlSeconds) pipeline.expire(streamKey(runId), options.ttlSeconds);
     const execResult = await pipeline.exec();
     // pipeline.exec returns Array<[err, result]> | null; the xadd result is at [0][1].
     if (!execResult || execResult.length === 0) {

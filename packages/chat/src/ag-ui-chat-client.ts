@@ -65,6 +65,7 @@ import { extractErrorMessage } from "./renderer/stream-normalizers";
 // the renderer so the projection and the view cannot drift about which parts a
 // layout mode may not suppress.
 import { lifecycleSlotParts, turnCarriesLifecycleItems } from "./assistant-parts";
+import { furtherCopy, placeJoinedAnswer } from "./join-running-answer";
 import type { UiMessage, UiThread, UiThreadSummary } from "./types";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -245,6 +246,8 @@ export type StreamAssistantTurnOptions = {
    *  assistants answer here at the same time. The server gives one answer per
    *  message, and one at a time in a conversation with one assistant. */
   answer?: { messageId: string; promptMessageId?: string | null; several?: boolean };
+  /** Read the answer of this run from its first word, and ask nothing (cinatra#7964). */
+  joinRunId?: string;
   resumeEndpointFor?: (runId: string) => string;
   // ----- S5 Lane B embed seams (cinatra#1221 §9.1) — ADDITIVE; every field is
   // optional and defaults to today's session behaviour so `/chat` is
@@ -322,6 +325,8 @@ async function foldSseBody(
 }
 
 const GENERIC_TURN_REJECTION = "Chat request failed.";
+/** What a page says that cannot read an answer from its first word to its end. */
+const NO_WHOLE_ANSWER = "The assistant stream failed. Please try again.";
 
 /**
  * The ONE rejection code whose server-supplied reason this client will render.
@@ -414,6 +419,43 @@ export async function streamAssistantTurn(
     options.onEvent?.(event, next);
   };
 
+  // One-shot durable-log resume: a FULL replay folded into a FRESH state
+  // (replay into fresh state cannot duplicate — the reducer's
+  // completed-segment idempotence covers the overlap).
+  const resumeOnce = async (runId: string): Promise<ConversationViewState> => {
+    const resume = await fetch(resumeFor(runId), {
+      headers: resumeHeaders,
+      credentials,
+      signal: options.signal,
+    });
+    if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
+    let fresh = initialConversationState();
+    let first = true;
+    try {
+      fresh = await foldSseBody(resume.body, fresh, (event, next) => {
+        // The log of a very long answer has lost its beginning. A text without its
+        // first words is worse than none: the stored answer comes at the end.
+        if (first && options.joinRunId && event.type !== "RUN_STARTED") throw new Error(NO_WHOLE_ANSWER);
+        first = false;
+        fresh = next;
+        emit(event, next);
+      });
+    } catch (err) {
+      void resume.body.cancel().catch(() => {});
+      throw err;
+    }
+    return fresh;
+  };
+
+  if (options.joinRunId) {
+    const joined = await resumeOnce(options.joinRunId);
+    // The log has no end: the answer was closed from outside, or its server is gone.
+    if (joined.status !== "finished" && joined.status !== "error") {
+      throw new Error(NO_WHOLE_ANSWER);
+    }
+    return joined;
+  }
+
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...brokerHeaders },
@@ -439,24 +481,6 @@ export async function streamAssistantTurn(
   });
   if (!response.ok) throw new Error(await turnRejectionMessage(response));
   if (!response.body) throw new Error("No response stream.");
-
-  // One-shot durable-log resume: a FULL replay folded into a FRESH state
-  // (replay into fresh state cannot duplicate — the reducer's
-  // completed-segment idempotence covers the overlap).
-  const resumeOnce = async (runId: string): Promise<ConversationViewState> => {
-    const resume = await fetch(resumeFor(runId), {
-      headers: resumeHeaders,
-      credentials,
-      signal: options.signal,
-    });
-    if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
-    let fresh = initialConversationState();
-    fresh = await foldSseBody(resume.body, fresh, (event, next) => {
-      fresh = next;
-      emit(event, next);
-    });
-    return fresh;
-  };
 
   try {
     state = await foldSseBody(response.body, state, (event, next) => {
@@ -617,6 +641,8 @@ export type DriveAssistantChatTurnOptions = {
   assistantId: string;
   /** The message that this turn answers (cinatra#7964). */
   promptMessageId?: string | null;
+  /** The answer already runs: read it, and do not ask again (cinatra#7964). */
+  joinRunId?: string;
   messages: AssistantTurnRequestMessage[];
   slack: boolean;
   authorUserId?: string;
@@ -697,18 +723,18 @@ export async function driveAssistantChatTurn(
     if (slack) {
       ui.setTypingIndicator(true);
     } else {
-      ui.updateMessages((prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: "assistant",
-          content: "",
-          thoughtGroups: [],
-          parts: [],
-          liveStatus: "Thinking",
-          ...(authorUserId ? { authorUserId } : {}),
-        },
-      ]);
+      const bubble: UiMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        thoughtGroups: [],
+        parts: [],
+        liveStatus: "Thinking",
+        ...(authorUserId ? { authorUserId } : {}),
+      };
+      ui.updateMessages((prev) =>
+        options.joinRunId ? placeJoinedAnswer(prev, bubble, options.promptMessageId) : [...prev, bubble],
+      );
     }
 
     // Track whether any wire event arrived — the retry below only covers a
@@ -727,6 +753,7 @@ export async function driveAssistantChatTurn(
         // transport hiccup cannot silently drop the person's binding and turn a
         // bound message into an unbound one.
         ...(options.boundCard ? { boundCard: options.boundCard } : {}),
+        ...(options.joinRunId ? { joinRunId: options.joinRunId } : {}),
         // The retry names the SAME message, so the server never answers it twice.
         answer: { messageId: assistantId, promptMessageId: options.promptMessageId ?? null, several: slack },
         // Propagated on BOTH the initial attempt and the retry (this closure
@@ -751,12 +778,12 @@ export async function driveAssistantChatTurn(
           anyEventSeen = true;
           lastState = state;
           if (slack) return; // whole-turn atomic reveal below
+          const answer = projectConversationMessage(state, { assistantId, authorUserId });
           ui.updateMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantId
-                ? projectConversationMessage(state, { assistantId, authorUserId })
-                : msg,
-            ),
+            prev.map((msg) => {
+              if (msg.id !== assistantId) return msg;
+              return options.joinRunId ? furtherCopy(msg, answer) : answer;
+            }),
           );
         },
         onEvent: (event, state) => {

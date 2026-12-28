@@ -302,7 +302,31 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
       await save(threadId, [question("q1"), said("a1", "I start agent-a.")]);
       await ask(threadId, "a2", "q1", says("Once more"));
       expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1"]);
-      expect(JSON.stringify(load(threadId)[1])).toContain("agent-a");
+      expect(load(threadId)[1]).toMatchObject({ content: "I start agent-a.", parts: expect.arrayContaining([expect.objectContaining({ kind: "tool_call", runId: "agent-a" })]) });
+    });
+
+    it("shows the answer of each assistant to one question, when no page saved any of them", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")], { slackMode: true });
+      for (const [id, who, seconds] of [["a1", "writer", 0], ["a2", "reader", 1], ["a3", "writer", 2]] as const) {
+        await db.query(
+          `INSERT INTO ${TURNS} (id, thread_id, run_id, assistant_user_id, role, status, end_reason, content, message_id, prompt_message_id, created_at)
+           VALUES ($1, $2, $1, $3, 'assistant', 'completed', 'done', $4, $5, 'q1', now() + $6 * interval '1 second')`,
+          [`${threadId}-${id}`, threadId, who, JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: `${who} ${id}`, parts: [] }), id, seconds],
+        );
+      }
+      expect(reload(threadId).map((message) => message.content)).toEqual(["question q1", "reader a2", "writer a3"]);
+    });
+
+    it("keeps the card of an answer from before this change, which names no question", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")]);
+      const card = { viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-1" };
+      await db.query(
+        `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, content) VALUES ($1, $2, $1, 'assistant', 'completed', $3)`,
+        [`${threadId}-old`, threadId, JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "one", parts: [], dataParts: [card] })],
+      );
+      expect(reload(threadId)).toEqual([question("q1"), said(`${threadId}-old`, "one", { dataParts: [card] })]);
     });
   });
 

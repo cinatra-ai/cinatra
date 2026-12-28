@@ -354,7 +354,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
       "takeOverDeadSend",
       // the running answer of a conversation and the version of a save (cinatra#7964), banned from day one; the registry names each caller
-      "buildAnswerClaim", "claimAnswer", "changeEndedAnswer", "checkAnswer", "endAnswer", "requestAnswerStop", "buildThreadWriteVersionQuery",
+      "buildAnswerClaim", "claimAnswer", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "requestAnswerStop", "buildThreadWriteVersionQuery",
       // the messages that wait in a conversation (cinatra#7965), as above
       "addWaitingMessage", "changeWaitingMessage", "buildSentMessagesSaveQuery",
     ]) {
@@ -383,11 +383,11 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // the keeper of a send's alive time, banned to the publish card's Allow);
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
     // take-over of a dead send, banned to the sweep);
-    // cinatra#7964 added 7 (the running answer of a conversation and the version
+    // cinatra#7964 added 8 (the running answer of a conversation and the version
     // of a save, enumerated above); cinatra#7965 added 3 (the messages
     // that wait, and that were sent).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 7 + 3 = 58.
-    expect(banned.size).toBe(58);
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 8 + 3 = 59.
+    expect(banned.size).toBe(59);
   });
 });
 

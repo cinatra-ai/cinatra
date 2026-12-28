@@ -86,6 +86,7 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   claimAnswer: mocks.claimAnswer,
   checkAnswer: mocks.checkAnswer,
   endAnswer: mocks.endAnswer,
+  answerToolQuietMs: async () => Infinity,
 }));
 vi.mock("@/lib/assistant-runtime/runtime", () => ({
   runAssistantTurn: mocks.runAssistantTurn,
@@ -578,7 +579,7 @@ describe("assistant_send", () => {
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("ended");
     let reason: unknown;
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<void> }) => {
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<() => void> }) => {
       await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
       await expect(args.beforeTool()).rejects.toThrow("ended");
       reason = args.signal.reason;
@@ -606,11 +607,33 @@ describe("assistant_send", () => {
     expect(frames()).not.toContain("final_message");
   });
 
+  it("ends as a failure when its assistant says nothing for five minutes, and says so (cinatra#7964)", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+        args.send("text", { content: "Half an answer" });
+        await new Promise((resolve) => setTimeout(resolve, 100_000));
+        args.send("text", { content: " and more" });
+        await new Promise(() => {});
+      });
+      void call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+      await vi.advanceTimersByTimeAsync(395_000);
+      expect(mocks.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "error", content: null });
+      expect(mocks.xaddRunEvent.mock.calls.at(-1)![1]).toMatchObject({ type: "turn_error", message: expect.stringContaining("5 minutes") });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("stop");
     const said = [["Half an answer"], []];
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; send: (event: string, data: unknown) => void }) => {
       for (const content of said.shift() ?? []) args.send("text", { content });
+      // Some assistants have a last word in the same moment.
+      args.signal.addEventListener("abort", () => args.send("text", { content: " (cut off)" }), { once: true });
       // It does not obey, and says more after a while.
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       args.send("text", { content: " and more" });

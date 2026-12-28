@@ -544,11 +544,40 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(await body).toContain('"type":"RUN_FINISHED"');
   });
 
-  it("stops waiting for its turn when the page went away, and asks no assistant", async () => {
+  it("goes on when the page went away: before the answer starts, and while it runs", async () => {
+    let free = (): void => {};
+    claimAnswer.mockReturnValue(new Promise((resolve) => { free = () => resolve({ kind: "started", runId: "run-1", turnId: "turn-1" }); }));
+    let say = (): void => {};
+    let told = false;
+    runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void; signal?: AbortSignal }) => {
+      args.signal?.addEventListener("abort", () => { told = true; });
+      args.send("text", { content: "The first " });
+      await new Promise<void>((resolve) => { say = resolve; });
+      args.send("text", { content: "and the second." });
+      args.send("done", {});
+    });
+    const page = new AbortController();
+    const waiting = POST(new Request(chatReq({ ...question, answer }), { signal: page.signal }));
+    await vi.waitFor(() => expect(claimAnswer).toHaveBeenCalled());
+    page.abort();
+    free();
+    await waiting;
+    await vi.waitFor(() => expect(runChatTurn).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(told).toBe(false);
+    say();
+    await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
+    expect(endAnswer).toHaveBeenCalledWith({
+      runId: "run-1", reason: "done", content: expect.objectContaining({ content: "The first and the second." }),
+    });
+  });
+
+  // A page from before "Stop" was a request stops by closing its connection.
+  it("stops waiting for its turn when an old page went away, and asks no assistant", async () => {
     claimAnswer.mockImplementation(({ signal }: { signal: AbortSignal }) =>
       new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
     const page = new AbortController();
-    const waiting = POST(new Request(chatReq({ ...question, answer }), { signal: page.signal }));
+    const waiting = POST(new Request(chatReq(question), { signal: page.signal }));
     await vi.waitFor(() => expect(claimAnswer).toHaveBeenCalled());
     page.abort();
     expect((await waiting).status).toBe(499);

@@ -2,7 +2,7 @@
 // provider is a stand-in, so this sees what the runtime does with the signal of the run.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn() }));
+const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), answerToolQuietMs: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 
@@ -82,6 +82,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
     store.endAnswer.mockResolvedValue(true);
+    store.answerToolQuietMs.mockResolvedValue(3_600_000);
   });
 
   it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {
@@ -113,5 +114,60 @@ describe("an answer of the real runtime whose page goes away", () => {
       runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "I start the agent. It runs." }),
     });
     expect(JSON.stringify(store.endAnswer.mock.calls[0]![0].content)).toContain("agent-run-1");
+  });
+
+  it("ends after ten minutes with a provider that does not listen, and starts no further tool", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      let left: unknown;
+      let starts = (): void => {};
+      const started = new Promise<void>((resolve) => { starts = resolve; });
+      // It reports a step every 100 seconds, for half an hour. It looks at no signal.
+      provider = async (input) => {
+        try {
+          for (let step = 1; step <= 18; step += 1) {
+            input.onStepStart(step);
+            input.onToolCall({ id: `c-${step}`, name: "agent_run", arguments: {} });
+            calls += 1;
+            starts();
+            await new Promise((resolve) => setTimeout(resolve, 100_000));
+            input.onStepEnd(step);
+          }
+        } catch (err) {
+          left = err;
+          throw err;
+        }
+      };
+      const answer = await ask();
+      // The runtime loads its parts in real time.
+      await started;
+      await vi.advanceTimersByTimeAsync(590_000);
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      expect(calls).toBe(6);
+      await vi.advanceTimersByTimeAsync(11_000);
+      await answer.ended;
+      expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "error" }));
+      const before = calls;
+      await vi.advanceTimersByTimeAsync(1_200_000);
+      // Its next report is refused, so it leaves the provider too.
+      expect([calls, String(left)]).toEqual([before, expect.stringContaining("10 minutes")]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("has no second limit for a provider that listens, and a turn without an answer row keeps its own", async () => {
+    const timer = vi.spyOn(AbortSignal, "timeout");
+    provider = async (input) => input.onTextDelta("All of it");
+    await (await ask()).ended;
+    expect(timer).not.toHaveBeenCalled();
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
+      messages: [{ role: "user", content: "What does this run do?" }],
+      actorContext: { actorType: "user", userId: "u-1" } as never,
+      userId: "u-1", platformRole: "member", sessionOrgId: null, send: () => {}, turnIdentity: { turnId: "w-1", runId: "w-1" },
+    });
+    expect(timer.mock.calls).toEqual([[120_000]]);
+    timer.mockRestore();
   });
 });

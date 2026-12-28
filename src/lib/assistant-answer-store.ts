@@ -43,6 +43,9 @@ export const ANSWER_RENEW_MS = 3_000;
  *  living server stands still for that time. When its server is gone, a claim after
  *  that time closes it. */
 export const LEFT_LEASE_MS = 600_000;
+/** So many answers that nobody sees run in one conversation at the most. Each costs
+ *  money to its end, so the next question asks the oldest ones to stop. */
+export const MAX_UNSEEN_ANSWERS = 3;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -52,6 +55,10 @@ const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
+/** A living server renewed the lease a moment ago. An answer whose page went away has a
+ *  longer lease, but it is renewed as often as the others. */
+const RENEWED = `lease_expires_at >= clock_timestamp()
+  + CASE WHEN end_reason = 'left' THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 
 export type AnswerRequest = {
   threadId: string;
@@ -156,6 +163,18 @@ export function buildAnswerClaim(request: AnswerRequest): {
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
       },
+      {
+        // The new answer can lose its page too, so it takes one of the places. The last
+        // line looks again when the row had to be waited for: an answer that ended whole
+        // in that moment, or that a person stopped, stays as it is.
+        text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp(), stop_reason = 'unseen'
+                WHERE EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
+                  AND id IN (SELECT id FROM ${TURNS}
+                              WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
+                              ORDER BY created_at DESC, id DESC OFFSET $3)
+                  AND status = 'running' AND stop_requested_at IS NULL`,
+        values: [request.threadId, turnId, MAX_UNSEEN_ANSWERS - 1],
+      },
     ],
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
@@ -212,6 +231,8 @@ export type AnswerOrder =
   | "go-on"
   /** Somebody pressed "Stop". */
   | "stop"
+  /** Nobody sees the answer, and newer questions came ({@link MAX_UNSEEN_ANSWERS}). */
+  | "unseen"
   /** The answer was closed, or its conversation deleted: write nothing more. */
   | "ended";
 
@@ -228,7 +249,7 @@ export async function checkAnswer(
   options: { renew: boolean; left?: boolean; leaseMs?: number },
 ): Promise<AnswerOrder> {
   const read = {
-    text: `SELECT status, stop_requested_at IS NOT NULL AS stopping FROM ${TURNS} WHERE run_id = $1`,
+    text: `SELECT status, stop_requested_at IS NOT NULL AS stopping, stop_reason FROM ${TURNS} WHERE run_id = $1`,
     values: [runId] as unknown[],
   };
   const renew = {
@@ -242,7 +263,82 @@ export async function checkAnswer(
   });
   const row = results.at(-1)?.rows[0];
   if (row?.status !== "running") return "ended";
-  return row.stopping === true ? "stop" : "go-on";
+  if (row.stopping !== true) return "go-on";
+  return row.stop_reason === "unseen" ? "unseen" : "stop";
+}
+
+/** Whether an answer still runs, and a living server renews it. One without a lease is
+ *  from before this change: nobody knows, so it counts as running. */
+export async function answerRuns(runId: string): Promise<boolean> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = 'running'
+                  AND COALESCE(${RENEWED}, true)`,
+        values: [runId],
+      },
+    ],
+  });
+  return found?.rowCount === 1;
+}
+
+/** A tool works for this answer (`assistant-runtime/answer-limits.ts`). While an answer
+ *  runs, `updated_at` of its row says only this. False: it does not run any more. */
+export async function noteAnswerTool(runId: string): Promise<boolean> {
+  const [noted] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `UPDATE ${TURNS} SET updated_at = clock_timestamp() WHERE run_id = $1 AND status = 'running'`, values: [runId] }],
+  });
+  return noted?.rowCount === 1;
+}
+
+/** How long ago a tool noted that it works for this answer, or how long the answer
+ *  runs when none did. */
+export async function answerToolQuietMs(runId: string): Promise<number> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT extract(epoch FROM clock_timestamp() - updated_at) * 1000 AS ms FROM ${TURNS} WHERE run_id = $1`, values: [runId] }],
+  });
+  return Number(found?.rows[0]?.ms ?? Infinity);
+}
+
+/** An answer that still runs, for a page that wants to join it. */
+export type JoinableAnswer = {
+  runId: string;
+  messageId: string;
+  promptMessageId: string | null;
+  authorUserId: string | null;
+};
+
+/**
+ * The answers that run in a conversation now. One that somebody stopped or removed is
+ * not here, and none that a newer answer to the same message has replaced.
+ */
+export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[]> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS} answer
+                WHERE thread_id = $1 AND status = 'running' AND run_id IS NOT NULL AND message_id IS NOT NULL
+                  AND ${RENEWED}
+                  AND stop_requested_at IS NULL AND superseded_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ${TURNS} newer
+                     WHERE newer.thread_id = $1 AND newer.message_id = answer.message_id AND newer.run_id IS NOT NULL
+                       AND (newer.created_at, newer.id) > (answer.created_at, answer.id))
+                ORDER BY created_at`,
+        values: [threadId],
+      },
+    ],
+  });
+  return (found?.rows ?? []).map((row) => ({
+    runId: String(row.run_id),
+    messageId: String(row.message_id),
+    promptMessageId: (row.prompt_message_id as string | null) ?? null,
+    authorUserId: (row.assistant_user_id as string | null) ?? null,
+  }));
 }
 
 /** Postgres stores no zero character and no half of a character pair. */
@@ -296,7 +392,7 @@ export async function changeEndedAnswer(
   const run = (text: string, values: unknown[]) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [{ text, values }] });
   const [read] = await run(
-    `SELECT status = 'running' AS open, lease_expires_at >= clock_timestamp() AS lives, content, md5(content::text) AS mark
+    `SELECT status = 'running' AS open, ${RENEWED} AS lives, content, md5(content::text) AS mark
        FROM ${TURNS} WHERE run_id = $1`,
     [runId],
   );
@@ -314,7 +410,7 @@ export async function changeEndedAnswer(
 }
 
 /**
- * Ask the run of an answer to stop; it reads this wherever it runs. `answer` is
+ * A person asks the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.
  */
@@ -331,7 +427,7 @@ export async function requestAnswerStop(input: {
         // answer ended in the meantime, this is the only place that knows it.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
-                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
+                    SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp()), stop_reason = NULL
                   WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND status = 'running'
                  RETURNING run_id)
                SELECT run_id, true AS running FROM asked

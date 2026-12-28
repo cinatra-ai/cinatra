@@ -18,7 +18,9 @@ import "server-only";
  *
  * THE NEWEST ANSWER OF A QUESTION COUNTS. The window on a public site keeps the id of
  * a question that is written anew, so an older answer can belong to the old text. Without
- * a copy of the page nothing of it is shown, also while the newer one still runs.
+ * a copy of the page nothing of it is shown, also while the newer one still runs. So a
+ * row that is no answer must never name a question (`prompt_message_id`): it would count
+ * as the newest answer and hide the real one.
  */
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 
@@ -59,8 +61,7 @@ export const newestAnswerSql = (turns: string): string => `(prompt_message_id IS
   OR message_id IN (
     SELECT DISTINCT ON (asked.prompt_message_id, asked.assistant_user_id) asked.message_id
       FROM ${turns} asked
-     WHERE asked.thread_id = $1 AND asked.run_id IS NOT NULL
-       AND asked.message_id IS NOT NULL AND asked.prompt_message_id IS NOT NULL
+     WHERE asked.thread_id = $1 AND asked.message_id IS NOT NULL AND asked.prompt_message_id IS NOT NULL
      ORDER BY asked.prompt_message_id, asked.assistant_user_id, asked.created_at DESC, asked.id DESC))`;
 
 /** What the read of a conversation asks for, beside the columns of every turn. */

@@ -229,10 +229,12 @@ export type RunChatTurnArgs = {
    *  finished first. */
   signal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
-   *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
+   *  to end, and the tool does not start (cinatra#7964). Else its result is called when
+   *  the tool has ended. Pass it exactly when
    *  `turnIdentity.runId` is the run of an answer row: the token for the tools that
-   *  the provider calls then names that run. */
-  beforeTool?: () => Promise<void>;
+   *  the provider calls then names that run, and the limits in time are the ones of the
+   *  answer (`answer-limits.ts`). */
+  beforeTool?: () => Promise<() => void>;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -1759,9 +1761,13 @@ export async function runAssistantTurn(
       // stream stops LLM/MCP work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(120_000), noProgressAbort.signal])
-        : AbortSignal.any([AbortSignal.timeout(120_000), noProgressAbort.signal]),
+      // An answer with a row has no ceiling here: its limits hold for every adapter
+      // and come through the caller's signal (`answer-limits.ts`, cinatra#7964).
+      signal: AbortSignal.any([
+        ...(signal ? [signal] : []),
+        ...(args.beforeTool ? [] : [AbortSignal.timeout(120_000)]),
+        noProgressAbort.signal,
+      ]),
       logLabel: "chat",
       // Only the toolbox identity this turn issued establishes platform loss.
       // Other tools may remain, so this is not a conversation-only transition.
