@@ -204,9 +204,13 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     // The application adds the columns at its start, before or after the migration.
     for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
     const booted = await shape();
+    const index = async () => (await db.query(`SELECT to_regclass('"${SCHEMA}".${BY_MESSAGE}')::oid AS oid`)).rows;
+    const made = await index();
     expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
     await migrate();
     expect(await shape()).toEqual(booted);
+    // Also not made anew: that would take time on a large table for nothing.
+    expect(await index()).toEqual(made);
     expect(await ledger()).toHaveLength(1);
   });
 
@@ -226,6 +230,34 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await db.query(`ANALYZE ${turns()}`);
     const plan = await db.query(`EXPLAIN SELECT 1 FROM ${turns()} WHERE thread_id = 't-new' AND message_id = 'm-7'`);
     expect(JSON.stringify(plan.rows)).toContain(BY_MESSAGE);
+  });
+
+  it("does not stop the writers while it builds the index for a large table", async () => {
+    await migrate();
+    await db.query(`DROP INDEX "${SCHEMA}".${BY_MESSAGE}`);
+    const file = readdirSync(path.join(ROOT, "migrations/core")).find((name) => SLUG.test(name))!;
+    const { serverOwnedAnswersUpSql } = await import(path.join(ROOT, "migrations/core", file));
+    const [writer, migration] = [new Client({ connectionString: DB_URL }), new Client({ connectionString: DB_URL })];
+    await Promise.all([writer.connect(), migration.connect()]);
+    try {
+      const write = (client: Client, id: string) => client.query(`INSERT INTO ${turns()} (id, thread_id) VALUES ($1, 't-new')`, [id]);
+      // The build waits for this writer, who has not ended yet.
+      await writer.query("BEGIN");
+      await write(writer, "long");
+      await migration.query(`SET search_path = "${SCHEMA}"`);
+      const building = migration.query(serverOwnedAnswersUpSql.at(-1));
+      await expect.poll(async () => (await db.query(
+        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INDEX%${BY_MESSAGE}%' AND pid <> pg_backend_pid()`,
+      )).rowCount, { timeout: 4_000 }).toBe(1);
+      await db.query("SET lock_timeout = 1000");
+      await write(db, "meanwhile");
+      await writer.query("COMMIT");
+      await building;
+    } finally {
+      await db.query("RESET lock_timeout");
+      await Promise.all([writer.end(), migration.end()]);
+    }
+    expect((await db.query(`SELECT 1 FROM ${turns()} WHERE id IN ('long', 'meanwhile')`)).rowCount).toBe(2);
   });
 
   it("gives up after a short wait behind a long reader, and completes at the next try", async () => {

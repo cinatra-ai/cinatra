@@ -91,6 +91,21 @@ describe("a window that opens while an answer runs", () => {
     expect(reads).toHaveBeenCalledTimes(20);
   });
 
+  it("does not read once more when it is closed between two reads", async () => {
+    const window = await open(before, 1);
+    expect(reads).toHaveBeenCalledTimes(2);
+    window.unmount();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts only the failed reads in a row", async () => {
+    for (let read = 0; read < 19; read += 1) reads.mockReturnValueOnce(undefined);
+    reads.mockReturnValueOnce({ messages: before, runningAnswers: [running] });
+    await open(before, 60);
+    expect(reads).toHaveBeenCalledTimes(19 + 1 + 20);
+  });
+
   it("says once that an answer has started, with the question", async () => {
     vi.useRealTimers();
     const frames = [{ type: "RUN_STARTED", threadId: "t-1", runId: "r-1" }, { type: "TEXT_MESSAGE_START", messageId: "m" },
@@ -109,6 +124,9 @@ describe("a window that opens while an answer runs", () => {
     expect(window.result.current.messages).toEqual(before);
     const other = { ...answer, id: "a2-other" };
     expect(addLateAnswers([...before, other], [...before, answer])).toEqual([...before, other]);
+    // One that is shown is not touched, also when it stands in another place here.
+    const elsewhere = [...before, { ...asked, id: "q3" }, { ...answer, content: "The" }];
+    expect(addLateAnswers(elsewhere, [...before, answer])).toBe(elsewhere);
   });
 
   it("does not read while it gets an answer that it asked for", async () => {

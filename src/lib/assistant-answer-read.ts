@@ -59,8 +59,7 @@ export const newestAnswerSql = (turns: string): string => `(prompt_message_id IS
   OR message_id IN (
     SELECT DISTINCT ON (asked.prompt_message_id, asked.assistant_user_id) asked.message_id
       FROM ${turns} asked
-     WHERE asked.thread_id = $1 AND asked.run_id IS NOT NULL
-       AND asked.message_id IS NOT NULL AND asked.prompt_message_id IS NOT NULL
+     WHERE asked.thread_id = $1 AND asked.message_id IS NOT NULL AND asked.prompt_message_id IS NOT NULL
      ORDER BY asked.prompt_message_id, asked.assistant_user_id, asked.created_at DESC, asked.id DESC))`;
 
 /** What the read of a conversation asks for, beside the columns of every turn. */

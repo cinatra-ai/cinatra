@@ -630,8 +630,10 @@ describe("assistant_send", () => {
   it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("stop");
     const said = [["Half an answer"], []];
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; send: (event: string, data: unknown) => void }) => {
       for (const content of said.shift() ?? []) args.send("text", { content });
+      // Some assistants have a last word in the same moment.
+      args.signal.addEventListener("abort", () => args.send("text", { content: " (cut off)" }), { once: true });
       // It does not obey, and says more after a while.
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       args.send("text", { content: " and more" });

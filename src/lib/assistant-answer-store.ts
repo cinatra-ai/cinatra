@@ -166,8 +166,7 @@ export function buildAnswerClaim(request: AnswerRequest): {
       {
         // The new answer can lose its page too, so it takes one of the places.
         text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp()
-                WHERE stop_requested_at IS NULL
-                  AND EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
+                WHERE EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
                   AND id IN (SELECT id FROM ${TURNS}
                               WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
                               ORDER BY created_at DESC, id DESC OFFSET $3)`,

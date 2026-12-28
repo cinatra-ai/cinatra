@@ -278,12 +278,15 @@ export async function startAnswer(
   });
 
   const keeping = keepAnswer(runId, (order) => {
-    if (order === "stop" && !adapter.terminal) {
+    // Nobody saw an answer whose page went away, and mostly it is a later question that
+    // stops it (`MAX_UNSEEN_ANSWERS`). Who comes back must not take it for complete.
+    const limit = order === "stop" && left ? new AnswerLimitError("unseen") : order;
+    if (limit === "stop" && !adapter.terminal) {
       stopped = true;
       adapter.ensureTerminal(); // The text so far is the answer, and no error.
     }
-    limited = order instanceof AnswerLimitError;
-    end(order instanceof AnswerLimitError ? order : new Error(`assistant answer ${order}`));
+    limited = limit instanceof AnswerLimitError;
+    end(limit instanceof AnswerLimitError ? limit : new Error(`assistant answer ${limit}`));
   });
   const send: typeof adapter.send = (event, data) => {
     keeping.heard();
@@ -314,14 +317,17 @@ export async function startAnswer(
       console.error(`[answer-run] the assistant threw in run ${runId} (classified ${classified.code}):`, err);
     }
   })();
+  let closing: Promise<void> | undefined;
+  /** Once, with what is known at the first call. */
   const close = () => {
     keeping.stop();
-    return closeAnswer({
+    closing ??= closeAnswer({
       runId,
       reason: stopped ? "stopped" : logFailure !== null || adapter.outcome === "error" ? "error" : "done",
       ...(left ? { left } : {}),
       content: adapter.durableContent(),
     });
+    return closing;
   };
   const ended = (async () => {
     await Promise.race([produced, wasCut]);
@@ -335,7 +341,8 @@ export async function startAnswer(
     if (logFailure !== null) {
       console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
     }
-    if (!limited) await close();
+    // Also when a limit came meanwhile.
+    await close();
     await inTime(expireRunStream(runId)).catch(() => {});
     return { logComplete: logFailure === null };
   })();
