@@ -181,17 +181,6 @@
     "packages/agents/src/__tests__/lifecycle-config-loader-path.integration.test.ts": {
       "@cinatra-ai/wordpress-agent": 1
     },
-    "packages/agents/src/__tests__/lifecycle-d-w6-adoption-gate.test.ts": {
-      "@cinatra-ai/blog-draft-writer-agent": 1,
-      "@cinatra-ai/blog-idea-artifact": 3,
-      "@cinatra-ai/blog-idea-generator-agent": 1,
-      "@cinatra-ai/blog-linkedin-writer-agent": 1,
-      "@cinatra-ai/blog-pipeline-agent": 1,
-      "@cinatra-ai/blog-post-artifact": 1,
-      "@cinatra-ai/email-drafting-agent": 1,
-      "@cinatra-ai/email-follow-up-agent": 1,
-      "@cinatra-ai/media-transcript-agent": 1
-    },
     "packages/agents/src/__tests__/lifecycle-repair-drupal-producer.integration.test.ts": {
       "@cinatra-ai/drupal-agent": 1
     },
