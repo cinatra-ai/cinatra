@@ -404,9 +404,10 @@ for (const { name: palette, theme } of PALETTES) {
     }) => {
       await open(page, theme);
       const led = page.locator(`${seam("alert")} [data-wave-variant="info"]`);
-      const plain = page.locator(`${seam("alert")} [data-wave-variant="plain"]`);
       const ledColumns = await style(led, "grid-template-columns");
-      const plainColumns = await style(plain, "grid-template-columns");
+      // No alert is drawn without an icon, so the text-only case is made here.
+      await led.evaluate((alert) => alert.querySelector("svg")?.remove());
+      const plainColumns = await style(led, "grid-template-columns");
       expect(ledColumns).not.toBe(plainColumns);
       expect(plainColumns.startsWith("0px")).toBe(true);
     });

@@ -124,7 +124,7 @@ function ModeTabContent({
         // The Connections tab is retired (cinatra#35): the connection
         // service is configured on /setup/secrets (or via env vars), and
         // credentials live on the per-connector setup pages.
-        <StatusAlert className="rounded-panel">
+        <StatusAlert>
           <AlertTitle>The Connections tab moved</AlertTitle>
           <AlertDescription>
             You followed a link to <code className="font-mono text-xs">?tab={connectionsRedirectFromTab}</code>,
@@ -141,7 +141,7 @@ function ModeTabContent({
           </AlertDescription>
         </StatusAlert>
       ) : null}
-      <StatusAlert tone={appRuntimeMode === "production" ? "default" : "success"} className="rounded-panel">
+      <StatusAlert tone={appRuntimeMode === "production" ? "default" : "success"}>
         <AlertTitle className="flex items-center gap-2">
           Runtime mode
           <Badge variant={appRuntimeMode === "production" ? "secondary" : "default"}>{modeLabel}</Badge>

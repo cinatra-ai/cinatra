@@ -33,8 +33,9 @@ import {
   type A2UiSurfaceNode,
   type A2UiTextVariant,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
-import { ArrowRight, OctagonXIcon } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ArrowRight } from "lucide-react";
+import { StatusAlert } from "@/components/status-alert";
+import { AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -267,15 +268,14 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       return (
         <div key={node.id} className="flex flex-col gap-3">
           {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
-          {/* The design keeps the message in ink; only the icon and the border are red. */}
-          <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
-            <OctagonXIcon aria-hidden="true" />
+          {/* The design draws the card ground and keeps the message in ink; only the icon and the border are red. */}
+          <StatusAlert tone="destructive" className="border-destructive *:data-[slot=alert-description]:text-foreground">
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
               {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
               <span className="min-w-0 grow basis-56">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
               {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
           {/* Where the host draws the floor, its Continue stands here, unavailable. */}
           {hostFloor ? null : (
             <div className="flex justify-end border-t border-line pt-3">

@@ -487,7 +487,7 @@ async function MatchesTabContent({ searchParams }: { searchParams: Record<string
       </div>
 
       {refreshed || matched ? (
-        <StatusAlert tone="success" className="rounded-control">
+        <StatusAlert tone="success">
           <AlertDescription>Agent package skill files were re-read and matches were updated.</AlertDescription>
         </StatusAlert>
       ) : null}

@@ -1180,6 +1180,9 @@
   :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
     border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
   }
+  :where([data-theme="retro"] [data-slot="alert"]).border-destructive {
+    border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
+  }
   :where([data-theme="retro"] [data-slot="alert"]:is([data-tone="warning"])).bg-card {
     background-color: color-mix(in oklab, var(--warning) 10%, transparent);
   }

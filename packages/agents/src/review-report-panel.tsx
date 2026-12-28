@@ -23,20 +23,9 @@ import type { ReviewReportNotice, ReviewReportView } from "./review-report-view"
  * icon take the text colour and the description stays muted. They read from
  * their icon and their words.
  *
- * Only an error (a blocker, a review that did not run, a refused approval) adds
- * to the default variant: the ground is tinted from the destructive colour, the
- * border is that colour at a higher alpha, and the icon is drawn in it (the
- * alert colours its icons with the text colour, so the icon's colour is set as
- * important). The title stays ink and the description stays muted.
- *
- * The tint is as strong as the muted description allows: on the tinted ground
- * of the light neutral pack the description keeps at least 4.5:1 and the icon
- * at least 3:1 (/2: 4.57:1, 4.60:1). A stronger tint takes the muted
- * description below 4.5:1.
+ * An error (a blocker, a review that did not run, a refused approval) is the
+ * stock Alert in its destructive variant.
  */
-const ERROR_ALERT = "bg-destructive/2 border-destructive/30";
-const ERROR_ICON = "text-destructive!";
-
 const SEVERITY_ICON: Record<ReviewFindingSeverity, typeof Info> = {
   blocker: OctagonX,
   warning: TriangleAlert,
@@ -60,8 +49,8 @@ export function ReviewReportPanel({ view }: { view: ReviewReportView }) {
         const Icon = NOTICE_ICON[notice.kind];
         const isError = notice.kind !== "name-collision";
         return (
-          <Alert key={notice.kind} className={isError ? ERROR_ALERT : undefined} data-review-notice={notice.kind}>
-            <Icon className={isError ? ERROR_ICON : undefined} />
+          <Alert key={notice.kind} variant={isError ? "destructive" : "default"} data-review-notice={notice.kind}>
+            <Icon aria-hidden="true" />
             <AlertTitle>{notice.title}</AlertTitle>
             <AlertDescription>
               <p>{notice.text}</p>
@@ -80,12 +69,12 @@ export function ReviewReportPanel({ view }: { view: ReviewReportView }) {
         return (
           <Alert
             key={group.severity}
-            className={isError ? ERROR_ALERT : undefined}
+            variant={isError ? "destructive" : "default"}
             role="group"
             aria-label={group.title}
             data-review-severity={group.severity}
           >
-            <Icon className={isError ? ERROR_ICON : undefined} />
+            <Icon aria-hidden="true" />
             <AlertTitle>
               {group.title} ({group.findings.length})
             </AlertTitle>

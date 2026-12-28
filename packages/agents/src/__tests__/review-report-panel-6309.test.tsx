@@ -68,8 +68,9 @@ describe("ReviewReportPanel", () => {
     );
     expect(screen.getByText("The review did not run")).toBeTruthy();
     const notice = container.querySelector('[data-review-notice="review-error"]')!;
-    expect(notice.className).toMatch(/(^|\s)bg-destructive\/2(\s|$)/);
-    expect(notice.className).toContain("border-destructive/30");
+    expect(notice.className).toMatch(/(^|\s)bg-card(\s|$)/);
+    expect(notice.className).toContain("text-destructive");
+    expect(notice.className).not.toMatch(/(^|\s)border-destructive/);
     expect(screen.queryByText("The review found nothing to report.")).toBeNull();
   });
 });

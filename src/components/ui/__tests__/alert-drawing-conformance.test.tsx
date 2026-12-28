@@ -6,6 +6,9 @@
 //   pnpm exec vitest run src/components/ui/__tests__/alert-drawing-conformance.test.tsx
 //
 // The browser checks both themes in primitive-wave-leg1.spec.ts.
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
@@ -198,4 +201,21 @@ describe("accessibility", () => {
     const { alert } = renderAlert("warning");
     expect(alert.getAttribute("role")).toBe("alert");
   });
+});
+
+// The corner and the ground belong to the alert itself; a page may place an
+// alert (margin, width) but not redraw it.
+it("no place gives an alert a corner or a ground of its own", () => {
+  const files = execFileSync("git", ["grep", "-lE", "<(Status)?Alert( |$|>)", "--", "src/**/*.tsx", "packages/**/*.tsx"], {
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter((file) => file && !file.includes("__tests__"));
+  expect(files.length).toBeGreaterThan(20);
+  const redrawn = files.flatMap((file) =>
+    [...readFileSync(file, "utf8").matchAll(/<(?:Status)?Alert\s[^<]*?className="([^"]*)"/g)]
+      .filter(([, classes]) => /(^|\s)(rounded|bg)-/.test(classes!))
+      .map(([, classes]) => `${file}: ${classes}`),
+  );
+  expect(redrawn).toEqual([]);
 });

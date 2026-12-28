@@ -24,7 +24,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { avatarAccentProps } from "@/lib/user-avatar";
@@ -107,10 +107,6 @@ export function PrimitiveWaveConformanceFixtures() {
           <AlertTitle>Approval expired.</AlertTitle>
           <AlertDescription>The hold window closed at 15:30.</AlertDescription>
         </StatusAlert>
-        <Alert data-wave-variant="plain">
-          <AlertTitle>Approval expired.</AlertTitle>
-          <AlertDescription>The hold window closed at 15:30.</AlertDescription>
-        </Alert>
       </div>
 
       {/* Avatar — "36–40px square", "random accent ground", "italic 800
