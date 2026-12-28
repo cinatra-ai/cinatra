@@ -2,13 +2,8 @@ import "server-only";
 
 import { createNotification } from "@/lib/notifications";
 import {
-  createBlogPostsProject,
   deleteWordPressDraftReference,
   getDefaultBlogPostImageGenerationState,
-  readSelectedTranscriptOptions,
-  saveLinkedInDraftReference,
-  saveGeneratedBlogPostDraft,
-  saveGeneratedIdeas,
   saveWordPressDraftReference,
   updateLinkedInDraftReference,
   updateBlogPostDraftGenerationState,
