@@ -285,7 +285,7 @@ describe("§I — the chat box is the one primary input, on every host (#2865)",
       expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-3");
       expect(classes).toContain("has-[[role=textbox]:focus-visible]:ring-ring/30");
       // The slot that the retro stylesheet draws the earlier look on.
-      expect(composer!.getAttribute("data-slot")).toBe("prompt-field-primary");
+      expect(composer!.getAttribute("data-slot")).toBe("prompt-field");
       expect(
         composer!.querySelector('[data-testid="chat-prompt-input"]'),
         "the editor",
