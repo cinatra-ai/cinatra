@@ -1,3 +1,4 @@
+// red-first-expect: expected false to be true
 /**
  * NO LATER DECLARED PAUSE READS SETTLED BEFORE THE RUN REACHED IT (cinatra#3035).
  *
@@ -422,5 +423,24 @@ describe("the stored answers are tied to the declared pauses (cinatra#3035)", ()
       expect(rail.entries.some((e) => e.key === "step:5"), input.name).toBe(true);
       expect(rail.entries.some((e) => e.key === "step:7"), input.name).toBe(true);
     }
+  });
+});
+
+describe("a step with two questions (cinatra#7474)", () => {
+  const steps = [{ stepNumber: 3, xRenderer: "schema-field", gateCount: 2 }];
+  const hitl = [{ index: 1, stepNumber: 3 }];
+  const answer = (id: string): AnswerRow => ({
+    submittedValues: { note: id }, schemaSnapshot: null, stepKey: id, capturedAt: new Date(),
+  });
+
+  it.each([
+    { answers: [answer("a")], waits: true },
+    { answers: [answer("a"), answer("b")], waits: false },
+  ])("says that a question still waits after one of two answers (%#)", async ({ answers, waits }) => {
+    store.readAgentRunById.mockResolvedValue({ id: RUN_ID });
+    store.readAllHitlPromptsForRun.mockResolvedValue(answers);
+    store.readReviewGateTimesForRun.mockResolvedValue([]);
+    const entries = await buildSubmissionMapByStepIndex(RUN_ID, AGENT_ID, steps, hitl);
+    expect(entries.at(-1)?.[1].awaitsAnswer ?? false).toBe(waits);
   });
 });

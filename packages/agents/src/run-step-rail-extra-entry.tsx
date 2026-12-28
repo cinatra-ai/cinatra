@@ -305,6 +305,14 @@ export function useRunStepSelection(): RunStepSelectionHandle | null {
   return useContext(RunStepSelectionContext);
 }
 
+/**
+ * One selection only: while the reader has a step open, `aria-selected` follows
+ * it and not the step the run is on (cinatra#7474).
+ */
+export function openedSelection(selection: { selected: string } | null, marked: boolean) {
+  return selection && selection.selected !== "detail" ? { "aria-selected": marked } : {};
+}
+
 /** What stands beside the step panel leaves the page while a finished step is open (cinatra#7474). */
 export function HiddenWhileStepReplayOpen({ children }: { children: ReactNode }) {
   const chosen = useRunStepSelection()?.selected;
@@ -542,6 +550,7 @@ export function RailExtraEntry({
           // frame's own rows mark theirs, so one reading of the rail answers
           // for every row of it.
           aria-current={gateIsTheOpenScreen ? "step" : undefined}
+          {...openedSelection(selection, gateIsTheOpenScreen)}
           data-run-surface-rail-selected={gateIsTheOpenScreen ? "true" : "false"}
           onClick={() => selection?.select("detail")}
           // AND THE KEY OPENS WHAT THE POINTER OPENS. The control's own
@@ -578,6 +587,7 @@ export function RailExtraEntry({
           data-run-surface-rail-reached={railReached ? "true" : "false"}
           data-run-surface-rail-settled={railSettled ? "true" : "false"}
           aria-current={selection?.selected === settledGateKey ? "step" : undefined}
+          {...openedSelection(selection, selection?.selected === settledGateKey)}
           data-run-surface-rail-selected={
             selection?.selected === settledGateKey ? "true" : "false"
           }
@@ -645,6 +655,7 @@ export function RailExtraEntry({
           data-run-surface-rail-reached={railReached ? "true" : "false"}
           data-run-surface-rail-settled={railSettled ? "true" : "false"}
           aria-current={selection?.selected === verificationKey ? "step" : undefined}
+          {...openedSelection(selection, selection?.selected === verificationKey)}
           data-run-surface-rail-selected={
             selection?.selected === verificationKey ? "true" : "false"
           }
@@ -857,6 +868,7 @@ function OptionalStepFailureRailRow({
     "data-run-surface-rail-reached": "true",
     "data-run-surface-rail-settled": "true",
     "aria-current": selected ? ("step" as const) : undefined,
+    ...openedSelection(selection, selected),
     "data-run-surface-rail-selected": selected ? "true" : "false",
   };
   return (

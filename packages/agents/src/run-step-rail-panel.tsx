@@ -24,6 +24,7 @@ import {
   RUN_PAGE_RAIL_SEP_CLASS,
   RUN_PAGE_RAIL_TITLE_CLASS,
   RUN_PAGE_RAIL_TITLE_COLOUR_CLASS,
+  openedSelection,
   useRunStepSelection,
 } from "./run-step-rail-extra-entry";
 
@@ -302,6 +303,7 @@ export function RunStepRailPanel({
                       data-run-surface-rail-settled={railSettled ? "true" : "false"}
                       aria-current={railSelected ? "step" : undefined}
                       data-run-surface-rail-selected={railSelected ? "true" : "false"}
+                      {...openedSelection(selection, railSelected === true)}
                       {...stepPress}
                     >
                       {indicatorNode}

@@ -3795,9 +3795,9 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
             runId={runId}
             templateId={templateId}
           />
-        ) : (
-          rightColumn
-        )}
+        ) : null}
+        {/* The live question stays mounted, so an answer not yet sent is kept. */}
+        <div className={openedStep ? "hidden" : "contents"}>{rightColumn}</div>
       </div>
     );
   }

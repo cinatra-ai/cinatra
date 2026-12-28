@@ -287,6 +287,19 @@ export function isTerminalRunStatus(status: string | null | undefined): boolean 
 }
 
 /**
+ * What the answers say to the rail. A step is done only when none of its
+ * questions waits (cinatra#7474); a run that is over waits for nothing.
+ */
+export function railSubmissions(submissions: SubmissionMapEntries, runStatus: string | null | undefined) {
+  const waiting = new Set(
+    isTerminalRunStatus(runStatus) ? [] : submissions.filter(([, e]) => e.awaitsAnswer).map(([index]) => index),
+  );
+  return submissions
+    .filter(([index]) => !waiting.has(index))
+    .map(([stepIndex, entry]) => ({ stepIndex, answered: entry.submittedValues != null }));
+}
+
+/**
  * Should /trigger say, above the schedule form, that this run is already over?
  * (cinatra#2482)
  *
@@ -2235,10 +2248,7 @@ export async function SetupScreen({
   const rail = run
     ? buildRunStepRail({
         templateSteps: railTemplateSteps,
-        submissions: submissionMap.map(([stepIndex, entry]) => ({
-          stepIndex,
-          answered: entry.submittedValues != null,
-        })),
+        submissions: railSubmissions(submissionMap, run?.status),
         submissionsStoppedAtStep: submissionWalkReport.stoppedAtStepNumber,
         messages: railMessages,
         stepResults: railStepResults,

@@ -686,6 +686,8 @@ export type SubmissionMapEntry = {
   submittedValues: Record<string, unknown> | null;
   schemaSnapshot: Record<string, unknown> | null;    // schema snapshot for completed gate
   stepKey: string;
+  /** The run has not had every question of this step answered (cinatra#7474). */
+  awaitsAnswer?: boolean;
 };
 
 // Serializable form of the submission map — used as RSC prop and server-action
@@ -870,7 +872,14 @@ export async function buildSubmissionMapByStepIndex(
       return entries;
     };
     for (let g = 0; g < gateCount; g++) {
-      if (promptIndex >= prompts.length) return entries; // run still in progress — stop walking
+      if (promptIndex >= prompts.length) {
+        // run still in progress — stop walking
+        const last = entries.at(-1);
+        if (g > 0 && last && last[0] === hitlSteps.find((h) => h.stepNumber === step.stepNumber)?.index) {
+          last[1].awaitsAnswer = true;
+        }
+        return entries;
+      }
       const prompt = prompts[promptIndex];
       const linkedGroup = groupIndexByTaskId.get(taskIdOf(prompt.stepKey));
       if (marked && gateGroups === null) return stopUnproven();
