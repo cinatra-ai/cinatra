@@ -783,6 +783,10 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await patch(thread, "m-1", { text: "words of page 2", page: "p-2" })).toBe("204");
       for (const late of [{ editing: "renew" }, { text: "old words" }]) expect(await patch(thread, "m-1", { ...late, page: "p-1" })).toBe("409 edit-lost");
       expect((await seen(thread)).messages).toMatchObject([{ message: { content: "words of page 2" }, beingEdited: false }]);
+      // The page did not hear the reply, and saves the same again.
+      for (const [text, said] of [["new words", "204"], ["new words\0", "204"], ["other words", "409 edit-lost"]]) {
+        expect(await patch(thread, "m-1", { text, page: "p-1" }), text).toBe(said);
+      }
       await first.end();
       await soon(thread, "free");
       await quiet(thread);
@@ -840,6 +844,9 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     await save(several, "q-1", 1);
     expect(await add(several, "m-1")).toBe("409 several-assistants");
   }, 60_000);
+      // The same words are no reply to somebody else.
+      signIn("u-1");
+      expect(await patch(thread, "m-1", { text: "words of B", page: "p-1" })).toBe("409 edit-lost");
 
   it("leaves a conversation alone in which nothing waits, with the page of today", async () => {
     const thread = await conversation();

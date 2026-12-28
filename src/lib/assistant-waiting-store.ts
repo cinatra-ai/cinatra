@@ -404,6 +404,8 @@ export async function changeWaitingMessage(
         return mine ? update("editing_by = NULL, editing_until = NULL") : { answer: "done" };
       case "save":
         if (!mine) return { answer: "edit-lost" };
+        // The page did not hear the reply and saves again. Its words stand there already.
+        if (!mine && message.askedByUserId === wanted.userId && message.content.content === storable("", wanted.text)) return { answer: "done" };
         if (!wanted.orgId && message.askedByUserId !== wanted.userId) return { answer: "no-organization" };
         // The files stay readable for the one who attached them, so a person who
         // changes an own message keeps the organization in which it was written.
