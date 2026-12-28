@@ -1013,7 +1013,6 @@ const EXPRESSION_WORDS: ReadonlySet<string> = new Set([
   "and", "or", "not", "in", "is", "if", "else", "recursive", "true", "false", "none", "True", "False", "None",
 ]);
 const WORD_AT = /\w+/y;
-const SINGLE_EQUALS_AT = /\s*=(?!=)/y;
 
 /** The variables a template reads: each word of each expression and statement that is no word of the language, no
  * attribute, filter or test name, no keyword argument or target, and not part of a string. */
@@ -1086,8 +1085,9 @@ function* filingInputNames(content: string): Generator<string> {
         test = true;
       } else if (!/^\d/.test(word) && previous !== "." && previous !== "|" && !EXPRESSION_WORDS.has(word)) {
         // "name=" is a keyword argument; "==" compares.
-        SINGLE_EQUALS_AT.lastIndex = at;
-        if (!SINGLE_EQUALS_AT.test(template)) names.push(word);
+        let next = at;
+        while (/\s/.test(template[next] ?? "")) next += 1;
+        if (template[next] !== "=" || template[next + 1] === "=") names.push(word);
       }
     }
     if (closed) yield* names;
