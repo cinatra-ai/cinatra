@@ -21,6 +21,7 @@ type HasPrice = (provider: string, model: string) => Promise<boolean>;
 
 // Remove entries when core can price them or the connector drops them.
 const KNOWN_DB_PRICED_MODELS: readonly Model[] = [
+  { provider: "gemini", model: "gemini-4-neon" },
   { provider: "gemini", model: "gemini-3.5-flash" },
 ];
 

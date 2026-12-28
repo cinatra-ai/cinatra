@@ -12,7 +12,7 @@ function inPackage(rel) {
 }
 
 /**
- * Each shipped file has a path and bytes. A caller can supply a getter for
+ * Each shipped file has a path and bytes, and can have a size. A caller can supply a getter for
  * bytes because the tree reads them only when a rule reads the file.
  */
 export function packageTree(files) {
@@ -35,6 +35,11 @@ export function packageTree(files) {
   };
   return {
     readBytes,
+    // The size a caller gives is used, so a rule can ask for it without a read.
+    size(rel) {
+      const file = content.get(inPackage(rel));
+      return file.size ?? file.bytes.length;
+    },
     shippedBy: "the file list of the package",
     shipsEveryFile: true,
     paths,

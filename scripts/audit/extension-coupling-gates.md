@@ -102,7 +102,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that starts with two or more words of a pinned package name),
      `pack-named-core-tool-table` (the same name rule for a key, in any quote
      style, of a table that a core registration loop looks its tool names up
-     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     in), `pack-named-value-in-core` (a longer name in core, for example of a job,
+     that starts with the complete short name, of two or more words, of an agent,
+     artifact or skill package)
+     and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). For a core page (cinatra#5361),
      `core-page-imports-vendor-named-module` reads a route entry file's
@@ -198,6 +201,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/capability-lookup-gate.mjs` (cinatra#7808). The root
+     Vitest suite checks SDK capability ids against core and pinned pack
+     code. The recorded list may only shrink within a stage. See
+     `scripts/audit/capability-lookup-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
@@ -215,6 +222,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      also be absent from the base jobs. The list requires stage 3.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
+   - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
+     string literals, template pieces and regular expressions in core's product
+     code that are core's own package scope or an open name in it. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
+     place. See
+     [core-own-scope-gate.md](core-own-scope-gate.md) for what it reads and
+     its limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -510,6 +526,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, declares no `cinatra.views` and no renderer component, and
+     makes no call `x.registerProvider("chat-user-context", ...)` with the id
+     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -2613,6 +2638,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, or a name moved from `leaving` to `stays` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 
@@ -2655,8 +2681,8 @@ The rules the helper holds for every gate:
 - **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
   gate with a line that names the reason — a flag-like or malformed reference, a merge
   group's event file that is unreadable or names no base commit,
-  a reference that does not resolve, a floor file that is not on the base, a
-  base copy that does not parse. The guard never passes in silence.
+  a reference that does not resolve, a floor file that is not on the base or
+  cannot be read there, a base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
 - **A base that moved** (cinatra#5743): growth against the base's head is
@@ -2978,7 +3004,7 @@ SANCTIONED extension→host paths, each grant- or contract-guarded:
   no SDK type import is needed to compile against an older host.
 - **Frozen pure-data contract ids** (queue names, config keys): inlined
   connector-local constants documented as serialization contracts (e.g. the
-  `twenty-pointer-repair` job name), with the host registry
+  `crm-pointer-repair` job name), with the host registry
   (`BACKGROUND_JOB_NAMES`, …) staying the single authority.
 
 ## Scanner correctness (historical)
