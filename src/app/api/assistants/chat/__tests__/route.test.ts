@@ -40,6 +40,10 @@ const isSelectedAssistantVisible = vi.fn();
 // this request did not create.
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
+/** How long the log says nothing before its next event. */
+let silentForMs = 0;
+/** The last event does not come to the reader. */
+let lastEventIsLost = false;
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -113,7 +117,8 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // The route tails the durable log; feed the subscriber from the events the
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: async function* (runId: string) {
+  subscribeToAgUiEventsWithId: async function* (runId: string, options: { signal: AbortSignal; inactivityTimeoutMs?: number }) {
+    if (silentForMs >= (options.inactivityTimeoutMs ?? 120_000)) return;
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -123,6 +128,10 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
       );
       if (terminalIdx >= 0) {
         for (let j = 0; j <= terminalIdx; j++) {
+          if (j === terminalIdx && lastEventIsLost) {
+            await new Promise((resolve) => options.signal.addEventListener("abort", resolve, { once: true }));
+            return;
+          }
           const { channel: _c, ...event } = events[j];
           yield { id: `${j + 1}-0`, event };
           void _c;
@@ -155,6 +164,8 @@ async function readSse(res: Response): Promise<string> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  silentForMs = 0;
+  lastEventIsLost = false;
   getAuthSession.mockResolvedValue(sessionFor("user-1", "org-1"));
   requireActorContext.mockResolvedValue({ actorType: "human", source: "route", userId: "user-1" });
   isPlatformAdmin.mockReturnValue(false);
@@ -540,6 +551,25 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     store();
     expect(await body).toContain('"type":"RUN_FINISHED"');
   });
+
+  it.each([
+    ["started here", { kind: "started", runId: "run-1", turnId: "turn-1" }],
+    ["asked for before", { kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" }],
+  ])("shows the whole answer also when it says nothing for three minutes: %s", async (_name, claim) => {
+    claimAnswer.mockResolvedValue(claim);
+    if (claim.kind === "joined") xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
+    silentForMs = 180_000;
+    const body = await readSse(await POST(chatReq({ ...question, answer })));
+    expect(body).toContain('"type":"RUN_FINISHED"');
+    expect(body).not.toContain("RUN_ERROR");
+  });
+
+  it("does not wait long for a last event that was lost on its way, and says that the end is missing", async () => {
+    lastEventIsLost = true;
+    const body = await readSse(await POST(chatReq({ ...question, answer })));
+    expect(body).toContain("Hi there");
+    expect(body.trim().split("\n").at(-1)).toContain('"type":"RUN_ERROR"');
+  }, 10_000);
 
   it("stops waiting for its turn when the page went away, and asks no assistant", async () => {
     claimAnswer.mockImplementation(({ signal }: { signal: AbortSignal }) =>
