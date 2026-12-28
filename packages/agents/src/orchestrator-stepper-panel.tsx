@@ -32,6 +32,7 @@ import {
   useState,
   useSyncExternalStore,
   useTransition,
+  type RefObject,
   type ComponentType,
   type ReactElement,
   type ReactNode,
@@ -694,8 +695,29 @@ type InterruptCtx = NonNullable<
   ReturnType<typeof useAgUiRunStream>["interruptContext"]
 >;
 
+/** The files that wait for the answer to one question, named by its review task. */
+type WaitingFiles = { reviewTaskId: string; files: LlmAttachmentRef[] };
+
+/**
+ * The files that wait for the answer to this question. They are kept by the
+ * panel, because the card leaves the page while an answer is on its way and is
+ * drawn anew when the send fails (cinatra#7570). Files of another question are
+ * none of this one's, and an answer that is accepted late clears only its own.
+ */
+function waitingFilesOf(kept: RefObject<WaitingFiles | null>, reviewTaskId: string): { current: LlmAttachmentRef[] } {
+  return {
+    get current() {
+      return kept.current?.reviewTaskId === reviewTaskId ? kept.current.files : [];
+    },
+    set current(files) {
+      if (files.length > 0 || kept.current?.reviewTaskId === reviewTaskId) kept.current = { reviewTaskId, files };
+    },
+  };
+}
+
 function HitlApprovalCard({
   interruptContext,
+  waitingFilesRef,
   runId,
   canRespondInWindow,
   inputParams,
@@ -711,6 +733,8 @@ function HitlApprovalCard({
   surfaces,
 }: {
   interruptContext: InterruptCtx;
+  /** The panel's files that wait for an answer (`waitingFilesOf`). */
+  waitingFilesRef: RefObject<WaitingFiles | null>;
   runId: string;
   /** The run's A2UI surfaces by surface id (the stream's `a2uiSurfaces`). */
   surfaces?: Readonly<Record<string, unknown>>;
@@ -754,9 +778,9 @@ function HitlApprovalCard({
   // Pending paperclip attachments are captured at Suggest time, persisted
   // across Suggest invocations, and consumed at gate Continue time. The main
   // `approveReviewTask` site below wraps the legacy `userResponse` text with
-  // the envelope. Ref (not state) because the submit path reads at click time,
-  // not on render; the panel owns its own visible-state copy.
-  const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
+  // the envelope. Kept in a ref (not state) because the submit path reads at click
+  // time, not on render; the panel owns its own visible-state copy.
+  const pendingAttachmentsRef = waitingFilesOf(waitingFilesRef, interruptContext.reviewTaskId);
 
   // Hoisted from useRef so onApply merges trigger a re-render.
   // NOTE (cinatra#853): the card previously also carried a
@@ -847,15 +871,6 @@ function HitlApprovalCard({
   if (gateTaskId !== null) {
     prevGateTaskIdRef.current = gateTaskId;
   }
-
-  // Gate-scoped attachment ref lifetime. Clear `pendingAttachmentsRef`
-  // whenever the active gate changes (reviewTaskId transition) OR the gate
-  // goes away. Covers the failure paths the success-clear misses:
-  // already-resolved branch, external (non-panel) gate resolution, panel close.
-  const currentReviewTaskId = interruptContext?.reviewTaskId ?? null;
-  useEffect(() => {
-    pendingAttachmentsRef.current = [];
-  }, [currentReviewTaskId]);
 
   // This panel has three approveReviewTask submit paths: main handleContinue
   // plus two renderer-owned inline submits. Without wrapping all three,
@@ -1164,8 +1179,8 @@ function HitlApprovalCard({
         return;
       }
       didApprove = true;
-      // Clear on successful submit. Transition, already-resolved, and throw
-      // paths clear via the gate-transition useEffect below.
+      // Clear on successful submit. The files of a question the run has left are
+      // never read again (`waitingFilesOf`).
       pendingAttachmentsRef.current = [];
       onApprovalSubmitted?.(nextBuffered, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
     } catch (err) {
@@ -2898,6 +2913,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // Show SpinnerCard immediately after the user clicks Continue, before the SSE
   // frame with the next interrupt arrives.
   const [awaitingNextStep, setAwaitingNextStep] = useState(false);
+  const waitingFilesRef = useRef<WaitingFiles | null>(null);
 
   // Reset when a new HITL interrupt arrives (effectiveInterruptContext gets a new value).
   useEffect(() => {
@@ -3435,6 +3451,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
       <HitlApprovalCard
         canRespondInWindow={canRespondInWindow}
         interruptContext={effectiveInterruptContext}
+        waitingFilesRef={waitingFilesRef}
         runId={runId}
         surfaces={stream.a2uiSurfaces}
         inputParams={inputParams}

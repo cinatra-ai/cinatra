@@ -1632,10 +1632,9 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *  - Nothing answered: the payload as it is.
  *
  * `attachments` join the answer, whether it is put into words here or carries
- * its words already (a field named `userResponse`, cinatra#7570). Words that
- * hold their files are not wrapped again, and a Try again is no answer: it
- * takes no file, and the files wait for the pick. A payload that cannot be put
- * into words (a number that is not finite) is returned as it is,
+ * its words already (a field named `userResponse`, cinatra#7570). A Try again
+ * is no answer: it takes no file, and the files wait for the pick. A payload
+ * that cannot be put into words (a number that is not finite) is returned as it is,
  * and the server refuses it.
  */
 export function carryGateAnswer(args: {
@@ -1653,8 +1652,7 @@ export function carryGateAnswer(args: {
   const spoken = isText(given.userResponse) ? given.userResponse : isText(given.approvalNote) ? given.approvalNote.trim() : null;
   if (spoken !== null) {
     const isAgain = ownValue(given, "choiceRetryRecord") !== undefined;
-    const holdsFiles = (tryParseWrappedUserResponse(spoken)?.attachments.length ?? 0) > 0;
-    return isAgain || holdsFiles ? payload : attach(given, spoken);
+    return isAgain || attachments.length === 0 ? payload : attach(given, spoken);
   }
   if (asksForOneValue(schema) || declaresNoField(schema)) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;

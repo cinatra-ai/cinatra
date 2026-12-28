@@ -830,6 +830,58 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a 
     expect(flow.claim).toHaveBeenCalledTimes(2);
     expect(sentText()).toBe(withFile("Two words"));
   });
+
+  it(`${surface}: a send that fails after the form has left the page keeps the file for the next press`, async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ADDRESS);
+    draw();
+    await attachFile();
+    await fill({ userResponse: "Two words" });
+    const form = document.querySelector("#field-userResponse")!;
+    let fail!: (reason: Error) => void;
+    flow.claim.mockImplementationOnce(() => new Promise<never>((_ok, no) => (fail = no)));
+    await pressPageContinue();
+    await waitFor(() => expect(flow.claim).toHaveBeenCalledTimes(1));
+    await act(async () => fail(new Error("the claim could not be written")));
+    // The stepper takes the form away while the answer is on its way, and draws it anew.
+    if (surface === "stepper") expect(form.isConnected).toBe(false);
+    await fill({ userResponse: "Two words" });
+    await pressContinue();
+    expect(sentText()).toBe(withFile("Two words"));
+  });
+
+  it(`${surface}: an answer that holds its file already is not wrapped again, and takes a file it does not hold`, async () => {
+    const HOLDS = "@cinatra-test/drawn-agent:holds-files";
+    const OTHER = { ...ATTACHED, artifactId: "file-2" };
+    const held = JSON.stringify({ text: "Two words", attachments: [ATTACHED, OTHER] });
+    let written = held;
+    fieldRendererRegistry.register({
+      id: HOLDS,
+      priority: 100,
+      a2uiTranslator: "drafts-output",
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === HOLDS,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ userResponse: written })}>
+          Write it
+        </Button>
+      )) as never,
+    });
+    const sentWith = async (text: string) => {
+      written = text;
+      flow.sendTask.mockClear();
+      ask(HOLDS, ADDRESS);
+      draw();
+      await attachFile();
+      await waitFor(() => expect(document.body.textContent).toContain("Write it"));
+      fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Write it")!);
+      await pressContinue();
+      return JSON.parse(sentText()!);
+    };
+    expect(await sentWith(held)).toEqual(JSON.parse(held));
+    cleanup();
+    windowScreen.current = null;
+    const one = JSON.stringify({ text: "Two words", attachments: [OTHER] });
+    expect(await sentWith(one)).toEqual({ text: "Two words", attachments: [OTHER, ATTACHED] });
+  });
 });
 
 describe("carryGateAnswer: files beside an answer that already has its words", () => {
@@ -844,10 +896,10 @@ describe("carryGateAnswer: files beside an answer that already has its words", (
   });
 
   it("an answer without files, one that carries its files already and a Try again are the same payload", () => {
+    expect(carry({ userResponse: withFile("a b") })).toEqual({ userResponse: withFile("a b") });
     for (const [payload, files] of [
       [{ userResponse: "a b" }, []],
       [{ approvalNote: "a b" }, []],
-      [{ userResponse: withFile("a b") }, [ATTACHED]],
       [choiceRetryPayload("again"), [ATTACHED]],
     ] as Array<[Record<string, unknown>, unknown[]]>) {
       expect(carry(payload, files)).toBe(payload);
