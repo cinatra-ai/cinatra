@@ -127,7 +127,8 @@ export function formatHostSdkCompatRefusal(input: {
 // WHY AT INSTALL. The declaration removes the child's own pause: at run time
 // the child no longer asks, it receives. A line that promises the child
 // something the parent's slot cannot deliver — a kind of artefact the child
-// accepts and the parent does not, more references than the child's bounds
+// accepts and the parent does not, or one the parent can pick and the child
+// does not take, more references than the child's bounds
 // admit, a different resolution, or a writable reference into a read-only slot
 // — would be discovered as a run that quietly worked on the wrong material.
 // So it is a REFUSAL, before anything is installed, in the same seam and with
@@ -379,6 +380,17 @@ function checkOneCarrier(
         `${describeLine(line)}: the child accepts [${show(unaccepted)}], which this ` +
           `agent's slot does not (it accepts [${show(parentAccepts)}]) ` +
           "— it could hand down nothing for those",
+      );
+    }
+
+    // The other way round. The loader hands the parent's pick down as it is, so
+    // every item this agent's slot can pick has to be one the child takes.
+    const untaken = parentAccepts.filter((e) => !contextEntriesCover(child.acceptedArtifactExtensions, e));
+    if (untaken.length > 0) {
+      conflicts.push(
+        `${describeLine(line)}: this agent's slot accepts [${show(untaken)}], which the child ` +
+          `does not (it accepts [${show(child.acceptedArtifactExtensions)}]) ` +
+          "— a pick the child does not take could be handed down",
       );
     }
 

@@ -84,18 +84,21 @@ describe("the slots of a flow file, as the package check reads them", () => {
   });
 });
 
-describe("a parent's slot covers the slot of an agent inside it", () => {
+describe("the entries of one slot cover an entry of another", () => {
   const anyPdf = { mimeTypes: [PDF] };
   const voicePdf = { artifact: VOICE, mimeTypes: [PDF] };
   it.each([
-    // parent, child, covered
+    // entries, entry of the other slot, covered
     [[VOICE], VOICE, true],
     [["@example/idea-artifact"], VOICE, false],
     [[VOICE], voicePdf, true],
     [["@example/idea-artifact"], voicePdf, false],
     [[voicePdf], VOICE, false],
     [[anyPdf], VOICE, false],
-    [[anyPdf], voicePdf, true],
+    // A sensitive item is offered only to a slot that names its package.
+    [[anyPdf], voicePdf, false],
+    [[anyPdf, voicePdf], voicePdf, true],
+    [[{ artifact: "@example/idea-artifact", mimeTypes: [PDF] }], voicePdf, false],
     [[VOICE], anyPdf, false],
     [[voicePdf], anyPdf, false],
     [[anyPdf], anyPdf, true],
@@ -104,7 +107,7 @@ describe("a parent's slot covers the slot of an agent inside it", () => {
     [[{ mimeTypes: ["image/*"] }], { mimeTypes: ["image/*"] }, true],
     [[{ mimeTypes: ["image/png"] }], { mimeTypes: ["image/*"] }, false],
     [[{ mimeTypes: ["image/*"] }], { mimeTypes: ["imagery/png"] }, false],
-  ])("%j over %j: %s", (parent, child, covered) => {
-    expect(contextEntriesCover(parent, child)).toBe(covered);
+  ])("%j over %j: %s", (entries, other, covered) => {
+    expect(contextEntriesCover(entries, other)).toBe(covered);
   });
 });

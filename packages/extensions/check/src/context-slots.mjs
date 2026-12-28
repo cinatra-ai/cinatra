@@ -149,19 +149,21 @@ export function contextSlotProblemsInFlow(oas) {
 /** @typedef {string | { artifact?: string, mimeTypes: string[] }} ContextSlotEntry */
 
 /**
- * Whether the parent's entries accept everything this entry of a child's slot
- * accepts.
- * @param {ReadonlyArray<ContextSlotEntry>} parent
- * @param {ContextSlotEntry} child
+ * Whether these entries of a slot accept every item that one entry of another
+ * slot accepts. A named package is covered only by an entry that names it too: a
+ * sensitive item is offered only to a slot that names its package, so "any PDF"
+ * does not cover the PDFs of a named package.
+ * @param {ReadonlyArray<ContextSlotEntry>} entries
+ * @param {ContextSlotEntry} other
  * @returns {boolean}
  */
-export function contextEntriesCover(parent, child) {
-  if (typeof child === "string") return parent.includes(child);
-  return child.mimeTypes.every((form) =>
-    parent.some((entry) =>
+export function contextEntriesCover(entries, other) {
+  if (typeof other === "string") return entries.includes(other);
+  return other.mimeTypes.every((form) =>
+    entries.some((entry) =>
       typeof entry === "string"
-        ? entry === child.artifact
-        : (entry.artifact === undefined || entry.artifact === child.artifact) &&
+        ? entry === other.artifact
+        : entry.artifact === other.artifact &&
           entry.mimeTypes.some((wide) => wide === form || (wide.endsWith("/*") && form.startsWith(wide.slice(0, -1)))),
     ),
   );

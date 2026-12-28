@@ -120,7 +120,9 @@
  * objects with only the keys `slotId`, `acceptedArtifactExtensions`,
  * `selectionMode`, `resolutionMode`, `minItems`, `maxItems` and
  * `readableOnly`; a non-empty `slotId` without the template token, and no
- * duplicate; a non-empty array of non-empty `acceptedArtifactExtensions`; a
+ * duplicate; `acceptedArtifactExtensions` as a non-empty array of package names
+ * or objects with a file form (cinatra#7743; judged by the shared check, which
+ * is tested on one table with the loader); a
  * `selectionMode` and a `resolutionMode` from their sets; an integral
  * `minItems` >= 0 and `maxItems` >= 1 that are in order; a boolean
  * `readableOnly`. This gate refuses the same, on every road. It reads a
@@ -136,11 +138,13 @@
  * functions it calls); a nested definition's own slots and the
  * parent-satisfied hand-down are not read.
  */
+// red-first-expect: Cannot find module
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { parseManifestDependencyEdges } from "../manifest-dependencies";
+import { contextSlotsProblem } from "../../check/src/context-slots.mjs";
 
 const EXT = join(__dirname, "..", "..", "..", "..", "extensions");
 
@@ -277,8 +281,9 @@ function slotDeclarationProblems(oas: Ref): string[] {
     if (seen.has(slotId)) return refused(`duplicate slotId ${slotId}`);
     seen.add(slotId);
     const exts = entry.acceptedArtifactExtensions;
-    if (!Array.isArray(exts) || exts.length === 0 || !exts.every((e) => typeof e === "string" && e !== "")) {
-      return refused("acceptedArtifactExtensions must be a non-empty array of non-empty strings");
+    const alone = { slotId, acceptedArtifactExtensions: exts, selectionMode: "interactive", resolutionMode: "override" };
+    if (contextSlotsProblem([alone]) !== null) {
+      return refused("acceptedArtifactExtensions must be a non-empty array of package names or file forms");
     }
     if (!SELECTION_MODES.has(entry.selectionMode as string)) return refused("invalid selectionMode");
     if (!RESOLUTION_MODES.has(entry.resolutionMode as string)) return refused("invalid resolutionMode");
@@ -990,11 +995,22 @@ describe("the gate refuses what the loader refuses (cinatra#4314)", () => {
   const slot = (doc: Ref) => ((doc.metadata as Ref).cinatra as Ref).contextSlots as Ref[];
   const components = (doc: Ref) => doc.$referenced_components as Record<string, Ref>;
 
+  it("takes a slot that asks for a file form, as the loader does (cinatra#7743)", () => {
+    const doc = agent(["a"], { a: "contextSlotBindings" });
+    slot(doc)[0].acceptedArtifactExtensions = ["@example/voice-artifact", { mimeTypes: ["application/pdf", "image/*"] }];
+    expect(wiringProblems(doc, CTX_PKG)).toEqual([]);
+    expect(hasContextResolution(doc, CTX_PKG)).toBe(true);
+    slot(doc)[0].acceptedArtifactExtensions = [{ mimeTypes: ["*/*"] }];
+    expect(wiringProblems(doc, CTX_PKG)).toContain(
+      "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names or file forms; the loader refuses the mount",
+    );
+  });
+
   it("refuses a slot declaration the loader refuses", () => {
     const cases: Array<[(doc: Ref) => void, string]> = [
-      [(d) => { delete slot(d)[0].acceptedArtifactExtensions; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = []; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
-      [(d) => { slot(d)[0].acceptedArtifactExtensions = [""]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of non-empty strings; the loader refuses the mount"],
+      [(d) => { delete slot(d)[0].acceptedArtifactExtensions; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names or file forms; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = []; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names or file forms; the loader refuses the mount"],
+      [(d) => { slot(d)[0].acceptedArtifactExtensions = [""]; }, "contextSlots[0]: acceptedArtifactExtensions must be a non-empty array of package names or file forms; the loader refuses the mount"],
       [(d) => { delete slot(d)[0].resolutionMode; }, "contextSlots[0]: invalid resolutionMode; the loader refuses the mount"],
       [(d) => { delete slot(d)[0].selectionMode; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],
       [(d) => { slot(d)[0].selectionMode = "manual"; }, "contextSlots[0]: invalid selectionMode; the loader refuses the mount"],

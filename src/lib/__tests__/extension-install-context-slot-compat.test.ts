@@ -225,7 +225,7 @@ describe("the install gate reads every carrier, and reads a present declaration 
 
   it("compares the file forms of the two slots (cinatra#7743)", () => {
     const asks = (...mimeTypes: string[]) => ({ acceptedArtifactExtensions: [{ mimeTypes }] });
-    expect(verdict({ parentSlot: asks("image/*"), childSlot: asks("image/png") })).toEqual({ compatible: true });
+    expect(verdict({ parentSlot: asks("image/*"), childSlot: asks("image/*") })).toEqual({ compatible: true });
     const v = verdict({ parentSlot: asks("application/pdf"), childSlot: asks("application/pdf", "image/png") });
     expect(v.compatible ? [] : v.conflicts).toEqual([
       expect.stringContaining(
@@ -233,6 +233,36 @@ describe("the install gate reads every carrier, and reads a present declaration 
           '(it accepts [{"mimeTypes":["application/pdf"]}])',
       ),
     ]);
+  });
+
+  it("refuses a parent that can pick what the child does not take: it is handed down as it is (cinatra#7743)", () => {
+    const VOICE = "@cinatra-ai/brand-voice-artifact";
+    const GUIDE = "@cinatra-ai/style-guide-artifact";
+    const pdf = { mimeTypes: ["application/pdf"] };
+    const refused = (parent: unknown[], child: unknown[]) => {
+      const v = verdict({ parentSlot: { acceptedArtifactExtensions: parent }, childSlot: { acceptedArtifactExtensions: child } });
+      return v.compatible ? [] : v.conflicts;
+    };
+    const says = (untaken: string, takes: string) => [
+      `"brandVoice" -> ${CHILD} "ideaContext": this agent's slot accepts [${untaken}], which the child does not ` +
+        `(it accepts [${takes}]) — a pick the child does not take could be handed down`,
+    ];
+    // A JPEG for a slot that takes PNG only.
+    expect(refused([{ mimeTypes: ["image/*"] }], [{ mimeTypes: ["image/png"] }])).toEqual(
+      says('{"mimeTypes":["image/*"]}', '{"mimeTypes":["image/png"]}'),
+    );
+    // Another package, another form, and a text of a package of which the child takes the PDFs.
+    expect(refused([VOICE, GUIDE], [VOICE])).toEqual(says(GUIDE, VOICE));
+    expect(refused([VOICE, pdf], [VOICE])).toEqual(says(JSON.stringify(pdf), VOICE));
+    expect(refused([VOICE, { artifact: VOICE, ...pdf }], [{ artifact: VOICE, ...pdf }])).toEqual(
+      says(VOICE, JSON.stringify({ artifact: VOICE, ...pdf })),
+    );
+    // The child is offered no sensitive PDF of a package it does not name, so it receives none.
+    expect(refused([pdf, { artifact: VOICE, ...pdf }], [pdf])).toEqual(
+      says(JSON.stringify({ artifact: VOICE, ...pdf }), JSON.stringify(pdf)),
+    );
+    // The same set in another order and writing.
+    expect(refused([VOICE, { mimeTypes: ["image/*", "image/png"] }], [{ mimeTypes: ["image/*"] }, VOICE])).toEqual([]);
   });
 
   it("an ABSENT declaration is still compatible", () => {

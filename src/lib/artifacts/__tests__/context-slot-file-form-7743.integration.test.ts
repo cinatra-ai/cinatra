@@ -155,7 +155,7 @@ beforeAll(async () => {
   const pdf = (n: number) => `%PDF-1.4\n% ${n}\n%%EOF\n`;
   await add("voice as text", `${VOICE}:voice`, "text/markdown", "# Voice\n");
   await add("voice as pdf", `${VOICE}:voice`, "application/pdf", pdf(1));
-  await add("pdf without a meaning", `${PDF}:document`, "application/pdf", pdf(2));
+  await add("pdf of the PDF package", `${PDF}:document`, "application/pdf", pdf(2));
   await add("idea as text", `${IDEA}:idea`, "text/markdown", "# Idea\n");
   await add("secret as pdf", `${SECRET}:secret`, "application/pdf", pdf(3));
   // Of a type no package claims, with meanings a person or an agent gave.
@@ -191,8 +191,8 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
     expect(await offers({ artifact: VOICE })).toEqual(voices);
   });
 
-  it("a slot for PDF offers a PDF with and without a meaning, each once, and no secret -7743", async () => {
-    expect(await offers(anyPdf)).toEqual(["loose pdf with two meanings", "pdf without a meaning", "voice as pdf"]);
+  it("a slot for PDF offers the PDFs of every package, each once, and no secret -7743", async () => {
+    expect(await offers(anyPdf)).toEqual(["loose pdf with two meanings", "pdf of the PDF package", "voice as pdf"]);
   });
 
   it("a slot for a meaning as text leaves out the PDF -7743", async () => {
@@ -203,7 +203,7 @@ describe.skipIf(!HAS_REAL_DB)("what a context slot offers -7743", () => {
 
   it("a slot with both kinds of entries offers both -7743", async () => {
     expect(await offers(IDEA, anyPdf)).toEqual([
-      "idea as text", "loose pdf with two meanings", "pdf without a meaning", "voice as pdf",
+      "idea as text", "loose pdf with two meanings", "pdf of the PDF package", "voice as pdf",
     ]);
   });
 
