@@ -216,7 +216,6 @@ import {
   resolveMaxSatisfyingVersion,
 } from "@cinatra-ai/registries";
 import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/src/update-read-model";
-import { buildNewestVersionsDeps } from "@/lib/extension-newest-versions-deps";
 import { createNotificationForRecipient } from "@cinatra-ai/notifications/server";
 
 // ---------------------------------------------------------------------------
@@ -685,6 +684,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(registry.puts).toEqual([]);
   });
 
+  // red-first-expect: Cannot find package '@/lib/extension-newest-versions-deps'
   it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
     await propose(proposal("pending-notes-agent", "0.1.0"), author);
     const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
@@ -702,6 +702,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const extensions = await listExtensionPackages({ limit: 500 }, registryConfig());
     expect(extensions.map((e) => [e.packageName, e.packageVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
     // The hourly run that stores the newest version of each package.
+    const { buildNewestVersionsDeps } = await import("@/lib/extension-newest-versions-deps");
     const newest = await buildNewestVersionsDeps({ updateReadModelStore: new InMemoryExtensionUpdateReadModelStore() });
     expect(await newest!.packageNames()).toEqual(["@fixture-ns/lantern-notes-agent"]);
     await expect(newest!.readNewestManifest("@fixture-ns/pending-notes-agent")).rejects.toThrow(/no resolvable version/);
