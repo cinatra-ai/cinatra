@@ -6,7 +6,7 @@ import { DevelopmentLoggingSettingsPanel } from "@/components/development-loggin
 
 type DevelopmentLoggingFormProps = {
   providers: Array<{
-    id: "openai" | "anthropic" | "apollo" | "gemini" | "wordpress" | "linkedin" | "mcpServer" | "mcpClient";
+    id: string;
     label: string;
     description: string;
     enabled: boolean;

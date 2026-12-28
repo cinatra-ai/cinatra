@@ -1,10 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { loggingFieldName } from "@/lib/development-logging-field";
 
 type DevelopmentLoggingSettingsPanelProps = {
   providers: Array<{
-    id: "openai" | "anthropic" | "apollo" | "gemini" | "wordpress" | "linkedin" | "mcpServer" | "mcpClient";
+    id: string;
     label: string;
     description: string;
     enabled: boolean;
@@ -34,7 +35,7 @@ export function DevelopmentLoggingSettingsPanel({
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
             <Checkbox
-              name={`${provider.id}LoggingEnabled`}
+              name={loggingFieldName(provider.id)}
               defaultChecked={provider.enabled}
               className="mt-1"
             />

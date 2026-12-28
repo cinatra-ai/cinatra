@@ -945,11 +945,6 @@
     },
     {
       "rule": "pack-short-name-set-in-core",
-      "key": "src/app/configuration/development/development-logging-form.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
       "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic, gemini, openai (object keys)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
     },
@@ -992,11 +987,6 @@
       "rule": "pack-short-name-set-in-core",
       "key": "src/components/app-shell.tsx::anthropic, openai (union type)",
       "reason": "standing debt: a closed set of LLM providers; cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "pack-short-name-set-in-core",
-      "key": "src/components/development-logging-settings-panel.tsx::anthropic, apollo, gemini, linkedin, openai, wordpress (union type)",
-      "reason": "standing debt: a core screen or loader that names concrete connectors; cinatra#4519 removes it."
     },
     {
       "rule": "pack-short-name-set-in-core",

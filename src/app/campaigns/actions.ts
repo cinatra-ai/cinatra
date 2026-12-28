@@ -52,8 +52,9 @@ import { getConnectorSetupHref } from "@/lib/connectors-registry.server";
 import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
-import { clearAllProviderLogEntries, saveAnthropicLoggingSettings } from "@/lib/logging";
-import { saveMcpLoggingSettings } from "@/lib/mcp-logging";
+import { clearAllProviderLogEntries } from "@/lib/logging";
+import { loggingFieldName } from "@/lib/development-logging-field";
+import { saveDevelopmentLogs } from "@/lib/development-logs";
 import { createNotification } from "@/lib/notifications";
 import {
   importNangoConnection,
@@ -669,32 +670,10 @@ export async function saveDevelopmentLoggingAction(formData: FormData) {
   // `/configuration` surface, and server actions never pass through the
   // segment layout — so the gate is stated here, before any effect.
   await requireAdminSession();
-  const anthropicLoggingEnabled =
-    formData.get("anthropicLoggingEnabled") === "on" ||
-    formData.get("anthropicLoggingEnabled") === "true";
-  const openAiLoggingEnabled =
-    formData.get("openAiLoggingEnabled") === "on" ||
-    formData.get("openAiLoggingEnabled") === "true";
-  const mcpLoggingEnabled =
-    formData.get("mcpLoggingEnabled") === "on" ||
-    formData.get("mcpLoggingEnabled") === "true";
-  const geminiLoggingEnabled =
-    formData.get("geminiLoggingEnabled") === "on" ||
-    formData.get("geminiLoggingEnabled") === "true";
-  const apolloLoggingEnabled =
-    formData.get("apolloLoggingEnabled") === "on" ||
-    formData.get("apolloLoggingEnabled") === "true";
-
-  // Connector logging writers resolve from the live surfaces; an absent
-  // connector's toggle is skipped (its row is not rendered on the telemetry
-  // page either — degraded symmetrically).
-  await Promise.all([
-    saveAnthropicLoggingSettings(anthropicLoggingEnabled),
-    getLlmProviderSurface("openai")?.saveLoggingSettings?.(openAiLoggingEnabled),
-    saveMcpLoggingSettings({ serverEnabled: mcpLoggingEnabled, clientEnabled: mcpLoggingEnabled }),
-    getLlmProviderSurface("gemini")?.saveLoggingSettings?.(geminiLoggingEnabled),
-    getLlmProviderSurface("apollo")?.saveLoggingSettings?.(apolloLoggingEnabled),
-  ]);
+  await saveDevelopmentLogs((logId) => {
+    const posted = formData.get(loggingFieldName(logId));
+    return posted === "on" || posted === "true";
+  });
   redirect("/configuration/development");
 }
 
