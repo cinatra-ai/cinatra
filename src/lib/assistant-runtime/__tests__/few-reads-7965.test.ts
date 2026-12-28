@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { amongFewReads } = (await import("@/lib/assistant-runtime/few-reads")
+const { amongFewReads, ManyReads } = (await import("@/lib/assistant-runtime/few-reads")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/few-reads");
 
 /** Reads that end when the test says so, in the order in which they began. */
@@ -51,10 +51,37 @@ it("counts them together when the module is loaded twice", async () => {
   expect(await Promise.all([...first, third])).toEqual(["a", "b", "c"]);
 });
 
+it("gives up after 4 seconds without a complaint when no read hangs", async () => {
+  // Each read needs a second, and more looks come than two places can take.
+  const busy = Array.from({ length: 20 }, (_none, n) => read(`r-${n}`).then(() => null, (err: Error) => err));
+  for (let second = 0; second < 12; second += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const { end } of begun) end();
+  }
+  const refused = (await Promise.all(busy)).filter((err) => err !== null);
+  expect(refused).toHaveLength(20 - names().length);
+  expect(refused.length).toBeGreaterThan(5);
+  for (const err of refused) expect(err).toBeInstanceOf(ManyReads);
+});
+
+it("counts only the reads that hang, not those that take their turn beside them", async () => {
+  const hanging = read("h-1");
+  const busy = Array.from({ length: 9 }, (_none, n) => read(`r-${n}`).then(() => null, (err: Error) => err));
+  for (let second = 0; second < 6; second += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const { name, end } of begun) if (name !== "h-1") end();
+  }
+  const refused = (await Promise.all(busy)).filter((err) => err !== null);
+  expect(refused.length).toBeGreaterThan(2);
+  for (const err of refused) expect(err.message).toBe("1 of the reads before it did not come back from the database in 4 s");
+  begun[0]!.end();
+  await hanging;
+});
+
 it("gives up after 4 seconds when both hang, and goes on when one comes back", async () => {
   const hanging = ["h-1", "h-2"].map(read);
   for (let round = 0; round < 3; round += 1) {
-    const told = expect(read("late")).rejects.toThrow("2 earlier reads have not come back from the database");
+    const told = expect(read("late")).rejects.toThrow("2 of the reads before it did not come back from the database in 4 s");
     await vi.advanceTimersByTimeAsync(4_000);
     await told;
   }

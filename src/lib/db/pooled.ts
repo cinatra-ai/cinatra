@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { Pool, type PoolConfig } from "pg";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
 
 /**
  * Shared async pooled-DB scaffold (#303).
@@ -222,6 +222,56 @@ type QueryResult = {
   rowCount: number;
 };
 
+const MAX_TIMEOUT_MS = 3_600_000;
+
+/** How long an async caller waits for a connection, and for the answer to one statement.
+ *  The reasons for the value and for its upper bound stand at `DEFAULT_TIMEOUT_MS` below. */
+export function postgresAsyncTimeoutMs(): number {
+  const raw = Number(process.env.POSTGRES_ASYNC_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0
+    ? Math.min(raw, MAX_TIMEOUT_MS)
+    : 30_000;
+}
+
+// The exact Error pg raises when `query_timeout` fires (pg/lib/client.js). It
+// means the answer never arrived, not that the server refused — so unlike a
+// `SET LOCAL statement_timeout` cancel, the connection cannot be reused.
+function isClientReadTimeout(error: unknown): error is Error {
+  return error instanceof Error && error.message === "Query read timeout";
+}
+
+/**
+ * Take a client out of its pool as soon as one of its reads ran out of time.
+ *
+ * `pool.query` and the runner below do this themselves. A Drizzle transaction and the queries
+ * of Better Auth borrow a client and give it back without the error, so the pool would hand
+ * the same silent connection to the next one; a transaction whose `begin` fails does not give
+ * it back at all. Call this once for each new client, at the pool's 'connect'. It is for
+ * borrowers that call `client.release()`: the `done` of `pool.connect(callback)` still throws
+ * when it comes second.
+ */
+export function discardClientAfterReadTimeout(client: PoolClient): void {
+  const query = client.query as (...args: unknown[]) => unknown;
+  client.query = ((...args: unknown[]) => {
+    const answer = query.apply(client, args);
+    // With a callback there is no promise: that is `pool.query`.
+    if (answer instanceof Promise) {
+      answer.catch((error: unknown) => {
+        if (!isClientReadTimeout(error)) return;
+        try {
+          client.release(error);
+        } catch {
+          // Given back before the answer. The next read on it ends here in its turn.
+          return;
+        }
+        // Its borrower gives it back too, and the pool throws at the second time.
+        client.release = () => undefined;
+      });
+    }
+    return answer;
+  }) as PoolClient["query"];
+}
+
 type PostgresAsyncRunner = {
   getPostgresAsyncPool(connectionString: string): Pool;
   runPostgresQueriesAsync(input: { connectionString: string; queries: QueryInput[]; transaction?: boolean }): Promise<QueryResult[]>;
@@ -393,13 +443,7 @@ export function initializePostgresAsyncRunner(poolFactory: typeof getPooledDb = 
     // "wait a very long time"; answering it with the longest bound this seam can
     // actually enforce honours that, where falling back to 30s would quietly
     // SHORTEN the ceiling for the one env-override use case it exists to serve.
-    const MAX_TIMEOUT_MS = 3_600_000;
-    const DEFAULT_TIMEOUT_MS = (() => {
-      const raw = Number(process.env.POSTGRES_ASYNC_TIMEOUT_MS);
-      return Number.isFinite(raw) && raw > 0
-        ? Math.min(raw, MAX_TIMEOUT_MS)
-        : 30_000;
-    })();
+    const DEFAULT_TIMEOUT_MS = postgresAsyncTimeoutMs();
 
     // The transaction path's server-side cancel sits BELOW the client's read
     // timeout, so that when the server is answering at all the CLEAN bound wins
@@ -451,13 +495,6 @@ export function initializePostgresAsyncRunner(poolFactory: typeof getPooledDb = 
           query_timeout: DEFAULT_TIMEOUT_MS,
         },
       });
-    }
-
-    // The exact Error pg raises when `query_timeout` fires (pg/lib/client.js). It
-    // means the answer never arrived, not that the server refused — so unlike a
-    // `SET LOCAL statement_timeout` cancel, the connection cannot be reused.
-    function isClientReadTimeout(error: unknown): error is Error {
-      return error instanceof Error && error.message === "Query read timeout";
     }
 
     /**
