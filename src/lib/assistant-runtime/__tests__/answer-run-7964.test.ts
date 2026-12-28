@@ -51,6 +51,8 @@ const hangs: Produce = async (send) => {
   send("text", { content: "Half an answer" });
   await new Promise(() => {});
 };
+/** What a reader finds: its server renews the answer, or says nothing any more. */
+const [alive, silent] = [{ lease: "lease-1", alive: true }, { lease: "lease-1", alive: false }];
 const types = () => log.xaddRunEvent.mock.calls.map(([, event]) => (event as { type: string }).type);
 
 describe("the run of an answer", () => {
@@ -98,7 +100,7 @@ describe("the run of an answer", () => {
     expect(asked).toEqual([
       "start", "The tool did not start: the state of this answer is not known.", false, "assistant answer ended", true,
     ]);
-    expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: false });
+    expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: true, left: false });
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
@@ -291,6 +293,36 @@ describe("the run of an answer", () => {
     });
   });
 
+  it("is no complete answer when only its end could be stored, and not its text", async () => {
+    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockRejectedValueOnce(new Error("database away"));
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content?.content ?? null])).toEqual([
+      ["done", "All of it"], ["done", "All of it"], ["error", null],
+    ]);
+    expect(types().at(-1)).toBe("RUN_ERROR");
+  });
+
+  it("is renewed until its end is stored, and does not try for ever", async () => {
+    // Each try waits for as long as one question to the database may take.
+    store.endAnswer.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      throw new Error("database away");
+    });
+    const answer = await run(async (send) => { send("text", { content: "All of it" }); send("done", {}); });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(store.checkAnswer.mock.calls.filter(([, asked]) => asked.renew)).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(17_000);
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(store.endAnswer).toHaveBeenCalledTimes(2);
+    store.checkAnswer.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.checkAnswer).not.toHaveBeenCalled();
+  });
+
   it("tries again to write the end, at last without the text, never throws, and claims no good end", async () => {
     store.endAnswer.mockRejectedValue(new Error("database away"));
     const answer = await run(async (send) => {
@@ -305,27 +337,38 @@ describe("the run of an answer", () => {
 
   it("counts as a reader of an answer that another request started, until that answer is closed", async () => {
     expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
-    store.readAgain.mockResolvedValueOnce("lease-1").mockRejectedValueOnce(new Error("database away")).mockResolvedValue(null);
+    store.readAgain.mockResolvedValueOnce(alive).mockRejectedValueOnce(new Error("database away")).mockResolvedValue(null);
+    let closed = false;
+    void readFromElsewhere("r-other", new AbortController().signal, "reader-1").then(() => { closed = true; });
+    await vi.advanceTimersByTimeAsync(8_900);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(closed).toBe(true);
+    expect(store.readAgain.mock.calls).toEqual(Array(3).fill(["r-other", "reader-1"]));
+    expect(store.stopReading).not.toHaveBeenCalled();
+  });
+
+  it("ends the reading of an answer whose server is gone, and not when that server only stood still", async () => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    store.readAgain.mockResolvedValueOnce(alive).mockResolvedValueOnce(silent).mockResolvedValueOnce(alive).mockResolvedValue(silent);
     let closed = false;
     void readFromElsewhere("r-other", new AbortController().signal).then(() => { closed = true; });
-    await vi.advanceTimersByTimeAsync(9_500);
+    await vi.advanceTimersByTimeAsync(14_900);
     expect(closed).toBe(false);
-    await vi.advanceTimersByTimeAsync(600);
+    await vi.advanceTimersByTimeAsync(200);
     expect(closed).toBe(true);
-    expect(store.readAgain.mock.calls).toEqual([["r-other"], ["r-other"], ["r-other"]]);
-    expect(store.stopReading).not.toHaveBeenCalled();
   });
 
   it("says when that reader goes away, and nothing after it", async () => {
     expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
-    store.readAgain.mockResolvedValue("lease-1");
+    store.readAgain.mockResolvedValue(alive);
     const page = new AbortController();
-    const reading = readFromElsewhere("r-other", page.signal);
+    const reading = readFromElsewhere("r-other", page.signal, "reader-1");
     await vi.advanceTimersByTimeAsync(3_100);
     page.abort();
     await reading;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(store.readAgain).toHaveBeenCalledTimes(1);
-    expect(store.stopReading.mock.calls).toEqual([["r-other"]]);
+    expect(store.readAgain).toHaveBeenCalledTimes(2);
+    expect(store.stopReading.mock.calls).toEqual([["r-other", "reader-1"]]);
   });
 });

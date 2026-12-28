@@ -640,9 +640,8 @@ async function handleSend(input: unknown) {
       signal: abort.signal,
     });
   } catch (err) {
-    keeping.stop();
     const generic = sanitize(`pre-drive(${runId})`, err, "the assistant turn failed unexpectedly");
-    await finalizeTurn(runId, { error: generic });
+    await finalizeTurn(runId, keeping, { error: generic });
     return failed("TURN_FAILED", generic, {
       runId,
       threadId: thread.id,
@@ -754,10 +753,8 @@ async function driveTurn(args: {
     }
   } catch (err) {
     const generic = sanitize(`driveTurn(${runId})`, err, "the assistant turn failed unexpectedly");
-    await finalizeTurn(runId, { error: generic });
+    await finalizeTurn(runId, keeping, { error: generic });
     return { ok: false, code: "TURN_FAILED", message: generic };
-  } finally {
-    keeping.stop();
   }
 
   if (runtimeError) {
@@ -768,7 +765,7 @@ async function driveTurn(args: {
       // the generic message (codex round-0 #3). The structured code is the
       // caller's actionable signal.
       const generic = sanitize(`runtime error(${runId})`, runtimeError, "the assistant turn failed");
-      await finalizeTurn(runId, { error: generic });
+      await finalizeTurn(runId, keeping, { error: generic });
       return { ok: false, code: "TURN_FAILED", message: generic };
     }
     // Partial text followed by a runtime error: the turn completes with the
@@ -778,7 +775,7 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
-  if (await finalizeTurn(runId, { text })) return { ok: true, text };
+  if (await finalizeTurn(runId, keeping, { text })) return { ok: true, text };
   return { ok: false, code: "TURN_FAILED", message: NOT_COMPLETE };
 }
 
@@ -790,9 +787,14 @@ const NOT_COMPLETE = "the assistant turn ended before its answer was complete";
  *  again; assistant_thread_get repairs what it could not write from the frame),
  *  the terminal event frame, and the stream TTL. TRUE: the answer ended as given. Only then
  *  may the caller, or a reader of the frame, hear of a success. */
-async function finalizeTurn(runId: string, terminal: { text: string } | { error: string }): Promise<boolean> {
+async function finalizeTurn(
+  runId: string,
+  keeping: ReturnType<typeof keepAnswer>,
+  terminal: { text: string } | { error: string },
+): Promise<boolean> {
   const isError = "error" in terminal;
   const closed = await closeAnswer({ runId, reason: isError ? "error" : "done", content: null });
+  keeping.stop();
   const inTime = patience();
   try {
     await inTime(xaddRunEvent(

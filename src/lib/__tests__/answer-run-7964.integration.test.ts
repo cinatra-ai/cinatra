@@ -299,6 +299,19 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await response.text()).toContain("RUN_ERROR");
   });
 
+  it("tells a second reader that the server of the answer is gone, before anybody asks something else", async () => {
+    const threadId = await conversation();
+    const runId = `other-${randomUUID()}`;
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, answer_slot, lease_expires_at)
+       VALUES ($1, $2, $1, 'running', 'm-1', 'conversation', now() + interval '1 minute')`, [runId, threadId]);
+    const waiting = ask(threadId, held("no").producer, "m-1");
+    await delay(100);
+    // It renews once more, and that is its last sign of life.
+    await db.query(`UPDATE ${TURNS} SET lease_expires_at = now() + interval '1 second' WHERE run_id = $1`, [runId]);
+    expect(await (await waiting).text()).toContain("RUN_ERROR");
+  }, 20_000);
+
   it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {
     const threadId = await conversation();
     const obeys: Producer = async (send, signal) => {
@@ -332,10 +345,12 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       ran.push(name);
     };
     const answer = await startAnswer({
-      threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1", leaseMs: 500,
+      threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1",
       produce: async (send, signal, _identity, beforeTool) => {
         send("text", { content: "Before the pause" });
         await tool("before the pause", beforeTool);
+        // The question before a tool renewed the answer. Its time runs out during the pause.
+        await db.query(`UPDATE ${TURNS} SET lease_expires_at = now() + interval '500 milliseconds' WHERE thread_id = $1`, [threadId]);
         standStill(threadId);
         // The process wakes up right in front of the next tool.
         await tool("after the pause", beforeTool).catch(() => {});

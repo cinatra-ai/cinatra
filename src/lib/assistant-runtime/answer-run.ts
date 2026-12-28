@@ -20,6 +20,7 @@ import "server-only";
  * still can come to the end of an answer that somebody closed meanwhile. It learns that
  * only when it writes the end, so the word for a complete answer waits for that.
  */
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
@@ -42,6 +43,8 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 const ORDER_MS = 1_000;
 /** How long the log may take, after the last word, for everything that is still to come. */
 const LOG_MS = 10_000;
+/** How long a run tries again to write its end. Its lease is over after that. */
+const CLOSE_MS = 20_000;
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
  *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */
@@ -68,10 +71,10 @@ export type RunningAnswer = {
  * for it, or the answer was closed.
  *
  * The renewals begin with this call, so it stands directly behind the claim. `stop` ends
- * them. `leave` gives up the place now, and the renewals go on. `beforeTool` looks at once,
+ * them. `leave` gives up the place now, and the renewals go on. `beforeTool` renews at once,
  * and rejects when the run has to end or when it cannot know. A process that stood still
- * needs this: it can wake up in front of a tool, and another answer can have the place. The
- * provider reads why a tool did not start, so that text says nothing about the database.
+ * needs this: it can wake up in front of a tool, and another answer can have the place. If
+ * none has it, none gets it while the tool starts. The provider reads why a tool did not start, so that text says nothing about the database.
  * `assistant_send` asks in the same way before its assistant starts.
  */
 export function keepAnswer(
@@ -112,7 +115,7 @@ export function keepAnswer(
       void look(true);
     },
     beforeTool: async () => {
-      const order = await checkAnswer(runId, { renew: false }).catch((err) => {
+      const order = await checkAnswer(runId, { renew: true, left }).catch((err) => {
         failed(err);
         throw new Error("The tool did not start: the state of this answer is not known.");
       });
@@ -125,27 +128,33 @@ export function keepAnswer(
 
 /**
  * Read an answer that another request started, here or on another server: it keeps its
- * place as long as this goes on. Settles after `signal`, or after the answer is closed. A
- * reader of its log that has no end by then waits for one that will not come.
+ * place as long as this goes on. Settles after `signal`, or some seconds after the answer
+ * is closed or its server is gone. A reader of its log that has no end by then waits for
+ * one that will not come. A server that only stood still can renew, so it looks twice.
  */
-export async function readFromElsewhere(runId: string, signal: AbortSignal): Promise<void> {
-  const wait = (ms: number) => delay(ms, undefined, { ref: false, signal }).catch(() => {});
-  for (;;) {
-    await wait(ANSWER_RENEW_MS);
-    if (signal.aborted) return stopReading(runId).catch(() => {}); // Its last word counts a few seconds.
-    if ((await readAgain(runId).catch(() => "not known")) === null) return wait(ORDER_MS);
+export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
+  const wait = () => delay(ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
+  for (let silent = 0; silent < 2; ) {
+    const found = await readAgain(runId, reader).catch(() => ({ alive: true })); // Not known.
+    await wait();
+    if (found === null) return;
+    if (signal.aborted) return stopReading(runId, reader).catch(() => {}); // Its last word counts a few seconds.
+    silent = found.alive ? 0 : silent + 1;
   }
 }
 
 /** Write the end of an answer, at last without its text: an answer that stays open
- *  is worse. Never rejects: what cannot be written ends with its lease. FALSE: this end is
- *  not the end of the answer, so nobody may hear that it is complete. */
+ *  is worse. Never rejects: what cannot be written ends with its lease. FALSE: the answer
+ *  did not end as given, so nobody may hear that it is complete. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<boolean> {
-  for (const content of [input.content, input.content, null]) {
+  const from = Date.now();
+  const withoutText = input.content === null ? input : { ...input, reason: "error" as const, content: null };
+  for (const end of [input, input, withoutText]) {
+    if (Date.now() - from > CLOSE_MS) break;
     try {
-      const closed = await endAnswer({ ...input, content });
+      const closed = await endAnswer(end);
       if (!closed) console.warn(`[answer-run] run ${input.runId} was already closed; its end (${input.reason}) is not written`);
-      return closed;
+      return closed && end.reason === input.reason;
     } catch (err) {
       console.error(`[answer-run] the end of run ${input.runId} was not written:`, err instanceof Error ? err.message : err);
     }
@@ -250,13 +259,13 @@ export async function startAnswer(
     await inTime(adapter.drain()).catch((err) => {
       logFailure = logFailure ?? err;
     });
-    keeping.stop();
     const closed = await closeAnswer({
       runId,
       reason: logFailure !== null || adapter.outcome === "error" ? "error" : "done",
       ...(left ? { left } : {}),
       content: adapter.durableContent(),
     });
+    keeping.stop();
     if (good && logFailure === null) {
       await inTime(publish(runId, closed ? good : notComplete(good))).catch((err) => {
         logFailure = err;

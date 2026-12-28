@@ -309,9 +309,10 @@ export async function streamAgUiChatTurn(params: {
     );
   }
   const { runId } = answer;
-  const running = answer.kind === "started" ? answer : null;
   /** This page went away. */
-  const leave = () => running?.leave();
+  const leave = () => {
+    if (answer.kind === "started") answer.leave();
+  };
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -334,12 +335,12 @@ export async function streamAgUiChatTurn(params: {
   // An ALREADY-aborted request signal fires no further events — check first.
   if (request.signal.aborted) tailAbort.abort();
   request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
-  if (running) {
-    void running.ended.then(({ logComplete }) => {
+  if (answer.kind === "started") {
+    void answer.ended.then(({ logComplete }) => {
       if (!logComplete) tailAbort.abort();
     });
   } else {
-    void readFromElsewhere(runId, tailAbort.signal).then(() => tailAbort.abort());
+    void readFromElsewhere(runId, tailAbort.signal, answer.reader).then(() => tailAbort.abort());
   }
 
   const encoder = new TextEncoder();
@@ -406,7 +407,7 @@ export async function streamAgUiChatTurn(params: {
       // The run writes the end of its answer itself. This response waits for it,
       // so that a page that saw the end finds it stored.
       try {
-        await running?.ended;
+        if (answer.kind === "started") await answer.ended;
         if (!sawEnd && !closed) {
           // The log is missing its end, so deliver one directly to THIS
           // consumer before closing (a resume would see an incomplete log).

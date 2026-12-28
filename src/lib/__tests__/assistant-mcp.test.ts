@@ -690,7 +690,7 @@ describe("assistant_send", () => {
     expect(mocks.endAnswer.mock.invocationCallOrder[0]!).toBeLessThan(mocks.xaddRunEvent.mock.invocationCallOrder[end]!);
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     // Only the look before the assistant started.
-    expect(mocks.checkAnswer.mock.calls).toEqual([["run-1", { renew: false }]]);
+    expect(mocks.checkAnswer.mock.calls).toEqual([["run-1", { renew: true, left: false }]]);
   });
 
   it("surfaces a runtime failure as a structured code with NO raw exception text", async () => {

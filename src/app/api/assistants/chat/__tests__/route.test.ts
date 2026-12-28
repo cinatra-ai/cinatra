@@ -93,6 +93,8 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
   checkAnswer: async () => "go-on",
   endAnswer: (...a: unknown[]) => endAnswer(...a),
+  readAgain: vi.fn(async () => ({ lease: "lease-1", alive: true })),
+  stopReading: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -517,7 +519,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   });
 
   it("gives the stored log to a message that was asked before, and asks no assistant", async () => {
-    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1" });
+    claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" });
     xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
     const res = await POST(chatReq({ ...question, answer }));
     expect(res.status).toBe(200);

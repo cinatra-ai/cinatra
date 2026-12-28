@@ -24,9 +24,10 @@ import "server-only";
  * everything twice.
  *
  * ANOTHER REQUEST CAN READ THE ANSWER, on any server: a page repeats a request that
- * failed, before or after the server knows that it failed. Such a reader says so every
- * few seconds (`read_until`). While it does, the answer keeps its place, or takes it
- * back when it is still free.
+ * failed, before or after the server knows that it failed. Each such reader has a name
+ * and says every few seconds that it reads (`read_by`). While one does, the answer keeps
+ * its place, or takes it back when it is still free. When it is not free, both answers
+ * go on: the older one runs anyway, and nothing starts twice.
  *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person.
  * Asynchronous throughout: a run renews its row while it also streams its text.
@@ -66,7 +67,7 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
 const several = (thread: string) =>
   `COALESCE((SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread}) = 'true', false)`;
 /** Another request than the one that started it reads this answer. */
-const IS_READ = "COALESCE(read_until > clock_timestamp(), false)";
+const IS_READ = "EXISTS (SELECT 1 FROM jsonb_each_text(read_by) reader WHERE reader.value::timestamptz > clock_timestamp())";
 
 export type AnswerRequest = {
   threadId: string;
@@ -88,8 +89,9 @@ export type AnswerRequest = {
 export type AnswerClaim =
   /** The answer is ours: run it, renew it, end it. */
   | { kind: "started"; runId: string; turnId: string }
-  /** The same message was asked before: read that answer, do not give a second. */
-  | { kind: "joined"; runId: string; turnId: string }
+  /** The same message was asked before: read that answer, do not give a second. `reader`
+   *  is the name under which this request already counts as its reader. */
+  | { kind: "joined"; runId: string; turnId: string; reader: string }
   /** Another answer runs in this conversation. */
   | { kind: "taken"; runId: string }
   /** The conversation was deleted. */
@@ -200,8 +202,8 @@ export async function claimAnswer(
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
-  const { queries, read } = buildAnswerClaim(request);
-  let seen: { runId: string; lease: string } | null = null;
+  const { runId: reader, queries, read } = buildAnswerClaim(request);
+  let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
     let found: AnswerTry;
@@ -214,13 +216,13 @@ export async function claimAnswer(
     }
     if (found?.kind === "started") return found;
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
-      const lease = await readAgain(found.runId);
-      if (lease === null) continue; // It ended since: look again at once.
-      seen = { runId: found.runId, lease };
+      const running = await readAgain(found.runId, reader);
+      if (running === null) continue; // It ended since: look again at once.
+      seen = { runId: found.runId, lease: running.lease };
     } else if (found) {
       const { runId, turnId, lease } = found;
       const renewed = seen !== null && !found.stopping && (seen.runId !== runId || seen.lease !== lease);
-      if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId };
+      if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId, reader };
       if (!found.sameMessage && renewed) return { kind: "taken", runId };
       seen = { runId, lease };
     }
@@ -272,24 +274,25 @@ export async function checkAnswer(
 }
 
 /**
- * Another request than the one that started this answer reads it. It says so every
- * {@link ANSWER_RENEW_MS}, and gets the lease, or null when the answer does not run any more.
+ * Another request than the one that started this answer reads it, under the name `reader`.
+ * It says so every {@link ANSWER_RENEW_MS}, and gets the lease, and whether a living server
+ * renews it. Null: the answer does not run any more.
  *
  * The first page can be gone, and the server of the answer with it. So the answer has its
  * place again if nobody took it, and its long lease ends: nobody waits ten minutes for a
  * server that says nothing.
  */
-export async function readAgain(runId: string): Promise<string | null> {
+export async function readAgain(runId: string, reader: string): Promise<{ lease: string; alive: boolean } | null> {
   const read = (place: string) =>
     runPostgresQueriesAsync({
       connectionString: getPostgresConnectionString(),
       queries: [
         {
           text: `UPDATE ${TURNS} AS mine
-                    SET read_until = ${inMs("$2")}, end_reason = NULL, answer_slot = ${place},
-                        lease_expires_at = LEAST(lease_expires_at, ${inMs("$3")})
-                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease`,
-          values: [runId, READER_MS, ANSWER_LEASE_MS],
+                    SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($4::text, ${inMs("$2")}),
+                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = LEAST(lease_expires_at, ${inMs("$3")})
+                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease, lease_expires_at > clock_timestamp() AS alive`,
+          values: [runId, READER_MS, ANSWER_LEASE_MS, reader],
         },
       ],
     });
@@ -302,15 +305,15 @@ export async function readAgain(runId: string): Promise<string | null> {
     if (error.code !== UNIQUE_VIOLATION) throw error;
     return read("answer_slot");
   });
-  return (found?.rows[0]?.lease as string | undefined) ?? null;
+  return (found?.rows[0] as { lease: string; alive: boolean } | undefined) ?? null;
 }
 
-/** This reader went away. The next renewal gives up the place, unless another reader says
- *  that it still reads: then the answer takes its place back. */
-export async function stopReading(runId: string): Promise<void> {
+/** This reader went away. When it was the last one, and the first page is gone too, the
+ *  next renewal gives up the place. */
+export async function stopReading(runId: string, reader: string): Promise<void> {
   await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
-    queries: [{ text: `UPDATE ${TURNS} SET read_until = NULL WHERE run_id = $1 AND status = 'running'`, values: [runId] }],
+    queries: [{ text: `UPDATE ${TURNS} SET read_by = read_by - $2::text WHERE run_id = $1 AND status = 'running'`, values: [runId, reader] }],
   });
 }
 

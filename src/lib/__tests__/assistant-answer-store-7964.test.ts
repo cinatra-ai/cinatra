@@ -52,7 +52,7 @@ describe("the claim of an answer", () => {
 
   it("joins an answer to the same message that has already ended, without a wait", async () => {
     runPostgresQueriesAsync.mockResolvedValueOnce(held("r-1", "null", { same_message: true, running: false }));
-    expect(await claim()).toEqual({ kind: "joined", runId: "r-1", turnId: "turn-r-1" });
+    expect(await claim()).toEqual({ kind: "joined", runId: "r-1", turnId: "turn-r-1", reader: expect.any(String) });
   });
 
   it("does not wait in a transaction, which would hold locks", async () => {
