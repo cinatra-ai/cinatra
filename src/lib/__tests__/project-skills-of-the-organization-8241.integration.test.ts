@@ -1,0 +1,168 @@
+import { randomUUID } from "node:crypto";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { McpRequestContext, McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// Which project skills a call works with, on a real database. bea and ada are
+// members of two organizations; ada also administers the platform.
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/auth", () => ({
+  auth: { api: { getSession: async () => null } },
+  ensureAssistantBootstrap: async () => undefined,
+  ensureGoogleAvatarSync: async () => undefined,
+  ensureInitialAdminBootstrap: async () => undefined,
+  ensureDefaultOrganizationMembership: async () => false,
+}));
+const kinds = ["of-organization", "of-team", "own", "co-owned"];
+const projects = ["studio", "office"].flatMap((organization) => kinds.map((kind) => `${organization}-${kind}`));
+const skill = (project: string, more: object = {}) => ({
+  id: project, name: project, slug: project, description: "", packageId: "pkg", level: "project", scope: project, content: `text of ${project}`, ...more,
+});
+const catalog = vi.hoisted(() => ({ skills: [] as object[] }));
+vi.mock("../../../packages/skills/src/skill-packages", async (original) => ({
+  ...(await original<object>()),
+  readSkillsCatalogSnapshot: async () => ({ skills: catalog.skills, skillPackages: [{ packageId: "pkg", name: "pkg", slug: "pkg" }] }),
+}));
+
+const base = process.env.SUPABASE_DB_URL ?? "";
+const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" && !isPlaceholderDbUrl(base);
+const lane = `verify_8241_${randomUUID().replaceAll("-", "")}`;
+const seed = `
+  CREATE SCHEMA cinatra;
+  CREATE TABLE public."user" (id text, role text);
+  CREATE TABLE public.member (id text, "userId" text, "organizationId" text, role text);
+  CREATE TABLE public.team (id text, name text, "organizationId" text);
+  CREATE TABLE public."teamMember" ("teamId" text, "userId" text, role text);
+  CREATE TABLE cinatra.projects (id text, name text, description text, owner_level text, owner_id text,
+    organization_id text, visibility text DEFAULT 'private', slug text, created_at timestamptz DEFAULT now(), archived_at timestamptz);
+  CREATE TABLE cinatra.project_access (project_id text, role text, principal_level text,
+    principal_id text, principal_user_id text, principal_team_id text, principal_org_id text);
+  CREATE TABLE cinatra.project_co_owners (project_id text, user_id text);
+  INSERT INTO public."user" VALUES ('bea', 'user'), ('ada', 'admin'), ('cy', 'user');
+  INSERT INTO public.member SELECT p || o, p, o, 'member' FROM unnest(ARRAY['bea', 'ada', 'cy']) p, unnest(ARRAY['studio', 'office']) o;
+  INSERT INTO public.team VALUES ('studio-team', 'S', 'studio'), ('office-team', 'O', 'office');
+  INSERT INTO public."teamMember" SELECT t, p, 'member' FROM unnest(ARRAY['studio-team', 'office-team']) t, unnest(ARRAY['bea', 'ada']) p;
+  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id)
+    SELECT o || '-' || kind, 'P', 'p', level, CASE kind WHEN 'of-organization' THEN o WHEN 'of-team' THEN o || '-team' WHEN 'own' THEN 'bea' ELSE 'cy' END, o
+    FROM unnest(ARRAY['studio', 'office']) o,
+      (VALUES ('of-organization', 'organization'), ('of-team', 'team'), ('own', 'user'), ('co-owned', 'user')) k(kind, level);
+  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id) VALUES ('a-of-cy', 'P', 'p', 'user', 'cy', 'studio');
+  INSERT INTO cinatra.project_co_owners VALUES ('studio-co-owned', 'bea'), ('office-co-owned', 'bea');
+`;
+type Tool = (input: unknown) => Promise<{ structuredContent: { skills: { id: string; content?: string }[] } }>;
+const tools: Record<string, Tool> = {};
+let db: Client;
+
+type Ceiling = NonNullable<McpRequestContext["oboCeiling"]>;
+const own = (userId: string, orgId: string): McpRequestContext => ({ userId, orgId, orgRole: "member" });
+const chat = (orgId: string): McpRequestContext =>
+  ({ ...own("bea", orgId), delegatedActor: { userId: "bea", orgId, platformRole: "member", delegation: "chat" } });
+const run = (userId: string, orgId: string, limit: Ceiling): McpRequestContext => {
+  const platformRole = userId === "ada" ? "platform_admin" as const : "member" as const;
+  return {
+    ...own(userId, orgId), platformRole, runId: "run", oboCeiling: limit,
+    delegatedActor: { userId, orgId, platformRole, delegation: "agent_run", runId: "run", oboCeiling: limit },
+  };
+};
+const organization = (id: string): Ceiling => [{ tier: "organization", id }];
+
+describe.skipIf(!enabled)("the project skills of a call", () => {
+  let created = false;
+  beforeAll(async () => {
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    try {
+      await admin.query(`CREATE DATABASE "${lane}"`);
+      created = true;
+    } finally {
+      await admin.end();
+    }
+    const url = new URL(base);
+    url.pathname = "/" + lane;
+    vi.stubEnv("SUPABASE_DB_URL", url.href);
+    vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
+    for (const key of ["__cinatraBetterAuthPool", "__cinatraPooledDb"]) vi.stubGlobal(key, undefined);
+    db = new Client({ connectionString: url.href });
+    await db.connect();
+    await db.query(seed);
+    const { registerSkillsPrimitives } = await import("../../../packages/skills/src/mcp/registry");
+    registerSkillsPrimitives({
+      registerTool: (name: string, _meta: unknown, handler: Tool) => void (tools[name] = handler),
+    } as unknown as McpRuntimeToolServer);
+  }, 120_000);
+
+  afterAll(async () => {
+    if (!created) return;
+    await db?.end();
+    const { betterAuthPool } = await import("@/lib/better-auth-db");
+    const { __resetPooledDbForTests } = await import("@/lib/db/pooled");
+    await betterAuthPool.end();
+    await __resetPooledDbForTests();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    const admin = new Client({ connectionString: base });
+    await admin.connect();
+    await admin.query(`DROP DATABASE "${lane}" WITH (FORCE)`);
+    await admin.end();
+  });
+
+  async function skillsIn(frame: McpRequestContext, skills = projects.map((project) => skill(project))) {
+    catalog.skills = skills;
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const answer = await mcpRequestContextStorage.run(frame, async () => (await tools.skills_catalog_list!({})).structuredContent);
+    return answer.skills.map(({ id }) => id);
+  }
+
+  const frames: [string, (organization: string) => McpRequestContext][] = [
+    ["a person's own call", (id) => own("bea", id)],
+    ["a chat", chat],
+    ["a run limited to the organization", (id) => run("bea", id, organization(id))],
+  ];
+  describe.each(frames)("%s", (_name, frame) => {
+    it.each(["studio", "office"])("works with the project skills of %s when it is made there", async (id) => {
+      expect(await skillsIn(frame(id))).toEqual(kinds.map((kind) => `${id}-${kind}`));
+    });
+
+    it.each(["studio", "office"])("the same for skills shared by an access policy, in %s", async (id) => {
+      const shared = projects.map((project) => skill(project, {
+        accessPolicy: { runListVisibility: [`project:${project}`], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
+      }));
+      expect(await skillsIn(frame(id), shared)).toEqual(kinds.map((kind) => `${id}-${kind}`));
+    });
+  });
+
+  it("a skill shared with several projects is worked with through each of them", async () => {
+    const accessPolicy = (...ids: string[]) => ({
+      runListVisibility: ids.map((id) => `project:${id}`), runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false,
+    });
+    // The scope of such a skill is the first of its projects in the alphabet.
+    const shared = [
+      skill("a-of-cy", { accessPolicy: accessPolicy("a-of-cy", "studio-of-team") }),
+      skill("office-own", { accessPolicy: accessPolicy("office-own", "studio-own") }),
+      skill("office-co-owned", { accessPolicy: accessPolicy("office-co-owned", "office-of-team") }),
+      skill("studio-co-owned", { accessPolicy: accessPolicy("studio-co-owned", "studio-own") }),
+    ];
+    const limitedTo = (id: string): Ceiling => [...organization("studio"), { tier: "project", id }];
+    expect(await skillsIn(own("bea", "studio"), shared)).toEqual(["a-of-cy", "office-own", "studio-co-owned"]);
+    expect(await skillsIn(run("bea", "studio", organization("studio")), shared)).toEqual(["a-of-cy", "office-own", "studio-co-owned"]);
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-of-team")), shared)).toEqual(["a-of-cy"]);
+    expect(await skillsIn(run("bea", "studio", limitedTo("studio-own")), shared)).toEqual(["office-own", "studio-co-owned"]);
+    expect(await skillsIn(run("ada", "studio", organization("studio")), shared)).toEqual(["a-of-cy"]);
+  });
+
+  it("a run of a platform administrator keeps to the project skills of its organization", async () => {
+    expect(await skillsIn(run("ada", "studio", organization("studio")))).toEqual(["studio-of-organization", "studio-of-team"]);
+  });
+
+  it("a run keeps to it for a skill of its own person as well", async () => {
+    const skills = projects.map((project) => skill(project, { ownerUserId: "bea" }));
+    expect(await skillsIn(run("bea", "studio", organization("studio")), skills)).toEqual(kinds.map((kind) => `studio-${kind}`));
+  });
+
+  it("a run limited to one project works with the skills of that project", async () => {
+    const limit: Ceiling = [...organization("studio"), { tier: "project", id: "studio-co-owned" }];
+    expect(await skillsIn(run("ada", "studio", limit))).toEqual(["studio-co-owned"]);
+    expect(await skillsIn(run("bea", "studio", limit))).toEqual(["studio-co-owned"]);
+  });
+});

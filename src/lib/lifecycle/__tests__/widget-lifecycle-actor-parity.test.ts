@@ -380,7 +380,8 @@ describe("the shared resolution lineage", () => {
     // this because there is one call site.
     const body = bodyOf(AUTH_SESSION_SRC, "resolveActorGrantsForUserInOrg");
     expect(body).toContain("readTeamsForUser(userId, orgId)");
-    expect(body).toContain("readProjectGrantsForUser(userId, orgId, {");
+    expect(body).toContain("readProjectGrants(userId, orgId, {");
+    expect(body).toContain("= readProjectGrantsForUser,");
     expect(body).toContain("teamIds");
     expect(body).toContain("teamRoles");
     expect(body).toContain("orgRole");
