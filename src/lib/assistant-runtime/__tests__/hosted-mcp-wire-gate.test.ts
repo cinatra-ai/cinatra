@@ -1318,8 +1318,9 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
       expect.objectContaining({ reason, content: expect.objectContaining({ content: text }) }),
     );
 
-  // red-first-pin: starts the tool and the next paid step when nobody ends it
-  it("starts the tool and the next paid step when nobody ends it", async () => {
+  // red-first-pin: starts the tool and the next paid step of openai when nobody ends it
+  // red-first-pin: starts the tool and the next paid step of anthropic when nobody ends it
+  it(`starts the tool and the next paid step of ${provider} when nobody ends it`, async () => {
     const answer = await ask();
     goOn.open();
     toolEnds.open();
