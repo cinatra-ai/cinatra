@@ -954,8 +954,13 @@ def test_the_records_are_the_steps_the_injection_added(row):
         ("subflow", {"$component_ref": "context-c-subflow"}),
         ("subflow", {"$component_ref": "context_c"}),
         ("subflows", [{"$component_ref": "context-c-subflow"}]),
+        ("agent", {"component_type": "ExtendedAgent", "flows": [{"$component_ref": "context-c-subflow"}]}),
+        (
+            "context_providers",
+            [{"component_type": "PluginFlowContextProvider", "flow": {"$component_ref": "context-c-subflow"}}],
+        ),
     ],
-    ids=["its flow", "its step", "in a list of flows"],
+    ids=["its flow", "its step", "in a list of flows", "as a flow of an agent", "as a context provider"],
 )
 def test_no_other_definition_names_an_injected_step(key, value):
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
@@ -1014,6 +1019,30 @@ def _runs_the_api_step(root, leaf):
     leaf["nodes"].append(copy.deepcopy(refs["ctx-b-resolve_context"]))
 
 
+def _runs_an_agent_with_the_flow(root, leaf):
+    agent = {"component_type": "ExtendedAgent", "id": "helper-agent", "flows": [_B_FLOW]}
+    _add_step(leaf, {"id": "quiet", "agent": agent}, "ExtendedAgentNode")
+
+
+def _runs_as_a_context_provider(root, leaf):
+    provider = {"component_type": "PluginFlowContextProvider", "id": "provider", "flow": _B_FLOW}
+    leaf.update(component_type="ExtendedFlow", context_providers=[provider])
+
+
+def _runs_a_flow_around_it(root, leaf):
+    wrap = _slim_spec([], [], "@example-org/root")
+    wrap["id"] = "wrap"
+    _add_step(wrap, {"id": "inside", "subflow": _B_FLOW})
+    root["$referenced_components"]["wrap"] = wrap
+    marked = next(
+        n
+        for n in root["$referenced_components"].values()
+        if n.get("component_type") == "FlowNode" and n.get("subflow") == _B_FLOW
+    )
+    marked["subflow"] = {"$component_ref": "wrap"}
+    _add_step(leaf, {"id": "quiet", "subflow": {"$component_ref": "wrap"}})
+
+
 def _runs_nothing_of_it(root, leaf):
     pass
 
@@ -1048,6 +1077,9 @@ def _shares_an_ordinary_api_step(root, leaf):
         (_runs_in_a_flow_without_a_package, True),
         (_runs_under_another_name, True),
         (_runs_the_api_step, True),
+        (_runs_an_agent_with_the_flow, True),
+        (_runs_as_a_context_provider, True),
+        (_runs_a_flow_around_it, True),
         (_runs_nothing_of_it, False),
         (_holds_an_unused_step, False),
         (_runs_another_agent_that_runs_it, False),

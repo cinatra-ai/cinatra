@@ -59,7 +59,7 @@ LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 
 #: The keys through which a flow component holds other components, a copy of
 #: the product's nesting keys (NESTING_KEYS in
-#: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
+#: packages/agents/src/artifact-binding.ts). Every other key, a
 #: step's `data`, `metadata`, headers or query among them, is payload and is
 #: never entered. Stated limit: if the product adds a key, a step under it gets
 #: no host route until this copy follows, unless it reuses the id of a collected
@@ -88,6 +88,10 @@ NESTING_KEYS = (
     "first_agent",
     "relationships",
 )
+
+#: The two further fields through which the runtime runs a flow: the flows an
+#: agent may call and the providers of a flow's context. Read here only.
+_HOLDER_KEYS = (*NESTING_KEYS, "flows", "context_providers")
 
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
@@ -401,14 +405,14 @@ def _read_parent_satisfied_lines(
 
 
 def _held_components(node: Dict[str, Any]) -> List[Any]:
-    """What ``node`` holds through ``NESTING_KEYS``, in document order. What a
+    """What ``node`` holds through ``_HOLDER_KEYS``, in document order. What a
     step's payload holds is data, never a component.
     """
     held: List[Any] = []
     for key, value in node.items():
         if key == "$referenced_components" and isinstance(value, dict):
             held.extend(value.values())
-        elif key in NESTING_KEYS:
+        elif key in _HOLDER_KEYS:
             held.append(value)
     return held
 
@@ -1303,8 +1307,9 @@ def _components_by_reference(doc: Any) -> Dict[str, List[Any]]:
 
 def _context_calls(
     named: Dict[str, List[Any]], start: Dict[str, Any], own_packages: Optional[set] = None
-) -> set:
-    """The ids of the context API steps that run when ``start`` runs.
+) -> Tuple[set, set]:
+    """The ids of the context API steps that run when ``start`` runs, and the ids
+    of the flows it enters.
 
     Each reference is followed to what it names and each step into the flows it
     holds, so it does not matter how a flow is named or how deep it stands. With
@@ -1312,6 +1317,7 @@ def _context_calls(
     itself are read: every other step in it is that agent's own.
     """
     calls: set = set()
+    flows: set = set()
     seen: set = set()
 
     def run(value: Any, own: bool) -> None:
@@ -1341,11 +1347,21 @@ def _context_calls(
         if (id(value), own) in seen:
             return
         seen.add((id(value), own))
-        for key in ("start_node", "nodes") if is_flow else NESTING_KEYS:
+        if is_flow:
+            flows.add(value["id"])
+        for key in ("start_node", "nodes", "context_providers") if is_flow else _HOLDER_KEYS:
             run(value.get(key), own)
 
     run(start, True)
-    return calls
+    return calls, flows
+
+
+def _flows_named_by(named: Dict[str, List[Any]], step: Dict[str, Any]) -> set:
+    """The ids of the flow a context step names or holds as its subflow."""
+    subflow = step.get("subflow")
+    ref = _component_ref(subflow)
+    targets = [subflow] if ref is None else named.get(ref, [])
+    return {t["id"] for t in targets if isinstance(t, dict) and _is_flow_definition(t)}
 
 
 def _refuse_placed_steps(doc: Dict[str, Any], definition: Dict[str, Any]) -> None:
@@ -1353,17 +1369,18 @@ def _refuse_placed_steps(doc: Dict[str, Any], definition: Dict[str, Any]) -> Non
     a flow's author: the loader would sign no slot record for it, and it would
     be planned over another list than the injected ones.
 
-    A step counts as run when the agent runs one of its context calls, by
-    whatever step or flow of its own.
+    A step counts as run when the agent enters the flow it names or runs one of
+    its context calls, by whatever step or flow of its own.
     """
     named = _components_by_reference(doc)
     listed = {_component_ref(node) for node in definition.get("nodes") or []}
-    run = _context_calls(named, definition, _owner_packages(doc, definition))
+    calls, flows = _context_calls(named, definition, _owner_packages(doc, definition))
     for marker, slot_id, owner in _markers_with_definitions(doc):
         if (
             owner == definition.get("id")
             or marker.get("id") in listed
-            or run & _context_calls(named, marker)
+            or calls & _context_calls(named, marker)[0]
+            or flows & _flows_named_by(named, marker)
         ):
             raise ContextInjectionError(
                 f"definition {definition.get('id')!r} declares context slots and places a "
