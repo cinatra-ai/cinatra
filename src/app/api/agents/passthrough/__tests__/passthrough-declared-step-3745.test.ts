@@ -154,7 +154,12 @@ describe("a connector's tool declared for a flow step", () => {
     expect(JSON.stringify(failed.body)).not.toContain("secret detail");
   });
 
-  it.each([["words alone", {}], ["words and a date as its data", { structuredContent: new Date(0) }]])(
+  it.each<[string, Record<string, unknown>]>([
+    ["words alone", {}],
+    ["words and data", { structuredContent: { code: "refused" } }],
+    ["words and data that is sent as an empty object", { structuredContent: new Map([["code", "refused"]]) }],
+    ["words and a date as its data", { structuredContent: new Date(0) }],
+  ])(
     "fails a publishing step whose connector tool answers with an error of %s, and the release stays used", async (_name, data) => {
     h.claim = "decision-1";
     h.refusalData = data;

@@ -107,6 +107,7 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import type {
   DelegatedChatToolClass,
   ExtensionMcpContentBlock,
+  ExtensionMcpToolResult,
   HostMcpToolRegistration,
 } from "@cinatra-ai/sdk-extensions";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
@@ -615,6 +616,7 @@ type ExtensionToolEnvelope = {
   content: ExtensionMcpContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError?: true;
+  _meta?: ExtensionMcpToolResult["_meta"];
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -634,9 +636,10 @@ export function readableTexts(answer: unknown): string[] {
  * answer that cannot be sent or that one of the two refuses. */
 function servedToolError(raw: Record<string, unknown>): ExtensionToolEnvelope | null {
   try {
-    const { content, structuredContent } = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+    const { content, structuredContent, _meta } = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
     if (structuredContent !== undefined && !isRecord(structuredContent)) return null;
-    const served = { isError: true, content, ...(structuredContent === undefined ? {} : { structuredContent }) };
+    const served = { isError: true, content, ...(structuredContent === undefined ? {} : { structuredContent }),
+      ...(_meta === undefined ? {} : { _meta }) };
     return isCallToolResult(served) ? (served as ExtensionToolEnvelope) : null;
   } catch {
     return null;

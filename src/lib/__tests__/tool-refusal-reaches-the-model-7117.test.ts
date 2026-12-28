@@ -43,35 +43,52 @@ const data = { code: "refused", at: "2026-12-28T00:00:00.000Z" };
 const circular: Record<string, unknown> = {};
 circular.self = circular;
 
+const meta = { "example.org/ticket": "T-1" };
+
+// name, what the tool answers beside its mark, what the model receives beside the mark
+const REFUSALS: [string, Record<string, unknown>, Record<string, unknown>][] = [
+  ["words alone", { content: [words] }, { content: [words] }],
+  ["several texts", { content: [words, more] }, { content: [words, more] }],
+  ["words and data", { content: [words], structuredContent: data }, { content: [words], structuredContent: data }],
+  ["a date inside the data", { content: [words], structuredContent: { ...data, at: new Date(data.at) } }, { content: [words], structuredContent: data }],
+  ["every other kind of content", { content: [image, words, link, file] }, { content: [image, words, link, file] }],
+  ["the protocol's own note beside the content", { content: [words], _meta: meta }, { content: [words], _meta: meta }],
+  ["a field the protocol does not know", { content: [words], other: 1 }, { content: [words] }],
+  // The protocol's schema or the tool contract refuses these answers: the words alone remain.
+  ["a link with a wrong optional field", { content: [words, { ...link, mimeType: 42 }], structuredContent: data }, { content: [words] }],
+  ["a link without its address", { content: [words, { type: "resource_link", name: "report" }] }, { content: [words] }],
+  ["an image whose data is no base64", { content: [words, { ...image, data: "%" }] }, { content: [words] }],
+  ["a file without its content", { content: [words, { type: "resource", resource: { uri: "file:///log" } }] }, { content: [words] }],
+  ["a text with a wrong optional field", { content: [{ ...words, annotations: { priority: "high" } }, more] }, { content: [words, more] }],
+  ["an unknown kind of content", { content: [words, { type: "video" }] }, { content: [words] }],
+  ["an empty place in the content", { content: [null, words] }, { content: [words] }],
+  ["a date as the data", { content: [words], structuredContent: new Date(data.at) }, { content: [words] }],
+  ["a list as the data", { content: [words], structuredContent: [1] }, { content: [words] }],
+  ["a word as the data", { content: [words], structuredContent: "refused" }, { content: [words] }],
+  ["empty data", { content: [words], structuredContent: null }, { content: [words] }],
+  ["data that cannot be sent", { content: [words], structuredContent: circular }, { content: [words] }],
+  ["a number too large to be sent", { content: [words], structuredContent: { n: BigInt(1) } }, { content: [words] }],
+];
+
 describe("a refusal reaches the model as an error, with its words", () => {
-  // name, what the tool answers beside its mark, what the model receives beside the mark
-  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
-    ["words alone", { content: [words] }, { content: [words] }],
-    ["several texts", { content: [words, more] }, { content: [words, more] }],
-    ["words and data", { content: [words], structuredContent: data }, { content: [words], structuredContent: data }],
-    ["a date inside the data", { content: [words], structuredContent: { ...data, at: new Date(data.at) } }, { content: [words], structuredContent: data }],
-    ["every other kind of content", { content: [image, words, link, file] }, { content: [image, words, link, file] }],
-    ["a field the protocol does not know", { content: [words], other: 1 }, { content: [words] }],
-    // The protocol's schema or the tool contract refuses these answers: the words alone remain.
-    ["a link with a wrong optional field", { content: [words, { ...link, mimeType: 42 }], structuredContent: data }, { content: [words] }],
-    ["a link without its address", { content: [words, { type: "resource_link", name: "report" }] }, { content: [words] }],
-    ["an image whose data is no base64", { content: [words, { ...image, data: "%" }] }, { content: [words] }],
-    ["a file without its content", { content: [words, { type: "resource", resource: { uri: "file:///log" } }] }, { content: [words] }],
-    ["a text with a wrong optional field", { content: [{ ...words, annotations: { priority: "high" } }, more] }, { content: [words, more] }],
-    ["an unknown kind of content", { content: [words, { type: "video" }] }, { content: [words] }],
-    ["an empty place in the content", { content: [null, words] }, { content: [words] }],
-    ["a date as the data", { content: [words], structuredContent: new Date(data.at) }, { content: [words] }],
-    ["a list as the data", { content: [words], structuredContent: [1] }, { content: [words] }],
-    ["a word as the data", { content: [words], structuredContent: "refused" }, { content: [words] }],
-    ["empty data", { content: [words], structuredContent: null }, { content: [words] }],
-    ["data that cannot be sent", { content: [words], structuredContent: circular }, { content: [words] }],
-    ["a number too large to be sent", { content: [words], structuredContent: { n: BigInt(1) } }, { content: [words] }],
-  ])("%s", async (_name, answer, received) => {
+  it.each(REFUSALS)("%s", async (_name, answer, received) => {
     handler.mockResolvedValueOnce({ isError: true, ...answer });
-    const { isError, content, structuredContent } = await client.callTool({ name: TOOL, arguments: {} });
-    expect(isError).toBe(true);
-    expect({ content, ...(structuredContent === undefined ? {} : { structuredContent }) }).toEqual(received);
+    const result = await client.callTool({ name: TOOL, arguments: {} });
+    expect(result.isError).toBe(true);
+    const { content, structuredContent, _meta } = result;
+    expect(JSON.parse(JSON.stringify({ content, structuredContent, _meta }))).toEqual(received);
   });
+});
+
+// The in-process call runs through the map the host builds from the same registration.
+// red-first-expect: instead of rejecting
+describe("a refusal fails the in-process call with its words, with or without data", () => {
+  it.each(REFUSALS)("%s", async (_name, answer) => {
+    const { callHostPrimitive } = await import("@/lib/extension-self-mcp");
+    handler.mockResolvedValueOnce({ isError: true, ...answer });
+    const texts = (answer.content as ({ text?: unknown } | null)[]).flatMap((part) => (typeof part?.text === "string" ? [part.text] : []));
+    await expect(callHostPrimitive(TOOL, {})).rejects.toThrow(texts.join("\n"));
+  }, 120_000);
 });
 
 it("any other answer reaches the model as data, as before", async () => {
