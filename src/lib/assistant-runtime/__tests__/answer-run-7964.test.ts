@@ -340,7 +340,8 @@ describe("the run of an answer", () => {
     store.readAgain.mockResolvedValueOnce(alive).mockRejectedValueOnce(new Error("database away")).mockResolvedValue(null);
     let closed = false;
     void readFromElsewhere("r-other", new AbortController().signal, "reader-1").then(() => { closed = true; });
-    await vi.advanceTimersByTimeAsync(8_900);
+    // Two looks of 3 s, and then the 10 s that the log has to take the end of a closed answer.
+    await vi.advanceTimersByTimeAsync(15_900);
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
     expect(closed).toBe(true);
