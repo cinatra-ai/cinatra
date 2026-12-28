@@ -1118,19 +1118,28 @@ export function scanCoreToolTables({ files, packs, readText, repoRoot }) {
 /** `pack-named-value-in-core` (cinatra#4866): the rule id of a name that core writes after a pack. */
 export const PACK_NAMED_VALUE_RULE = "pack-named-value-in-core";
 
-/** The complete short name of every package, `_`-joined, with and without its kind:
- *  `@cinatra-ai/lint-policy-agent` gives `lint_policy` and `lint_policy_agent`. A short name of one
- *  word gives nothing (`image-artifact`), and a name's first words alone give nothing (`email_body`
- *  of `email-body-matcher-skill`): both are ordinary words that core uses for things of its own. */
-function packFullNames(packs) {
+/** The complete short name of every package of `kinds` (`package name => declared kind`), `_`-joined,
+ *  with and without its kind: `@cinatra-ai/lint-policy-agent`, an agent, gives `lint_policy` and
+ *  `lint_policy_agent`. An ending that is not the declared kind belongs to the name. A short name of
+ *  one word gives nothing (`image-artifact`), and a name's first words alone give nothing
+ *  (`email_body` of `email-body-matcher-skill`): both are ordinary words that core uses for things of
+ *  its own. */
+function packFullNames(kinds) {
   const out = new Set();
-  for (const p of packs) {
+  for (const [p, kind] of kinds) {
     const leaf = String(p).replace(/^@[^/]+\//, "");
-    const stem = leaf.replace(ROLE_SUFFIX_RE, "");
+    const ending = [`-${kind}`, `-${kind}s`].find((e) => leaf.endsWith(e));
+    const stem = ending ? leaf.slice(0, -ending.length) : leaf;
     if (!stem.includes("-")) continue;
     for (const name of [stem, leaf]) out.add(name.replaceAll("-", "_"));
   }
   return out;
+}
+
+/** The kind that the manifest of every pinned package declares (`cinatra.kind`, the field the product
+ *  reads), never one guessed from the package's name. A manifest that cannot be read throws. */
+function loadPackKinds(repoRoot, pinnedPacks) {
+  return new Map([...readPinnedManifests(repoRoot, pinnedPacks)].map(([name, manifest]) => [name, manifest?.cinatra?.kind ?? null]));
 }
 
 /** The reader of names written after a pinned pack: `(value) => words | null`. The words are the
@@ -1138,10 +1147,9 @@ function packFullNames(packs) {
  *  when another `_` or `-` follows them. A name that only a connector gives is no answer: connectors
  *  are named after outside systems or with ordinary words (`mcp-server`), and the vendor rules read
  *  them. `reader.mayHold(text)` is the cheap skip. */
-function packNamedValueReader(packs) {
-  const names = [...packs];
-  const read = packFullNames(names.filter((name) => !name.endsWith("-connector")));
-  const runs = [...packFullNames(names)].sort((a, b) => b.length - a.length || a.localeCompare(b));
+function packNamedValueReader(kinds) {
+  const read = packFullNames([...kinds].filter(([, kind]) => kind !== "connector"));
+  const runs = [...packFullNames(kinds)].sort((a, b) => b.length - a.length || a.localeCompare(b));
   if (read.size === 0) return Object.assign(() => null, { mayHold: () => false });
   const run = `(${runs.map((t) => t.split("_").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[_-]")).join("|")})`;
   const start = new RegExp(`^${run}(?![A-Za-z0-9])`);
@@ -6611,6 +6619,7 @@ export function scanRepository({
   connectorManifests = null,
   flowShapeRule = null,
   fieldNameRule = null,
+  packNamedValueRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
@@ -6634,7 +6643,9 @@ export function scanRepository({
   // Like the shape rule, run on full scans and on fixtures that supply this rule's inputs.
   const findings = (fieldNameRule ?? (ports && !declaredTypeIds)) ? fieldNameFindings(repoRoot) : [];
   let kindTables = 0;
-  const packNamedValue = packNamedValueReader(pinnedPacks);
+  // cinatra#4866: the kinds come from the pinned manifests, read where the extension tree is read. A
+  // fixture tree that passes `declaredTypeIds` has none, unless it passes `packNamedValueRule: true`.
+  const packNamedValue = packNamedValueReader((packNamedValueRule ?? !declaredTypeIds) ? loadPackKinds(repoRoot, pinnedPacks) : new Map());
   const packNamedValues = [];
   // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
   // registration loops name the tool tables.

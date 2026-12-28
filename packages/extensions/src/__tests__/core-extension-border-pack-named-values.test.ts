@@ -11,17 +11,27 @@ import { spawnSync } from "node:child_process";
 vi.setConfig({ testTimeout: 180_000 });
 
 const RULE = "pack-named-value-in-core";
-/** A recorded reason names the issue that removes the place, or says after "It stays:" why it stays. */
-const GIVES_A_REASON = /\bcinatra#\d+ removes it\.$|^It stays: (?!It stood in core)\w+(?: [^ ]+){3,}/;
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
 const LEDGER = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-baseline.json");
-const PACKS = ["maple-notes-agent", "harbor-chart-artifact", "reed-writing-skill", "quill-mail-connector", "maple-notes-hub-connector", "email-body-matcher-skill", "image-artifact"];
+/** Made-up packages, each with the kind that its manifest declares. */
+const PACKS: Record<string, string> = {
+  "maple-notes-agent": "agent",
+  "harbor-chart-artifact": "artifact",
+  "reed-writing-skill": "skill",
+  "quill-mail-connector": "connector",
+  "maple-notes-hub-connector": "connector",
+  "email-body-matcher-skill": "skill",
+  "image-artifact": "artifact",
+  "cedar-feed-mcp": "connector",
+  "birch-desk-connector": "agent",
+};
 const FILE = "src/lib/x.ts";
 
 type Finding = { rule: string; file: string; line: number; detail: string };
 type Gate = {
   KNOWN_RULES: Set<string>;
   scanRepository: (options?: Record<string, unknown>) => { findings: Finding[] };
+  unjustifiedBaselineEntries: (doc: { entries: { rule: string; key: string; reason?: string }[] }) => string[];
 };
 const gate = (await import(/* @vite-ignore */ pathToFileURL(path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-gate.mjs")).href)) as Gate;
 
@@ -30,11 +40,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** Every finding named after a pack in a made-up tree that holds `files`, as `rule file:line name`. */
-function pack(files: Record<string, string>): string[] {
+/** Every finding named after a pack in a made-up tree that holds `files`, as `rule file:line name`. A pack of `unread`
+ * is locked and has no manifest in the tree. */
+function pack(files: Record<string, string>, unread: string[] = []): string[] {
   const root = mkdtempSync(path.join(tmpdir(), "border-pack-values-"));
   roots.push(root);
-  const lock = JSON.stringify({ packages: PACKS.map((name) => ({ packageName: `@example-org/${name}` })) });
+  const lock = JSON.stringify({ packages: [...Object.keys(PACKS), ...unread].map((name) => ({ packageName: `@example-org/${name}` })) });
   const tree: Record<string, string> = {
     "cinatra-required-extensions.lock.json": lock,
     "cinatra-dev-extensions.lock.json": lock,
@@ -42,6 +53,12 @@ function pack(files: Record<string, string>): string[] {
     "ledger.json": JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [] }),
     "packages/agents/src/kinds.ts":
       'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "list-picker": { renderer: "x" } };\n',
+    ...Object.fromEntries(
+      Object.entries(PACKS).map(([name, kind]) => [
+        `extensions/example-org/${name}/package.json`,
+        JSON.stringify({ name: `@example-org/${name}`, cinatra: { kind } }),
+      ]),
+    ),
     ...files,
   };
   for (const [file, text] of Object.entries(tree)) {
@@ -57,6 +74,7 @@ function pack(files: Record<string, string>): string[] {
       declaredTypeIds: new Map(),
       singleFamilyKinds: new Map(),
       coreToolRegistrations: [],
+      packNamedValueRule: true,
     })
     .findings.filter((f) => f.rule.startsWith("pack-"))
     .map((f) => `${f.rule} ${f.file}:${f.line} ${f.detail}`);
@@ -81,6 +99,7 @@ describe("core/extension border: names written after a pack", () => {
     ["an object key", "const roles = { maple_notes_sync: 1 };", "maple_notes_sync"],
     ["a quoted object key", 'const roles = { "maple-notes-sync": 1 };', "maple-notes-sync"],
     ["the first piece of a template", "const id = `maple-notes-sync-${run}`;", "maple-notes-sync-${}"],
+    ["an agent whose own name ends like a connector", 'const job = "birch_desk_connector_sync";', "birch_desk_connector_sync"],
     ["a template right after the words", "const id = `maple-notes-${run}`;", "maple-notes-${}"],
   ])("reads %s", (_form, line, name) => {
     // red-first-expect: expected [] to deeply equal
@@ -112,6 +131,9 @@ describe("core/extension border: names written after a pack", () => {
     ["an identifier", "const maple_notes_sync = 1;"],
     ["a connector's words", 'const a = "quill-mail-sync";'],
     ["a connector's longer name over an agent's words", 'const a = "maple_notes_hub_sync";'],
+    ["a connector that is not named as one", 'const a = "cedar_feed_sync";'],
+    ["the whole name of such a connector with more words", 'const a = "cedar-feed-mcp-sync";'],
+    ["an agent's words without an ending that is not its kind", 'const a = "birch_desk_sync";'],
     ["a later piece of a template", "const a = `${run}maple-notes-sync-${run}`;"],
   ])("passes %s", (_form, line) => {
     expect(names(`${line}\n`, "src/lib/x.tsx")).toEqual([]);
@@ -149,6 +171,17 @@ describe("core/extension border: names written after a pack", () => {
     expect(found.sort()).toEqual([`${RULE} ${file}:2 maple-notes-other`, `pack-step-kind-in-core ${file}:1 maple-notes-picker`]);
   });
 
+  it("refuses a locked package whose manifest cannot be read", () => {
+    let refusal = "";
+    try {
+      pack({ [FILE]: "export {};\n" }, ["fern-list-agent"]);
+    } catch (error) {
+      refusal = String(error);
+    }
+    // red-first-expect: The refusal names the package
+    expect(refusal, "The refusal names the package").toContain("@example-org/fern-list-agent");
+  });
+
   it("finds on the product's own tree exactly the recorded places, each with its issue or the reason it stays", () => {
     const doc = JSON.parse(readFileSync(LEDGER, "utf8")) as { rules: string[]; entries: { rule: string; key: string; reason: string }[] };
     const entries = doc.entries.filter((entry) => entry.rule === RULE);
@@ -156,16 +189,9 @@ describe("core/extension border: names written after a pack", () => {
     const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
     // red-first-expect: The scan finds the recorded places
     expect(found.map((f) => `${f.file}::${f.detail}`).sort(), "The scan finds the recorded places").toEqual(entries.map((entry) => entry.key).sort());
-    expect(entries.filter((entry) => !GIVES_A_REASON.test(entry.reason))).toEqual([]);
-  });
-
-  it("refuses a recorded place that names no issue and does not say why it stays", () => {
-    const stood = "It stood in core when this rule landed (cinatra#4866).";
-    const reasons = ["It stays: ", "It stays:", `It stays: ${stood}`, stood, `A job. ${stood}`];
-    expect(reasons.filter((reason) => GIVES_A_REASON.test(reason))).toEqual([]);
-    expect(GIVES_A_REASON.test(`It stays: the job is core's own. ${stood}`)).toBe(true);
-    expect(GIVES_A_REASON.test(`A job. ${stood} cinatra#1 removes it.`)).toBe(true);
-    // red-first-expect: The rule is known
-    expect([...gate.KNOWN_RULES], "The rule is known").toContain(RULE);
+    // Whether a reason is given is the gate's own question.
+    expect(gate.unjustifiedBaselineEntries({ entries })).toEqual([]);
+    const reasons = { none: "It stays: ", short: "It stays: Core owns prefill." };
+    expect(gate.unjustifiedBaselineEntries({ entries: Object.entries(reasons).map(([key, reason]) => ({ rule: RULE, key, reason })) })).toEqual([`${RULE}::none`]);
   });
 });

@@ -1294,7 +1294,8 @@ core is a name of the blog family; the family declares it, and core reads the de
 
 The words come from the two extension locks: the complete short name of a package, with or without
 its kind, when that name has two or more words (`blog-post-artifact` gives `blog post` and
-`blog post artifact`). Two readings of `pack-named-core-tool` are left out here, because core uses
+`blog post artifact`). The kind is the one the package's manifest declares (`cinatra.kind`), never one
+read from the package's name; a locked package without a readable manifest stops the check. Two readings of `pack-named-core-tool` are left out here, because core uses
 such words for things of its own: the first words of a longer name (`email body` of
 `email-body-matcher-skill`), and a name of one word with its kind (`image artifact`).
 
@@ -1319,7 +1320,7 @@ name and file.
 | `"maple-notes:sync"`, another sign after the words | no |
 | A text with a space, for example a message or a statement in SQL | no |
 | Text between JSX tags, a comment, an identifier, an unquoted member of a type | no |
-| A name of a connector package, for example `quill-mail-connector`, also when it is longer than the agent's (`maple-notes-hub-connector` and `"maple_notes_hub_sync"`) | no |
+| A name of a package that declares the kind `connector`, for example `quill-mail-connector`, however the package is named, also when it is longer than the agent's (`maple-notes-hub-connector` and `"maple_notes_hub_sync"`) | no |
 
 Connectors are left out because they are named after an outside system, which the vendor rules read,
 or with ordinary words such as `mcp-server`. A name that an older pack rule reports in the same file
