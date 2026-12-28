@@ -4,7 +4,8 @@
 
 // PURE SVG sanitizer — given raw SVG text, return a bounded inline data URI
 // or null. Defends the host card surface from a hostile/marketplace logo asset. It
-// reads names and values, not whether the document is complete.
+// reads by patterns and is no XML reader: it turns down some valid documents, and does not
+// see whether a document is complete or a name outside ASCII.
 // A logo icon needs only a tiny shape/group/gradient vocabulary, so this FAILS
 // CLOSED via an ALLOWLIST of element + attribute names (rather than a fragile
 // denylist that namespace-prefixes / CSS-escapes can slip past): every tag and
@@ -39,11 +40,11 @@ export function sanitizeSvgToDataUri(svg) {
   if (/&#/.test(s) || /&(?!(?:amp|lt|gt|quot|apos);)[a-z0-9]+;/i.test(s)) return null;
   if (/\\/.test(s)) return null;
   if (/<!doctype|<!entity|<!\[cdata/i.test(s)) return null;
-  // Element allowlist — every (possibly-namespaced) tag name must be safe; a
-  // namespace prefix (`ns:script`) is rejected outright.
+  // Element allowlist — every tag name must be safe; the list holds no name with a
+  // namespace prefix (`ns:script`), so each such name is rejected.
   for (const m of s.matchAll(/<\s*\/?\s*([a-zA-Z_][\w.:-]*)/g)) {
     const tag = m[1].toLowerCase();
-    if (tag.includes(":") || !ALLOWED_SVG_TAGS.has(tag)) return null;
+    if (!ALLOWED_SVG_TAGS.has(tag)) return null;
   }
   // Attribute allowlist — every attribute name must be safe; xmlns / xmlns:* and
   // the xml: namespace are the only permitted namespaced attrs (declarations
@@ -55,19 +56,17 @@ export function sanitizeSvgToDataUri(svg) {
   }
   // Attribute VALUES must carry no external-reference vector. xmlns/xmlns:* alone
   // legitimately hold the SVG namespace URI; every other quoted attribute value
-  // is rejected if it contains a scheme (`://`), an external `url()` (anything
-  // but an internal `url(#id)`), or any CSS function that can fetch a resource
+  // is rejected if it contains a scheme (`://`) or any CSS function that can fetch a resource
   // (image-set / cross-fade / image() / element() / paint() / src() / -webkit-*).
   for (const m of s.matchAll(/([a-zA-Z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
     const name = m[1].toLowerCase();
     if (name === "xmlns" || name.startsWith("xmlns:")) continue;
     const value = m[2] ?? m[3] ?? "";
     if (/:\/\//.test(value)) return null;
-    if (/url\((?!\s*['"]?\s*#)/i.test(value)) return null;
     if (/(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(/i.test(value)) return null;
     if (/-webkit-/i.test(value)) return null;
   }
-  // Belt-and-suspenders: no external url(...) anywhere (only internal url(#id)).
+  // No external url(...) anywhere, in a value or outside one (only internal url(#id)).
   if (/url\((?!\s*['"]?\s*#)/i.test(s)) return null;
   return `data:image/svg+xml;base64,${Buffer.from(s, "utf8").toString("base64")}`;
 }

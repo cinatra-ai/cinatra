@@ -119,7 +119,7 @@ describe("install road: no process (cinatra#7010)", () => {
   it("does not start the dry-run pack for the logo rule", async () => {
     const runs = fakeNpm(["package.json"]);
     const pkg = { name: "@example-org/made-up-skill", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
-    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg></svg>", "src/setup-page.tsx": "export default null;" });
+    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg/>", "src/setup-page.tsx": "export default null;" });
 
     expect(await rulesAtInstall(dir)).toEqual(["roles.setup-page-file-outside-connector"]);
     expect(runs()).toBe(0);
