@@ -1059,6 +1059,85 @@ describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: no
   });
 });
 
+// A file goes with an answer that has no words: a field that may stay empty, a question without a field, a component
+// that sends what the question does not declare. The run receives what it receives without a file, and the file.
+const APPROVED = "[Approved by operator]";
+const optional = (...names: string[]) => ({
+  type: "object",
+  properties: Object.fromEntries(names.map((n) => [n, { type: "string", title: n }])),
+});
+const WITHOUT_WORDS: Array<[string, unknown, string]> = [
+  ["one field that may stay empty", optional("topic"), "{}"],
+  ["a userResponse that may stay empty", optional("userResponse"), "{}"],
+  ["two fields that may stay empty", optional("topic", "tone"), "{}"],
+  ["no field", { type: "object", properties: {} }, APPROVED],
+  ["a field named approved alone", { type: "object", properties: { approved: { type: "boolean" } } }, APPROVED],
+];
+describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a file goes with an answer that has no words", (surface, draw) => {
+  beforeEach(() => {
+    windowScreen.current = null;
+  });
+
+  it.each(WITHOUT_WORDS)(`${surface}: %s`, async (_what, schema, words) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+    draw();
+    await attachFile();
+    await pressContinue();
+    expect(sentText()).toBe(withFile(words));
+  });
+
+  /** A component that hands over `value` when its button is pressed. */
+  const component = (id: string, value: unknown, rest: Record<string, unknown>) =>
+    fieldRendererRegistry.register({
+      id,
+      priority: 100,
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === id,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange(value)}>
+          Hand it over
+        </Button>
+      )) as never,
+      ...rest,
+    } as never);
+  const handOver = async () => {
+    const button = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Hand it over");
+    await waitFor(() => expect(button()).toBeDefined());
+    await act(async () => fireEvent.click(button()!));
+  };
+
+  it(`${surface}: a component that sends values the question does not declare`, async () => {
+    const id = "@cinatra-test/drawn-agent:sends";
+    component(id, { picked: "a" }, { drawsOwnSubmit: true });
+    ask(id, { type: "object", properties: {} });
+    draw();
+    await attachFile();
+    await handOver();
+    await waitFor(() => expect(flow.sendTask).toHaveBeenCalledTimes(1));
+    expect(sentText()).toBe(withFile(APPROVED));
+  });
+
+  it(`${surface}: a note a component wrote stays the answer beside the file`, async () => {
+    const id = "@cinatra-test/drawn-agent:notes";
+    component(id, { approvalNote: "Looks good" }, { midRunHitl: true });
+    ask(id, { type: "object", properties: {} });
+    draw();
+    await attachFile();
+    await handOver();
+    await pressContinue();
+    expect(sentText()).toBe(withFile("Looks good"));
+  });
+
+  it(`${surface}: a context question without a candidate keeps its empty selection beside the file`, async () => {
+    const id = "@cinatra-test/drawn-agent:context-selector";
+    component(id, {}, { midRunHitl: true });
+    ask(id, { type: "object", properties: {} }, { slotMeta: { slotId: "slot-1", resolutionMode: "manual" }, selectedRefs: [] });
+    draw();
+    await attachFile();
+    await pressContinue();
+    expect(sentText()).toBe(withFile(JSON.stringify({ slotId: "slot-1", resolutionMode: "manual", selectedRefs: [] })));
+  });
+});
+
 describe("carryGateAnswer: files beside an answer that already has its words", () => {
   const carry = (payload: unknown, attachments: unknown[] = [ATTACHED]) =>
     carryGateAnswer({ reviewTaskId: TASK, schema: ADDRESS, payload, attachments: attachments as never[] });
@@ -1068,6 +1147,23 @@ describe("carryGateAnswer: files beside an answer that already has its words", (
     // A form's own answer can read as an object with a text; without files in it, it holds none yet.
     expect(carry({ userResponse: '{"text":"a"}' })).toEqual({ userResponse: withFile('{"text":"a"}') });
     expect(carry({ approvalNote: " a b " })).toEqual({ approvalNote: " a b ", userResponse: withFile("a b") });
+  });
+
+  it("an answer without words takes the files beside the approval, and is the same payload without a file", () => {
+    const words = { text: "[Approved by operator]", attachments: [ATTACHED] };
+    for (const [schema, payload] of [
+      [ONE_FIELD, { topic: "" }],
+      [ONE_FIELD, null],
+      [{ type: "object", properties: {} }, { picked: "a" }],
+      [{ type: "string" }, ""],
+      [{}, null],
+    ]) {
+      const given = { reviewTaskId: TASK, schema, payload };
+      expect(carryGateAnswer({ ...given, attachments: [] })).toBe(payload);
+      const sent = carryGateAnswer({ ...given, attachments: [ATTACHED] as never[] }) as Record<string, unknown>;
+      expect(sent).toMatchObject(payload === null || payload === "" ? {} : (payload as object));
+      expect(JSON.parse(sent.userResponse as string)).toEqual(words);
+    }
   });
 
   it("an answer without files, one that carries its files already and a Try again are the same payload", () => {

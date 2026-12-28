@@ -2319,38 +2319,22 @@ export function AgenticRunPanel({
             }
             answered = withGateBoxAnswer(bufferedHitlValue, box);
           }
-          // The visible Continue may need to wrap the WayFlow `userResponse`
-          // with the envelope when paperclip attachments are pending, but must
-          // preserve any renderer-authored `userResponse` already on
-          // `bufferedHitlValue` (the renderer writes it via
-          // `onChange({userResponse: ...})` — see auditor / campaign /
-          // email-drafts renderers). Three cases:
-          //   1. setup gate => no userResponse at all;
-          //   2. non-setup, no attachments => keep whatever the renderer wrote
-          //      (or omit if it wrote none; review-task-actions falls back to
-          //      "[Approved by operator]");
-          //   3. non-setup, attachments present => wrap the renderer's text (or
-          //      the server's default text) with the envelope
-          //      (applyAttachmentEnvelopeUserResponseOnly).
+          // The pending attachments are not put in here: the submit core lays
+          // them around the finished answer (cinatra#7570). Wrapped before it,
+          // they would stand around the approval marker, and the context
+          // selection and a renderer's note below would be lost.
           // Compute payload synchronously from current state to avoid a setState read race.
           let nextBuffered: Record<string, unknown> = {
             ...answered,
             approved: true,
             approvedAt: new Date().toISOString(),
           };
-          // cinatra#5649: the fields' answer goes in before the attachments are
-          // wrapped around the text, or they would be wrapped around the marker.
+          // cinatra#5649: the fields' answer goes into the text.
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
             schema: effectiveHitlContext.inputSchema,
             payload: nextBuffered,
           }) as Record<string, unknown>;
-          if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
-            nextBuffered = applyAttachmentEnvelopeUserResponseOnly(
-              nextBuffered,
-              pendingAttachmentsRef.current,
-            );
-          }
           // #817: context-selector gate — synthesize the selection envelope
           // when the renderer emitted none (zero-candidate slot). A real
           // toggle already set bufferedHitlValue.userResponse — the helper
@@ -2361,7 +2345,7 @@ export function AgenticRunPanel({
             nextBuffered,
           );
           // cinatra#3380 — a key the gate declares and the renderer wrote is sent
-          // as the renderer wrote it, over approved, approvedAt and the wrap above.
+          // as the renderer wrote it, over approved, approvedAt and the answer above.
           if (opts?.declaredSchema) {
             nextBuffered = withDeclaredRendererValues(
               opts.declaredSchema,

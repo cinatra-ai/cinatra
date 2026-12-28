@@ -607,7 +607,7 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
 }
 
 /**
- * AgenticRunPanel's visible-Continue attachment wrap. Only enters the wrap
+ * The attachment wrap of AgenticRunPanel's Reject. Only enters the wrap
  * when attachments are pending; PRESERVES a renderer-authored string
  * `userResponse`, else falls back to the server default text
  * ("[Approved by operator]" — mirrors review-task-actions).
@@ -616,9 +616,9 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
  * (attachment-envelope-payload.ts), which the orchestrator panel uses and
  * which also consults `approvalNote` (pickLegacyResumeText precedence).
  * The two panels' precedence divergence is pre-existing behavior; unifying
- * it would change the WayFlow resume text for AgenticRunPanel gates whose
- * renderer buffered an approvalNote without a userResponse. Keep them
- * distinct until that alignment is decided deliberately.
+ * it would change what a Reject beside a buffered approvalNote sends. Every
+ * other answer of the run panel gets its files in `carryGateAnswer`, which
+ * reads the note as the server does.
  */
 export function applyAttachmentEnvelopeUserResponseOnly(
   payload: Record<string, unknown>,
@@ -1639,7 +1639,8 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
- *  - Nothing answered: the payload as it is.
+ *  - Nothing answered: the payload as it is, or, with files, the approval
+ *    marker the server sends for it, and the files beside it.
  *
  * `attachments` join the answer, whether it is put into words here or carries
  * its words already (a field named `userResponse`, cinatra#7570). A Try again
@@ -1664,8 +1665,11 @@ export function carryGateAnswer(args: {
     const isAgain = ownValue(given, "choiceRetryRecord") !== undefined;
     return isAgain || attachments.length === 0 ? payload : attach(given, spoken);
   }
+  // No words: the payload as it is, or, with files, the approval the server would send in their place.
+  const withoutWords = () => (attachments.length === 0 ? payload : attach(given, APPROVAL_MARKER));
   if (asksForOneValue(schema) || declaresNoField(schema)) {
-    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
+    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload)) return withoutWords();
+    if (holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
   }
@@ -1678,7 +1682,7 @@ export function carryGateAnswer(args: {
     return payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : withoutWords();
 }
 
 /**

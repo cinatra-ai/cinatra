@@ -849,41 +849,22 @@ function HitlApprovalCard({
     prevGateTaskIdRef.current = gateTaskId;
   }
 
-  // This panel has three approveReviewTask submit paths: main handleContinue
-  // plus two renderer-owned inline submits. Without wrapping all three,
-  // attachments captured by the visible paperclip can be silently dropped if
-  // the user submits via a renderer-inline button. This helper applies the same
-  // envelope rules at each call site: only enter the wrap on non-setup gates
-  // AND attachments.length > 0; PRESERVE renderer-authored userResponse;
-  // fallback "[Approved by operator]" mirrors the server default. Returns the
-  // possibly modified payload; passes through primitive/array payloads unchanged
-  // because those paths emit no userResponse.
-  // The person's answer goes into the text the run resumes with first
-  // (cinatra#5649), so the envelope is wrapped around it and not the marker.
-  const withAnswer = (payload: unknown): unknown =>
+  // The person's answer goes into the text the run resumes with
+  // (cinatra#5649), and the waiting files beside it (cinatra#7570), by the one
+  // rule of every run surface. The main Continue adds its files later, after
+  // its note and its context selection; the two submits a renderer owns send
+  // what `withAttachmentEnvelope` returns.
+  const withAnswer = (payload: unknown, attachments: ReadonlyArray<LlmAttachmentRef> = []): unknown =>
     interruptContext
       ? carryGateAnswer({
           reviewTaskId: interruptContext.reviewTaskId,
           schema: interruptContext.schema,
           payload,
+          attachments,
         })
       : payload;
-  const withAttachmentEnvelope = (handedOver: unknown): unknown => {
-    const payload = withAnswer(handedOver);
-    if (pendingAttachmentsRef.current.length === 0) return payload;
-    if (!interruptContext) return payload;
-    if (isSetupGateTaskId(interruptContext.reviewTaskId)) return payload;
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      // Primitive / array payloads are renderer-shaped and don't have
-      // a userResponse channel here; attachments captured under this path are
-      // intentionally not mirrored into the payload.
-      return payload;
-    }
-    return applyAttachmentEnvelope(
-      payload as Record<string, unknown>,
-      pendingAttachmentsRef.current,
-    );
-  };
+  const withAttachmentEnvelope = (handedOver: unknown): unknown =>
+    withAnswer(handedOver, pendingAttachmentsRef.current);
 
   // THE WINDOW'S OWN MOUNT (cinatra#3188 item 3). The target used to be
   // `document.querySelector("main")` — the page frame — which put the window at
