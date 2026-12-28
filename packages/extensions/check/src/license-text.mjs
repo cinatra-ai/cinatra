@@ -46,7 +46,7 @@ const LICENSE_WORDING = {
 // The characters of a plain text: ASCII, Latin letters and the usual typographic marks.
 const PLAIN = /^[\t\n\f\r -~\u00A0-\u00AC\u00AE-\u024F\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2026]*$/;
 // What can be markup in it: a tag, a reference, a link, a footnote, or a split word.
-const MARKUP = /[<>\\^]|&(?=[\w#])|\](?=[([:{])|[a-z](?:-\s*[\n\r\f]|\u2013)/i;
+const MARKUP = /[<>\\^]|&(?=[\w#])|\](?=[([:{])|[a-z](?:-\s*[\n\r\f]|[\u2013\u2014])/i;
 
 function words(text) {
   const read = text

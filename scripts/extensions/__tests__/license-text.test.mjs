@@ -72,6 +72,7 @@ describe("reported", () => {
     ["only the short notice of the license", "Apache-2.0", NOTICE],
     ["a text with two sections in the other order", "Apache-2.0", swapped],
     ["a blank file", "MIT", " \n"],
+    ["another text with the usual typographic marks", "Apache-2.0", `\u2022 \u201CExample\u201D \u2014 it\u2019s \u2018made up\u2019\u2026\nCopyright \u00A9 2024\u20132026 M\u00FCller & S\u00F6hne\n\n${MIT}`],
   ])("%s", (_, license, text) => {
     const [first, ...rest] = found({ license }, { LICENSE: text });
     expect(rest).toEqual([]);
@@ -82,11 +83,11 @@ describe("reported", () => {
 
   it("the text of Apache-2.0 without any one of its sections", () => {
     expect(PARTS).toHaveLength(10);
-    for (let n = 1; n < PARTS.length; n += 1) expect(found({ license: "Apache-2.0" }, { LICENSE: without(n) }), `section ${n}`).toHaveLength(1);
+    for (let n = 1; n < PARTS.length; n += 1) expect(found({ license: "Apache-2.0" }, { LICENSE: without(n) }).map((f) => f.rule), `section ${n}`).toEqual([RULE]);
   });
 
   it("the text of MIT without any one of its sentences", () => {
-    for (const sentence of SENTENCES) expect(found({ license: "MIT" }, { LICENSE: MIT.replace(sentence, "") }), sentence).toHaveLength(1);
+    for (const sentence of SENTENCES) expect(found({ license: "MIT" }, { LICENSE: MIT.replace(sentence, "") }).map((f) => f.rule), sentence).toEqual([RULE]);
   });
 
   it("the text of MIT without any one word of its sentences", () => {
@@ -109,7 +110,7 @@ describe("reported", () => {
   });
 
   it.each(["LICENSE.md", "license.txt", "COPYING"])("another text in the file %s", (file) => {
-    expect(found({ license: "MIT" }, { [file]: APACHE }).map((f) => f.file)).toEqual([file]);
+    expect(found({ license: "MIT" }, { [file]: APACHE }).map((f) => [f.rule, f.file])).toEqual([[RULE, file]]);
   });
 });
 
@@ -132,9 +133,11 @@ describe("a text that is not plain is not judged", () => {
     ["a footnote", MIT.replace("this software", "this software[^1]")],
     ["bytes of another encoding", MIT.replace("hereby", "here\uFFFDby")],
     ["a word split before a mark of a comment", MIT.replace("hereby", "here-\n# by")],
-    ["a word split by a dash", MIT.replace("NONINFRINGEMENT", "NON\u2013INFRINGEMENT")],
+    ["a word split before a mark of a comment, with other line ends", MIT.replace("hereby", "here-\r# by")],
+    ["a word split before a mark of a comment, with a space before the line end", MIT.replace("hereby", "here- \n# by")],
+    ["a word split by a short dash", MIT.replace("NONINFRINGEMENT", "NON\u2013INFRINGEMENT")],
+    ["a word split by a long dash", MIT.replace("NONINFRINGEMENT", "NON\u2014INFRINGEMENT")],
     ["a word split by a page break", MIT.replace("hereby", "here-\fby")],
-    ["the same with other line ends", MIT.replace("hereby", "here-\r# by")],
   ])("%s gives a hint and no refusal", (_, text) => {
     expect(text).not.toBe(MIT);
     const [first, ...rest] = found({ license: "MIT" }, { "LICENSE.md": text });
