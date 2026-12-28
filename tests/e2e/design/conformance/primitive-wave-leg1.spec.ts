@@ -327,7 +327,17 @@ for (const { name: palette, theme } of PALETTES) {
       test.describe(pack, () => {
         openInPack(test, pack);
 
-        test("each alert shows the one icon of its tone, in the colour of its text", async ({ page }) => {
+        // Left of the text, with its middle on the first line of the text.
+        const expectBeside = async (icon: Locator, text: Locator, name: string) => {
+          const [mark, words] = [(await icon.boundingBox())!, (await text.boundingBox())!];
+          const line = parseFloat(await style(text, "line-height"));
+          const middle = mark.y + mark.height / 2;
+          expect(mark.x + mark.width, `${name}: left of the text`).toBeLessThan(words.x);
+          expect(middle, `${name}: not above the first line`).toBeGreaterThan(words.y);
+          expect(middle, `${name}: not below the first line`).toBeLessThan(words.y + line);
+        };
+
+        test("each alert shows the one icon of its tone, in the colour of its title", async ({ page }) => {
           await open(page, theme);
           await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
           for (const [variant, glyph] of [
@@ -348,10 +358,10 @@ for (const { name: palette, theme } of PALETTES) {
               await expect(alert.locator('[data-slot="alert-action"]')).toHaveCSS("position", "absolute");
             }
             expect(await box(icon)).toEqual({ width: 16, height: 16 });
-            expect(await style(icon, "color")).toBe(await style(alert, "color"));
-            const titleLeft = await title.evaluate((el) => el.getBoundingClientRect().left);
-            expect(await icon.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(titleLeft);
-            expect(await description.evaluate((el) => el.getBoundingClientRect().left)).toBe(titleLeft);
+            expect(await style(icon, "color"), variant).toBe(await style(title, "color"));
+            await expectBeside(icon, title, variant);
+            const [titleBox, textBox] = [await title.boundingBox(), await description.boundingBox()];
+            expect(textBox!.x).toBe(titleBox!.x);
           }
 
           const custom = page.locator(`${seam("alert")} [data-wave-variant="custom"]`);
@@ -359,11 +369,7 @@ for (const { name: palette, theme } of PALETTES) {
           await expect(custom.locator("svg:visible")).toHaveCount(1);
 
           const body = page.locator(`${seam("alert")} [data-wave-variant="description"]`);
-          const iconRight = await body.locator("svg").evaluate((el) => el.getBoundingClientRect().right);
-          const textLeft = await body.locator('[data-slot="alert-description"]').evaluate(
-            (el) => el.getBoundingClientRect().left,
-          );
-          expect(textLeft).toBeGreaterThan(iconRight);
+          await expectBeside(body.locator("svg"), body.locator('[data-slot="alert-description"]'), "description");
         });
       });
     }
