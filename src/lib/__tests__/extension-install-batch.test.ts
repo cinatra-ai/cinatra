@@ -941,6 +941,20 @@ describe("installExtensionWithDependencies — member failure ⇒ abort + invers
     expect(h.rowIdsFor("@cinatra-ai/dep-a")).toEqual([h.preExistingRowIds[0]]);
   });
 
+  it("keeps the batch open when another installation has the turn during the undo", async () => {
+    const h = makeHarness({ plan: [member("@cinatra-ai/dep-a"), member(ROOT)], installFail: ROOT });
+    (h.deps.uninstallMemberRowScoped as ReturnType<typeof vi.fn>).mockRejectedValue(
+      Object.assign(new Error("Another installation is running. Try again in a moment."), {
+        code: "EXTENSION_CHANGE_IN_PROGRESS",
+      }),
+    );
+    await expect(installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps))
+      .rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST", message: "The installation was interrupted." });
+    const batch = [...h.ledgerRows.values()][0]!;
+    expect(batch.phase).toBe("installing");
+    expect(batch.members.find((m) => m.packageName === "@cinatra-ai/dep-a")!.status).toBe("installed");
+  });
+
   it("a failed compensation marks the member compensation-failed, the batch failed, and the error says ROLLBACK INCOMPLETE", async () => {
     const h = makeHarness({
       plan: [member("@cinatra-ai/dep-a"), member(ROOT)],

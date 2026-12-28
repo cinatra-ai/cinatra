@@ -1,4 +1,4 @@
-import { assertExtensionLifecycleLockHeld } from "./extension-lifecycle-database-lock";
+import { bindToExtensionLifecycleLock } from "./extension-lifecycle-database-lock";
 /**
  * The FORCE-DELETE run pre-clean, extracted from `store.ts` (cinatra#1705 AC9).
  *
@@ -107,7 +107,7 @@ export async function removeReferencingRunRows(
     // Best-effort: log + continue on failure rather than abort the whole
     // force-delete.
     const schemaForCleanup = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
-    await assertExtensionLifecycleLockHeld();
+    await bindToExtensionLifecycleLock(tx);
     try {
       await tx.execute(sql.raw(
         `DELETE FROM "${schemaForCleanup.replaceAll('"', '""')}"."extension_co_owners"
@@ -161,7 +161,6 @@ export async function removeReferencingRunRows(
     const forksResult = await tx
       .delete(agentForks)
       .where(eq(agentForks.forkedTemplateId, templateId));
-    await assertExtensionLifecycleLockHeld();
     return {
       agent_runs: runsResult.rowCount ?? 0,
       agent_versions: versionsResult.rowCount ?? 0,

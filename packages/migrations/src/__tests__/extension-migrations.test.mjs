@@ -149,6 +149,21 @@ describe("the proxy's two rewrites and the role switch", () => {
     expect(run).toEqual(["ROLLBACK;"]);
   });
 
+  it("hands the open transaction to the caller right after BEGIN", async () => {
+    // red-first-expect: to deeply equal
+    const run = [];
+    const proxy = createExtensionRoleClient({
+      raw: { query: async (sql) => { run.push(String(sql)); return { rows: [] }; } },
+      roleName: "ext_acme_note",
+      ledger,
+      pendingNames: newPending(),
+      markedAsRun: [],
+      beforeWrite: async (inside) => { await inside?.("SELECT tie"); },
+    });
+    for (const sql of ["BEGIN;", "COMMIT;"]) await proxy.query(sql);
+    expect(run).toEqual(["BEGIN;", "SELECT tie", "COMMIT;"]);
+  });
+
   it("resets the role even when the extension's statement raises", async () => {
     const raw = recordingClient();
     const inner = raw.query.bind(raw);

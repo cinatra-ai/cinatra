@@ -276,7 +276,7 @@ if (job) {
       expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
     }
 
-    it.each(["run lookup", "last delete"] as const)("rolls back the purge transaction on loss during the %s", async (step) => {
+    it.each(["run lookup", "last delete"] as const)("ends the purge transaction as a whole, before the next server starts, on loss during the %s", async (step) => {
       const agents = await import("@cinatra-ai/agents/store");
       const id = randomUUID();
       const packageName = "@x7108/" + id;
@@ -291,26 +291,26 @@ if (job) {
       const proto = Client.prototype as unknown as { query(...args: unknown[]): Promise<unknown> };
       const query = proto.query;
       const cut = step === "run lookup" ? /^select .*from .*"agent_runs"/i : /^delete from .*"agent_templates"/i;
+      const { withDatabaseLock } = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
       let interrupted = false;
-      const deletes: string[] = [];
       const spy = vi.spyOn(proto, "query").mockImplementation(function (this: Client, ...args) {
         const sql = String((args[0] as { text?: string }).text ?? args[0]);
-        if (interrupted && /^delete /i.test(sql)) deletes.push(sql);
         const pending = query.apply(this, args);
-        if (!cut.test(sql)) return pending;
+        if (interrupted || !cut.test(sql)) return pending;
         interrupted = true;
-        return Promise.all([pending, disconnect()]).then(([result]) => result);
+        return Promise.all([pending, disconnect().then(() =>
+          expect(withDatabaseLock(Date.now() + 2500, new Error("still open"), async () => true)).rejects.toThrow("still open"),
+        )]).then(([result]) => result);
       });
       try {
         await expect((await lock())(() => agents.purgeAgentTemplateAtomic(packageName)))
           .rejects.toMatchObject({ code: "EXTENSION_LOCK_LOST" });
         expect(interrupted).toBe(true);
-        expect(deletes).toEqual([]);
       } finally {
         spy.mockRestore();
       }
       for (const table of ["agent_runs", "agent_versions", "agent_forks", "agent_templates"]) {
-        expect((await db.query(`SELECT id FROM "${schema}"."${table}" WHERE id = $1`, [id])).rows).toEqual([{ id }]);
+        expect((await db.query(`SELECT id FROM "${schema}"."${table}" WHERE id = $1`, [id])).rows).toEqual([]);
       }
     });
 
@@ -599,10 +599,14 @@ if (job) {
         expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
         return [];
       };
-      const tx = { select: () => ({ from: () => ({ where }) }), update };
+      const sent: string[] = [];
+      const execute = async (query: unknown) => void sent.push(JSON.stringify(query));
+      const tx = { select: () => ({ from: () => ({ where }) }), update, execute };
       await expect((await lock())(() => write(tx as never, {
         extensionId: "@x7108/dashboards", organizationId: orgId, actor: { userId: "admin" } as never,
       }))).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+      // The next server waits for this transaction, not only this one for the lock.
+      expect(sent).toEqual([expect.stringContaining("pg_advisory_xact_lock_shared")]);
       expect(update).not.toHaveBeenCalled();
     });
 
@@ -671,7 +675,9 @@ if (job) {
       const storeDir = await mkdtemp(path.join(work, "host-"));
       await mkdir(path.join(storeDir, "migrations"));
       await writeFile(path.join(storeDir, "package.json"), JSON.stringify({ name: packageName, cinatra: { migrationsDir: "migrations" } }));
-      await writeFile(path.join(storeDir, "migrations", name + ".mjs"), "export function up() {}");
+      await writeFile(path.join(storeDir, "migrations", name + ".mjs"),
+        // Divides by zero unless its own transaction is tied to the lock.
+        `export function up(pgm) { pgm.sql("SELECT 1 / count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND mode = 'ShareLock'"); }`);
       const apply = () => applyExtensionMigrationsFromStore({ storeDir, packageName, schema });
       const marked = async () => {
         const { rows: [{ found }] } = await db.query("SELECT to_regclass($1) AS found", [`"${schema}".pgmigrations`]);
@@ -697,7 +703,7 @@ if (job) {
       }
     });
 
-    it("finishes the undo of a failed batch at the next start when the lock is lost during it", async () => {
+    it.each(["is lost", "is taken"])("finishes the undo of a failed batch at the next start when the lock %s during it", async (how) => {
       const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
       const { installExtensionWithDependencies, makeDefaultInstallBatchSagaDeps, sweepStaleInstallBatches } =
         await import("@/lib/extension-install-batch");
@@ -709,7 +715,9 @@ if (job) {
         await installMember(member, who);
         if (member.packageName === packageName) throw new Error("activation failed");
       };
-      deps.uninstallMemberRowScoped = async () => (await lock())(async () => {
+      deps.uninstallMemberRowScoped = how === "is taken" ? async () => {
+        throw Object.assign(new Error("busy"), { code: "EXTENSION_CHANGE_IN_PROGRESS" });
+      } : async () => (await lock())(async () => {
         await disconnect();
         await guard.assertExtensionLifecycleLockHeld();
       });
@@ -781,19 +789,18 @@ if (job) {
       ["create shadow", "objects", 2],
       ["update template", "agent_templates", 1],
       ["update shadow", "objects", 2],
+      ["update flow", "agent_templates", 1],
       ["version", "agent_versions", 1],
       ["force delete", "agent_versions", 1],
-      ["force delete commit", "agent_versions", 2],
       ["install access", "extension_access_policy", 1],
       ["copied owners", "skill_package_co_owners", 1],
       ["agent access", "extension_access_policy", 1],
       ["ownership update", "agent_templates", 1],
       ["permissions", "extension_co_owners", 1],
       ["delete template", "agent_templates", 2],
-      ["delete commit", "agent_templates", 4],
-      ["delete shadow", "objects", 5],
+      ["delete shadow", "objects", 3],
       ["purge", "agent_templates", 1],
-      ["purge shadow", "objects", 12],
+      ["purge shadow", "objects", 2],
       ["revoke admissions", "metadata", 1],
       ["settings", "metadata", 1],
       ["secrets", "metadata", 2],
@@ -805,7 +812,25 @@ if (job) {
       await exercise(write, table, boundary, true);
     });
 
-    async function exercise(write: string, table: string, boundary: number, lose: boolean) {
+    // One row for each kind of transaction that writes under the lock.
+    it.each([
+      ["install", "installed_extension"],
+      ["archive", "installed_extension"],
+      ["source", "installed_extension"],
+      ["dependencies", "extension_dependency_edge"],
+      ["reanchor", "installed_extension"],
+      ["side by side", "installed_extension"],
+      ["finalize op", "extension_install_ops"],
+      ["agent access", "extension_access_policy"],
+      ["update flow", "agent_templates"],
+      ["delete template", "agent_templates"],
+      ["force delete", "agent_versions"],
+      ["purge", "agent_templates"],
+    ])("holds the next server back until the open transaction of %s ends", async (write, table) => {
+      await exercise(write, table, 1, "open");
+    });
+
+    async function exercise(write: string, table: string, boundary: number, lose: boolean | "open") {
       const guard = await import("@cinatra-ai/agents/extension-lifecycle-database-lock");
       const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const ops = await import("@/lib/extension-install-ops");
@@ -941,6 +966,12 @@ if (job) {
               : { outcome: "activated", activatedClaims: 1, replayedOperationIds: [] };
           });
         }
+        if (write === "side by side") {
+          await db.query(`UPDATE "${schema}".installed_extension SET is_default = false WHERE id = $1`, [row.id]);
+          await db.query(`INSERT INTO "${schema}".installed_extension
+            SELECT (jsonb_populate_record(t, jsonb_build_object('id', $2::text, 'is_default', true, 'version', '2.0.0'))).*
+            FROM "${schema}".installed_extension t WHERE id = $1`, [row.id, randomUUID()]);
+        }
         const opts = { actor: { source: "ui" }, reason: "lock test" };
         run = write === "install" ? () => registry.install("artifact", ref, actor)
           : write === "retire all scopes" ? async () => (await import("@cinatra-ai/extensions")).fireExtensionArtifactClaimArchivalAllScopes({
@@ -957,6 +988,7 @@ if (job) {
             versionConstraint: { kind: "exact", version: "1.0.0" },
           }], opts)
           : write === "uninstall" ? () => lifecycle.transitionExtensionLifecycle(row.id, "uninstall", opts)
+          : write === "side by side" ? () => lifecycle.deleteSideBySideVersionRow(row.id)
           : write === "scoped compensation" ? () => lifecycle.deleteScopedCanonicalRow(row.id)
           : () => registry.archive("artifact", ref, actor);
       } else {
@@ -973,6 +1005,7 @@ if (job) {
           : write.startsWith("force delete") ? async () => (await import("@cinatra-ai/agents")).removeReferencingRunRows(id)
           : write === "agent access" ? () => agents.writeAgentTemplateAccessPolicy(id, {} as never, schema)
           : write === "ownership update" ? () => agents.updateAgentTemplate(id, { ownerLevel: "user", ownerId: "other" })
+          : write === "update flow" ? () => agents.updateAgentTemplate(id, { name: "changed", recordSeededFlowDigest: true })
           : write.startsWith("update") ? () => agents.updateAgentTemplate(id, { name: "changed" })
           : write.startsWith("purge") ? () => agents.purgeAgentTemplateAtomic(packageName)
           : write === "version" ? () => agents.createAgentVersion({ id: randomUUID(), templateId: id, snapshot: {}, contentHash: "new" })
@@ -1011,6 +1044,28 @@ if (job) {
         const pid = await waitForLock(db, true);
         expect((await db.query("SELECT pg_terminate_backend($1, 3000) AS killed", [pid])).rows[0].killed).toBe(true);
       };
+      const bind = guard.bindToExtensionLifecycleLock;
+      if (lose === "open") {
+        const next = (ms: number) => guard.withDatabaseLock(Date.now() + ms, new Error("still open"), async () => true);
+        const tie = vi.spyOn(guard, "bindToExtensionLifecycleLock").mockImplementationOnce(async (tx) => {
+          await bind(tx);
+          await terminate();
+          await expect(next(2500)).rejects.toThrow("still open");
+        });
+        try {
+          await expect((await lock())(run)).rejects.toBeInstanceOf(guard.ExtensionLockLost);
+          expect(tie).toHaveBeenCalled();
+          expect(await snapshot()).not.toEqual(initial);
+          await expect(next(10_000)).resolves.toBe(true);
+        } finally {
+          vi.restoreAllMocks();
+        }
+        return;
+      }
+      vi.spyOn(guard, "bindToExtensionLifecycleLock").mockImplementation(async (tx) => {
+        if (write !== "install" && ++calls === boundary) await terminate();
+        await bind(tx);
+      });
       const spy = write === "install"
         ? vi.spyOn(lifecycle, "installExtensionManifest").mockImplementation(async (...args) => {
           calls++;

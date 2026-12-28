@@ -19,7 +19,7 @@
  * serialize on the row lock and revision_number is computed atomically.
  */
 import "server-only";
-import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
+import { bindToExtensionLifecycleLock } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 import { eq, max, sql, and, inArray, isNull, ne } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 
@@ -2122,7 +2122,7 @@ export async function archiveExtensionDashboards(
     // BEFORE the row write (uniform advisory→row order; D5 sorted, deadlock-free).
     const targets = await q.select({ id: dashboards.id }).from(dashboards).where(where);
     await acquireTwinLocksSorted(q as unknown as TwinTx, targets.map((t) => t.id));
-    await assertExtensionLifecycleLockHeld();
+    await bindToExtensionLifecycleLock(q);
     const rows = await q
       .update(dashboards)
       .set({
@@ -2163,7 +2163,7 @@ export async function restoreExtensionDashboards(
     // Advisory-first for the bulk tx (see acquireTwinLocksSorted).
     const targets = await q.select({ id: dashboards.id }).from(dashboards).where(where);
     await acquireTwinLocksSorted(q as unknown as TwinTx, targets.map((t) => t.id));
-    await assertExtensionLifecycleLockHeld();
+    await bindToExtensionLifecycleLock(q);
     const rows = await q
       .update(dashboards)
       .set({ status: "published", archivedAt: null, archiveReason: null, updatedBy: input.actor.userId, updatedAt: new Date() })

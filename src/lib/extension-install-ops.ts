@@ -1,5 +1,5 @@
 import "server-only";
-import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
+import { assertExtensionLifecycleLockHeld, bindToExtensionLifecycleLock } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Install-op JOURNAL store for the runtime extension installer (cinatra#158).
 //
@@ -409,6 +409,7 @@ export async function finalizeInstallOp(
   const runOnce = async (): Promise<InstallOpRow> =>
     withTransaction(async (q) => {
       const { value } = orgClause(orgId, 2);
+      await bindToExtensionLifecycleLock(q);
       // (1) DEMOTE the prior finalized op for this scope (if any), excluding self.
       const demoteValues: unknown[] = [installOpId];
       if (value !== null) demoteValues.push(value);
@@ -418,7 +419,6 @@ export async function finalizeInstallOp(
       // behavior is unchanged; a version-scoped side-by-side finalize demotes
       // ONLY a prior finalized op of the SAME version — never the default
       // install's anchor.
-      await assertExtensionLifecycleLockHeld();
       await q(
         `UPDATE ${table}
            SET phase = 'superseded', updated_at = now()
@@ -430,7 +430,6 @@ export async function finalizeInstallOp(
         demoteValues,
       );
       // (2) PROMOTE self to finalized.
-      await assertExtensionLifecycleLockHeld();
       const promoted = await q<InstallOpRow>(
         `UPDATE ${table}
            SET phase = 'finalized', updated_at = now()

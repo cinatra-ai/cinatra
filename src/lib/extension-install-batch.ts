@@ -1,5 +1,5 @@
 import "server-only";
-import { stopIfLockLost, assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
+import { ExtensionLockLost, stopIfLockLost, assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Dependency-BATCH install saga (#180 PR-2, items 1/2/3/7).
 //
@@ -2027,6 +2027,11 @@ export async function installExtensionWithDependencies(
           compensated.push(m.packageName);
         } catch (err) {
           await stopIfLockLost(err);
+          // Another installation had the turn for the whole wait. The batch stays
+          // open, so the start of a server finishes the undo.
+          if ((err as { code?: unknown } | null)?.code === "EXTENSION_CHANGE_IN_PROGRESS") {
+            throw new ExtensionLockLost(true);
+          }
           failures.push(m.packageName);
           await deps.ledger
             .updateMember(batch!.batchId, m.packageName, {

@@ -1,5 +1,5 @@
 import "server-only";
-import { assertExtensionLifecycleLockHeld } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
+import { assertExtensionLifecycleLockHeld, bindToExtensionLifecycleLock } from "@cinatra-ai/agents/extension-lifecycle-database-lock";
 
 // Host-side application of EXTENSION migrations through the SHARED
 // node-pg-migrate runner (#118; engine decision #115).
@@ -342,7 +342,8 @@ export async function applyExtensionMigrationsFromStore(
     namespace: preflight.namespace,
     roleName,
     // The runner waits for a lock of its own first, so it asks before each write.
-    beforeWrite: () => assertExtensionLifecycleLockHeld(),
+    beforeWrite: (run?: (statement: string) => Promise<unknown>) =>
+      run ? bindToExtensionLifecycleLock(run) : assertExtensionLifecycleLockHeld(),
     direction: "up",
     log: (msg: string) => console.log(msg),
   } as Parameters<typeof runExtensionMigrationsUnderRole>[0]);

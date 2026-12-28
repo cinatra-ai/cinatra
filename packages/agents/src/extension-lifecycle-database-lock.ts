@@ -1,5 +1,6 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { sql, type SQL } from "drizzle-orm";
 import { Client } from "pg";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 
@@ -64,6 +65,26 @@ export async function assertExtensionLifecycleLockHeld() {
   return stopIfLockLost();
 }
 
+const lockKey = () => "cinatra:extension-lifecycle:" + postgresSchema;
+const writersKey = () => "cinatra:extension-lifecycle-writers:" + postgresSchema;
+
+type OpenTransaction = { execute: (query: SQL) => Promise<unknown> } | ((text: string) => Promise<unknown>);
+
+/**
+ * Call this once in a transaction, before its first write. The transaction then
+ * holds a shared lock until it commits or rolls back, and the next holder of the
+ * lifecycle lock starts only when no such transaction is open any more. So a
+ * commit needs no further question, also when the lock is lost in between.
+ */
+export async function bindToExtensionLifecycleLock(tx: OpenTransaction) {
+  const state = session.getStore();
+  if (!state || (state.released && !state.lost)) return;
+  const text = `SELECT pg_advisory_xact_lock_shared(hashtextextended('${writersKey().replaceAll("'", "''")}', 0))`;
+  await (typeof tx === "function" ? tx(text) : tx.execute(sql.raw(text)));
+  // Asked after the shared lock is there: whoever takes over later sees it.
+  return stopIfLockLost();
+}
+
 export async function stopIfLockLost(cause?: unknown, batch = false) {
   if (isLockLoss(cause)) {
     if (batch) throw new ExtensionLockLost(true);
@@ -95,11 +116,18 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
           SET LOCAL tcp_keepalives_count = 3`);
         // A pooler can hand a session lock to another connection. Use a transaction lock.
         const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted", [
-          "cinatra:extension-lifecycle:" + postgresSchema,
+          lockKey(),
         ]);
         const granted = result.rows[0].granted;
         if (typeof granted !== "boolean") throw new Error("Missing database lock result");
-        return granted;
+        if (!granted) return false;
+        // A transaction of a holder that lost the lock can still be open. Wait for its end.
+        await client.query("SAVEPOINT writers");
+        const writers = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ended", [
+          writersKey(),
+        ]);
+        await client.query("ROLLBACK TO SAVEPOINT writers");
+        return writers.rows[0].ended === true;
       };
       if (await beforeDeadline(acquire(), deadline, timeout)) {
         let result: T;

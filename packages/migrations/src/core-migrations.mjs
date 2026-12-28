@@ -664,7 +664,8 @@ export function assertExtensionStatementKeepsItsRole(sql) {
  * @param {ReturnType<typeof ledgerStatementSet>} input.ledger
  * @param {Set<string>} input.pendingNames the run's pending modules in order (mutated)
  * @param {string[]} input.markedAsRun mutated: names the host wrote a ledger row for
- * @param {() => Promise<void>} [input.beforeWrite] throws when the caller may not write any more
+ * @param {(run?: (statement: string) => Promise<unknown>) => Promise<void>} [input.beforeWrite] throws when
+ *   the caller may not write any more; after BEGIN it gets a function that runs a statement in the transaction
  */
 export function createExtensionRoleClient({
   raw, roleName, ledger, pendingNames, markedAsRun, beforeWrite = async () => {},
@@ -679,7 +680,10 @@ export function createExtensionRoleClient({
       const undoes = verdict.kind === "host" && /^rollback/i.test(text.trim());
       if (verdict.kind !== "run-names-select" && !undoes) await beforeWrite();
       if (verdict.kind === "host") {
-        return raw.query(textOrConfig, values);
+        const result = await raw.query(textOrConfig, values);
+        // The caller may tie its right to write to the transaction that is open now.
+        if (/^begin/i.test(text.trim())) await beforeWrite((statement) => raw.query(statement));
+        return result;
       }
       if (verdict.kind === "run-names-select") {
         // A REFUSED row records that a migration was attempted and denied; it
@@ -755,7 +759,7 @@ export async function ensureExtensionLedgerStateColumns(raw, schemaName, beforeW
  * @param {string} input.dirAbs
  * @param {string} input.namespace per-source ledger namespace incl. trailing `__`
  * @param {string} input.roleName the extension's own database role (must exist)
- * @param {() => Promise<void>} [input.beforeWrite] throws when the caller may not write any more
+ * @param {(run?: (statement: string) => Promise<unknown>) => Promise<void>} [input.beforeWrite] as above
  * @param {(msg:string)=>void} [input.log]
  * @returns {Promise<{ranNames: string[]}>}
  */
