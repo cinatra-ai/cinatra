@@ -270,6 +270,9 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: { site: "7" } });
     expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
     expect(await answer({ site: "9", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
+    // An input that the run holds blank is asked for again: its answer is the person's.
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: { site: "" } });
+    expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
     storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: {} });
     // The agent's own default is no answer, and neither is a confirmation without a value.
     expect(await answer({}, "count", "person")).toBeUndefined();

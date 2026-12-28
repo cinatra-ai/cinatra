@@ -705,9 +705,10 @@ export async function approveReviewTaskInternal(
             assertSetupValuesSatisfyDeclaredMinLength(groupedProperties, fieldValues);
           }
           inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || ${serialized}::jsonb`;
-          // The form asks only for inputs the run does not hold yet, and sends the held ones back undrawn (cinatra#7458).
+          // The form asks only for inputs the run lacks or holds blank, and sends the others back undrawn (cinatra#7458).
           submittedAnswers = Object.fromEntries(
-            Object.entries(fieldValues).filter(([key]) => !Object.hasOwn(run.inputParams ?? {}, key)),
+            Object.entries(fieldValues).filter(([key]) =>
+              !Object.hasOwn(run.inputParams ?? {}, key) || isBlankSetupValue(run.inputParams[key])),
           );
         }
       }
