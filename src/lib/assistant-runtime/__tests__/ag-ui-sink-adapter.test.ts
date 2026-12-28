@@ -446,12 +446,28 @@ describe("createAgUiSinkAdapter — durable content accumulation (PR1 EXPAND)", 
     expect(published.filter((e) => e.type === "TEXT_MESSAGE_END")).toHaveLength(1);
   });
 
-  it("returns null when the turn produced nothing (immediate error)", async () => {
+  it("returns null when the turn produced nothing", async () => {
     const { adapter } = collectingAdapter();
     adapter.start();
-    adapter.send("error", { message: "boom" });
+    adapter.send("done", {});
     await adapter.drain();
     expect(adapter.durableContent()).toBeNull();
+  });
+
+  // cinatra#7964: a reload shows why the answer broke off, in the words of the page.
+  it("keeps the error of a turn that produced nothing else", async () => {
+    const { adapter, published } = collectingAdapter();
+    adapter.start();
+    adapter.send("error", { message: "boom", code: "mcp_approval_unsupported" });
+    await adapter.drain();
+    expect(adapter.durableContent()).toEqual({
+      format: "assistant-turn-v1",
+      role: "assistant",
+      content: "",
+      parts: [],
+      error: { message: "boom", code: "mcp_approval_unsupported" },
+    });
+    expect(published.at(-1)).toMatchObject({ type: "RUN_ERROR", message: "boom", code: "mcp_approval_unsupported" });
   });
 
   it("captures partial text produced before a terminal error", async () => {
@@ -465,6 +481,7 @@ describe("createAgUiSinkAdapter — durable content accumulation (PR1 EXPAND)", 
       role: "assistant",
       content: "partial",
       parts: [{ type: "text", text: "partial" }],
+      error: { message: "boom" },
     });
   });
 });

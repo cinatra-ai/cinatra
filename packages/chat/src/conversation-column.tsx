@@ -98,6 +98,7 @@ import {
 } from "./ag-ui-chat-client";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import { createTurnStreamRegistry } from "./turn-stream-registry";
+import { stopAnswers } from "./stop-answer";
 import { startScrollSettlePin, type ScrollSettlePass } from "./scroll-settle";
 import {
   COMPOSER_RESERVED_SPACE_FLOOR_PX,
@@ -882,6 +883,7 @@ export function useConversationColumnTurns({
         await driveAssistantChatTurn({
           threadId,
           assistantId,
+          promptMessageId: history[history.length - 1]?.id ?? null,
           messages: wire,
           slack: false,
           signal: abort.signal,
@@ -1062,8 +1064,8 @@ export function useConversationColumnTurns({
     // NOT a reset: stopping does not leave the thread, so each aborted turn is
     // ended by its own drive into the ledger and stays nameable — which is the
     // whole point of stopping one.
-    turnStreams.abortAll();
-  }, [turnStreams]);
+    stopAnswers(threadId, turnStreams.abortAll(), transport);
+  }, [threadId, transport, turnStreams]);
 
   // Abort every in-flight turn when the column goes away (codex round 2). The
   // embed used to hold its own controller and abort it when the bridge tore

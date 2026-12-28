@@ -695,6 +695,7 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
             removedIds: assertedRemovedIds,
             removedRunIds: assertedRemovedRunIds,
             mirrorPrefix: LEGACY_MIRROR_TURN_ID_PREFIX,
+            threadMirrorPrefix: buildLegacyMirrorTurnId(args.threadId, ""),
             actorUserId: args.actorUserId ?? null,
           }),
         ]

@@ -1523,6 +1523,122 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
 
+  {
+    // cinatra#7964. The running answer of a conversation: its claim, its lease,
+    // its end and the request to stop it.
+    // Each caller is named here when it comes.
+    // The claim is a STATEMENT BUILDER, for a caller with more to write at once,
+    // and the road that waits for its turn.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "buildAnswerClaim",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "claimAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/assistant-mcp.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "checkAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped renewal of the lease by the run itself; the token check of a tool call only reads, with renew: false)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts", "src/lib/chat-mcp-actor-authorization.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "endAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    // The late sign of an agent that the answer started, after the answer ended.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "changeEndedAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE of an ended answer; the caller is the tool call of that run)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/started-agent.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "readAgain",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller reads the answer of a thread that it was authorized for)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "stopReading",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller reads the answer of a thread that it was authorized for)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "requestAnswerStop",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped UPDATE of one answer; the stop route authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/answer-run.ts"],
+  },
+
+  {
+    // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
+    // fail in the SAME transaction as the save that it refuses.
+    module: "src/lib/thread-write-version.ts",
+    exportName: "buildThreadWriteVersionQuery",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped UPDATE, composed into the transaction of the save that authorized the thread)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
   // — chat thread persistence facade (same sweep, same chat family):
   //   src/lib/database.ts composes its OWN raw-SQL transactions for the chat
   //   thread lifecycle (builders live in project-inheritance.ts /
