@@ -13,7 +13,6 @@ const { PACKAGE, KEY, ID } = vi.hoisted(() => ({
   KEY: "madeUp",
   ID: "made-up-connection",
 }));
-const ORG = "org-1";
 
 type ConnectionRow = {
   id: string; organization_id: string | null; connector_package_id: string; connector_key: string;
@@ -23,11 +22,15 @@ type Surface = ReturnType<typeof surface>;
 
 const state = vi.hoisted(() => ({
   user: "admin-a",
+  organization: "org-1" as string | null,
+  settled: undefined as Promise<unknown> | undefined,
+  privately: [] as string[],
   rows: [] as ConnectionRow[],
   policies: new Map<string, Record<string, unknown>>(),
   saved: [] as string[],
   storeFails: "" as "" | "reading" | "ending",
-  reads: 0,
+  /** How often the registrations of the connector were listed. Other reads are not counted. */
+  lists: 0,
   image: {} as Surface,
   installs: [] as Record<string, unknown>[],
   trusted: true,
@@ -55,9 +58,14 @@ const query = async (sql: string, values: unknown[]) => {
     return { rows: [] };
   }
   if (sql.includes("connector_package_id = $1")) {
-    state.reads += 1;
+    state.lists += 1;
     if (state.storeFails === "reading") throw new Error("the store is unreachable");
-    return { rows: rows.filter((row) => row.connector_package_id === values[0] && !row.deleted_at) };
+    const [connector, organization, person] = values;
+    const named = sql.includes("organization_id = $2") && sql.includes("organization_id IS NULL AND owner_user_id = $3");
+    return {
+      rows: rows.filter((row) => row.connector_package_id === connector && !row.deleted_at &&
+        (!named || (row.organization_id === null ? row.owner_user_id === person : row.organization_id === organization))),
+    };
   }
   return { rows: live(values[0], values[1]) };
 };
@@ -81,7 +89,7 @@ vi.mock("@cinatra-ai/extensions", () => ({
 vi.mock("@cinatra-ai/agents", () => ({ withInstallLock: (_: string, run: () => Promise<unknown>) => run() }));
 vi.mock("@cinatra-ai/extensions/enforce-extension-access", () => ({ canExtensionAccess: async () => ({ allowed: true }) }));
 vi.mock("@/lib/auth-session", () => ({
-  getAuthSession: async () => ({ user: { id: state.user }, session: { activeOrganizationId: ORG } }),
+  getAuthSession: async () => ({ user: { id: state.user }, session: { activeOrganizationId: state.organization } }),
 }));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => ({ principalId: state.user }) }));
 vi.mock("@/lib/extensions", () => ({}));
@@ -161,7 +169,12 @@ function register(ctx: { ui: { registerAction(action: Action): void } }, version
   const clear = async (input: unknown) => {
     state.ranBy = version;
     if (input === "fails") throw new Error("the service is unreachable");
+    if (input === "the second, and fails") {
+      state.saved = state.saved.filter((id) => id !== "second");
+      throw new Error("the page could not be refreshed");
+    }
     if (input === "one of two") {
+      await state.settled;
       state.saved = state.saved.filter((id) => id !== ID);
       return { banner: "cleared" };
     }
@@ -224,7 +237,9 @@ const narrowed = { runListVisibility: ["team:t-1"], runDataVisibility: ["team:t-
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "cinatra-disconnect-"));
-  Object.assign(state, { user: "admin-a", rows: [], saved: [], storeFails: "", trusted: true });
+  Object.assign(state, {
+    user: "admin-a", organization: "org-1", settled: undefined, rows: [], saved: [], privately: [], storeFails: "", trusted: true,
+  });
   state.policies.clear();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
@@ -242,10 +257,15 @@ beforeEach(async () => {
       connectionIds: { [KEY]: ID },
       listSavedNangoConnections: (key: string) =>
         state.saved
-          .map((connectionId) => ({ connectionId, connectorKey: connectionId === "other" ? "otherKey" : KEY }))
+          .map((connectionId) => ({
+            connectionId,
+            connectorKey: connectionId === "other" ? "otherKey" : KEY,
+            scope: state.privately.includes(connectionId) ? "user" : "app",
+          }))
           .filter((saved) => saved.connectorKey === key),
-      saveNangoConnectionRecord: async (_: string, record: { connectionId: string }) => {
+      saveNangoConnectionRecord: async (_: string, record: { connectionId: string; scope?: string }) => {
         state.saved = [record.connectionId];
+        state.privately = record.scope === "user" ? [record.connectionId] : [];
       },
       clearNangoConnectionRecords: async () => {
         state.saved = [];
@@ -256,7 +276,7 @@ beforeEach(async () => {
   expect(await press("save")).toBe(200);
   expect(live()).toMatchObject([{ owner_user_id: "admin-a", connector_package_id: PACKAGE }]);
   state.policies.set(live()[0].id, narrowed);
-  state.reads = 0;
+  state.lists = 0;
 });
 afterEach(async () => {
   __resetCapabilityRegistry();
@@ -369,6 +389,41 @@ it("keeps the other connection of the same connector", async () => {
   expect(live().map((row) => row.id)).toEqual(["second"]);
 });
 
+/** Two disconnects at once: the other one drops its record and then ends in an error. */
+it.each([
+  ["of another organization", { organization_id: "org-2", owner_user_id: "admin-b" }, false],
+  ["of another organization, by the same person", { organization_id: "org-2", owner_user_id: "admin-a" }, false],
+  ["of another person without an organization", { organization_id: null, owner_user_id: "admin-b" }, true],
+  ["of one other person in the same organization", { organization_id: "org-1", owner_user_id: "admin-b" }, true],
+])("cleans up only the connections of its own organization and person, not one %s", async (_, owner, onePerson) => {
+  state.rows.push({ ...state.rows[0], ...owner, id: "second", connection_id: "second" });
+  state.saved.push("second");
+  if (onePerson) state.privately.push("second");
+  let settle = () => {};
+  state.settled = new Promise<void>((resolve) => { settle = resolve; });
+  const own = press("clear", "one of two");
+  await vi.waitFor(() => expect(state.lists).toBe(1));
+  Object.assign(state, { user: owner.owner_user_id, organization: owner.organization_id });
+  expect(await press("clear", "the second, and fails")).toBe(500);
+  settle();
+  expect(await own).toBe(200);
+  expect(state.saved).toEqual([]);
+  expect(live().map((row) => row.id)).toEqual(["second"]);
+});
+
+it("ends the registration of a connection of the whole app that another person of the organization made", async () => {
+  state.user = "admin-b";
+  expect(await press("clear")).toBe(200);
+  expect(live()).toEqual([]);
+});
+
+it("ends the person's own registration without an organization", async () => {
+  state.rows[0].organization_id = null;
+  state.organization = null;
+  expect(await press("clear")).toBe(200);
+  expect(live()).toEqual([]);
+});
+
 it("registers another person who connects next, with the default sharing", async () => {
   expect(await press("clear")).toBe(200);
   state.user = "admin-b";
@@ -377,11 +432,11 @@ it("registers another person who connects next, with the default sharing", async
   expect(state.policies.get(live()[0].id)).toMatchObject({ runListVisibility: ["workspace"], seededDefault: true });
 });
 
-it("keeps the registration when saving a new key fails, and does not read the store", async () => {
+it("keeps the registration when saving a new key fails, and does not list the registrations of the connector", async () => {
   expect(await press("save", "bad key")).toBe(200);
   expect(state.saved).toEqual([]);
   expect(live()).toHaveLength(1);
-  expect(state.reads).toBe(0);
+  expect(state.lists).toBe(0);
 });
 
 it.each([

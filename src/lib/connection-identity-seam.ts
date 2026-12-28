@@ -194,9 +194,9 @@ export async function registerSavedConnectionIdentity(input: {
   return row;
 }
 
-/** Whether the saved record of this connection is there, whoever saved it. */
-export const hasSavedRecord = (row: NangoConnectionIdentity): boolean =>
-  listSavedNangoConnections(row.connectorKey).some((saved) => saved.connectionId === row.connectionId);
+/** The saved record of this connection, whoever saved it. */
+export const savedRecordOf = (row: NangoConnectionIdentity) =>
+  listSavedNangoConnections(row.connectorKey).find((saved) => saved.connectionId === row.connectionId);
 
 /**
  * Central revocation helper (codex round-1 finding 7 of the pre-stage).

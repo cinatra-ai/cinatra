@@ -201,14 +201,20 @@ export async function readNangoConnectionByNaturalKey(
   return row ? toIdentity(row) : null;
 }
 
-/** All live identity rows of one connector package, over every organization. */
+/**
+ * The live identity rows of one connector package in the person's organization.
+ * A row without an organization belongs to its owner only.
+ */
 export async function listConnectionIdentitiesOfConnector(
   connectorPackageId: string,
+  person: { organizationId: string | null; userId: string },
 ): Promise<NangoConnectionIdentity[]> {
   const pool = await getPool();
   const result = await pool.query<RawRow>(
-    `SELECT ${COLUMNS} FROM ${TABLE} WHERE connector_package_id = $1 AND deleted_at IS NULL`,
-    [connectorPackageId],
+    `SELECT ${COLUMNS} FROM ${TABLE}
+      WHERE connector_package_id = $1 AND deleted_at IS NULL
+        AND (organization_id = $2 OR (organization_id IS NULL AND owner_user_id = $3))`,
+    [connectorPackageId, person.organizationId, person.userId],
   );
   return result.rows.map(toIdentity);
 }
