@@ -607,7 +607,7 @@ describe("assistant_send", () => {
     expect(frames()).not.toContain("final_message");
   });
 
-  it("ends as a failure when its assistant says nothing for two minutes, and says so (cinatra#7964)", async () => {
+  it("ends as a failure when its assistant says nothing for five minutes, and says so (cinatra#7964)", async () => {
     vi.useFakeTimers();
     try {
       mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { send: (event: string, data: unknown) => void }) => {
@@ -617,11 +617,11 @@ describe("assistant_send", () => {
         await new Promise(() => {});
       });
       void call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
-      await vi.advanceTimersByTimeAsync(215_000);
+      await vi.advanceTimersByTimeAsync(395_000);
       expect(mocks.endAnswer).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "error", content: null });
-      expect(mocks.xaddRunEvent.mock.calls.at(-1)![1]).toMatchObject({ type: "turn_error", message: expect.stringContaining("2 minutes") });
+      expect(mocks.xaddRunEvent.mock.calls.at(-1)![1]).toMatchObject({ type: "turn_error", message: expect.stringContaining("5 minutes") });
     } finally {
       vi.useRealTimers();
     }

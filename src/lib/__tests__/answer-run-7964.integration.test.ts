@@ -372,16 +372,16 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       const one = await ask(threadId, held("Half an answer").producer, "m-1");
       await expect.poll(async () => (await turns(threadId)).length).toBe(1);
       // A tool of the application, which the provider called on another server, works.
-      await db.query(`UPDATE ${TURNS} SET updated_at = now() WHERE thread_id = $1`, [threadId]);
-      await vi.advanceTimersByTimeAsync(125_000);
+      await db.query(`UPDATE ${TURNS} SET updated_at = now() - interval '100 seconds' WHERE thread_id = $1`, [threadId]);
+      await vi.advanceTimersByTimeAsync(305_000);
       await delay(500);
       expect(await turns(threadId)).toMatchObject([{ status: "running" }]);
       // It has ended, and nothing more is heard.
-      await db.query(`UPDATE ${TURNS} SET updated_at = now() - interval '3 minutes' WHERE thread_id = $1`, [threadId]);
-      await vi.advanceTimersByTimeAsync(125_000);
+      await db.query(`UPDATE ${TURNS} SET updated_at = now() - interval '6 minutes' WHERE thread_id = $1`, [threadId]);
+      await vi.advanceTimersByTimeAsync(205_000);
       const page = await one.text();
       expect(page).toContain("Half an answer");
-      expect(page).toContain("The assistant said nothing for 2 minutes.");
+      expect(page).toContain("The assistant said nothing for 5 minutes.");
       expect(await turns(threadId)).toMatchObject([{ status: "error", end_reason: "error", text: "Half an answer" }]);
       const next = held("The second answer");
       next.release();
