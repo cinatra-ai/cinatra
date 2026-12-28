@@ -65,22 +65,32 @@ function readNames(repoRoot) {
     }
   };
 
-  const inputTypes = new Map();
-  for (const s of parse(TYPES_REL).statements) {
-    if (!ts.isInterfaceDeclaration(s) || !INPUT_TYPE.test(s.name.text)) continue;
-    const own = inputTypes.get(s.name.text) ?? new Set();
-    inputTypes.set(s.name.text, own);
-    if (s.heritageClauses) refuse(s, `${s.name.text} extends another type (write its fields into its own body)`);
-    readFields(s.name.text, s.members, own);
-  }
+  // An input type is judged when a function names it, and once.
+  const inputTypes = parse(TYPES_REL).statements.filter((s) => ts.isInterfaceDeclaration(s) && INPUT_TYPE.test(s.name.text));
+  const judged = new Map();
+  const readInputType = (name) => {
+    const bodies = inputTypes.filter((s) => s.name.text === name);
+    if (bodies.length && !judged.has(name)) {
+      const before = refused.length;
+      const names = new Set();
+      for (const s of bodies) {
+        if (s.heritageClauses) refuse(s, `${name} extends another type (write its fields into its own body)`);
+        readFields(name, s.members, names);
+      }
+      judged.set(name, { names, isWhole: refused.length === before });
+    }
+    return judged.get(name);
+  };
   // A parameter names one of these types or writes its fields in place. The fields belong to the function, also when it shares the type.
   const readParameter = (owner, p) => {
     const { type } = p;
     const own = fields.get(owner) ?? new Set();
     fields.set(owner, own);
-    const named = type && ts.isTypeReferenceNode(type) && !type.typeArguments && ts.isIdentifier(type.typeName) ? inputTypes.get(type.typeName.text) : undefined;
-    if (named) for (const f of named) own.add(f);
-    else if (type && ts.isTypeLiteralNode(type)) readFields(owner, type.members, own);
+    const named = type && ts.isTypeReferenceNode(type) && !type.typeArguments && ts.isIdentifier(type.typeName) ? readInputType(type.typeName.text) : undefined;
+    if (named) {
+      for (const f of named.names) own.add(f);
+      if (!named.isWhole) unread.add(owner);
+    } else if (type && ts.isTypeLiteralNode(type)) readFields(owner, type.members, own);
     else {
       unread.add(owner);
       refuse(p, `a parameter of ${owner} is neither an interface Marketplace…Input of ${TYPES_REL} nor written in place (write its fields into such an interface)`);

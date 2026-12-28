@@ -61,7 +61,8 @@ input type each record its fields.
   it, or no type.
 - A member of the client that is not written out as a function, such as
   `submit: SubmitFunction`.
-- An input interface that extends another type, and a field without a written name.
+- An input interface that a function names and that extends another type or has a
+  field without a written name, and such a field written in place.
 
 A call whose answer is used at once, such as
 `callMarketplaceTool("service", …).then(…)`, is read as the plain call it holds.
@@ -90,6 +91,8 @@ for themselves.
 - An input type that no function of the client names.
 - A field name that a second parameter of the same function repeats: the names of all
   its parameters count once.
+- A recorded field that is gone, for a function whose name is written in quotes with a
+  dot in it. The client has no such function.
 - Fields that an input type gets in another file, by a module augmentation.
 - The file that a type of that name is imported from.
 - What stands inside an input field, such as `publicContact` of `vendorApply`.

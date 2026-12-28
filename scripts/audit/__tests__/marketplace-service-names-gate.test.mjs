@@ -339,6 +339,24 @@ describe("the input fields of the functions", () => {
     expect(await run({ files, record: { ...RECORD, stays } })).toMatchObject({ ok: true, findings: [] });
   });
 
+  it.each([
+    ["extends another type", "export interface MarketplaceDraftInput extends MarketplaceSubmitInput {}"],
+    ["has a field without a written name", "export interface MarketplaceDraftInput { [name: string]: unknown }"],
+    ["has a price", "export interface MarketplaceDraftInput { price: number }"],
+  ])("an input type that no function names is not judged: it %s", async (_, declared) => {
+    expect(await run({ files: { [TYPES]: `${types()}${declared}\n` } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("an input type that extends another is refused once, and its fields are not called gone", async () => {
+    const files = {
+      [CLIENT]: client().replace("{ id: string }", "MarketplaceSubmitInput"),
+      [TYPES]: "interface Base { packageName: string; version?: string }\nexport interface MarketplaceSubmitInput extends Base {}\n",
+    };
+    const r = await run({ files });
+    expect(r.ok).toBe(false);
+    expect(r.findings).toEqual([expect.stringContaining("MarketplaceSubmitInput extends another type")]);
+  });
+
   it("two functions that share an input type each record its fields", async () => {
     const files = { [CLIENT]: client().replace("{ id: string }", "MarketplaceSubmitInput") };
     expect(await run({ files, record: { ...RECORD, leaving: [{ ...approve, fields: 2 }] } })).toMatchObject({ ok: true, findings: [] });
