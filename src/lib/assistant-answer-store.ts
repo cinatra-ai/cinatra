@@ -65,6 +65,10 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
  *  request says would let anybody start a second answer beside the first. */
 const several = (thread: string) =>
   `COALESCE((SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread}) = 'true', false)`;
+/** How much longer the lease of an answer whose page went away is. It is renewed as often
+ *  as the others. A last renewal from before its page went can still have given it the short one. */
+const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' AND lease_expires_at > clock_timestamp() + ${ANSWER_LEASE_MS} * interval '1 millisecond'
+  THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
 /** Another request than the one that started it reads this answer. */
 const IS_READ = "EXISTS (SELECT 1 FROM jsonb_each_text(read_by) reader WHERE reader.value::timestamptz > clock_timestamp())";
 
@@ -278,8 +282,8 @@ export async function checkAnswer(
  * renews it. Null: the answer does not run any more.
  *
  * The first page can be gone, and the server of the answer with it. So the answer has its
- * place again if nobody took it, and its long lease ends: nobody waits ten minutes for a
- * server that says nothing.
+ * place again if nobody took it, and its lease is as long as every other one after its last
+ * renewal: nobody waits ten minutes for a server that says nothing.
  */
 export async function readAgain(runId: string, reader: string): Promise<{ lease: string; alive: boolean } | null> {
   const read = (place: string) =>
@@ -288,10 +292,10 @@ export async function readAgain(runId: string, reader: string): Promise<{ lease:
       queries: [
         {
           text: `UPDATE ${TURNS} AS mine
-                    SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($4::text, ${inMs("$2")}),
-                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = LEAST(lease_expires_at, ${inMs("$3")})
+                    SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($3::text, ${inMs("$2")}),
+                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
                   WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease, lease_expires_at > clock_timestamp() AS alive`,
-          values: [runId, READER_MS, ANSWER_LEASE_MS, reader],
+          values: [runId, READER_MS, reader],
         },
       ],
     });
