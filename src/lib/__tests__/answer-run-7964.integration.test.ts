@@ -356,16 +356,32 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(did).toEqual(["the running tool"]);
   });
 
-  it("does not stop an answer because of a request that came before it", async () => {
+  it("stops an answer that starts only after the request, also when the page is closed by then", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
-    expect(await stopAnswer({ threadId, answer: "m-1" })).toBe(false);
-    const again = held("The whole answer");
-    const one = await ask(threadId, again.producer, "m-1");
-    await delay(1_300);
-    again.release();
-    expect(await one.text()).toContain("The whole answer");
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done" }]);
+    // The person pressed "Stop" while the question was still on its way.
+    const stopping = stopAnswer({ threadId, answer: "m-1" });
+    await delay(700);
+    const one = await ask(threadId, held("Half an answer").producer, "m-1");
+    expect(await stopping).toBe(true);
+    expect(await one.text()).toContain("RUN_FINISHED");
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped" }]);
+  });
+
+  it("does not stop another answer because of a request that waits, and forgets the request after its wait", async () => {
+    const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const stopping = stopAnswer({ threadId, answer: "m-1", waitMs: 1_500 });
+    // The person tried again: that is a message of its own.
+    for (const messageId of ["m-2", "m-1"]) {
+      const answer = held("The whole answer");
+      const reading = await ask(threadId, answer.producer, messageId);
+      if (messageId === "m-2") expect(await stopping).toBe(false);
+      else await delay(1_300);
+      answer.release();
+      expect(await reading.text()).toContain("The whole answer");
+    }
+    expect(await turns(threadId)).toMatchObject([{ end_reason: "done" }, { end_reason: "done" }]);
   });
 
   it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {

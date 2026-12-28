@@ -296,7 +296,9 @@ export async function requestAnswerStop(input: {
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        // The SELECT sees the rows as they were before the UPDATE.
+        // The second SELECT sees the rows as they were before the UPDATE. It also names
+        // a row that was still running then: when the UPDATE had to wait for it, and the
+        // answer ended in the meantime, this is the only place that knows it.
         text: `WITH asked AS (
                  UPDATE ${TURNS}
                     SET stop_requested_at = COALESCE(stop_requested_at, clock_timestamp())
@@ -305,7 +307,7 @@ export async function requestAnswerStop(input: {
                SELECT run_id, true AS running FROM asked
                UNION ALL
                SELECT run_id, false FROM ${TURNS}
-                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL AND status <> 'running'
+                WHERE thread_id = $1 AND (run_id = $2 OR message_id = $2) AND run_id IS NOT NULL
                ORDER BY running DESC LIMIT 1`,
         values: [input.threadId, input.answer],
       },
