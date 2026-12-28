@@ -10,7 +10,7 @@ import { packageTree, plainPath } from "../../../packages/extensions/check/src/p
 import { checkDeclaredLogo as checkDeclaredLogoOfFolder, folderTree, placeInFolder } from "../lib/conformance-rules.mjs";
 
 /** What the path library is asked: the arguments of each call that works out a path. The functions are replaced in the
- * module itself, before any other module loads, so a caller is seen whichever way it imports them. */
+ * module itself, before the modules under test load, so a caller is seen whichever way it imports them. */
 const asked = vi.hoisted(() => {
   const calls = [];
   const path = process.getBuiltinModule("node:path");
@@ -18,7 +18,7 @@ const asked = vi.hoisted(() => {
     for (const name of ["normalize", "join", "resolve", "relative"]) {
       const own = system[name];
       system[name] = (...parts) => {
-        calls.push(parts);
+        calls[calls.length] = parts;
         return own(...parts);
       };
     }
@@ -26,11 +26,11 @@ const asked = vi.hoisted(() => {
   process.getBuiltinModule("node:module").syncBuiltinESMExports();
   return calls;
 });
-/** The calls that `run` makes with a path that still has a ".." in it. */
+/** The calls that `run` makes with a path that still has "a/.." in it, as one argument or in pieces. */
 function askedWithDots(run) {
   asked.length = 0;
   run();
-  return asked.filter((parts) => parts.some((part) => String(part).includes("..")));
+  return asked.filter((parts) => parts.join("/").includes("a/.."));
 }
 
 const svg = { path: "assets/logo.svg", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') };
@@ -92,25 +92,31 @@ describe("the place of a path", () => {
     expect(list.locate(path)).toEqual({ inside: true, rel: elsewhere });
   });
 
-  it.each([["a/a/a/../logo.svg", 4, 1, "a/a/logo.svg"], ["a/a/../../../../logo.svg", 3, 4, "../../logo.svg"], ["./a//logo.svg", 2, 0, "a/logo.svg"]])(
-    "%s: each name is put on the list once, and the end of the list is looked at once for each part that goes up", (path, put, taken, plain) => {
-      const { push, pop } = Array.prototype;
-      const steps = { push: 0, pop: 0 };
-      let answer;
-      try {
-        for (const [name, own] of [["push", push], ["pop", pop]]) {
-          Array.prototype[name] = function counted(...items) {
-            steps[name] += 1;
-            return own.apply(this, items);
-          };
+  describe.each([
+    ["plainPath", plainPath],
+    ["a list", (path) => list.locate(path).rel],
+    ["a folder", (path) => placeInFolder("/packages/one", path, posix).rel],
+  ])("the steps of %s", (_, find) => {
+    it.each([["a/a/a/../logo.svg", 4, 1, "a/a/logo.svg"], ["a/a/../../../../logo.svg", 3, 4, "../../logo.svg"], ["./a//logo.svg", 2, 0, "a/logo.svg"]])(
+      "%s: each name is put on the list once, and the end of the list is looked at once for each part that goes up", (path, put, taken, plain) => {
+        const { push, pop } = Array.prototype;
+        const steps = { push: 0, pop: 0 };
+        let answer;
+        try {
+          for (const [name, own] of [["push", push], ["pop", pop]]) {
+            Array.prototype[name] = function counted(...items) {
+              steps[name] += 1;
+              return own.apply(this, items);
+            };
+          }
+          answer = find(path);
+        } finally {
+          Object.assign(Array.prototype, { push, pop });
         }
-        answer = plainPath(path);
-      } finally {
-        Object.assign(Array.prototype, { push, pop });
-      }
-      expect(answer).toBe(plain);
-      expect(steps).toEqual({ push: put, pop: taken });
-    });
+        expect(answer).toBe(plain);
+        expect(steps).toEqual({ push: put, pop: taken });
+      });
+  });
 
   it.each([
     ["the default import", (path) => defaultPath.posix.normalize(path)],
