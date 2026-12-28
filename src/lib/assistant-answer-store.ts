@@ -197,6 +197,10 @@ export function buildAnswerClaim(request: AnswerRequest): {
  * gone, and ours starts when the lease is over. An answer that was told to stop
  * cannot renew, so the wait ends with the lease at the latest.
  *
+ * It is not refused before {@link ANSWER_RENEW_MS} have passed. That several assistants
+ * answer is known from the save of the page, and a page asks the second one without
+ * waiting for that save.
+ *
  * The same message asked again waits for a sign of life in the same way, and counts as a
  * reader from its first look on. So the answer cannot lose its place meanwhile.
  */
@@ -206,6 +210,8 @@ export async function claimAnswer(
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
   const { runId: reader, queries, read } = buildAnswerClaim(request);
+  const from = performance.now();
+  let alive = false;
   let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
@@ -226,7 +232,8 @@ export async function claimAnswer(
       const { runId, turnId, lease } = found;
       const renewed = seen !== null && !found.stopping && (seen.runId !== runId || seen.lease !== lease);
       if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId, reader };
-      if (!found.sameMessage && renewed) return { kind: "taken", runId };
+      alive ||= renewed;
+      if (!found.sameMessage && alive && !found.stopping && performance.now() - from >= ANSWER_RENEW_MS) return { kind: "taken", runId };
       seen = { runId, lease };
     }
     await delay(RETRY_MS, undefined, { signal: request.signal });
