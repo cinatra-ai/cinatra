@@ -134,7 +134,6 @@ describe("POST /api/review/merge — happy path", () => {
     expect(merged.findings).toEqual([]);
   });
 
-  // red-first-expect: expected [] to deeply equal [ { code: 'alpha_x', …(3) } ]
   it("partitions findings into blockers/warnings/suggestions buckets", async () => {
     const lintFinding = finding("literal_secrets_in_oas", "blocker", "rule-check");
     const alphaWarning = finding("alpha_x", "warning", "agent-example-alpha");
@@ -157,7 +156,6 @@ describe("POST /api/review/merge — happy path", () => {
 });
 
 describe("POST /api/review/merge — blocker-authority enforcement", () => {
-  // red-first-expect: expected [] to deeply equal [ { code: 'llm_x', …(3) } ]
   it("downgrades a `blocker` from a declared lane to `warning`", async () => {
     const llmBlocker = finding("llm_x", "blocker", "agent-example-beta");
     const res = await POST(
@@ -182,7 +180,6 @@ describe("POST /api/review/merge — blocker-authority enforcement", () => {
     expect(merged.blockers).toEqual([lintBlocker]);
   });
 
-  // red-first-expect: expected [] to deeply equal [ { code: 'spoof_x', …(3) } ]
   it("re-stamps a spoofed lint source from a declared lane (cannot escape the downgrade)", async () => {
     const spoofed = finding("spoof_x", "blocker", "rule-check");
     const res = await POST(
@@ -213,7 +210,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(merged.warnings[0].source).toBe("rule-check");
   });
 
-  // red-first-expect: expected false to be true // Object.is equality
   it("emits a synthetic `review_parse_error` warning when a lane returns a non-array JSON", async () => {
     const res = await POST(
       makeReq({
@@ -251,7 +247,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(body.error.length).toBeGreaterThan(0);
   });
 
-  // red-first-expect: expected 200 to be 400 // Object.is equality
   it("answers 400 when advisoryFindings is not a list of { lane, findings }", async () => {
     const res = await POST(makeReq({ advisoryFindings: { "example-alpha": "[]" } }));
     expect(res.status).toBe(400);
@@ -260,7 +255,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(body.error).toMatch(/^invalid request body: advisoryFindings/);
   });
 
-  // red-first-expect: expected 200 to be 400 // Object.is equality
   it("answers 400 for a lane that no agent declares, naming the declared lanes", async () => {
     const res = await POST(
       makeReq({ advisoryFindings: [lane("example-delta", "[]")] }),
@@ -271,7 +265,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(body.error).toContain("example-alpha, example-beta, example-gamma");
   });
 
-  // red-first-expect: expected 200 to be 400 // Object.is equality
   it("answers 400 for a lane named twice", async () => {
     const res = await POST(
       makeReq({
@@ -283,7 +276,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(body.error).toContain("more than once");
   });
 
-  // red-first-expect: expected 200 to be 400 // Object.is equality
   it("answers 400 for a per-reviewer `<name>Findings` field instead of dropping its findings", async () => {
     const res = await POST(
       makeReq({
@@ -310,7 +302,6 @@ describe("POST /api/review/merge — malformed input handling", () => {
 });
 
 describe("POST /api/review/merge — ordering", () => {
-  // red-first-expect: expected [ { code: 'a', …(3) } ] to deeply equal [ { code: 'a', …(3) }, …(3) ]
   it("merges the lanes in the declared order, whatever the order of the body", async () => {
     const lint = finding("a", "suggestion", "rule-check");
     const alpha = finding("b", "suggestion", "agent-example-alpha");
@@ -330,7 +321,6 @@ describe("POST /api/review/merge — ordering", () => {
     expect(merged.findings).toEqual([lint, alpha, beta, gamma]);
   });
 
-  // red-first-expect: expected [] to deeply equal [ { code: 'o', …(3) } ]
   it("takes a reviewer that appears in the declared list with no change in the route", async () => {
     generated.reviewers = [
       { lane: "example-omega", packageName: "@example-org/omega-agent", skipOneStepFlow: false },

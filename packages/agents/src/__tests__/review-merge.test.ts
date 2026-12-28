@@ -81,7 +81,6 @@ describe("mergeReviewLanes", () => {
     expect(report.suggestions).toEqual([]);
   });
 
-  // red-first-expect: expected [Function] to throw an error
   it("reads only the declared advisoryFindings list, not per-reviewer named lanes", () => {
     // The form of the route's three former request fields. Each named lane
     // would have to be read by name; the merge takes the declared list only,

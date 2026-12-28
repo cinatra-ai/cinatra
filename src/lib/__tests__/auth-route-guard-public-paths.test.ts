@@ -55,7 +55,7 @@ describe("auth-route-guard PUBLIC_PATH_PREFIXES - WayFlow ApiNode bridge routes"
     expect(guardSource).toMatch(/"\/api\/llm-bridge"/);
   });
 
-  it("contains /api/oas-lint (rule-check scan-all endpoint)", () => {
+  it("contains /api/oas-lint (agent-lint-policy scan-all endpoint)", () => {
     expect(guardSource).toMatch(/"\/api\/oas-lint"/);
   });
 

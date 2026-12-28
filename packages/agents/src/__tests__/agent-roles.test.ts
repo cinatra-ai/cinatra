@@ -12,6 +12,7 @@ import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
 import * as agentBindings from "@/lib/generated/agent-bindings";
 import * as agentRoles from "../agent-roles";
 
+// red-first-expect: no package claims the role "new-agent-rule-check"
 const REQUIRED_ROLES: KnownAgentRole[] = ["agent-author", "new-agent-rule-check"];
 
 describe("requireAgentRole — activation", () => {

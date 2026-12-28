@@ -26,6 +26,7 @@ const storedReport = {
 };
 
 describe("ReviewReportPanel", () => {
+  // red-first-expect: Unable to find an element with the text: Fixed rule check
   it("shows a warning and a suggestion from two lanes by severity and lane, with no raw report", () => {
     const { container } = render(
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,
