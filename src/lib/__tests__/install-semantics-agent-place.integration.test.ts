@@ -22,7 +22,6 @@ const REFUSED_PLACE = { level: "team", id: "refused-place-7661" } as const;
 
 let client: Client;
 let access: typeof import("@cinatra-ai/extensions/install-access-contract");
-let policies: typeof import("@cinatra-ai/extensions/permissions-store");
 let store: typeof import("@cinatra-ai/agents/store");
 let approval: typeof import("@cinatra-ai/agents/agent-approval-access");
 
@@ -72,7 +71,6 @@ describe.skipIf(!HAS_DB)("an agent keeps the place it is installed for (cinatra#
       `ALTER TABLE "${SCHEMA}".agent_templates ADD CONSTRAINT refused_place_7661 CHECK (installed_for->>'id' IS DISTINCT FROM '${REFUSED_PLACE.id}')`,
     );
     access = await import("@cinatra-ai/extensions/install-access-contract");
-    policies = await import("@cinatra-ai/extensions/permissions-store");
     store = await import("@cinatra-ai/agents/store");
     approval = await import("@cinatra-ai/agents/agent-approval-access");
   });
@@ -121,7 +119,8 @@ describe.skipIf(!HAS_DB)("an agent keeps the place it is installed for (cinatra#
 
   it("a later change of the access leaves the place", async () => {
     const id = await newAgent({ installedFor: TEAM });
-    await policies.writeExtensionAccessPolicy("agent_template", id, setting("workspace"));
+    const { writeExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-store");
+    await writeExtensionAccessPolicy("agent_template", id, setting("workspace"));
     expect(await stored(id)).toEqual({ place: TEAM, template: ["workspace"], policy: ["workspace"] });
   });
 

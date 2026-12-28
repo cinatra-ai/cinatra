@@ -396,8 +396,10 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
       return { written: upsertPatch(), restored: updateTemplate.mock.calls[1]?.[1] as Record<string, unknown> };
     }
 
-    it("the update writes the fields named here and no other", async () => {
-      const { written } = await failedUpdate();
+    it("the update writes the fields named here and no other, and the undo too", async () => {
+      const { written, restored } = await failedUpdate();
+      // Nothing else goes along: with keepInstalledFor the store would leave the new place.
+      expect(Object.keys(restored).sort()).toEqual(Object.keys(BEFORE).sort());
       const { recordSeededFlowDigest, ...fields } = written;
       expect(recordSeededFlowDigest).toBe(true); // writes seededFlowDigest
       expect([...Object.keys(fields), "seededFlowDigest"].sort()).toEqual(Object.keys(BEFORE).sort());
