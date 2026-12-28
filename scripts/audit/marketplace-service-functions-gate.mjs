@@ -221,7 +221,7 @@ export function readClient(root) {
       const { parent } = n;
       if (ts.isCallExpression(parent) && parent.expression === n) add(parent, parent.arguments[0] && checker.getTypeAtLocation(parent.arguments[0]));
       // The sender as a value, or under another name: the service it is called with cannot be read.
-      else if (!ts.isFunctionDeclaration(parent) && !((ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && !parent.propertyName)) add(n);
+      else if (!((ts.isFunctionDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name === n) && !ts.isTypeQueryNode(parent) && !((ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && !parent.propertyName)) add(n);
     });
   }
   if (!sends || !services.length) throw new ScannerError(`${CLIENT_DIR} has no function ${SENDER} that sends a call, so no service can be read`);

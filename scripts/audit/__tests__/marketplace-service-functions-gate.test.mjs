@@ -248,6 +248,8 @@ describe("what the client package offers", () => {
     ["callTool", `(await connect(resolveUrl())).callTool({ name: "price_set" });`],
     ["callTool taken out of the connection", `const { callTool } = await connect(resolveUrl()); await callTool({ name: "price_set" });`],
     ["the sending function under another name", `const send = callMarketplaceTool; await send("price_set", {});`],
+    ["the sending function as a short member", `const tools = { callMarketplaceTool }; void tools;`],
+    ["the sending function of the whole module", `const own = await import("./http-client"); await own.callMarketplaceTool("price_set", {});`],
     ["the sending function handed on", `await [callMarketplaceTool][0]("price_set", {});`],
   ])("a call that goes round the one sending function fails: %s", async (_, source) => {
     const files = { [HTTP]: http({ more: `async function direct() { ${source} }\nvoid direct;` }) };
@@ -337,6 +339,13 @@ describe("the address of the marketplace", () => {
 });
 
 describe("correct code passes", () => {
+  it("the sending function written as an arrow function, and its type", async () => {
+    const sender = "async function callMarketplaceTool<T>(key: string, args: unknown, token?: string): Promise<T> {";
+    const arrow = "const callMarketplaceTool = async <T,>(key: string, args: unknown, token?: string): Promise<T> => {";
+    expect(http()).toContain(sender);
+    await expectPass({ [HTTP]: http({ more: "export type Sender = typeof callMarketplaceTool;" }).replace(sender, arrow) });
+  });
+
   it.each([
     ["a new file that submits and reads the state", `import { createClient } from "@example/client/http-client";\nexport async function again() { const c = createClient({}); await c.submit({ name: "a", version: "1" }); return c.listOwn(); }`],
     ["another action of the same file", `import { unrelatedAction } from "@/app/review/actions";\nexport const go = () => unrelatedAction();`],
