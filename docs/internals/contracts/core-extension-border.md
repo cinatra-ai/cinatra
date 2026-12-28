@@ -2049,8 +2049,11 @@ reads it only as a whole string literal:
 
 A type or kind belongs to a connector or a connection when its own name or a name around it says so:
 `connectorKind`, `connection.kind`, `interface ConnectorRow { kind: … }`,
-`function openConnector(kind: …)`. Stated limit: a kind of anything else, `providerKind` too, is
-core's own.
+`function openConnector(kind: …)`. Stated limits: a kind of anything else, `providerKind` too, is
+core's own. A declaration counts as one of a kind when its name ends in `type` or `kind`, also in the
+plural or with `Schema`, `Enum`, `Set`, `List` or `Order` after it; a list with another ending, such
+as `ROW_KIND_VALUES`, is a finding. So is a kind that is changed before the comparison, such as
+`(row.kind ?? "run") === "plane"`.
 
 A text with spaces, such as a constant's value, is a finding only when it is the declared name as a
 whole. `"North Star is up"` is no finding.
