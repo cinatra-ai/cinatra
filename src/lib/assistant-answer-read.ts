@@ -15,6 +15,10 @@ import "server-only";
  * AN ANSWER WITHOUT A COPY stands behind the message that it answers. When that
  * message is not there, or has another answer, nothing is added: a person removed it
  * or asked again, and an old answer must not come back.
+ *
+ * THE NEWEST ANSWER OF A QUESTION COUNTS. The window on a public site keeps the id of
+ * a question that is written anew, so an older answer can belong to the old text. Without
+ * a copy of the page nothing of it is shown, also while the newer one still runs.
  */
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 
@@ -45,6 +49,19 @@ const namesItsMessage = (turns: string): string => `(message_id IS NOT NULL
        AND other.content IS NOT NULL
        AND (other.status = 'completed', other.created_at, other.id)
          > ("assistant_turns".status = 'completed', "assistant_turns".created_at, "assistant_turns".id)))`;
+
+/**
+ * Not an older answer that no page saved, when the same assistant was asked the same
+ * question again. `$1` is the conversation, `$2` its {@link pageCopyPrefix}.
+ */
+export const newestAnswerSql = (turns: string): string => `(prompt_message_id IS NULL
+  OR EXISTS (SELECT 1 FROM ${turns} page WHERE page.id = $2 || "assistant_turns".message_id AND page.thread_id = $1)
+  OR message_id IN (
+    SELECT DISTINCT ON (asked.prompt_message_id, asked.assistant_user_id) asked.message_id
+      FROM ${turns} asked
+     WHERE asked.thread_id = $1 AND asked.run_id IS NOT NULL
+       AND asked.message_id IS NOT NULL AND asked.prompt_message_id IS NOT NULL
+     ORDER BY asked.prompt_message_id, asked.assistant_user_id, asked.created_at DESC, asked.id DESC))`;
 
 /** What the read of a conversation asks for, beside the columns of every turn. */
 export const storedAnswerColumns = (turns: string): string =>
@@ -79,16 +96,17 @@ export function storedAnswersOf(rows: ReadonlyArray<Record<string, unknown>>): M
 }
 
 /** Show the stored answers in the messages that the page saved. `several`: more than
- *  one assistant answers here, so a message can have one answer of each. `turnIds`: a
- *  message with the id of a turn is a card that the server put there, not an answer
- *  that the page has. */
+ *  one assistant answers here, so a message can have one answer of each. `saved`: the
+ *  ids that the page saved. The server can have put cards between them, and a card is
+ *  no answer that the page has. */
 export function showStoredAnswers(
   messages: Message[],
   answers: ReadonlyArray<{ answer: StoredAnswer; message: Message }>,
   several: boolean,
-  turnIds: ReadonlySet<unknown> = new Set(),
+  saved: ReadonlySet<unknown> = new Set(messages.map((message) => message.id)),
 ): Message[] {
   const shown = [...messages];
+  const questionOf = new Map(answers.map(({ answer }) => [answer.messageId, answer.promptMessageId]));
   for (const { answer, message } of answers) {
     const copy = shown.findIndex((other) => other.id === answer.messageId);
     if (copy >= 0) {
@@ -101,13 +119,17 @@ export function showStoredAnswers(
     }
     const question = shown.findIndex((other) => other.id === answer.promptMessageId);
     if (question < 0) continue;
-    let end = question + 1;
+    let place = question + 1;
     let answered = false;
-    for (; shown[end]?.role === "assistant"; end += 1) {
-      const other = shown[end]!;
-      answered ||= !turnIds.has(other.id) && (!several || other.authorUserId === message.authorUserId);
+    for (let at = place; shown[at]?.role === "assistant"; at += 1) {
+      const other = shown[at]!;
+      const ofThePage = saved.has(other.id);
+      answered ||= ofThePage && (!several || other.authorUserId === message.authorUserId);
+      // A card whose own question is gone stands here only because of its time.
+      const stray = !ofThePage && questionOf.has(String(other.id)) && questionOf.get(String(other.id)) !== answer.promptMessageId;
+      if (!stray) place = at + 1;
     }
-    if (!answered) shown.splice(end, 0, message);
+    if (!answered) shown.splice(place, 0, message);
   }
   return shown;
 }

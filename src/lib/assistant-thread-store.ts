@@ -25,6 +25,7 @@ import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import {
+  newestAnswerSql,
   pageCopyPrefix,
   showStoredAnswers,
   type StoredAnswer,
@@ -2910,7 +2911,7 @@ export function assembleThreadPayloadFromParts(
     return message ? [{ answer, message }] : [];
   });
   const messages = showStoredAnswers(
-    folded, stored, scalars?.slackMode === true, new Set(turns.map((turn) => turn.id)),
+    folded, stored, scalars?.slackMode === true, new Set(contentTurns.map((turn) => turn.content?.id)),
   );
 
   const payload: Record<string, unknown> = {
@@ -2999,7 +3000,8 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
         //     `dataParts` (a run pin is an `agent_run` DATA_PART), so a row
         //     without one could never have participated in the fold-in.
         //     Since cinatra#7964 also an ended answer that names its message,
-        //     when the page's copy does not have all of its text.
+        //     when the page's copy does not have all of its text. An older answer to
+        //     a question that was asked again is left out with its cards.
         //   * COLUMNS. The raw `result` is stripped from the run-bound rows that
         //     DO come back. `projectDurableAssistantTurn` reads a tool_result's
         //     `id`/`resultLabel`/`serverLabel` and never its `result`, and these
@@ -3029,6 +3031,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                      run_id IS NOT NULL
                      AND superseded_at IS NULL
                      AND content->>'format' = '${DURABLE_ASSISTANT_TURN_FORMAT}'
+                     AND ${newestAnswerSql(`"${schema}"."assistant_turns"`)}
                      AND (
                        (jsonb_typeof(content->'dataParts') = 'array'
                          AND jsonb_array_length(content->'dataParts') > 0)

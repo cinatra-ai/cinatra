@@ -252,6 +252,113 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     });
   });
 
+  describe("of a question that was written anew and kept its id, as in the window", () => {
+    const starts = (agentId: string): Producer => async (send) => {
+      send("text", { content: `I start ${agentId}.` });
+      send("tool_call", { id: `call-${agentId}`, name: "agent_run", serverLabel: "cinatra" });
+      send("tool_result", { id: `call-${agentId}`, name: "agent_run", serverLabel: "cinatra", result: JSON.stringify({ runId: agentId }) });
+      send("done", {});
+    };
+    const breaks: Producer = async (send) => { send("error", { message: "It broke." }); };
+
+    it.each([
+      ["a text", says("Answer about A")],
+      ["a card", starts("agent-a")],
+      ["an error", breaks],
+    ])("shows the answer to the new text, and never the one to the old text: %s", async (_name, first) => {
+      const threadId = `t-${randomUUID()}`;
+      const asked = { ...question("q1"), content: "Price of A?" };
+      const anew = { ...question("q1"), content: "Price of B?" };
+      await save(threadId, [asked]);
+      await ask(threadId, "a1", "q1", first);
+      await save(threadId, [anew]);
+      await ask(threadId, "a2", "q1", async (send) => {
+        // No page read either of them. The first answer has ended, the second one runs.
+        expect(reload(threadId)).toEqual([anew]);
+        send("text", { content: "Answer about B" });
+        send("done", {});
+      });
+      expect(reload(threadId)).toEqual([anew, said("a2", "Answer about B")]);
+      await save(threadId, load(threadId));
+      expect(reload(threadId)).toEqual([anew, said("a2", "Answer about B")]);
+    });
+
+    it("keeps an answer that the page saved, with the agent that it did not hear of", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")]);
+      await ask(threadId, "a1", "q1", starts("agent-a"));
+      await save(threadId, [question("q1"), said("a1", "I start agent-a.")]);
+      await ask(threadId, "a2", "q1", says("Once more"));
+      expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1"]);
+      expect(JSON.stringify(load(threadId)[1])).toContain("agent-a");
+    });
+  });
+
+  describe("after an edit by a page that never saw the answer", () => {
+    const withCard: Producer = async (send) => {
+      send("tool_call", { id: "call-1", name: "agent_run", serverLabel: "cinatra" });
+      send("tool_result", { id: "call-1", name: "agent_run", serverLabel: "cinatra", result: JSON.stringify({ runId: "agent-1" }) });
+      send("done", {});
+    };
+
+    it("does not bring back the card of the removed question, also when it was removed during its answer", async () => {
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")]);
+      await ask(threadId, "a1", "q1", withCard);
+      await save(threadId, [question("q1"), question("q2")]);
+      await ask(threadId, "a2", "q2", async (...how) => {
+        // The page names only the question: it does not know that there is an answer.
+        await save(threadId, [question("q1"), question("q2-new")], { removedMessageIds: ["q2"] });
+        await withCard(...how);
+      });
+      expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1", "q2-new"]);
+      // A save that still has the question removes nothing.
+      await save(threadId, [question("q1"), question("q2-new")], { removedMessageIds: ["q1"] });
+      expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1", "q2-new"]);
+    });
+
+    it("shows the answer of the question before it, also where the card comes back: in a team", async () => {
+      const team = { ownerUserId: null, teamId: "team-1" };
+      const threadId = `t-${randomUUID()}`;
+      await save(threadId, [question("q1")], team);
+      await ask(threadId, "a1", "q1", says("one"));
+      await save(threadId, [question("q1"), question("q2")], team);
+      await ask(threadId, "a2", "q2", withCard);
+      await save(threadId, [question("q1"), question("q2-new")], { ...team, removedMessageIds: ["q2"] });
+      expect(load(threadId).map((message) => message.id)).toEqual(["q1", "a1", "a2", "q2-new"]);
+    });
+  });
+
+  it("reads each row of a long conversation a few times, and not once for each other row", async () => {
+    const threadId = `t-${randomUUID()}`;
+    const COUNT = 3_000;
+    await save(threadId, [question("q0")]);
+    // Every third answer has no copy of a page, and every fifth lost its server.
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, content, message_id, prompt_message_id)
+       SELECT $1 || n, $1, $1 || n, 'assistant', 'completed', CASE WHEN n % 5 = 0 THEN 'lost' ELSE 'done' END, $2, 'a' || n, 'q' || n
+         FROM generate_series(1, ${COUNT}) n`,
+      [threadId, JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "x", parts: [] })],
+    );
+    const { newestAnswerSql, storedAnswerColumns, storedAnswerRowsSql, pageCopyPrefix } = await import("@/lib/assistant-answer-read");
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal)
+       SELECT $2 || 'a' || n, $1, 'assistant', 'completed', '{"content":"x"}', n FROM generate_series(1, ${COUNT}) n WHERE n % 3 > 0`,
+      [threadId, pageCopyPrefix(threadId)],
+    );
+    await db.query(`ANALYZE ${TURNS}`);
+    const { rows } = await db.query(
+      `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT ${storedAnswerColumns(TURNS)} FROM ${TURNS}
+        WHERE thread_id = $1 AND run_id IS NOT NULL AND ${newestAnswerSql(TURNS)} AND ${storedAnswerRowsSql(TURNS)}`,
+      [threadId, pageCopyPrefix(threadId)],
+    );
+    type Node = Record<string, unknown> & { Plans?: Node[] };
+    const seen = (node: Node): number =>
+      (Number(node["Actual Rows"]) + Number(node["Rows Removed by Filter"] ?? 0) + Number(node["Rows Removed by Join Filter"] ?? 0))
+        * Number(node["Actual Loops"]) + (node.Plans ?? []).reduce((sum, plan) => sum + seen(plan), 0);
+    expect(seen(rows[0]["QUERY PLAN"][0].Plan)).toBeLessThan(30 * COUNT);
+  });
+
   it("reads from the database only the answers that the page does not have", async () => {
     const threadId = `t-${randomUUID()}`;
     await save(threadId, [question("q1")]);
