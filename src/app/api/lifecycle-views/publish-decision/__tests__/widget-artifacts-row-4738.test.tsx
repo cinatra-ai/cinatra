@@ -100,6 +100,7 @@ const PARKED = {
   runId: RUN_ID,
   nodeId: "post",
   status: "parked",
+  declaredRows: TEMPLATE.publishRows.post,
   surfacedValues: { title: "Spring launch", reviewTargets: [{ artifactId: "art-1", representationRevisionId: "rev-1" }] },
   decidedBy: null,
   decisionNote: null,

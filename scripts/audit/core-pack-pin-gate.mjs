@@ -34,6 +34,8 @@
 // a count below it fails until --write-baseline lowers it; the writer never
 // raises a count; the list is compared with the base branch through
 // lib/floor-base-guard.mjs (CORE_PACK_PIN_BASE, else GITHUB_BASE_REF).
+// Optional reasons say why a listed file names a pack. They excuse no count
+// and leave the list with the file.
 //
 // Exit 0 clean, 1 raised / stale / grown list, 2 scanner error. Flags: --report, --write-baseline.
 
@@ -230,7 +232,10 @@ export function scanCorePins(root = REPO_ROOT, { pinned = loadPinnedPacks(root),
 export const keyOf = (file, pack) => `${file} :: ${pack}`;
 /** The list as `{ key: count }`; throws on a list that is not one. */
 export function parseFloor(text) {
-  const doc = JSON.parse(text);
+  return countsOf(JSON.parse(text));
+}
+
+function countsOf(doc) {
   if (!doc?.files || typeof doc.files !== "object" || Array.isArray(doc.files)) throw new Error("the list has no `files` object");
   const flat = {};
   for (const [file, packs] of Object.entries(doc.files)) {
@@ -243,13 +248,33 @@ export function parseFloor(text) {
   return flat;
 }
 
-function floorDoc(flat) {
+/** Each reason names a nonempty, sorted list of files. A file has at most one reason. */
+export function readReasons(reasons = {}) {
+  if (!reasons || typeof reasons !== "object" || Array.isArray(reasons)) throw new Error("reasons must be an object");
+  const seen = new Set();
+  for (const [reason, paths] of Object.entries(reasons)) {
+    if (!reason.trim()) throw new Error("the list holds an empty reason");
+    if (!Array.isArray(paths) || !paths.length) throw new Error(`the reason "${reason}" needs a nonempty file list`);
+    for (const [i, file] of paths.entries()) {
+      if (typeof file !== "string" || !file.trim()) throw new Error(`the reason "${reason}" needs file paths`);
+      if (seen.has(file)) throw new Error(`the reasons name ${file} twice`);
+      if (i && file < paths[i - 1]) throw new Error(`the files for the reason "${reason}" are not sorted`);
+      seen.add(file);
+    }
+  }
+  return reasons;
+}
+
+function floorDoc(flat, reasons = {}) {
   const files = {};
   for (const k of Object.keys(flat).sort()) {
     const i = k.lastIndexOf(" :: ");
     (files[k.slice(0, i)] ??= {})[k.slice(i + 4)] = flat[k];
   }
-  return { note: NOTE, files };
+  const kept = Object.entries(reasons)
+    .map(([reason, paths]) => [reason, paths.filter((file) => Object.hasOwn(files, file))])
+    .filter(([, paths]) => paths.length);
+  return kept.length ? { note: NOTE, reasons: Object.fromEntries(kept), files } : { note: NOTE, files };
 }
 
 /** Counts above the list (`added`) and below it (`stale`), as `key (list -> live)` lines. */
@@ -288,17 +313,24 @@ export function checkBaseGuard({ root = REPO_ROOT, env = process.env, headFloor 
 function readHeadFloor(root) {
   const p = join(root, BASELINE_REL);
   if (!existsSync(p)) return { problem: `the list ${BASELINE_REL} is missing; an absent list is not an empty one` };
+  let doc, floor;
   try {
-    return { floor: parseFloor(readFileSync(p, "utf8")) };
+    doc = JSON.parse(readFileSync(p, "utf8"));
+    floor = countsOf(doc);
   } catch (e) {
     return { problem: `the list ${BASELINE_REL} is not a readable list (${e.message})` };
   }
+  try {
+    return { floor, files: doc.files, reasons: readReasons(doc.reasons) };
+  } catch (e) {
+    return { reasonProblem: `malformed reasons in ${BASELINE_REL} (${e.message})` };
+  }
 }
 
-/** The whole check: `{ ok, lines, live, added, stale }`. */
+/** The whole check: `{ ok, lines, live, added, stale, unlisted }`. */
 export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
   const head = readHeadFloor(root);
-  if (head.problem) return { ok: false, lines: [`${TAG} FAIL — ${head.problem}.`] };
+  if (head.problem || head.reasonProblem) return { ok: false, lines: [`${TAG} FAIL — ${head.problem ?? head.reasonProblem}.`] };
   const guard = checkBaseGuard({ root, env, headFloor: head.floor });
   const lines = [...guard.lines];
   const live = scanCorePins(root);
@@ -311,10 +343,12 @@ export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
     );
   }
   if (stale.length) lines.push(`${TAG} FAIL — ${stale.length} count(s) fell below the list; run --write-baseline to lower it:`, ...stale.map((k) => `  - ${k}`));
-  const ok = guard.ok && !added.length && !stale.length;
+  const unlisted = Object.values(head.reasons).flat().filter((file) => !Object.keys(head.files[file] ?? {}).length);
+  for (const file of unlisted) lines.push(`${TAG} FAIL — a reason names ${file}, which the list does not hold.`);
+  const ok = guard.ok && !added.length && !stale.length && !unlisted.length;
   const total = Object.values(live).reduce((a, b) => a + b, 0);
   if (ok) lines.push(`${TAG} OK — ${total} finding(s) in ${new Set(Object.keys(live).map((k) => k.split(" :: ")[0])).size} file(s), all inside the shrink-only list.`);
-  return { ok, lines, live, added, stale };
+  return { ok, lines, live, added, stale, unlisted };
 }
 
 /**
@@ -327,6 +361,7 @@ export function runGate({ root = REPO_ROOT, env = process.env } = {}) {
 export function writeBaseline({ root = REPO_ROOT, env = process.env } = {}) {
   const refuse = (...why) => ({ ok: false, lines: why.map((w) => `${TAG} --write-baseline REFUSED — ${w}`) });
   const head = readHeadFloor(root);
+  if (head.reasonProblem) return refuse(head.reasonProblem);
   const base = checkBaseGuard({ root, env, headFloor: {} });
   if (base.status === "unreadable") return refuse(...base.lines.map((l) => l.replace(/^\[[^\]]*\] /, "")));
   let allowed = head.floor ?? null;
@@ -347,7 +382,7 @@ export function writeBaseline({ root = REPO_ROOT, env = process.env } = {}) {
     if (cap > 0) keep[k] = Math.min(n, cap);
     if (n > cap) refused.push(`${k} (${cap} -> ${n})`);
   }
-  const doc = floorDoc(keep);
+  const doc = floorDoc(keep, head.reasons);
   writeFileSync(join(root, BASELINE_REL), JSON.stringify(doc, null, 2) + "\n");
   const lines = [
     ...base.lines,

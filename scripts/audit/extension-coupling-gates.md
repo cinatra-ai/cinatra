@@ -92,7 +92,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      scope, taken from the two lock files); an object type id, or a namespace of
      one, that a pinned manifest claims; and a name in a core step-screen kind
      table or in a core `…TOOLS` set that carries a word run of a pinned
-     package name. For names and values that core holds for one extension family
+     package name. The `unused-step-kind` rule refuses any step-screen table key
+     absent from every pinned manifest’s `cinatra.fieldRenderers[].kind`.
+     For names and values that core holds for one extension family
      (cinatra#5354), it has four more rules: `single-family-step-kind-in-core`
      (a kind of a core step-screen kind table that only one extension family
      uses, read from the pinned manifests), `pack-named-core-tool` (a tool that
@@ -111,7 +113,32 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      strings); any other form is not judged; it is a rule of its own because a later stage of a rule on main
      is seeded once. `core-app-file-imports-vendor-named-module` reads, the
      same way, the product code files under `src/app` that are no route entry
-     file. Its tests run in the job "Canonical
+     file.
+
+     `vendor-short-name-key-in-core` reads vendor keys in declared identity
+     tables. Without a declared table type, it looks for a computed read in
+     the same file, such as `NAME[id]` or `this.table[id]`, and for one member
+     level: the element access `NAME.inner[id]` or `NAME["inner"][id]` in reading
+     position, where NAME is a variable without a declared type, its initializer
+     is an object literal as written, and the member is written there under a
+     plain identifier, string or number name as an object literal as written. Every
+     declaration of NAME that is so written is read. The
+     table is named `NAME.inner`. On a table read by its own name, string
+     literal indices and tag operands do not establish a vendor lookup. On the
+     member form only what is written at the place counts: one bare string or
+     number literal is a fixed key, every other key (a tag operand, a name of a
+     number or literal type, an asserted literal, a negative number, a
+     calculation) is computed. A
+     plain write and a delete are no read; `+=` and `++` are. Host port names stay
+     exempt on this path. `vendor-connection-key-name-in-core` reuses this
+     reading for connection keys with its own tag handling.
+     Next stage (cinatra#7325): a declared type or a wrapper on either object,
+     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
+     literal keys in type arguments, computed destructuring
+     (`const { [id]: value } = NAME.inner`) and computed member names
+     (`["inner"]`, `[-1]`), and a value assigned after the declaration.
+
+     Its tests run in the job "Canonical
      extension invariants".
      List: `scripts/ci/core-extension-border-baseline.json`. Against the base, a
      new entry, a new recorded file or a raised count fails (a new rule is
@@ -171,11 +198,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      unlisted item, a gone or narrowed entry and a widened rule fail, and the
      list is compared with the base. Not held yet: the limits stated in
      `scripts/audit/core-domain-keyed-rule-gate.md`.
+   - `scripts/audit/capability-lookup-gate.mjs` (cinatra#7808). The root
+     Vitest suite checks SDK capability ids against core and pinned pack
+     code. The recorded list may only shrink within a stage. See
+     `scripts/audit/capability-lookup-gate.md` for scope and limits.
    - `scripts/audit/core-declared-value-gate.mjs` (cinatra#7327). It reads
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
-     job names from `BACKGROUND_JOB_NAMES`. It checks whole
-     strings in core and tool names in the registration inventory. It runs
+     job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
+     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     of letters and digits alone must fill the trimmed text. Skill names
+     must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
      unit tiers)". The list lives in
      `scripts/audit/core-declared-value-gate.recorded.json`. An unlisted
@@ -183,9 +216,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 2.
-     A stage 1 base compares only model ids and tool prefixes.
+     also be absent from the base jobs. The list requires stage 3.
+     A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
+   - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
+     string literals, template pieces and regular expressions in core's product
+     code that are core's own package scope or an open name in it. It runs as a unit test in the job
+     "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
+     workflow step of its own. List:
+     `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
+     place. See
+     [core-own-scope-gate.md](core-own-scope-gate.md) for what it reads and
+     its limits.
    - `scripts/audit/identity-coupling-gate.mjs`, job "Perpetual core
      invariants (loops, ratchets, unit tiers)". It reads public-route
      exemptions that name an extension and capability id literals that core
@@ -371,31 +413,33 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      enforce and those whose caller is too old: the shared rules at the commit
      it pins lack a rule that core has had for more than 30 days. The age of the
      pinned commit alone does not count. The day of each rule is in `RULE_DAYS`
-     of `scripts/extensions/lib/conformance-rules.mjs`; a rule without a
-     readable day fails, and so does a pinned commit whose rules cannot be read.
+     of `packages/extensions/check/src/conformance-rules.mjs`. A rule without a
+     readable day fails. An unreadable caller pin or rule file fails the pack
+     unless another caller passes.
      Not caught here: a correction inside a rule the pinned commit already has,
      and a changed list in the SDK. Core's own run over the pinned extensions
-     catches both, because it applies core's current rules. A caller job whose job-level `if:` can keep it from running
-     for a pull request or a push to the default branch does not enforce. The
-     `if` forms read are: none and `true` (runs), `false` (the YAML boolean or
-     the expression; never runs), and a comparison of `github.event_name`
-     with a single-quoted string (`==` or `!=`, either way round), alone or
-     joined by `&&` and `||` when every part is such a comparison, evaluated
-     for `pull_request` and for `push`. The lexical rules are GitHub's: the
-     keywords `true` and `false`, the context name and the compared strings
-     are read in any case (`FALSE`, `${{ False }}`, `GITHUB.EVENT_NAME`);
-     white space is free around the operators and inside `${{ }}`; an
-     operator inside a quoted string is no operator. The YAML reader is the
-     `yaml` package (YAML 1.2 core schema): `true`, `True`, `TRUE`, `false`,
-     `False` and `FALSE` come out as booleans; `no`, `off`, `n` and every
-     quoted spelling are strings. Any other form (another context, an indexed
-     context such as `github['event_name']`, `!`, parentheses, a function,
-     `needs.*`, a literal mixed with a comparison, a string with an escaped
-     quote) is not read and counts as it did before: the job runs (next
-     stage). A caller workflow whose `on:` lacks `pull_request` or `push`
+     catches both, because it applies core's current rules.
+
+     The gate checks for a job-level `if:` key on the job that calls the
+     shared conformance workflow. Only a caller job without that key can
+     enforce. Any `if:` key on that job gives it the `not-enforcing` gap,
+     even if the value is `true` or empty. The gate counts only jobs in
+     workflows that run on every pull request and every push to the default
+     branch (`main`). Neither trigger may have `paths` or `paths-ignore`.
+     `pull_request` must omit `branches` and `branches-ignore` regardless of
+     value, and any `types` list must include `opened`, `synchronize` and
+     `reopened`. Any `push` branch filter must cover main. A `push` with
+     `tags` or `tags-ignore` alone does not cover main. A package passes if
+     at least one such caller job has no `if:` key, sets `enforce: true`
+     (boolean), and uses a current pin, even if another caller job has an
+     `if:` key. If all counted callers are readable and none passes,
+     the gate reports the gaps of the caller with the fewest gaps.
+
+     A caller workflow whose `on:` lacks `pull_request` or `push`
      to the default branch (for example only `workflow_dispatch` or a
-     schedule) is read already: it has no caller (`no-caller`). `needs` and a
-     matrix are not read. One pack that gains a gap while another loses one
+     schedule) is read already: it has no caller (`no-caller`). The gate does
+     not read `needs` or a matrix. Checking a condition on a job the caller
+     needs is a next stage. One pack that gains a gap while another loses one
      in the same change passes, because each count is a number (a stated
      limit); core keeps no list that names a pack. Each count must equal the
      recorded number, and the recorded numbers may not grow against the base.
@@ -412,18 +456,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      no list of known findings. It judges the kind the product treats the
      package as: the install's expected kind, else the manifest's, which the
      store has accepted (it refuses a contradicting or missing kind first).
-     Not yet at install: an agent's tool module and its renderer component,
-     which the product still runs (cinatra#5571, cinatra#5290). Only a package installed while the app runs
+     An agent's tool module and its renderer component are refused (a connector
+     brings the tool; the shared fields draw a step's form). Only a package installed while the app runs
      meets it; the pinned extensions are built into the image and activated
      at boot without it. It also runs the UI imports rule and the program file
      rule over every file of the package, with the TypeScript parser the
-     application already runs. The files a declared
-     tool module or renderer component names are left out of the program file
-     rule only.
+     application already runs.
      It also runs the sharing panels rule and, of the five more role rules below
      (`checkMoreRoleRules`), the three for a HITL declaration, a primitive copy
-     and a screen file (cinatra#5421, cinatra#3828). The `extension_tool` step
-     rule and the UI dependency rule are not yet at install (cinatra#5107).
+     and a screen file (cinatra#5421, cinatra#3828), and the `extension_tool`
+     step rule, which at install reads only the agent's definition file, the one
+     flow the compiler reads. The UI dependency rule is not yet at install
+     (cinatra#5107).
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -1406,7 +1450,11 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). A count above the list fails, so a new mention in a listed file fails; a
+it). The optional `reasons` object pairs each sentence with a sorted list of
+files that have to name a pinned pack. Each file must be on the committed
+list and may have only one reason. A reason excuses no count and
+`--write-baseline` drops it when its last file goes.
+A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
 and, when a base is named, the base list's; a live count above that is refused
@@ -2701,12 +2749,15 @@ finding. The gate does not follow the table after its declaration. Code that
 defeats the typing on purpose (a cast to `any` or a mutable type, reflection
 such as `Object.assign` or `Object.defineProperty`) is outside the rule, and
 `Readonly` is shallow: it holds the keys, not the fields of an entry.
-Each finding names the pinned package(s) whose words it carries
-(`blog-idea-selection (@cinatra-ai/blog-connector, …)`), so the ledger keeps such a
-pack in the universe after it leaves the locks and the row stays until the
-kind is gone. A tree with no kind table fails closed. Today's kinds are held in the
-gate's ledger, each naming the issue that removes it; the ledger's `rules`
-list names the rules it ratchets, a rule missing from the base's list is
+Each finding names the pinned packages whose words it carries, so a recorded
+pack stays in the universe after it leaves the locks until its kind is gone.
+A tree with no kind table fails closed. The `unused-step-kind` rule reads the
+same keys and requires each to appear in `cinatra.fieldRenderers[].kind` in
+a manifest pinned by either lock. The ledger records `wayflow-setup-form`,
+which agents installed at runtime declare to identify setup forms, and
+`final-list-review` and `scrape-schema-review`, which no pinned agent declares any more
+(cinatra#5849).
+The ledger's `rules` list names the rules it ratchets. A rule missing from the base's list is
 seeded once in the pull request that adds it, and a listed rule never gains an
 entry against the base. The rule set is append-only: every rule the base
 ratchets (its ledger's list, or for an older ledger the base copy of the gate

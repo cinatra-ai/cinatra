@@ -60,6 +60,7 @@ const BOUND_RUN_MARKER_KEY = "boundRun";
 export type ExtensionObjectsPortRow = {
   id: string;
   type: string;
+  version: number;
   data: unknown;
   runId: string | null;
   orgId: string | null;
@@ -488,7 +489,7 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
       );
     }
     await auditRow("objects_read", "allowed", objectId, { objectType: row.type });
-    return { objectId: row.id, type: row.type, data: row.data };
+    return { objectId: row.id, type: row.type, version: row.version, data: row.data };
   }
 
   /**
@@ -610,7 +611,7 @@ function buildExtensionObjectsPort(input: ExtensionObjectsPortInput, deps: Exten
       );
     }
     await auditRow("objects_read", "allowed", objectId, { objectType: type, byIdentity: true }, admission);
-    return { objectId, type, data: object.data };
+    return { objectId, type, version: object.version, data: object.data };
   }
 
   /** The single save's checks of one record: (a) to (e) below. Throws the refusal, audited, or returns what (f) writes. */
