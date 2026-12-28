@@ -88,11 +88,15 @@ export type RanTool = { id: string; name: string; failed?: boolean };
 /** An ended answer for which tools ran. `message`: when it has no word, it is only them. */
 export type RanAnswer = { answer: StoredAnswer; message: Message; tools: RanTool[] };
 
-/** `$1` is the conversation, `$2` its {@link pageCopyPrefix}. */
+/**
+ * Ended answers, and one whose server is gone: its row says "running" until the next
+ * question. `$1` is the conversation, `$2` its {@link pageCopyPrefix}.
+ */
 export const ranAnswersSql = (turns: string): string => `SELECT id, assistant_user_id, ran_tools,
        message_id, prompt_message_id, stop_requested_at IS NOT NULL AS stopped
   FROM ${turns}
- WHERE thread_id = $1 AND ran_tools IS NOT NULL AND status <> 'running' AND superseded_at IS NULL
+ WHERE thread_id = $1 AND ran_tools IS NOT NULL AND superseded_at IS NULL
+   AND (status <> 'running' OR lease_expires_at < clock_timestamp())
    AND ${namesItsMessage(turns)} AND ${newestAnswerSql(turns)}
  ORDER BY created_at, id`;
 
