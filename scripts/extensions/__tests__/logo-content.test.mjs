@@ -1,0 +1,228 @@
+// The file of a declared logo: its size can refuse a package, its content gives a hint (cinatra#8023).
+// Each test compares everything a road reports: the package around the logo is a conforming one.
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
+import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
+import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import { folderTree } from "../lib/conformance-rules.mjs";
+import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
+
+const TOO_LARGE = "manifest.logo-too-large";
+const HINT = "manifest.logo-not-shown";
+const FILE = "assets/logo.svg";
+const LIMIT = 16 * 1024;
+const TIMEOUT = 60_000;
+const sdkRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const svg = (inner = "", attrs = "") => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"${attrs}>${inner}</svg>`;
+const GOOD = svg('<defs><linearGradient id="g"><stop offset="0" stop-color="#123456"/></linearGradient></defs><path d="M0 0h8v8z" fill="url(#g)"/>');
+/** A logo that the host shows, with exactly `bytes` bytes. */
+const ofSize = (bytes) => svg(`<title>${"a".repeat(bytes - svg("<title></title>").length)}</title>`);
+
+const NOT_SHOWN = [
+  ["is no SVG document", "PNG"],
+  ["is empty", ""],
+  ["holds a script", svg("<script>made()</script>")],
+  ["holds a style element", svg("<style>path{fill:red}</style>")],
+  ["holds an embedded picture", svg('<image width="8" height="8"/>')],
+  ["holds an element with a prefix", svg("<made:path/>")],
+  ["holds an event handler", svg("", ' onload="made()"')],
+  ["holds a link attribute", svg('<path href="#a"/>')],
+  ["names an outside address", svg('<path fill="url(https://logo.example/a)"/>')],
+  ["names an outside address without a function", svg('<path fill="https://logo.example/a"/>')],
+  ["names another file", svg('<path fill="url(other.svg#a)"/>')],
+  ["names another file in quotes", svg("<path fill=\"url( 'other.svg')\"/>")],
+  ["names another file after an inner reference", svg('<path fill="url(#g) url(other.svg#a)"/>')],
+  ...["image-set", "cross-fade", "image", "element", "paint", "src"].map((name) => [`names a picture by the function ${name}`, svg(`<path fill="${name}('other')"/>`)]),
+  ["holds a function of one browser", svg('<path fill="-webkit-canvas(made)"/>')],
+  ["holds a document type inside the document", svg("<!DOCTYPE svg>")],
+  ["holds a document type before the document", `<!DOCTYPE svg>${svg()}`],
+  ["declares a character reference", svg("<!ENTITY made 'a'>")],
+  ["holds a part that is not read as markup", svg("<title><![CDATA[made]]></title>")],
+  ["holds a numbered character reference", svg("<title>&#65;</title>")],
+  ["holds a named character reference", svg("<title>&made;</title>")],
+  ["holds a backslash", svg('<path fill="u\\72l(#g)"/>')],
+];
+
+const VALID_NOT_SHOWN = [
+  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
+  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+];
+const SHOWN = [
+  ["shapes and an inner gradient", GOOD],
+  ["an XML line with a version", `<?xml version="1.0"?>\n${GOOD}`],
+  ["spaces around the equals signs", GOOD.replace('viewBox="0 0 8 8"', 'viewBox = "0 0 8 8"').replace('id="g"', 'id =\n"g"')],
+  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://made.example/up" xml:space="preserve"')],
+  ["names outside ASCII", svg('<g id="étoile"><étoile étiquette="x"/></g>')],
+];
+
+// References to a gradient of the logo itself, in each written form.
+const INNER = [`"url('#g')"`, `"url( #g )"`, `"url( '#g' )"`, `'url("#g")'`].map((value) => GOOD.replace('"url(#g)"', value));
+
+const temps = [];
+afterAll(() => {
+  for (const t of temps) rmSync(t, { recursive: true, force: true });
+});
+const README = `# Made-up connector
+
+This package lets a workspace store a short report and open it again later. Each report includes a title and a summary of the latest changes.
+
+## Capabilities
+
+- Save a report with a title and a summary for the team.
+- Open a saved report and review the changes since the last update.
+`;
+/** A connector in which no road finds anything, with `logo` as the file of its logo. */
+const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
+  "README.md": README,
+  "package.json": JSON.stringify({
+    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets"],
+    cinatra: { apiVersion: "cinatra.ai/v1", kind, sdkAbiRange: "^2", ...(declared ? { logo: declared } : {}) },
+  }),
+  "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  "src/index.ts": "export const made = 1;\n",
+  [FILE]: logo,
+});
+function onDisk(files) {
+  const root = mkdtempSync(join(tmpdir(), "logo-content-"));
+  temps.push(root);
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  return root;
+}
+/** Every finding, in short. Nothing is left out. */
+const brief = (findings) => findings.map((f) => [f.rule, f.file, f.severity]);
+const REFUSED = [[TOO_LARGE, FILE, undefined]];
+const HINTED = [[HINT, FILE, "advisory"]];
+
+const entry = (files) => checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings;
+const repository = (root) => runConformanceGate({ packageDir: root, sdkRoot, baseline: {} });
+const installation = (root) => readKindRoleFindingsFromStore(root, "connector");
+const host = (root) => resolveDeclaredLogoInPackage(root, `./${FILE}`);
+
+/** Each road reports exactly `expected` about the package: a refusal on all three, a hint on the two that give hints. */
+async function expectReport(files, expected, name) {
+  const root = onDisk(files);
+  const refusals = expected.filter(([, , severity]) => severity !== "advisory");
+  const hints = expected.filter(([, , severity]) => severity === "advisory");
+  expect(brief(entry(files)), name).toEqual(expected);
+  const { blocking, advisory } = repository(root);
+  expect({ blocking: brief(blocking), advisory: brief(advisory) }, name).toEqual({ blocking: refusals, advisory: hints });
+  expect(brief(await installation(root)), name).toEqual(refusals);
+}
+/** Whether the host shows the logo of the package. */
+const isShown = (files) => host(onDisk(files)).error === null;
+
+describe("the package of these tests", () => {
+  // red-first-pin: is a conforming one without a logo
+  it("is a conforming one without a logo", () => expectReport(packageOf("", { declared: null }), []), TIMEOUT);
+});
+
+describe("a logo that the host does not show", () => {
+  it.each(NOT_SHOWN)("gives a hint and refuses nothing when it %s", async (_, text) => {
+    const files = packageOf(text);
+    expect(host(onDisk(files))).toMatchObject({ dataUri: null, error: expect.stringContaining("REJECTED") });
+    await expectReport(files, HINTED);
+  }, TIMEOUT);
+
+  it("gives the hint for a package of every kind, as the one difference to a shown logo", () => {
+    for (const kind of EXTENSION_KINDS) {
+      const shown = brief(entry(packageOf(GOOD, { kind })));
+      const more = entry(packageOf("PNG", { kind })).filter((f) => !shown.some((other) => other.join() === brief([f])[0].join()));
+      expect(brief(entry(packageOf("PNG", { kind }))), kind).toHaveLength(shown.length + 1);
+      expect(brief(more), kind).toEqual(HINTED);
+      expect(more[0].detail).toContain("This is a hint and refuses nothing");
+      expect(more[0].detail).toContain("export it again as a plain SVG");
+    }
+  });
+});
+
+describe("a logo beyond the size", () => {
+  it("is refused on every road, with how to correct it", async () => {
+    const files = packageOf(ofSize(LIMIT + 1));
+    expect(isShown(files)).toBe(false);
+    await expectReport(files, REFUSED);
+    expect(entry(files)[0].detail).toContain("Export the logo again as a smaller SVG");
+  }, TIMEOUT);
+
+  // red-first-pin: of exactly the size is accepted and shown
+  it("of exactly the size is accepted and shown", async () => {
+    const files = packageOf(ofSize(LIMIT));
+    expect(Buffer.byteLength(files[FILE])).toBe(LIMIT);
+    expect(isShown(files)).toBe(true);
+    await expectReport(files, []);
+  }, TIMEOUT);
+});
+
+describe("no logo is refused for its content", () => {
+  it.each(VALID_NOT_SHOWN)("%s: gives a hint, although the file is valid", async (_, text) => {
+    const files = packageOf(text);
+    expect(isShown(files)).toBe(false);
+    await expectReport(files, HINTED);
+  }, TIMEOUT);
+
+  // red-first-pin: a file that the host shows is accepted on every road
+  it("a file that the host shows is accepted on every road", async () => {
+    for (const [name, text] of SHOWN) {
+      const files = packageOf(text);
+      expect(isShown(files), name).toBe(true);
+      await expectReport(files, [], name);
+    }
+  }, TIMEOUT);
+
+  it("a quoted or spaced reference to an inner gradient is shown and accepted on every road", async () => {
+    for (const text of INNER) {
+      const files = packageOf(text);
+      expect(isShown(files), text).toBe(true);
+      await expectReport(files, [], text);
+    }
+  }, TIMEOUT);
+});
+
+/** The findings of the manifest rules over `tree`, and whether the logo was read for them. */
+const TREES = [
+  ["a list of files", (files, read) => packageTree(Object.entries(files).map(([path, text]) => ({ path, size: text.length, get bytes() { read.push(path); return Buffer.from(text); } })))],
+  ["a folder", (files) => folderTree(onDisk(files))],
+];
+function runOver(treeOf, files) {
+  const read = [];
+  const tree = treeOf(files, read);
+  const watched = { ...tree, readText: (rel) => (read.push(rel), tree.readText(rel)), readBytes: (rel) => (read.push(rel), tree.readBytes(rel)) };
+  return { found: brief(checkManifest(watched, JSON.parse(files["package.json"]), builtInRules())), read: read.includes(FILE) };
+}
+
+describe.each(TREES)("over %s", (_, treeOf) => {
+  it("a declared logo is read", () => expect(runOver(treeOf, packageOf("PNG"))).toEqual({ found: HINTED, read: true }), TIMEOUT);
+
+  it("a logo beyond the size is refused and never read", () => {
+    expect(runOver(treeOf, packageOf(ofSize(LIMIT + 1)))).toEqual({ found: REFUSED, read: false });
+  }, TIMEOUT);
+});
+
+// red-first-pin: a picture that no manifest names is never read
+it("a picture that no manifest names is never read", () => {
+  for (const [name, treeOf] of TREES) expect(runOver(treeOf, packageOf("PNG", { declared: null })), name).toEqual({ found: [], read: false });
+}, TIMEOUT);
+
+describe("the installation", () => {
+  // A file of three gigabytes without content: reading it whole is an error of the runtime.
+  const huge = (options) => {
+    const root = onDisk(packageOf("", options));
+    truncateSync(join(root, FILE), 3 * 1024 ** 3);
+    return root;
+  };
+  it("refuses a logo beyond the size without reading it", async () => {
+    expect(brief(await installation(huge()))).toEqual(REFUSED);
+  }, TIMEOUT);
+
+  // red-first-pin: a huge picture that no manifest names is not read
+  it("a huge picture that no manifest names is not read", async () => {
+    expect(brief(await installation(huge({ declared: null })))).toEqual([]);
+  }, TIMEOUT);
+});
