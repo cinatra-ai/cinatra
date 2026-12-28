@@ -534,6 +534,18 @@ export function isExtensionKind(value: unknown): value is ExtensionKind {
   return typeof value === "string" && (EXTENSION_KINDS as readonly string[]).includes(value);
 }
 
+/**
+ * The version an installation has, or null when none is known. The source comes
+ * first: a registry update writes it and leaves the `version` field behind.
+ */
+export function currentVersionOfRow(row: Pick<InstalledExtension, "source" | "version">): string | null {
+  const source = row.source as { type?: string; version?: unknown } | null | undefined;
+  if ((source?.type === "verdaccio" || source?.type === "bundled") && typeof source.version === "string" && source.version) {
+    return source.version;
+  }
+  return row.version && row.version !== "0.0.0" ? row.version : null;
+}
+
 export function isExtensionLifecycleStatus(value: unknown): value is ExtensionLifecycleStatus {
   return (
     typeof value === "string" && (EXTENSION_LIFECYCLE_STATUSES as readonly string[]).includes(value)

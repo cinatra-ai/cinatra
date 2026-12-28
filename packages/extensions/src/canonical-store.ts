@@ -26,7 +26,8 @@ import type {
   ResolvedDependencyEdge,
   VersionConstraint,
 } from "./canonical-types";
-import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
+import { rowsInUse } from "./static-bundle-anchor";
+import { PLATFORM_OWNER_SENTINEL, currentVersionOfRow, findReanchorConflict } from "./canonical-types";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -325,32 +326,32 @@ async function resolveDeclaredEdges(
         inArray(installedExtensionTable.status, ["active", "locked"]),
       ),
     );
-  // Does a candidate row's installed VERSION satisfy the declared constraint
-  // (cinatra#1040 S3 — side-by-side versions)? Evaluated on the canonical
-  // `version` column (S1). Non-evaluable constraints (git-ref) and the
-  // wildcard admit every candidate; a `0.0.0`-floored row (github/local
-  // source) is presence-only and admits too — the closure gates keep their
-  // own version validation on the resolved row.
-  const satisfies = (dep: ExtensionDependency, version: string): boolean => {
-    if (version === "0.0.0") return true;
+  // An in-place update changes the source. Unknown versions admit by presence.
+  const satisfies = (dep: ExtensionDependency, row: InstalledExtensionRow): boolean => {
+    const version = currentVersionOfRow({ source: row.source as ExtensionSource, version: row.version });
+    if (version === null) return true;
     const vc = dep.versionConstraint;
     if (vc.kind === "semver-range") return vc.range === "*" || satisfiesVersionRange(version, vc.range);
     if (vc.kind === "exact") return vc.version === version;
     return true; // git-ref: not evaluable against a registry version
   };
   const pickInScope = (dep: ExtensionDependency, scopeOrg: string | null) => {
-    const inScope = candidates
-      .filter(
-        (c) =>
-          c.packageName === dep.packageName &&
-          (scopeOrg === null ? c.organizationId === null : c.organizationId === scopeOrg),
-      )
-      .sort(
+    // The bundled copy that an installation overrides is no candidate: the planner and
+    // the update guard read the same rows (`rowsInUse`).
+    const inScope = rowsInUse(
+      candidates
+        .filter(
+          (c) =>
+            c.packageName === dep.packageName &&
+            (scopeOrg === null ? c.organizationId === null : c.organizationId === scopeOrg),
+        )
+        .map((c) => ({ ...c, source: c.source as ExtensionSource })),
+    ).sort(
         (a, b) =>
           // A SATISFYING version outranks a non-satisfying one (side-by-side:
           // the dependent binds the sibling version that admits its range,
           // even when the default does not)…
-          Number(satisfies(dep, b.version)) - Number(satisfies(dep, a.version)) ||
+          Number(satisfies(dep, b)) - Number(satisfies(dep, a)) ||
           // …then the DEFAULT version, then deterministic id order (the S2
           // rule, unchanged when zero or all candidates satisfy).
           Number(b.isDefault) - Number(a.isDefault) ||

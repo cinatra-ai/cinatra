@@ -19,6 +19,7 @@ import type {
   InstalledExtension,
   ResolvedDependencyEdge,
 } from "./canonical-types";
+import { isStaticBundleAnchorSource, rowsInUse } from "./static-bundle-anchor";
 
 /**
  * The set of statuses that count as "present" for closure purposes.
@@ -204,10 +205,11 @@ export function makeScopedManifestLookup(
   // core__0025 backfill apply, so an unresolved edge's name-fallback can never
   // bind an arbitrary non-default sibling version. A fixture row without
   // `isDefault` counts as default (DB reads always carry the boolean).
+  // A bundled copy that an installation overrides is left out first, as at write time.
   const pickInScope = (live: InstalledExtension[], scopeOrg: string | null) =>
-    live
-      .filter((r) => (scopeOrg === null ? r.organizationId == null : r.organizationId === scopeOrg))
-      .sort(
+    rowsInUse(
+      live.filter((r) => (scopeOrg === null ? r.organizationId == null : r.organizationId === scopeOrg)),
+    ).sort(
         (a, b) =>
           (a.isDefault === false ? 1 : 0) - (b.isDefault === false ? 1 : 0) ||
           (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
@@ -221,6 +223,36 @@ export function makeScopedManifestLookup(
       pickInScope(live, null)
     );
   };
+}
+
+/**
+ * The installed row whose update reaches a dependent through this edge. A saved resolution
+ * names its row. When that row is a bundled copy and there is an installation that the
+ * dependent would be bound to today (the edge was saved before it), it is the installation.
+ * An unresolved edge takes the dependent's own lookup.
+ */
+export function rowUpdatedUnderEdge(
+  edge: ResolvedDependencyEdge,
+  dependent: InstalledExtension,
+  rows: readonly InstalledExtension[],
+): InstalledExtension | undefined {
+  if (edge.resolvedInstallId == null) {
+    return makeScopedManifestLookup(rows, dependent.organizationId)(edge.packageName);
+  }
+  const saved = rows.find((r) => r.id === edge.resolvedInstallId);
+  if (!saved || saved.isDefault === false || !isStaticBundleAnchorSource(saved.source)) return saved;
+  const inUse = rowsInUse(
+    rows.filter(
+      (r) =>
+        r.packageName === saved.packageName &&
+        PRESENT_STATUSES.has(r.status) &&
+        (r.organizationId ?? null) === (saved.organizationId ?? null),
+    ),
+  );
+  if (!inUse.includes(saved)) return inUse.find((r) => r.isDefault !== false) ?? saved;
+  // An organization may have its own installation, which a new edge would take first.
+  const own = makeScopedManifestLookup(rows, dependent.organizationId)(edge.packageName);
+  return own?.organizationId != null ? own : saved;
 }
 
 /**
@@ -505,19 +537,21 @@ export function assertUpdateDoesNotBreakDependents(
   packageName: string,
   newVersion: string,
   allRows: InstalledExtension[],
-  opts?: { organizationId?: string | null },
+  opts?: { installedRow?: Pick<InstalledExtension, "id" | "kind">; organizationId?: string | null },
 ): void {
-  // The TARGET row(s) of this update: at an explicit scope, exactly the live
-  // row(s) at that (package, org); with NO scope given (the direct agent
-  // writer carries none), conservatively every live row of the package.
+  // An update changes one installed row. The installations of an agent share one
+  // template and one folder, so for an agent every one of them counts.
+  const row = opts?.installedRow;
+  const inTarget = (r: InstalledExtension) =>
+    row ? row.kind === "agent" || r.id === row.id
+      : opts?.organizationId === undefined || (r.organizationId ?? null) === opts.organizationId;
   const targetIds = new Set(
     allRows
       .filter(
         (r) =>
           r.packageName === packageName &&
           PRESENT_STATUSES.has(r.status) &&
-          (opts?.organizationId === undefined ||
-            (r.organizationId ?? null) === (opts.organizationId ?? null)),
+          inTarget(r),
       )
       .map((r) => r.id),
   );
@@ -536,10 +570,7 @@ export function assertUpdateDoesNotBreakDependents(
       // own scoped lookup (an org-scoped dependent falling back to the
       // platform row blocks a platform update; a platform dependent resolving
       // the platform row never blocks an ORG-scoped update).
-      const resolved =
-        dep.resolvedInstallId != null
-          ? allRows.find((r) => r.id === dep.resolvedInstallId)
-          : makeScopedManifestLookup(allRows, row.organizationId)(packageName);
+      const resolved = rowUpdatedUnderEdge(dep, row, allRows);
       if (!resolved || !targetIds.has(resolved.id)) continue;
       const violated = edgeVersionViolation(dep, newVersion);
       if (violated !== null) violations.push({ dependent: row.packageName, constraint: violated });
