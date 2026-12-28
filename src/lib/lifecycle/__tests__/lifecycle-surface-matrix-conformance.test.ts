@@ -34,18 +34,12 @@
  *
  *   1. THE RUN. `maybeHoldRunForRecommendation` refuses a run that is not
  *      `humanPresent === true` with `reason: "headless"`, BEFORE any candidate
- *      resolve or park write. Both carrier-run creation sites in
- *      `host-content-editor-dispatch.ts` create their run WITHOUT
- *      `humanPresent`, so the refusal is reached by construction rather than by
- *      configuration. The BEHAVIOURAL half is MAPPED (it is already owned by
- *      `recommendation-hold.test.ts`); what is asserted HERE is the structural
- *      half — the dispatch module cannot hand the evaluator a human-present run,
- *      and nothing that mints a park precedes the refusal. "The field is absent"
- *      is exactly the kind of claim a later edit erases silently.
+ *      resolve or park write. The refusal's behaviour is MAPPED (it is owned by
+ *      `recommendation-hold.test.ts`); what is asserted HERE is that nothing
+ *      that mints a park precedes it.
  *   2. THE TRIGGER. A carrier run has no scheduling path at all: the widget
- *      delegation's tool allowlist holds the CMS content-editor primitive plus
- *      the READ-ONLY lifecycle pulls, and every trigger MUTATION primitive is
- *      denied by name AND by the verb backstop. The schedule PROPOSAL primitive
+ *      delegation's tool allowlist holds no content-editor primitive, and
+ *      every trigger MUTATION primitive is denied by name AND by the verb backstop. The schedule PROPOSAL primitive
  *      is reachable (it creates nothing — parity with first-party chat), which
  *      is why leg 3 exists.
  *   3. THE POLICY, TOTALLY. The widget allowlist is asserted as an EXACT set,
@@ -53,9 +47,8 @@
  *      it carries no denied verb token and even if nobody thought to name it.
  *
  * NEGATIVE CONTROLS. Every exclusion below is paired with a case in which the
- * outcome INVERTS — each kind DOES reach its OWN content-editor primitive, the
- * four read-only pulls DO clear the verb backstop that denies every mutation,
- * and the `humanPresent` guard IS a live discriminator standing in front of the
+ * outcome INVERTS — the four read-only pulls DO clear the verb backstop that
+ * denies every mutation, and the `humanPresent` guard IS a live discriminator standing in front of the
  * park seam. Without those, a green refusal proves only that nothing tried.
  */
 import { describe, expect, it } from "vitest";
@@ -163,28 +156,6 @@ describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", 
   //     · "a HEADLESS run never parks (never evaluates)"
   //     · "a null-presence run (pre-backfill / worker origin) never parks"
   //     · "a HEADLESS run never resolves candidates at all (S3 path byte-unchanged)"
-  // What is NOT proven anywhere else, and is proven HERE, is that the CARRIER
-  // RUN reaches that refusal BY CONSTRUCTION rather than by configuration —
-  // i.e. that the dispatch module cannot hand the evaluator a human-present run.
-
-  it("BY CONSTRUCTION: neither carrier-run creation site sets humanPresent", () => {
-    const dispatch = read("src/lib/host-content-editor-dispatch.ts");
-    // Both launches in this module create carrier runs. Since cinatra#2929 they
-    // go through the coordinator, which DERIVES presence rather than accepting a
-    // claim — so the structural guarantee is stronger than it was: the module
-    // cannot state `humanPresent` at all, and it hands the coordinator no
-    // interactive surface and no frame to derive one from. If a future edit adds
-    // either, the run stops being headless and leg 1's refusal stops being
-    // structural, so the absence of both is pinned.
-    expect(dispatch).toMatch(/launchAgentRun\(/);
-    expect(dispatch).not.toMatch(/humanPresent/);
-    expect(dispatch).not.toMatch(/interactive:/);
-    expect(dispatch).toMatch(/frame:\s*null/);
-    // …and both carrier sourceTypes stay the broker discriminators, so the run
-    // can never be mistaken for a human-dispatched one downstream.
-    expect(dispatch).toMatch(/sourceType:\s*"content_editor_dispatch"/);
-    expect(dispatch).toMatch(/sourceType:\s*"public_site_widget"/);
-  });
 
   it("the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park", () => {
     const hold = read("packages/agents/src/recommendation-hold.ts");

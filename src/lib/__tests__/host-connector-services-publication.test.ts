@@ -144,7 +144,6 @@ vi.mock("@cinatra-ai/google-oauth-connection", () => ({
 // the transport-DI inversion (cinatra#151 Stage 3) — the transports self-bind
 // at activation. (No @/lib/nango-system mock either: the binder dropped its
 // last nango-system edge with the compat shim, cinatra#151 Stage 7.)
-vi.mock("@/lib/host-content-editor-dispatch", () => ({ dispatchContentEditorViaA2A: async () => "" }));
 
 const wordpressMaterialized: unknown[] = [];
 const wordpressApiCalls: Record<string, unknown[][]> = {
@@ -578,11 +577,14 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     const anthropic = resolveSingle<HostAnthropicConnectionService>(svc.anthropicConnection);
     expect(typeof anthropic.readRowFromDatabase).toBe("function");
 
-    expect(typeof resolveSingle<{ dispatch: unknown }>(svc.contentEditorDispatch).dispatch).toBe(
-      "function",
-    );
     expect(typeof resolveSingle<{ create: unknown }>(svc.notifications).create).toBe("function");
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
+  });
+
+  it("no connector can start a content edit: core publishes no such service (cinatra#7789)", () => {
+    const id = "@cinatra-ai/host:content-editor-dispatch";
+    expect(Object.values(HOST_CONNECTOR_SERVICE_CAPABILITIES)).not.toContain(id);
+    expect(resolveCapabilityProviders(id)).toEqual([]);
   });
 
   it("the old nango-connection-storage id is FULLY retired — out of the SDK contract AND no longer published (cinatra#151 Stage 7)", () => {
@@ -1932,10 +1934,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.21.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.24.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.21.0");
+    expect(seen.abiVersion).toBe("2.24.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

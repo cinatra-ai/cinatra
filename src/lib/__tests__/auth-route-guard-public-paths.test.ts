@@ -447,11 +447,7 @@ describe("auth-route-guard - cinatra#2902 inline run panel seed matcher", () => 
     expect(isNext(res)).toBe(true);
   });
 
-  it("accepts the `run_` prefixed form the dispatch paths mint", async () => {
-    // `src/lib/project-dispatch.ts` and both mint sites in
-    // `src/lib/host-content-editor-dispatch.ts` key their runs `run_<uuid>`. A
-    // matcher that admitted only the bare form would leave exactly those runs
-    // answering the widget with the 307 this entry removes.
+  it("accepts the `run_` prefixed form of the same id (the column is opaque text)", async () => {
     const res = await guardAppRoute(fakeRequest(`/api/agents/runs/run_${RUN}`));
     expect(isNext(res)).toBe(true);
   });
@@ -480,7 +476,7 @@ describe("auth-route-guard - cinatra#2902 inline run panel seed matcher", () => 
       "3f2504e04f8941d39a0c0305e82c3301",
       // a `run-` prefix over something that is not a UUID
       "run-not-a-uuid",
-      // …and the same for the underscore form the dispatch paths mint
+      // …and the same for the underscore form
       "run_not-a-uuid",
       // a prefix the mint sites never produce, over a real UUID
       `runs-${RUN}`,
