@@ -53,9 +53,11 @@ describe("the answers to join", () => {
 describe("a joined answer", () => {
   it("stands behind its question, or in place of its own copy", () => {
     joins();
-    const bubble = said("a1", "");
+    const bubble = { ...said("a1", ""), liveStatus: "Thinking" };
     expect(join.placeJoinedAnswer([asked("q1"), asked("q2")], bubble, "q1").map((m) => m.id)).toEqual(["q1", "a1", "q2"]);
-    expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost"), asked("q2")], bubble, "q1")).toEqual([asked("q1"), bubble, asked("q2")]);
+    // The text that the person has seen stays, and the error of the connection goes.
+    expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost"), asked("q2")], bubble, "q1"))
+      .toEqual([asked("q1"), { ...said("a1", "Half"), liveStatus: "Thinking" }, asked("q2")]);
     expect(join.placeJoinedAnswer([asked("q2")], bubble, "q1").map((m) => m.id)).toEqual(["q2", "a1"]);
   });
 });
@@ -66,6 +68,9 @@ describe("a page that lost its connection", () => {
     const whole = said("a1", "The first and the second.");
     const broken = said("a1", "The first", "The connection was lost.");
     expect(join.repairBrokenAnswers([asked("q1"), broken], [asked("q1"), whole])).toEqual([asked("q1"), whole]);
+    // It broke off at the server too, but later and for another reason.
+    const later = said("a1", "The first and the", "The provider failed.");
+    expect(join.repairBrokenAnswers([asked("q1"), broken], [asked("q1"), later])).toEqual([asked("q1"), later]);
     for (const [shown, stored] of [
       [said("a1", "The first"), whole],
       [broken, said("a1", "The first", "The connection was lost.")],

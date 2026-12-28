@@ -706,6 +706,36 @@ describe("driveAssistantChatTurn", () => {
     ]);
   });
 
+  it("keeps the text on the page until a joined answer has come as far, also after Stop (cinatra#7964)", async () => {
+    const seen: unknown[] = [];
+    const join = async (signal: AbortSignal) => {
+      const f = fakePort();
+      f.port.updateMessages(() => [{ id: "a1", role: "assistant", content: "Hel", error: "The connection was lost.", errorRaw: "raw" }]);
+      const update = f.port.updateMessages;
+      f.port.updateMessages = (change) => {
+        update(change);
+        seen.push(f.messages[0]!.content);
+      };
+      await driveAssistantChatTurn({
+        threadId: "th1", assistantId: "a1", joinRunId: "r1", messages: [], slack: false, signal, ui: f.port,
+      });
+      return f.messages[0]!;
+    };
+    globalThis.fetch = vi.fn(async () => new Response(sseBody(turnFrames()), { status: 200 })) as unknown as typeof fetch;
+    const joined = await join(new AbortController().signal);
+    expect([joined.content, joined.error]).toEqual(["Hello", undefined]);
+    expect(new Set(seen)).toEqual(new Set(["Hel", "Hello"]));
+
+    // The person presses "Stop" before the first word of the log is there.
+    const stop = new AbortController();
+    globalThis.fetch = vi.fn(async () => {
+      stop.abort();
+      throw new DOMException("Stopped", "AbortError");
+    }) as unknown as typeof fetch;
+    const stopped = await join(stop.signal);
+    expect([stopped.content, stopped.error]).toEqual(["Hel", undefined]);
+  });
+
   it("shows the text so far and an error when a joined answer has no end (cinatra#7964)", async () => {
     globalThis.fetch = vi.fn(async () => new Response(sseBody(turnFrames().slice(0, 3)), { status: 200 })) as unknown as typeof fetch;
     const f = fakePort();
