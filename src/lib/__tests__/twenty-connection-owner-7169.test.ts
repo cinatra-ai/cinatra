@@ -19,6 +19,8 @@ const db = vi.hoisted(() => ({
   keys: new Map<string, string>(),
   /** Runs before a key is written, with that key. */
   beforeKeyWrite: async (_key: string): Promise<void> => {},
+  /** Runs before a connection record is written, with its organization. */
+  beforeRecord: async (_organizationId: string): Promise<void> => {},
 }));
 
 vi.mock("@/lib/postgres-sync", () => ({
@@ -57,13 +59,15 @@ vi.mock("@/lib/nango-system", () => ({
 const liveAt = (connectionId: string) => db.connections.find((c) => c.live && c.connectionId === connectionId);
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   readNangoConnectionByNaturalKey: async (_key: string, connectionId: string) => liveAt(connectionId) ?? null,
-  softDeleteNangoConnection: async (id: string) => {
+  softDeleteNangoConnection: async (id: string, onlyWhile?: () => boolean) => {
+    if (onlyWhile && !onlyWhile()) return;
     for (const c of db.connections) if (c.id === id) c.live = false;
   },
 }));
 // As the real one: a live record stays as it is, and a record of somebody else refuses.
 vi.mock("@/lib/connection-identity-seam", () => ({
   registerSavedConnectionIdentity: async (input: { connectionId: string; ownerUserId: string; organizationId: string }) => {
+    await db.beforeRecord(input.organizationId);
     let held = liveAt(input.connectionId);
     if (!held) {
       held = { ...input, id: `record-${db.connections.length + 1}`, live: true };
@@ -81,7 +85,8 @@ import { disconnectTwentyConnection, saveTwentyConnection } from "@/lib/external
 const INSTANCE = "https://crm.example.com";
 const FIRST: Owner = { userId: "person-1", organizationId: "org-1" };
 const SECOND: Owner = { userId: "person-2", organizationId: "org-2" };
-const save = (owner: Owner, apiKey: string) => saveTwentyConnection({ instanceUrl: INSTANCE, apiKey, owner });
+const save = (owner: Owner, apiKey: string, instanceUrl = INSTANCE) =>
+  saveTwentyConnection({ instanceUrl, apiKey, owner });
 
 /** Every live connection record with the key the store holds under its id. */
 const keysByOwner = () =>
@@ -98,6 +103,7 @@ beforeEach(() => {
   db.shared.clear();
   db.keys.clear();
   db.beforeKeyWrite = async () => {};
+  db.beforeRecord = async () => {};
   (globalThis as Record<string, unknown>).__cinatraExternalMcpServerCache = null;
   vi.stubGlobal("fetch", async () => new Response(null, { status: 200 }));
 });
@@ -129,6 +135,30 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     await save(FIRST, "key-1-changed");
 
     expect(keysByOwner().sort()).toEqual([["org-1", "key-1-changed"], ["org-2", "key-2"]]);
+    expect(inUse()).toEqual(["org-1", "key-1-changed"]);
+  });
+
+  it("when its connection becomes current again while a save to another address replaces it", async () => {
+    await save(FIRST, "key-1");
+    // The first save knows the current connection and waits. The other save makes
+    // its own current; the first completes before the other retires what it replaced.
+    const firstAsked = Promise.withResolvers<void>();
+    const otherIsCurrent = Promise.withResolvers<void>();
+    const firstSaved = Promise.withResolvers<void>();
+    db.beforeKeyWrite = async (key) => {
+      if (key !== "key-1-changed") return;
+      firstAsked.resolve();
+      await otherIsCurrent.promise;
+    };
+    db.beforeRecord = async (organizationId) => {
+      if (organizationId !== "org-2") return;
+      otherIsCurrent.resolve();
+      await firstSaved.promise;
+    };
+    const first = save(FIRST, "key-1-changed").finally(firstSaved.resolve);
+    await firstAsked.promise;
+    await Promise.all([first, save(SECOND, "key-2", "https://other.example.com")]);
+
     expect(inUse()).toEqual(["org-1", "key-1-changed"]);
   });
 

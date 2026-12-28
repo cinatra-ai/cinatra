@@ -206,6 +206,11 @@ describe("saveTwentyConnection", () => {
   it("removes the PREVIOUS instance's Nango key after a URL change", async () => {
     mockFetch(200);
     selectRows = [rawRow({ nango_connection_id: "twenty-workspace-oldhash00000000" })];
+    // The save reads the registration once before its write; from then on it names the new one.
+    getNangoCredentials.mockImplementationOnce(async (_provider: string, connectionId: string) => {
+      selectRows = [rawRow({ nango_connection_id: connectionId })];
+      return { apiKey: SECRET };
+    });
     await saveTwentyConnection({ instanceUrl: "https://new.example.com", apiKey: SECRET });
     const newConnId = importNangoConnection.mock.calls[0][0].connectionId;
     expect(newConnId).not.toBe("twenty-workspace-oldhash00000000");

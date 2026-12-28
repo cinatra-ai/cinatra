@@ -1600,8 +1600,12 @@ export async function saveTwentyConnection(
 
   // (6) Best-effort remove the PREVIOUS connection when this save made a new
   // one — identity row FIRST (revocation-next-use), then the upstream token.
+  // Another save can have made that connection current again meanwhile, so each
+  // step asks the registration first and leaves a connection it names alone.
   at("cleanup");
   if (priorConnectionId && priorConnectionId !== connectionId) {
+    const isReplaced = () =>
+      getExternalMcpServerByIdFresh(TWENTY_WORKSPACE_ROW_ID)?.nangoConnectionId !== priorConnectionId;
     // Identity row FIRST (revocation-next-use), each step independently best-effort so a
     // degraded identity store never blocks the upstream token removal.
     try {
@@ -1609,12 +1613,12 @@ export async function saveTwentyConnection(
         "@cinatra-ai/extensions/connection-identity-store"
       );
       const prior = await readNangoConnectionByNaturalKey("externalMcp", priorConnectionId);
-      if (prior) await softDeleteNangoConnection(prior.id);
+      if (prior) await softDeleteNangoConnection(prior.id, isReplaced);
     } catch {
       // Best-effort: identity store unavailable — the token delete still runs.
     }
     try {
-      await deleteNangoConnection(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, priorConnectionId);
+      if (isReplaced()) await deleteNangoConnection(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, priorConnectionId);
     } catch {
       // Best-effort: the row no longer references the prior connection.
     }
