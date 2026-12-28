@@ -107,6 +107,8 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
     admin = new Client({ connectionString: process.env.SUPABASE_DB_URL });
     await admin.connect();
     await admin.query(`CREATE DATABASE "${NAME}"`);
+    // Far from the time that a message names.
+    await admin.query(`ALTER DATABASE "${NAME}" SET timezone = 'Asia/Tokyo'`);
     const own = new URL(process.env.SUPABASE_DB_URL!);
     own.pathname = `/${NAME}`;
     vi.stubEnv("SUPABASE_DB_URL", own.href);
@@ -226,12 +228,16 @@ describe.skipIf(!RUN)("messages that wait for an assistant from outside", () => 
 
   it("is found by an assistant that has seen everything up to now, however long the message waited", async () => {
     const thread = await conversation();
-    await add(thread, "m-1");
+    for (const id of ["m-1", "m-2"]) await add(thread, id);
     const since = new Date(Date.now() - 1000).toISOString();
     await after(thread);
-    expect(await finds(thread, since)).toEqual(["m-1"]);
+    expect(await finds(thread, since)).toEqual(["m-1", "m-2"]);
     const { messages } = read(thread) as { messages: { createdAt: string; mentions: unknown[] }[] };
-    expect(messages[0]!.createdAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    // It can stop after the first one and ask again from there.
+    expect(await finds(thread, messages[0]!.createdAt)).toEqual(["m-2"]);
+    const [first] = messages.map(({ createdAt }) => new Date(createdAt));
+    expect(first!.toISOString()).toBe(messages[0]!.createdAt);
+    expect(Math.abs(first!.getTime() - Date.now())).toBeLessThan(10_000);
     expect(messages[0]!.mentions).toEqual([{ handle: "helper", assistantUserId: "a-1", offset: 0, length: 0 }]);
   });
 

@@ -11,6 +11,7 @@ const outsideAssistant = vi.hoisted(() => vi.fn());
 const describeLlmRuntimeUnavailability = vi.hoisted(() => vi.fn());
 const cardWaitsFor = vi.hoisted(() => vi.fn());
 const reconstructThreadPayload = vi.hoisted(() => vi.fn());
+const touchAssistantThread = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/assistant-waiting-store", () => store);
 vi.mock("@/lib/assistant-answer-store", () => answers);
 vi.mock("@/lib/assistant-runtime/answer-run", () => ({ runAnswer: run.runAnswer }));
@@ -19,7 +20,7 @@ vi.mock("@/lib/assistant-runtime/chat-turn", () => ({ prepareChatTurn }));
 vi.mock("@/lib/assistant-runtime/outside-answer", () => ({ outsideAssistant }));
 vi.mock("@/lib/assistant-runtime/waiting-cards", () => ({ cardWaitsFor }));
 vi.mock("@/app/api/chat/runner", () => ({ describeLlmRuntimeUnavailability }));
-vi.mock("@/lib/assistant-thread-store", () => ({ reconstructThreadPayload, touchAssistantThread: vi.fn() }));
+vi.mock("@/lib/assistant-thread-store", () => ({ reconstructThreadPayload, touchAssistantThread }));
 vi.mock("@/lib/outside-requests", () => ({
   outsideRequests: async (work: () => unknown) => {
     run.outside += 1;
@@ -204,6 +205,8 @@ describe("a look at the messages that wait", () => {
       expect(prepareChatTurn).not.toHaveBeenCalled();
       expect(run.runAnswer).not.toHaveBeenCalled();
       expect(store.readLane).toHaveBeenCalledOnce();
+      // The conversation rises in the list, as when the person writes.
+      expect(touchAssistantThread).toHaveBeenCalledExactlyOnceWith("t-1");
     });
 
     it("asks for the rights and the cards of the person first", async () => {
