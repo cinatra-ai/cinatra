@@ -1,0 +1,185 @@
+/**
+ * cinatra#7458 — a publishing step may send the HTML that the agent wrote from the approved Markdown, although the card
+ * draws no row for it. Core compares the two and sends nothing of its own.
+ */
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("../agent-run-serde", () => ({
+  RunStepToolPolicyRefusal: class extends Error { constructor(readonly code: string) { super(code); } },
+}));
+
+type Args = { source: string; stepId: string; toolName: string; sent: unknown; declared: unknown; surfaced: object; contents: readonly string[] };
+let reviewedStepArguments: (input: Args) => unknown;
+beforeAll(async () => {
+  ({ reviewedStepArguments } = await import("../run-action-decision-consumption") as unknown as { reviewedStepArguments: typeof reviewedStepArguments });
+});
+
+const NOT_SHOWN = "passthrough_step_argument_not_shown";
+/** What the host sends as the step's `body` when the approved revision is `text`, or the refusal's code. */
+function serve(text: string, body: string) {
+  const source = JSON.stringify({ component_type: "Flow", $referenced_components: { w: { component_type: "ApiNode", id: "w",
+    url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool: "t", input: { body: "{{ body }}" } } } } });
+  try {
+    return (reviewedStepArguments({ source, stepId: "w", toolName: "t", sent: { body }, declared: [],
+      surfaced: { body }, contents: [text] }) as { body: unknown }).body;
+  } catch (err) { return (err as { code?: string }).code; }
+}
+
+const POST = `# Why we *moved*
+
+Our old office was **too small** for 12 people & a dog.
+Read [the plan](https://example.com/plan "Plan").
+
+> Ship small.
+
+3. Write the test
+4. Run \`npm test\`
+   - check the output
+
+![A red door](https://example.com/door.jpg)
+
+\`\`\`js
+if (a < b)
+  alert("hi");
+\`\`\`
+
+---
+
+| Name | Size |
+| --- | ---: |
+| ~~Door~~ | 2 |
+`;
+const HTML = `<h1>Why we <em>moved</em></h1>
+<p>Our old office was <strong>too small</strong> for 12 people &amp; a dog.
+Read <a href="https://example.com/plan" title="Plan">the plan</a>.</p>
+<blockquote>
+<p>Ship small.</p>
+</blockquote>
+<ol start="3">
+<li>Write the test</li>
+<li>Run <code>npm test</code>
+<ul>
+<li>check the output</li>
+</ul>
+</li>
+</ol>
+<p><img src="https://example.com/door.jpg" alt="A red door"></p>
+<pre><code>if (a &lt; b)
+  alert("hi");
+</code></pre>
+<hr>
+<table><thead><tr><th>Name</th><th>Size</th></tr></thead>
+<tbody><tr><td><del>Door</del></td><td>2</td></tr></tbody></table>`;
+
+describe("the HTML of the approved text", () => {
+  it("is served as the agent wrote it", () => {
+    // red-first-expect: the HTML of the approved text is served
+    expect(serve(POST, HTML), "the HTML of the approved text is served").toBe(HTML);
+  });
+
+  it.each([
+    ["a picture and a rule closed with a slash", "![a](./a.png)\n\n---", '<p><img alt="a" src="./a.png" /></p><hr/>'],
+    ["other line ends and white space between blocks", "one\ntwo\n\nthree", "\r\n<p>one\r\ntwo</p>\r\n\r\n  <p> three </p>\r\n"],
+    ["a loose list with or without paragraphs", "- a\n\n- b", "<ul><li>a</li><li><p>b</p></li></ul>"],
+    ["a tight list with paragraphs", "- a\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>"],
+    ["a list that starts at one", "1. a", '<ol start="1"><li>a</li></ol>'],
+    ["a hard line break", "a  \nb", "<p>a<br>b</p>"],
+    ["characters written as references", "“a” < b & c 'd' \"e\"", "<p>&#8220;a&#x201d; &lt; b &amp; c &#39;d&apos; &quot;e&quot;</p>"],
+    ["a reference in the text", "a&nbsp;b &copy; &amp;copy;", "<p>a&#160;b &copy; &amp;copy;</p>"],
+    ["an escaped character", "\\*a\\* \\<b>", "<p>*a* &lt;b&gt;</p>"],
+    ["other letters and an emoji", "Grüße 你好 😀", "<p>Grüße 你好 😀</p>"],
+    ["a bare address as text", "see https://example.com/a?b=1&c=2", "<p>see https://example.com/a?b=1&amp;c=2</p>"],
+    ["a bare address as a link", "see https://example.com/a", '<p>see <a href="https://example.com/a">https://example.com/a</a></p>'],
+    ["a mail address as a link", "<a@example.com>", '<p><a href="mailto:a@example.com">a@example.com</a></p>'],
+    ["an address with other letters and an emoji", "[a](https://example.com/ü/😀)", '<p><a href="https://example.com/ü/😀">a</a></p>'],
+    ["a relative address", "[a](/b) [c](#d) [e](../f)", '<p><a href="/b">a</a> <a href="#d">c</a> <a href="../f">e</a></p>'],
+    ["the words of a link with an address that is not allowed", "[a](javascript:x) ![b](data:x) [c](//example.com) [d](e)", "<p>a b c d</p>"],
+    ["a title with quotes", "[a](/b 'say \"c\" & d')", '<p><a href="/b" title="say &quot;c&quot; &amp; d">a</a></p>'],
+    ["a task list as text", "- [ ] a\n- [x] b", "<ul><li>[ ] a</li><li>[x] b</li></ul>"],
+    ["code that ends with an empty line", "```\na\n\n```", "<pre><code>a\n\n</code></pre>"],
+    ["a picture as a link", "[![a](/b.png)](/c)", '<p><a href="/c"><img src="/b.png" alt="a"></a></p>'],
+  ])("is served for %s", (_name, text, html) => {
+    expect(serve(text, html)).toBe(html);
+  });
+
+  it.each([
+    ["one word changed", "<p>a b</p>", "<p>a c</p>"],
+    ["a word added", "<p>a b</p>", "<p>a b c</p>"],
+    ["a word removed", "<p>a b</p>", "<p>a</p>"],
+    ["words in another order", "<p>a b</p>", "<p>b a</p>"],
+    ["white space between words removed", "<p>a b</p>", "<p>ab</p>"],
+    ["a block added", "<p>a b</p>", "<p>a b</p><p>c</p>"],
+    ["another element", "<p>a b</p>", "<h2>a b</h2>"],
+    ["emphasis added", "<p>a b</p>", "<p>a <em>b</em></p>"],
+    ["a wrapper", "<p>a b</p>", "<div><p>a b</p></div>"],
+    ["nothing", "<p>a b</p>", ""],
+    ["an element that is not closed", "<p>a b</p>", "<p>a b"],
+    ["an extra end tag", "<p>a b</p>", "<p>a b</p></p>"],
+    ["a comment", "<p>a b</p>", "<p>a b</p><!-- c -->"],
+    ["a block comment of the site", "<p>a b</p>", "<!-- wp:paragraph --><p>a b</p><!-- /wp:paragraph -->"],
+    ["a script", "<p>a b</p>", "<p>a b</p><script></script>"],
+    ["a script with an address", "<p>a b</p>", '<p>a b</p><script src="https://example.com/a.js"></script>'],
+    ["a style", "<p>a b</p>", "<style></style><p>a b</p>"],
+    ["a frame", "<p>a b</p>", '<p>a b</p><iframe src="https://example.com"></iframe>'],
+    ["a form", "<p>a b</p>", '<form action="https://example.com"><p>a b</p></form>'],
+    ["an event attribute", "<p>a b</p>", '<p onclick="c()">a b</p>'],
+    ["a style attribute", "<p>a b</p>", '<p style="display:none">a b</p>'],
+    ["a class", "<p>a b</p>", '<p class="c">a b</p>'],
+    ["an attribute without quotes", "<p>a b</p>", "<p onclick=c()>a b</p>"],
+    ["an attribute in single quotes", "<p>a b</p>", "<p onclick='c()'>a b</p>"],
+    ["a tag in capitals", "<p>a b</p>", "<P>a b</P>"],
+    ["an end tag with an attribute", "<p>a b</p>", '<p>a b</p class="c">'],
+    ["a picture added", "<p>a b</p>", '<p>a b<img src="/c.png"></p>'],
+    ["a link added", "<p>a b</p>", '<p><a href="/c">a b</a></p>'],
+  ])("is refused with %s", (_name, right, wrong) => {
+    expect(serve("a b", right)).toBe(right);
+    expect(serve("a b", wrong)).toBe(NOT_SHOWN);
+  });
+
+  it.each([
+    ["another link address", "[a](https://example.com/b)", '<p><a href="https://example.com/b">a</a></p>', '<p><a href="https://example.com/c">a</a></p>'],
+    ["a link without its address", "[a](https://example.com/b)", '<p><a href="https://example.com/b">a</a></p>', "<p>a</p>"],
+    ["a second address in one tag", "[a](/b)", '<p><a href="/b">a</a></p>', '<p><a href="/c" href="/b">a</a></p>'],
+    ["another link title", "[a](/b 'c')", '<p><a href="/b" title="c">a</a></p>', '<p><a href="/b" title="d">a</a></p>'],
+    ["an attribute added to a link", "[a](/b)", '<p><a href="/b">a</a></p>', '<p><a href="/b" target="_blank">a</a></p>'],
+    ["words that name another address", "https://example.com/a", "<p>https://example.com/a</p>", '<p><a href="https://example.com/b">https://example.com/a</a></p>'],
+    ["another picture address", "![a](/b.png)", '<p><img src="/b.png" alt="a"></p>', '<p><img src="/c.png" alt="a"></p>'],
+    ["another picture text", "![a](/b.png)", '<p><img src="/b.png" alt="a"></p>', '<p><img src="/b.png" alt="c"></p>'],
+    ["a picture without its text", "![a](/b.png)", '<p><img src="/b.png" alt="a"></p>', '<p><img src="/b.png"></p>'],
+    ["an address that is not allowed", "[a](javascript:b)", "<p>a</p>", '<p><a href="javascript:b">a</a></p>'],
+    ["an address that starts with two slashes", "[a](//example.com)", "<p>a</p>", '<p><a href="//example.com">a</a></p>'],
+    ["another first number", "3. a", '<ol start="3"><li>a</li></ol>', "<ol><li>a</li></ol>"],
+    ["white space changed in code", "```\na  b\n```", "<pre><code>a  b\n</code></pre>", "<pre><code>a b\n</code></pre>"],
+    ["list items joined", "- a\n- b", "<ul><li>a</li><li>b</li></ul>", "<ul><li>a b</li></ul>"],
+    ["a reference read as text", "&copy;", "<p>&copy;</p>", "<p>&amp;copy;</p>"],
+    ["a sign that a browser reads as a reference", "a &copy b", "<p>a &amp;copy b</p>", "<p>a &copy b</p>"],
+    ["a control character as a reference", "a \u0001b", "<p>a \u0001b</p>", "<p>a &#1;b</p>"],
+    ["an address with a backslash", "[a](https://example.com/b\\\\c)", "<p>a</p>", '<p><a href="https://example.com/b\\c">a</a></p>'],
+    ["text read as a reference", "\\&copy;", "<p>&amp;copy;</p>", "<p>&copy;</p>"],
+  ])("is refused with %s", (_name, text, right, wrong) => {
+    expect(serve(text, right)).toBe(right);
+    expect(serve(text, wrong)).toBe(NOT_SHOWN);
+  });
+
+  it.each([
+    ["a script", "a\n\n<script>b()</script>", "<p>a</p><p>&lt;script&gt;b()&lt;/script&gt;</p>"],
+    ["a script that the value leaves out", "a\n\n<script>b()</script>", "<p>a</p>"],
+    ["a comment", "a <!-- b -->", "<p>a &lt;!-- b --&gt;</p>"],
+    ["a comment that the value leaves out", "a\n\n<!-- b -->", "<p>a</p>"],
+    ["an element inside a line", "a <b>c</b>", "<p>a &lt;b&gt;c&lt;/b&gt;</p>"],
+  ])("is refused for a text that has %s in it, which the card does not draw", (_name, text, html) => {
+    expect(serve(text, html)).toBe(NOT_SHOWN);
+  });
+
+  it("is read in time that grows with the length only", () => {
+    const words = "<p " + " ".repeat(200_000);
+    const start = Date.now();
+    expect(serve("a", words)).toBe(NOT_SHOWN);
+    expect(serve("a", "<p" + ' a="b"'.repeat(40_000))).toBe(NOT_SHOWN);
+    expect(serve("a", "<".repeat(200_000))).toBe(NOT_SHOWN);
+    const text = Array.from({ length: 5_000 }, (_, i) => `word ${i} *and* more`);
+    const html = text.map((line) => `<p>${line.replace("*and*", "<em>and</em>")}</p>`).join("\n");
+    expect(serve(text.join("\n\n"), html)).toBe(html);
+    expect(Date.now() - start).toBeLessThan(10_000);
+  });
+});

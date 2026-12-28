@@ -1,0 +1,178 @@
+// Is this HTML the approved Markdown and nothing else? (cinatra#7458)
+//
+// Core reads the HTML only to compare it. It never makes, changes, sends or stores HTML here: the text that goes to a
+// website is written by the agent's own step, and a yes or no is all this module answers.
+//
+// Both sides become one list of elements and texts. The list of the Markdown holds only the elements that Markdown has,
+// so a script, a style, a frame, a form, a comment, an event attribute or any other attribute never equals it. The value
+// must be written in the strict form of `TOKEN`; a tag that is written in another way is refused, not repaired.
+import { Marked, type Tokens } from "marked";
+
+/** A tag with lower-case names and double-quoted attributes, or text without a `<`. */
+const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z]+="[^"<]*")*)\s*\/?>|[^<]+/y;
+const ATTRIBUTE = /([a-z]+)="([^"<]*)"/g;
+const BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "br",
+  "table", "thead", "tbody", "tr", "th", "td"]);
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cs}]/u;
+
+const escaped = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** One spelling for each character. A named reference that is not in `NAMED` stays as written. Null: not readable. */
+function oneSpelling(raw: string): string | null {
+  let readable = true;
+  const text = raw.replace(/&(?:#(\d{1,7}|x[0-9a-f]{1,6});|([a-z][a-z0-9]*);)?|[<>"]/gi, (all, number?: string, name?: string) => {
+    if (name !== undefined) return Object.hasOwn(NAMED, name) ? escaped(NAMED[name]!) : all;
+    if (number === undefined) {
+      if (all === "&") readable = false;
+      return escaped(all);
+    }
+    const code = /^x/i.test(number) ? parseInt(number.slice(1), 16) : Number(number);
+    const character = code <= 0x10ffff ? String.fromCodePoint(code) : "\u0000";
+    if (CONTROL.test(character)) readable = false;
+    return escaped(character);
+  });
+  return readable ? text : null;
+}
+
+/** `oneSpelling` of a value that Markdown read, where an `&` may stand alone. */
+const spelled = (value: string) =>
+  oneSpelling(value.replace(/&(?!(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]*);)/gi, "&amp;"));
+
+type Part = { text: string } | { open: string; attributes: Record<string, string> } | { close: string };
+const isText = (part: Part | undefined): part is { text: string } => part !== undefined && "text" in part;
+const tagOf = (part: Part | undefined) => part === undefined || isText(part) ? "" : "open" in part ? part.open : part.close;
+
+/** The elements and texts of an HTML text in one form. Null when it is not written in the strict form. */
+function partsOf(html: string): Part[] | null {
+  const parts: Part[] = [];
+  const add = (text: string) => {
+    const last = parts.at(-1);
+    if (isText(last)) last.text += text;
+    else parts.push({ text });
+  };
+  let preformatted = 0;
+  TOKEN.lastIndex = 0;
+  while (TOKEN.lastIndex < html.length) {
+    const match = TOKEN.exec(html);
+    if (!match) return null;
+    const [all, slash, tag, written] = match;
+    if (tag === undefined) {
+      const text = oneSpelling(all);
+      if (text === null) return null;
+      add(preformatted ? text : text.replace(/[ \t\n\f]+/g, " "));
+      continue;
+    }
+    if (tag === "pre") preformatted += slash ? -1 : 1;
+    if (slash) {
+      if (written) return null;
+      parts.push({ close: tag });
+      continue;
+    }
+    const attributes: Record<string, string> = Object.create(null);
+    for (const [, name, value] of written!.matchAll(ATTRIBUTE)) {
+      const text = oneSpelling(value!);
+      if (text === null || name! in attributes) return null;
+      attributes[name!] = text;
+    }
+    if (tag === "img") attributes.alt ??= "";
+    if (tag === "ol" && attributes.start === "1") delete attributes.start;
+    parts.push({ open: tag, attributes: Object.fromEntries(Object.entries(attributes).sort(([a], [b]) => a < b ? -1 : 1)) });
+  }
+  return withoutOwnAddressLinks(parts);
+}
+
+/** A link whose words are its own address says no more than the words: both sides may write it as plain text. */
+function withoutOwnAddressLinks(parts: Part[]): Part[] {
+  const out: Part[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    let part = parts[i]!;
+    const words = parts[i + 1];
+    const end = parts[i + 2];
+    if ("open" in part && part.open === "a" && isText(words) && end && "close" in end && end.close === "a" &&
+      Object.keys(part.attributes).join() === "href" &&
+      ["", "mailto:", "http://"].some((scheme) => (part as { attributes: Record<string, string> }).attributes.href === scheme + words.text)) {
+      part = { text: words.text };
+      i += 2;
+    }
+    const last = out.at(-1);
+    if (isText(part) && isText(last)) last.text += part.text;
+    else out.push(isText(part) ? { ...part } : part);
+  }
+  return withoutLayout(out);
+}
+
+/** Drops what a page does not show: white space beside a block, and the paragraph that opens a list item. */
+function withoutLayout(parts: Part[]): Part[] {
+  const out: Part[] = [];
+  let preformatted = false;
+  let opening = false;
+  parts.forEach((part, i) => {
+    if (isText(part)) {
+      let { text } = part;
+      if (preformatted) text = text.replace(/\n$/, "");
+      else {
+        if (i === 0 || BLOCKS.has(tagOf(parts[i - 1]))) text = text.replace(/^ /, "");
+        if (i === parts.length - 1 || BLOCKS.has(tagOf(parts[i + 1]))) text = text.replace(/ $/, "");
+      }
+      if (text) out.push({ text });
+      return;
+    }
+    if (tagOf(part) === "pre") preformatted = "open" in part;
+    if ("open" in part && part.open === "p" && !Object.keys(part.attributes).length) {
+      const before = out.at(-1);
+      if (before && "open" in before && before.open === "li") { opening = true; return; }
+    }
+    if (opening && "close" in part && part.close === "p") { opening = false; return; }
+    out.push(part);
+  });
+  return out;
+}
+
+/** The addresses that may become a link or a picture: web and mail addresses, and relative ones written as such. */
+function address(written: string): string | null {
+  const text = spelled(written);
+  if (text === null || CONTROL.test(text) || text.includes("\\")) return null;
+  return /^(?:https?:\/\/|mailto:|\.\.?\/|#|\/[\p{L}\p{N}])/iu.test(text) ? text : null;
+}
+
+/** The HTML of a Markdown text with plain elements only. Null when the text itself has HTML in it: the card draws none. */
+function plainHtml(markdown: string): string | null {
+  let ownHtml = false;
+  const titled = (title?: string | null) => title ? ` title="${spelled(title) ?? escaped(title)}"` : "";
+  const marked = new Marked({
+    gfm: true, breaks: false, pedantic: false,
+    renderer: {
+      html() { ownHtml = true; return ""; },
+      code: ({ text }: Tokens.Code) => `<pre><code>${escaped(text)}\n</code></pre>`,
+      checkbox: ({ checked }: Tokens.Checkbox) => checked ? "[x] " : "[ ] ",
+      tablecell({ header, tokens }: Tokens.TableCell) {
+        const tag = header ? "th" : "td";
+        return `<${tag}>${this.parser.parseInline(tokens)}</${tag}>`;
+      },
+      link({ href, title, tokens }: Tokens.Link) {
+        const words = this.parser.parseInline(tokens);
+        const to = address(href);
+        return to === null ? words : `<a href="${to}"${titled(title)}>${words}</a>`;
+      },
+      image({ href, title, text, tokens }: Tokens.Image) {
+        const words = tokens ? this.parser.parseInline(tokens, this.parser.textRenderer) : escaped(text);
+        const from = address(href);
+        return from === null ? words : `<img src="${from}" alt="${words}"${titled(title)}>`;
+      },
+    },
+  });
+  const html = marked.parse(markdown) as string;
+  return ownHtml ? null : html;
+}
+
+/** Whether `html` shows exactly the words, elements and addresses of the Markdown text, in the same order. */
+export function isHtmlOfMarkdown(markdown: string, html: string): boolean {
+  if (!html.includes("<")) return false;
+  const value = partsOf(html.replace(/\r\n?/g, "\n"));
+  if (!value?.length) return false;
+  const expected = plainHtml(markdown);
+  const approved = expected === null ? null : partsOf(expected);
+  return approved !== null && JSON.stringify(approved) === JSON.stringify(value);
+}

@@ -78,6 +78,7 @@ import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ArtifactReviewGateSeam } from "./artifact-review-gate-seam";
+import { isHtmlOfMarkdown } from "./approved-text-as-html";
 import { isHostPassthroughUrl } from "./artifact-binding";
 import { findOptionalDeclarationOnPath, findPublishingAncestor, forEachRunStep, readStepDataEdges } from "./validate-oas-runtime-invariants";
 import { db } from "./db";
@@ -684,8 +685,10 @@ function parseAsWritten(text: string): unknown {
   return names.length === members ? document : undefined;
 }
 
+/** Whether an approved revision gives the value: as its whole text, as the HTML of that text, or as the member of the
+ *  same name in its `cinatraCall`. */
 function revisionHolds(text: string, name: string, value: unknown): boolean {
-  if (isDeepStrictEqual(text, value)) return true;
+  if (isDeepStrictEqual(text, value) || (typeof value === "string" && isHtmlOfMarkdown(text, value))) return true;
   let document: unknown;
   try { document = parseAsWritten(text); } catch { return false; }
   const call = isRecord(document) && ownValue(document, "cinatraCall");
