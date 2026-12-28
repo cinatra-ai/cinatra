@@ -301,6 +301,21 @@ describe("the answer to who answers a message", () => {
     },
   );
 
+  it.each([["before it is known who answers", CINATRA], ["during the wait for an outside assistant", OUTSIDE]])(
+    "starts no turn from a page that showed another conversation, when a new page is back in the first one %s", async (_when, who) => {
+      // red-first-expect: to deeply equal []
+      const view = await mount(true);
+      const answer = await sendUndecided(view, "@acme what is new?");
+      if (who === OUTSIDE) await answer(who);
+      await openThread(OTHER);
+      view.unmount();
+      await mount(true);
+      if (who === CINATRA) await answer(who);
+      await pass(EXTERNAL_TAKEOVER_MS + 100);
+      expect(turns).toEqual([]);
+    },
+  );
+
   it("lets Cinatra answer after the wait for an outside assistant when the reader stayed", async () => {
     // red-first-pin: lets Cinatra answer after the wait for an outside assistant when the reader stayed
     const view = await mount(true);

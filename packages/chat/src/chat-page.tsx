@@ -678,8 +678,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // negotiation surfaces a turn error on a never-blank assistant bubble —
   // there is no legacy fallback to retry over. Externals are webhook-polled
   // and never touch this dispatcher.
-  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
-    const threadId = activeThreadIdRef.current;
+  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current) {
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -963,8 +962,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       },
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
-    // reader may have opened another one, or edited the message, meanwhile.
-    const isGone = () => openThreadId !== threadId || isEditedAway(userMessage.id);
+    // reader may have opened another one, in this page or in one built after it, or
+    // edited the message, meanwhile. The turns below name the conversation themselves.
+    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
     if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
@@ -1000,7 +1000,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
@@ -1015,11 +1015,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
       const displayHandle = nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
-      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.
       try {
-        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined);
+        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId);
       } finally {
         settleTheClaimedCards();
       }
