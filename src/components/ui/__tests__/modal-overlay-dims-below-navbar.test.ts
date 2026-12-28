@@ -9,7 +9,7 @@
  * overlay covers the window; the host stylesheet moves its top edge one navbar
  * down and its left edge to the edge of the drawn sidebar.
  *
- * Two arms, for each shared component that draws a dim overlay:
+ * Two arms, for each component in `MODALS`:
  *   1. the overlay starts below the header and beside the sidebar;
  *   2. the modal's own content out-stacks its overlay and the sidebar.
  *
@@ -85,7 +85,7 @@ function withHostRules(classes: string, slot: string): string {
   const layer = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\] \\{\\s*z-index: (\\d+);\\s*\\}`));
   const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: calc\\(4rem \\+ var\\(--banner-height, 0px\\)\\);`));
   let out = classes;
-  if (layer) out = out.replace(/(^|\s)z-50(?=\s|$)/, `$1z-[${layer[1]}]`);
+  if (layer) out = out.replace(/(^|\s)z-\S+/, `$1z-[${layer[1]}]`);
   if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
   const beside = [...css.matchAll(/\n((?:\[data-slot="[a-z-]+"\],?\s)+)\{\s*left: var\(--app-sidebar-edge, 0px\);[^}]*\}/g)]
     .some((rule) => rule[1].includes(`[data-slot="${slot}"]`));
@@ -93,7 +93,11 @@ function withHostRules(classes: string, slot: string): string {
   return out;
 }
 
-/** Every shared component that draws a dim overlay, open. */
+/**
+ * The shared dialogs and side panels, open. The dialog frame of the SDK
+ * (`AppDialog`) draws its ground in the same slot; its own test covers it:
+ * packages/sdk-ui/src/__tests__/app-dialog-backdrop.test.tsx.
+ */
 const MODALS = [
   {
     name: "Dialog",
