@@ -20,8 +20,9 @@
 // where the route goes on. The others give a whole list, or a fixed answer that
 // the set does not depend on, whatever they are asked.
 //
-// NOTHING IS LEFT OUT UNSEEN. A pinned pack that is not checked out, an agent
-// pack that cannot be read and a step that names no pinned agent fail. Only the
+// NOTHING IS LEFT OUT UNSEEN. A pinned pack whose checkout is missing or does not
+// contain the pinned commit, an agent pack that cannot be read, a flow in a pack
+// of another kind and a step that names no pinned agent fail. Only the
 // suite with the required extensions alone skips the pinned agents, by its own
 // signal; the made-up agents are tried there too.
 //
@@ -248,7 +249,9 @@ function modelSteps(flow: unknown): Step[] {
   });
   return steps;
 }
-const sendsMedia = ({ data }: Step) => data.media !== undefined;
+/** The two things the route asks of the step itself; whether the provider takes media is not judged here. */
+const sendsMedia = ({ data }: Step) => data.media !== undefined &&
+  (data.cinatra_llm as { capabilityRequired?: string } | undefined)?.capabilityRequired === "media_input";
 
 /** What the check sends of a step: its data without what only the run can fill, and without the provider and the model. */
 function asSent(data: StepData): StepData {
@@ -343,20 +346,24 @@ describe("a made-up agent", () => {
   });
 });
 
-/** Every pinned agent with a flow, and the names of the pinned agents, which count as installed. */
+/** Every pinned agent with a flow, the names of the pinned agents, which count as installed, and flows in other packs. */
 function readPinned() {
   const agents: Array<{ name: string; flow: unknown }> = [];
   const installed: string[] = [];
+  const misplaced: string[] = [];
   for (const { name, sha } of pinnedPacks(ROOT) as Array<{ name: string; sha: string }>) {
-    // Throws for a pack that is not checked out at its pinned commit.
+    // Throws when the checkout is missing or does not contain the pinned commit.
     const { dir, rel } = packCheckout(ROOT, name, sha);
     const files = new Map((packFiles(dir, sha, rel) as Array<{ rel: string; mode: string }>).map((file) => [file.rel, file]));
     const pkg = readPinnedJson(dir, sha, files.get("package.json"), `${rel}/package.json`) as { cinatra?: { kind?: string } };
-    if (pkg.cinatra?.kind !== "agent") continue;
+    if (pkg.cinatra?.kind !== "agent") {
+      if (files.has(FLOW)) misplaced.push(`${name}: ${FLOW} in a pack of the kind ${JSON.stringify(pkg.cinatra?.kind ?? null)}`);
+      continue;
+    }
     installed.push(name);
     if (files.has(FLOW)) agents.push({ name, flow: readPinnedJson(dir, sha, files.get(FLOW), `${rel}/${FLOW}`) });
   }
-  return { agents, installed };
+  return { agents, installed, misplaced };
 }
 
 describe.skipIf(requiredOnlyTree())("every model step of every pinned agent", () => {
@@ -364,30 +371,31 @@ describe.skipIf(requiredOnlyTree())("every model step of every pinned agent", ()
     ["assigned to the agent it names", [] as Chosen[]],
     ["chosen at run start", CHOSEN],
   ])("is handed exactly the skills %s", async (_, choice) => {
-    const { agents, installed } = readPinned();
+    const { agents, installed, misplaced } = readPinned();
     install(installed);
-    const findings: string[] = [];
+    const findings: string[] = [...misplaced];
     let media = 0;
     let steps = 0;
     for (const { name, flow } of agents) {
       for (const step of modelSteps(flow)) {
         const where = `${name}: ${FLOW} ${step.id}`;
+        const pkg = packageNamed(step.data.agent_id);
+        if (step.id === null || pkg === null) {
+          findings.push(`${where}: ${step.id === null ? "has no id" : `names no pinned agent (${JSON.stringify(step.data.agent_id ?? null)})`}`);
+          continue;
+        }
         if (sendsMedia(step)) {
           media += 1;
           continue;
         }
-        const pkg = packageNamed(step.data.agent_id);
         steps += 1;
-        if (pkg === null) {
-          findings.push(`${where}: names no pinned agent (${JSON.stringify(step.data.agent_id ?? null)})`);
-          continue;
-        }
         const expected = [personal(step.data.agent_id), ...(choice.length > 0 ? chosen() : assignedTo(pkg))];
         const got = await setOf(flow, step, choice).catch((error: Error) => error.message);
         if (JSON.stringify(got) !== JSON.stringify(expected)) findings.push(`${where}: the set is ${JSON.stringify(got)}, not ${JSON.stringify(expected)}`);
       }
     }
-    console.info(`[bridge-skill-set] ${agents.length} pinned agents with a flow of ${installed.length}, ${steps} steps read, ${media} that send media left out`);
+    const flowless = installed.filter((name) => !agents.some((agent) => agent.name === name));
+    console.info(`[bridge-skill-set] ${agents.length} pinned agents with a flow, ${steps} steps read, ${media} that send media left out; without a flow: ${flowless.join(", ") || "none"}`);
     expect(steps).toBeGreaterThan(0);
     expect(findings).toEqual([]);
   }, 300_000);
