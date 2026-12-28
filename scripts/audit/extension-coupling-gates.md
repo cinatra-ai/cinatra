@@ -523,6 +523,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, registers no provider of the capability `chat-user-context`,
+     and declares no `cinatra.views` and no renderer component. Everything else
+     passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to

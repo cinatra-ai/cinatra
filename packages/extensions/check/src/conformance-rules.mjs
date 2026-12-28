@@ -315,6 +315,9 @@ export const RULE_DAYS = Object.freeze({
     "connector.starts-agent",
   ],
   "2026-12-27": [
+    "assistant.chat-manifest-field",
+    "assistant.chat-port",
+    "assistant.chat-provider",
     "manifest.sdk-copy-in-package",
   ],
   "2026-12-28": [
@@ -1288,7 +1291,7 @@ function localBindings(ts) {
       const scope = scopeOf(node);
       const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
       const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer ?? null : null);
         else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
       };
       bind(node.name);
@@ -2153,9 +2156,204 @@ export function screenFileFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
 }
 
-/** The five rules over one package: its manifest, its regular files and their text. */
+/** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+//
+// What is the same for every assistant (the waiting messages, the stop, the
+// failure messages, the cards of a run) is built once, in core's chat. The rule
+// was decided without a fault before it: no pinned package breaks it.
+//
+// WHICH PACKAGE: one whose manifest declares `cinatra.llmProvider` or
+// `cinatra.widgetStream`, or whose cinatra/config.json has an `assistant` block.
+// WHAT IT REFUSES: only what can carry a chat function, the three lists below.
+// Everything else passes, so an assistant can be a mail or CRM connector too.
+//   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
+//     throws on a port that is not requested.
+//   - A capability id is read in ONE PLACE: the first argument of a call of
+//     `registerProvider` on any object (`x.registerProvider(...)`, also with `?.`).
+//     Three forms are read there: the id written whole as a text; a `const` of
+//     the same file that has this text whole; the SDK's constant of the id,
+//     imported by its name from @cinatra-ai/sdk-extensions or a path below it,
+//     also under another name (`as`). A nearer declaration of the name counts first.
+//     Any other form passes, so it is never a wrong finding.
+// WHICH FILES: every code file of the package, whoever loads it. Only a test the
+// package does not publish is left out: `*.test.*`, `*.spec.*` and what lies
+// under `__tests__/`, `tests/` or `test/`, when `files` does not list it or
+// takes it out (`publishedReader`). `node_modules` is left out. A code file that
+// does not parse is an error.
+// Limits: a role that needs the jobs or objects port (a CRM, say) is refused
+// too, because no manifest field names such a role yet; another capability id
+// passes, whatever its provider does; the id of a `registerAction` is not
+// judged by its meaning; a package without one of the three marks is not an
+// assistant here.
+// Not read yet: the constant as a member (`sdk.NAME`, `sdk["NAME"]`), taken out
+// of an object, given to another `const`, or brought by another file; an id put
+// together from texts; `registerProvider` in brackets or under another name;
+// reading the capability instead of registering it.
+// ---------------------------------------------------------------------------
+
+export const ASSISTANT_RULES = Object.freeze({
+  manifestField: "assistant.chat-manifest-field",
+  port: "assistant.chat-port",
+  provider: "assistant.chat-provider",
+});
+
+/** The host ports that can carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PORTS = Object.freeze({
+  db: "it can store a conversation",
+  jobs: "it can queue the waiting messages",
+  notifications: "it can bring failure messages of its own",
+  objects: "it can store a conversation",
+});
+
+/** The capability ids that carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
+  "chat-user-context": "it carries text into every conversation",
+});
+
+/** The constant of the SDK that holds a refused id. */
+const SDK_ID_CONSTANTS = new Map([["CHAT_USER_CONTEXT_CAPABILITY_ID", "chat-user-context"]]);
+const VIEWS_REASON = "it draws a card into the chat";
+const RENDERER_REASON = "it draws a step of a run";
+const CHAT_IS_CORES = "What is the same for every assistant (waiting messages, stop, failure messages, cards of a run) is built once in core's chat; an extension brings none of its own.";
+
+/** What marks the package as an assistant, or null. */
+export function assistantMarkOf(pkg, files, readText) {
+  if (!isPlainObject(pkg?.cinatra)) return null;
+  for (const key of ["llmProvider", "widgetStream"]) if (!absent(pkg.cinatra[key])) return `cinatra.${key}`;
+  if (!files.includes("cinatra/config.json")) return null;
+  try {
+    return hasAssistantBlock(JSON.parse(readText("cinatra/config.json"))) ? "the assistant block of cinatra/config.json" : null;
+  } catch (err) {
+    // A config that does not parse is the finding of the config rules.
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+/** The registrations of a refused capability id in the code file `rel`: `{ id, line }` each. */
+function refusedRegistrations(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const bindings = localBindings(ts);
+  // The SDK's constants that this file imports by name: the name here, and the id.
+  const imported = new Map();
+  const collect = (node) => {
+    bindings.collect(node);
+    if (ts.isImportSpecifier(node) && /^@cinatra-ai\/sdk-extensions(?:\/|$)/.test(node.parent.parent.parent.moduleSpecifier.text)) {
+      imported.set(node.name.text, SDK_ID_CONSTANTS.get((node.propertyName ?? node.name).text));
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  /** A value without the parentheses around it and the type written beside it. */
+  const bare = (node) => {
+    let n = node;
+    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
+    return n;
+  };
+  const textOf = (node) => (node && ts.isStringLiteralLike(node) ? node.text : undefined);
+  const idOf = (argument) => {
+    const node = bare(argument);
+    if (!node || !ts.isIdentifier(node)) return textOf(node);
+    const value = bindings.lookup(node);
+    return value === undefined ? imported.get(node.text) : textOf(bare(value));
+  };
+  const found = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node)) {
+      const called = bare(node.expression);
+      if (ts.isPropertyAccessExpression(called) && called.name.text === "registerProvider") {
+        const id = idOf(node.arguments[0]);
+        if (id !== undefined && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) found.push({ id, line: sf.getLineAndCharacterOfPosition(called.name.getStart(sf)).line + 1 });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+/** Does `name` match `glob`, one part of a path with `*` and `?`? */
+function partMatches(glob, name) {
+  let [g, n, star, from] = [0, 0, -1, 0];
+  while (n < name.length) {
+    if (glob[g] === "*") [star, from] = [g++, n];
+    else if (g < glob.length && (glob[g] === "?" || glob[g] === name[n])) [g, n] = [g + 1, n + 1];
+    else if (star >= 0) [g, n] = [star + 1, ++from];
+    else return false;
+  }
+  while (glob[g] === "*") g += 1;
+  return g === glob.length;
+}
+
+/** Does the entry `parts` name the file `path`, or a folder above it? Both are lists of path parts; `**` stands for any number. */
+function entryNames(parts, path) {
+  // The numbers of entry parts that the path read so far can have used.
+  const used = (numbers) => {
+    const out = new Set(numbers);
+    for (const p of out) if (parts[p] === "**") out.add(p + 1);
+    return out;
+  };
+  let at = used([0]);
+  for (const name of path) {
+    if (at.has(parts.length)) return true;
+    at = used([...at].flatMap((p) => (parts[p] === "**" ? [p] : partMatches(parts[p], name) ? [p + 1] : [])));
+  }
+  return at.has(parts.length);
+}
+
+/**
+ * Does the package publish `rel`? The entries of `files` are read in their
+ * order, without case, as npm reads them; an entry with `!` takes out: a single
+ * name in every folder, and nothing when one of its parts is `.`. An entry with
+ * a pattern other than `*`, `**` and `?` lists every file and takes out none,
+ * and a package without a list publishes every file.
+ */
+function publishedReader(pkg) {
+  const field = pkg.files;
+  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  const entries = field.map((e) => {
+    const out = e.startsWith("!");
+    const named = (out ? e.slice(1) : e).toLowerCase().split("/");
+    const parts = named.filter((part) => part !== "" && part !== ".");
+    const unread = (out && (parts.length === 0 || named.includes("."))) || parts.some((part) => part === ".." || /[[\]{}()|\\]/.test(part));
+    if (out && parts.length === 1 && named[0] !== "") parts.unshift("**");
+    return { out, parts, unread };
+  });
+  return (rel) => {
+    const path = rel.toLowerCase().split("/");
+    return entries.reduce((listed, { out, parts, unread }) => ((unread ? !out : entryNames(parts, path)) ? !out : listed), false);
+  };
+}
+
+/** RULE: an assistant declares, requests and registers nothing that can carry a chat function. */
+export function assistantChatFindings(pkg, files, readText) {
+  const mark = assistantMarkOf(pkg, files, readText);
+  if (mark === null) return [];
+  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const { requestedHostPorts: ports, views } = pkg.cinatra;
+  const found = [];
+  if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
+  for (const { entry } of rendererComponentEntries(pkg.cinatra).components ?? []) {
+    found.push(refused(ASSISTANT_RULES.manifestField, "package.json", `brings the component of ${rendererItem(entry)}`, RENDERER_REASON, rendererItem(entry)));
+  }
+  for (const port of new Set(Array.isArray(ports) ? ports : [])) {
+    if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
+  }
+  const published = publishedReader(pkg);
+  const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
+  const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && (!isTest(rel) || published(rel)));
+  for (const rel of [...new Set(read)].sort()) {
+    const uses = new Map(refusedRegistrations(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
