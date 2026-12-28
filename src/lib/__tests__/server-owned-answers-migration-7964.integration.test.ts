@@ -71,6 +71,10 @@ async function buildTheShapeBefore(): Promise<void> {
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT assistant_turns_status_check CHECK (status IN ('running', 'completed', 'error')))`);
   await db.query(`CREATE INDEX assistant_turns_run_id_idx ON ${turns()} (run_id) WHERE run_id IS NOT NULL`);
+  // A save also reads these. Each start of the application adds them without a migration (cinatra#7965).
+  for (const { text } of assistantThreadSchemaQueries(SCHEMA)) {
+    if (/assistant_waiting_|after_message_id/.test(text)) await db.query(text);
+  }
   await db.query(`CREATE TABLE "${SCHEMA}"."pgmigrations" (id serial PRIMARY KEY, name varchar(255) NOT NULL, run_on timestamp NOT NULL)`);
   for (const file of readdirSync(path.join(ROOT, "migrations/core")).sort()) {
     if (!file.endsWith(".mjs") || SLUG.test(file)) continue;
