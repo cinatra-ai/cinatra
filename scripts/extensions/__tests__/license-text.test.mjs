@@ -1,4 +1,5 @@
 // The license file of a package is compared as a whole with the standard text of a license (cinatra#7704).
+// Each test compares everything the check reports: the package around the file is a conforming one.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
@@ -34,11 +35,28 @@ function changed(text, from, to) {
   return text.replace(from, () => to);
 }
 
-function found(license, files) {
-  const pkg = { name: "@example-org/made-up-artifact", version: "0.1.0", ...license, cinatra: { kind: "artifact" } };
-  return checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), ...files })
-    .map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings.filter((f) => f.rule.startsWith("manifest.license-text-"));
-}
+const README = `# Made-up connector
+
+This package lets a workspace store a short report and open it again later. Each report includes a title and a summary of the latest changes.
+
+## Capabilities
+
+- Save a report with a title and a summary for the team.
+- Open a saved report and review the changes since the last update.
+`;
+/** A connector in which the check finds nothing, with the fields of `license` and `files` added. */
+const packageOf = (license, files) => ({
+  "README.md": README,
+  "package.json": JSON.stringify({
+    name: "@example-org/made-up-connector", version: "0.1.0", ...license, files: ["src", "cinatra"],
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2" },
+  }),
+  "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  "src/index.ts": "export const made = 1;\n",
+  ...files,
+});
+const found = (license, files) => checkExtensionFiles(Object.entries(packageOf(license, files)).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings;
+/** Every finding, in short. Nothing is left out. */
 const brief = (license, files) => found({ license }, files).map((f) => [f.rule, f.file, f.severity]);
 const refused = (file = "LICENSE") => [[REFUSED, file, undefined]];
 const hinted = (file = "LICENSE") => [[HINT, file, "advisory"]];
@@ -116,9 +134,7 @@ describe("a file that is no standard text", () => {
   });
 
   it("bytes of another encoding get the hint", () => {
-    const pkg = JSON.stringify({ name: "@example-org/made-up-artifact", version: "0.1.0", license: "MIT", cinatra: { kind: "artifact" } });
-    const { findings } = checkExtensionFiles([{ path: "package.json", bytes: Buffer.from(pkg) }, { path: "LICENSE", bytes: Buffer.from(MIT, "utf16le") }]);
-    expect(findings.filter((f) => f.rule.startsWith("manifest.license-text-")).map((f) => f.rule)).toEqual([HINT]);
+    expect(brief("MIT", { LICENSE: Buffer.from(MIT, "utf16le") })).toEqual(hinted());
   });
 });
 
