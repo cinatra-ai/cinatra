@@ -13,7 +13,7 @@ import { resolveReadinessFailSoft } from "../../../packages/connectors/src/readi
 
 describe("resolveReadinessFailSoft", () => {
   it("passes a healthy probe result through untouched", async () => {
-    const result = await resolveReadinessFailSoft("gmail-connector", async () => ({
+    const result = await resolveReadinessFailSoft("mailbox-connector", async () => ({
       connected: true,
       connectedLabel: "3",
     }));
@@ -38,7 +38,7 @@ describe("resolveReadinessFailSoft", () => {
 
   it("degrades a rejecting async probe to not connected", async () => {
     const result = await resolveReadinessFailSoft(
-      "apify-connector",
+      "web-crawl-connector",
       async () => {
         throw new Error("module load failed");
       },

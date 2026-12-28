@@ -46,7 +46,7 @@ describe("connector entry modules (loadConnectorModule)", () => {
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector", async () => ({
             ok: true,
           })),
         },
@@ -75,7 +75,7 @@ describe("connector MCP modules + primitive handlers", () => {
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-module", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-module", async () => ({
             createHealthyModule: () => ({ registerCapabilities: () => {} }),
           })),
           factory: "createHealthyModule",
@@ -89,7 +89,7 @@ describe("connector MCP modules + primitive handlers", () => {
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-handlers", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-handlers", async () => ({
             createHealthyPrimitiveHandlers: () => ({ healthy_tool: async () => "ok" }),
           })),
           factory: "createHealthyPrimitiveHandlers",
@@ -120,7 +120,7 @@ describe("external MCP toolboxes (loadExternalMcpToolboxBySlug)", () => {
         },
         "healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/mcp-toolbox", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/mcp-toolbox", async () => ({
             createHealthyExternalMcpToolbox: () => ({ buildTools: () => [] }),
           })),
           factory: "createHealthyExternalMcpToolbox",
@@ -155,9 +155,9 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/widgets`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/widgets", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/widgets", async () => ({
             widgets: [],
           })),
         },
@@ -167,10 +167,10 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/widgets/manifest`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
           load: guardedExtensionImport(
-            "@cinatra-ai/healthy-connector/widgets/manifest",
+            "@example/healthy-connector/widgets/manifest",
             async () => ({ manifest }),
           ),
         },
@@ -180,7 +180,7 @@ describe("chat-widget catalog (resolveChatWidgetManifests)", () => {
       readEffectiveStatusByPackageNames: async () =>
         new Map([
           [ABSENT_PKG, "active"],
-          ["@cinatra-ai/healthy-connector", "active"],
+          ["@example/healthy-connector", "active"],
         ]),
     }));
     const { resolveChatWidgetManifests } = await import("@/lib/chat-widget-catalog.server");
@@ -204,7 +204,7 @@ describe("static bundle loader (importServerEntry)", () => {
           sdkAbiRange: null,
         },
         {
-          packageName: "@cinatra-ai/healthy-connector",
+          packageName: "@example/healthy-connector",
           serverEntry: "./register",
           requestedHostPorts: [],
           sdkAbiRange: null,
@@ -215,9 +215,9 @@ describe("static bundle loader (importServerEntry)", () => {
           resolution: "guardedOptional",
           load: absentLoader(`${ABSENT_PKG}/register`),
         },
-        "@cinatra-ai/healthy-connector": {
+        "@example/healthy-connector": {
           resolution: "guardedOptional",
-          load: guardedExtensionImport("@cinatra-ai/healthy-connector/register", async () => ({
+          load: guardedExtensionImport("@example/healthy-connector/register", async () => ({
             register: () => {},
           })),
         },
@@ -227,7 +227,7 @@ describe("static bundle loader (importServerEntry)", () => {
       readEffectiveStatusByPackageNames: async () =>
         new Map([
           [ABSENT_PKG, "active"],
-          ["@cinatra-ai/healthy-connector", "active"],
+          ["@example/healthy-connector", "active"],
         ]),
     }));
     vi.doMock("@/lib/static-bundle-lifecycle", () => ({
@@ -244,7 +244,7 @@ describe("static bundle loader (importServerEntry)", () => {
     const results = await loadStaticBundleExtensions();
     const absent = results.find((r) => r.packageName === ABSENT_PKG);
     const healthy = results.filter(
-      (r) => r.packageName === "@cinatra-ai/healthy-connector",
+      (r) => r.packageName === "@example/healthy-connector",
     );
     expect(absent?.status).toBe("failed");
     expect(healthy.some((r) => r.status === "registered")).toBe(true);

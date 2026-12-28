@@ -531,7 +531,7 @@ describe.skipIf(!RUN)("the atomic per-scope cap against a real Postgres", () => 
       );
     }
     const other = await insertAssignedSkill(
-      { agentPackageName: "@cinatra-ai/other-agent", skillId: "@p/s:1", createdBy: "admin_1" },
+      { agentPackageName: "@example/other-agent", skillId: "@p/s:1", createdBy: "admin_1" },
       deps,
     );
     expect(other.outcome).toBe("assigned");
@@ -557,7 +557,7 @@ describe.skipIf(!RUN)("the atomic per-scope cap against a real Postgres", () => 
 });
 
 describe.skipIf(!RUN)("removal down to zero, against real SQL", () => {
-  const AGENT = "@cinatra-ai/removal-agent";
+  const AGENT = "@example/removal-agent";
 
   it("removes each row and then reports nothing left", async () => {
     const deps = depsFor(FRESH_SCHEMA);

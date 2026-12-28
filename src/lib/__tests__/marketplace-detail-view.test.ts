@@ -292,7 +292,7 @@ describe("normalizeDetailDependencies", () => {
           requirement: "required",
         },
         {
-          package_name: "@cinatra-ai/pdf-extractor",
+          package_name: "@example/page-extractor",
           version_constraint: { kind: "exact", version: "0.4.0" },
         },
       ]),
@@ -304,8 +304,8 @@ describe("normalizeDetailDependencies", () => {
         versionRange: "^2.0.0",
       },
       {
-        packageName: "@cinatra-ai/pdf-extractor",
-        name: "@cinatra-ai/pdf-extractor",
+        packageName: "@example/page-extractor",
+        name: "@example/page-extractor",
         kind: null,
         versionRange: "0.4.0",
       },

@@ -35,7 +35,7 @@ describe("projectCanonicalEdgesOntoRuntimeDeps — pure projection", () => {
       [
         connectorEdge("@example/site-connector", "required"),
         connectorEdge("@example/contact-source-connector", "optional"),
-        agentEdge("@cinatra-ai/blog-agent", "required"),
+        agentEdge("@example/story-agent", "required"),
       ],
       {},
     );
@@ -45,7 +45,7 @@ describe("projectCanonicalEdgesOntoRuntimeDeps — pure projection", () => {
       "@example/contact-source-connector": { range: "^1.0.0", requirement: "optional" },
     });
     // exact constraint flattens to the bare version (a REQUIRED agent edge).
-    expect(next.agentDependencies).toEqual({ "@cinatra-ai/blog-agent": "2.3.4" });
+    expect(next.agentDependencies).toEqual({ "@example/story-agent": "2.3.4" });
   });
 
   it("projects OPTIONAL agent edges as { range, requirement } (cinatra#1058 — reverses #1056's drop)", () => {

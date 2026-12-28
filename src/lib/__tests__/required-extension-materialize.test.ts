@@ -96,21 +96,21 @@ describe("materializeRequiredExtensions", () => {
 
   it("prunes a seed-owned slug dropped from the new seed", () => {
     writeSeedSlug("example", "flow-planner-agent", { openapi: "3.1.0" });
-    writeSeedSlug("example", "media-transcript-agent", { openapi: "3.1.0" });
+    writeSeedSlug("example", "recording-notes-agent", { openapi: "3.1.0" });
     writeManifest([
       { vendor: "example", slug: "flow-planner-agent" },
-      { vendor: "example", slug: "media-transcript-agent" },
+      { vendor: "example", slug: "recording-notes-agent" },
     ]);
     materializeRequiredExtensions({ installDir, seedDir, failClosed: true });
-    expect(existsSync(path.join(installDir, "example", "media-transcript-agent"))).toBe(true);
+    expect(existsSync(path.join(installDir, "example", "recording-notes-agent"))).toBe(true);
 
-    // New tag drops media-transcript-agent from the required set.
-    rmSync(path.join(seedDir, "example", "media-transcript-agent"), { recursive: true, force: true });
+    // New tag drops recording-notes-agent from the required set.
+    rmSync(path.join(seedDir, "example", "recording-notes-agent"), { recursive: true, force: true });
     writeManifest([{ vendor: "example", slug: "flow-planner-agent" }]);
     const result = materializeRequiredExtensions({ installDir, seedDir, failClosed: true });
 
-    expect(result.pruned).toEqual(["example/media-transcript-agent"]);
-    expect(existsSync(path.join(installDir, "example", "media-transcript-agent"))).toBe(false);
+    expect(result.pruned).toEqual(["example/recording-notes-agent"]);
+    expect(existsSync(path.join(installDir, "example", "recording-notes-agent"))).toBe(false);
     expect(existsSync(path.join(installDir, "example", "flow-planner-agent"))).toBe(true);
   });
 

@@ -64,9 +64,9 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
   });
 
   it("normalizes a bare-string (legacy) value to requirement:'required'", async () => {
-    await runConnectorPreflight({ "@cinatra-ai/wp": "^1.0.0" }, ACTOR, "use");
+    await runConnectorPreflight({ "@example/wp": "^1.0.0" }, ACTOR, "use");
     expect(requireConnectorAuthority).toHaveBeenCalledWith(
-      "@cinatra-ai/wp",
+      "@example/wp",
       ACTOR,
       { mode: "use", requirement: "required" },
     );
@@ -97,12 +97,12 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
 
     await enqueueAgentRun(
       { runId: "run-1" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } } },
+      { connectorDependencies: { "@example/wp": { range: "*", requirement: "required" } } },
     );
 
     // Actor was built from the run and used for the preflight (NOT a no_actor path).
     expect(buildActorContextFromRun).toHaveBeenCalledWith({ id: "run-1", runBy: "u1", orgId: "org1" });
-    expect(requireConnectorAuthority).toHaveBeenCalledWith("@cinatra-ai/wp", ACTOR, {
+    expect(requireConnectorAuthority).toHaveBeenCalledWith("@example/wp", ACTOR, {
       mode: "use",
       requirement: "required",
     });
@@ -134,7 +134,7 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
 
     const res = await enqueueAgentRun(
       { runId: "run-3" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } } },
+      { connectorDependencies: { "@example/wp": { range: "*", requirement: "required" } } },
     );
 
     expect(res.status).toBe("queued");
@@ -167,7 +167,7 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason: "no_grant", skipped: false });
     const res = await enqueueAgentRun(
       { runId: "run-5" },
-      { connectorDependencies: { "@cinatra-ai/wp": { range: "*", requirement: "required" } }, softPreflight: true },
+      { connectorDependencies: { "@example/wp": { range: "*", requirement: "required" } }, softPreflight: true },
     );
     expect(res.status).toBe("queued");
     expect(enqueueBackgroundJob).toHaveBeenCalledTimes(1);

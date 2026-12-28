@@ -77,7 +77,7 @@ describe("enqueueAgentRun — LLM-provider preflight wiring (cinatra#1062)", () 
 
   it("skips the gate when the agent declares no llm requirement (no signal)", async () => {
     readLlmRequirementFromMount.mockResolvedValue(undefined);
-    await enqueueAgentRun({ runId: "run-3" }, { agentPackage: { name: "@cinatra-ai/plain-agent", version: "1.0.0" } });
+    await enqueueAgentRun({ runId: "run-3" }, { agentPackage: { name: "@example/plain-agent", version: "1.0.0" } });
     expect(assertLlmProviderAvailableForRun).not.toHaveBeenCalled();
     expect(enqueueBackgroundJob).toHaveBeenCalledTimes(1);
   });

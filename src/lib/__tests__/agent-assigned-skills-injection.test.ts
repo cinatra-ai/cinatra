@@ -389,7 +389,7 @@ describe("resolution-time revalidation matrix (issue AC 4)", () => {
     scanned = [
       descriptor(),
       descriptor({
-        pkgName: "@cinatra-ai/some-consumer",
+        pkgName: "@example/some-consumer",
         pkgDirName: "some-consumer",
         kind: "agent",
         slugs: [],

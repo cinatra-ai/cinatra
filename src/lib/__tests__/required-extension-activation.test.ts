@@ -13,7 +13,7 @@ const REQUIRED = [
   "@example/mailbox-connector",
   "@example/mail-sender-connector",
   // Required but declares NO serverEntry — never asserted.
-  "@cinatra-ai/connectors-shell",
+  "@example/connectors-shell",
 ];
 
 function ok(packageName: string): ActivationResult {

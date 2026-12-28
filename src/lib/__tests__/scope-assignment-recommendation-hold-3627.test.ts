@@ -17,7 +17,7 @@ import {
   type ScopeAssignmentWriteDeps,
 } from "@/lib/scope-assignment/scope-assignment-writes.server";
 
-const AGENT = "@cinatra-ai/scope-fixture-agent";
+const AGENT = "@example/scope-fixture-agent";
 const OWNER = "@example/list-keeping-skill";
 const SKILL = `${OWNER}:list-curation`;
 const WRITER = "settings-user";
@@ -171,7 +171,7 @@ function writeDeps(): ScopeAssignmentWriteDeps {
   };
 }
 function target(scope: ScopeAssignmentActionTarget["scope"]): ScopeAssignmentActionTarget {
-  return { surface: "agent", vendor: "cinatra-ai", name: "scope-fixture-agent", scope };
+  return { surface: "agent", vendor: "example", name: "scope-fixture-agent", scope };
 }
 function run(id: string, human = WRITER, orgId = ORG) {
   return {

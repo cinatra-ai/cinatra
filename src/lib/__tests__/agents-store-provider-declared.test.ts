@@ -445,7 +445,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     ]);
     makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
-      metadataPackageName: "@cinatra-ai/letter-draft-agent",
+      metadataPackageName: "@example/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "Provider-only — not in agent_templates.",
     });
@@ -453,7 +453,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     const result = await readAgentsForSkillMatching();
     const ids = result.map((r) => r.packageId).sort();
     expect(ids).toEqual([
-      "@cinatra-ai/letter-draft-agent",
+      "@example/letter-draft-agent",
       "@example/page-scrape-agent",
     ]);
   });

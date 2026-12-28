@@ -107,7 +107,7 @@ describe("scope-strip regex semantics (mirror of agentPackageNameToPath)", () =>
     // nested path: only the leading @scope/ marker is removed
     ["@scope/a/b", "scope/a/b"],
     // non-scoped legacy names pass through unchanged
-    ["cinatra/blog-draft-writer-agent", "cinatra/blog-draft-writer-agent"],
+    ["cinatra/draft-writer-agent", "cinatra/draft-writer-agent"],
     ["example/flow-author-agent", "example/flow-author-agent"],
   ])("strip(%s) === %s", (input, want) => {
     expect(strip(input)).toBe(want);

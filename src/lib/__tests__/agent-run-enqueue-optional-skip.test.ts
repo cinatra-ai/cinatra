@@ -91,12 +91,12 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
       runConnectorPreflight(
         {
           "@example/contact-source-connector": { range: "*", requirement: "optional" },
-          "@cinatra-ai/wp": { range: "*", requirement: "required" },
+          "@example/wp": { range: "*", requirement: "required" },
         },
         ACTOR,
         "use",
       ),
-    ).rejects.toMatchObject({ code: "CONNECTOR_NOT_CONFIGURED", packageId: "@cinatra-ai/wp" });
+    ).rejects.toMatchObject({ code: "CONNECTOR_NOT_CONFIGURED", packageId: "@example/wp" });
   });
 
   it("all-optional map: every deny is collected, none throw", async () => {
@@ -104,14 +104,14 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     const res = await runConnectorPreflight(
       {
         "@example/contact-source-connector": { range: "*", requirement: "optional" },
-        "@cinatra-ai/hunter-connector": { range: "*", requirement: "optional" },
+        "@example/lead-finder-connector": { range: "*", requirement: "optional" },
       },
       ACTOR,
       "use",
     );
     expect(res.skippedOptional.map((s) => s.packageId).sort()).toEqual([
-      "@cinatra-ai/hunter-connector",
       "@example/contact-source-connector",
+      "@example/lead-finder-connector",
     ]);
   });
 
