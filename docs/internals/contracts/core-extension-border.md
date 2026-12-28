@@ -1429,15 +1429,72 @@ Stated limits.
 - A tool registered through a helper call (a function that takes the name and calls
   `server.registerTool` itself, outside a loop or function that looks the name up) is not read.
 - A pack-named core tool name that core writes outside a registration (in a comparison, a lookup or
-  an argument) is not read by this rule, nor by the tool-name test, which reads only the names the
-  extensions register. One stands on main: the legacy alias `"blog_post_update"` in
-  `src/lib/dashboards/ref-swap-primitives.ts` (cinatra#5577), kept for stored edit tiles that name
-  it; it is shrink-only and leaves with cinatra#4522.
+  an argument) is not read by this rule. `pack-named-value-in-core` (below) reads it.
 - The limits of `pack-named-core-tool` on the name rule hold here too.
 
 Next stage.
 
 - The `register_ctx` registrations, and table-backed registrations outside the roads named above.
+
+### `pack-named-value-in-core` (cinatra#4866)
+
+Core writes no name after an installed agent, artifact or skill: no job, tool, alias, purpose or
+settings key that starts with the complete short name of its package. `"blog-post-wordpress-draft-creation"` in
+core is a name of the blog family; the family declares it, and core reads the declaration.
+
+The rule covers the pinned packages whose manifest declares the kind `agent`, `artifact` or `skill`, and no
+other. A connector, a workflow, a package that declares no kind and a kind that is added later are not
+covered.
+
+The words come from the two extension locks: the complete short name of a package, with or without
+its kind, when that name has two or more words (`blog-post-artifact` gives `blog post` and
+`blog post artifact`). The kind is the one the package's manifest declares (`cinatra.kind`), never one
+read from the package's name; a locked package without a readable manifest stops the check. Two readings of `pack-named-core-tool` are left out here, because core uses
+such words for things of its own: the first words of a longer name (`email body` of
+`email-body-matcher-skill`), and a name of one word with its kind (`image artifact`).
+
+The complete short name counts also when its words are ordinary: `"web-research-status"` in core
+reads as a name of the web research agent. Core has no such text when this rule lands.
+
+What the check reads. The files of the leaf rule (`scanPackLeafLiterals`). A name counts when it
+starts with those words, joined by `_` or `-`, and goes on with another `_` or `-`. One finding per
+name and file.
+
+| Written form, for a package `maple-notes-agent` | Read |
+| --- | --- |
+| `"maple_notes_sync"`, `'maple-notes-sync'` or the same between backticks, at any place | yes |
+| `{ maple_notes_sync: 1 }` and `{ "maple-notes-sync": 1 }` | yes |
+| `` `maple-notes-sync-${id}` `` and `` `maple-notes-${id}` ``, by the piece before the first `${` | yes |
+| `"maple-draft-count"` for a package `maple-draft-matcher-skill`, its first words only | no |
+| `"maple-artifact-preview"` for a package `maple-artifact`, one word and the kind | no |
+| `"maple-notes"`, exactly the words | no; exact skill names are cinatra#7327 |
+| `"maple-notes-agent"`, the whole package name | no; `pack-slug-in-core` reads it |
+| `"run_maple_notes_sync"`, the words later in the name | no |
+| `"maplenotes_sync"`, `"maple_notesbook"`, `"mapleNotesSync"`, `"MAPLE_NOTES_SYNC"` | no |
+| `"maple-notes:sync"`, another sign after the words | no |
+| A text with a space, for example a message or a statement in SQL | no |
+| Text between JSX tags, a comment, an identifier, an unquoted member of a type | no |
+| A name of a package of any other kind, for example `quill-mail-connector` or `willow-task-workflow`, however the package is named | no |
+| A longer short name of such a package over the agent's: `"maple_notes_hub_sync"` for `maple-notes-hub-connector` | no |
+
+Connectors are named after an outside system, which the vendor rules read, or with ordinary words such as
+`mcp-server`. This rule adds no check of the recorded reasons; the general check of the list asks for a text
+of at least 20 characters. A name that an older pack rule reports in the same file
+(a tool name of `pack-named-core-tool-table`, a step kind of `pack-step-kind-in-core`) stays with
+that rule. A quoted member of a type or of a type union is a string literal and is read.
+
+Next stage.
+
+- The first words of a longer package name, and a name of one word with its kind. Five places on main
+  have such a name: `media_feed_podcast_list` and `media_feed_youtube_list` in core's access table,
+  the boot phases `dashboard-artifact-twin-backfill` and `dashboard-artifact-twin-writer-wiring`, and
+  the settings key `wordpress_widget_auth`. This needs a way to tell them from ordinary words.
+- A name after a connector or a workflow package whose words are no ordinary words.
+- A check for the whole recorded list: each entry names the issue that removes it, or says why it stays.
+- The words later in a name, names in upper case, and another sign after the words.
+- The keys and values of core's own JSON files.
+- A name written with an escape for one of its letters or signs.
+- A registered background job that nothing queues.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)
 

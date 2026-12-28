@@ -102,7 +102,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that starts with two or more words of a pinned package name),
      `pack-named-core-tool-table` (the same name rule for a key, in any quote
      style, of a table that a core registration loop looks its tool names up
-     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     in), `pack-named-value-in-core` (a longer name in core, for example of a job,
+     that starts with the complete short name, of two or more words, of an agent,
+     artifact or skill package)
+     and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). For a core page (cinatra#5361),
      `core-page-imports-vendor-named-module` reads a route entry file's
