@@ -418,9 +418,11 @@ export type ResolvedActorGrants = {
 export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
+  /** The role the caller has just read; without it, the role of this request is used. */
+  knownOrgRole?: AuthzOrgRole,
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
-  const orgRole = await cachedResolveOrgRole(orgId, userId);
+  const orgRole = knownOrgRole ?? (await cachedResolveOrgRole(orgId, userId));
   const teams = await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);

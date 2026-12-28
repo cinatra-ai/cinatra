@@ -12,18 +12,11 @@ vi.mock("@/lib/auth-session", () => ({
   getActorContext: () => getActorContext(),
 }));
 
-const guardConnectorAccess = vi.fn();
-vi.mock("@/lib/connectors-scope-guard", () => ({
-  CONNECTOR_ACCESS_DENIED: "CONNECTOR_ACCESS_DENIED",
-  guardConnectorAccess: (...args: unknown[]) => guardConnectorAccess(...args),
-}));
-
-const getExternalMcpServerById = vi.fn();
-const resolveExternalMcpServerBearer = vi.fn();
-vi.mock("@/lib/external-mcp-registry", () => ({
-  getExternalMcpServerById: (...args: unknown[]) => getExternalMcpServerById(...args),
-  resolveExternalMcpServerBearer: (...args: unknown[]) =>
-    resolveExternalMcpServerBearer(...args),
+const decide = vi.fn();
+const readKey = vi.fn();
+vi.mock("@/lib/external-mcp-registry", () => ({}));
+vi.mock("@/lib/external-mcp-server-use", () => ({
+  decideExternalMcpServerUse: (...args: unknown[]) => decide(...args),
 }));
 
 import { POST } from "../route";
@@ -60,18 +53,15 @@ function rpcRequest(body: unknown): Request {
   });
 }
 
-function denyAccess() {
-  const err = new Error("denied") as Error & { code: string };
-  err.code = "CONNECTOR_ACCESS_DENIED";
-  return err;
+function allow(server: ReturnType<typeof makeRow>) {
+  decide.mockResolvedValue({ server, readKey });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   getActorContext.mockResolvedValue(ACTOR);
-  guardConnectorAccess.mockResolvedValue(undefined);
-  getExternalMcpServerById.mockReturnValue(makeRow());
-  resolveExternalMcpServerBearer.mockResolvedValue("upstream-secret");
+  allow(makeRow());
+  readKey.mockResolvedValue("upstream-secret");
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
@@ -95,10 +85,10 @@ describe("external MCP proxy — auth & authz", () => {
     getActorContext.mockResolvedValue(undefined);
     const res = await POST(rpcRequest(execToolCall) as never, ctx());
     expect(res.status).toBe(401);
-    expect(resolveExternalMcpServerBearer).not.toHaveBeenCalled();
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
     // Must not leak row existence on the unauth path.
-    expect(getExternalMcpServerById).not.toHaveBeenCalled();
+    expect(decide).not.toHaveBeenCalled();
   });
 
   it("fails closed (401) when actor resolution throws", async () => {
@@ -108,31 +98,28 @@ describe("external MCP proxy — auth & authz", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects unauthorized callers (403) and does not resolve or attach the bearer", async () => {
-    guardConnectorAccess.mockRejectedValue(denyAccess());
-    const res = await POST(rpcRequest(execToolCall) as never, ctx());
-    expect(res.status).toBe(403);
-    expect(resolveExternalMcpServerBearer).not.toHaveBeenCalled();
-    expect(global.fetch).not.toHaveBeenCalled();
-  });
-
-  it("runs the authorization guard BEFORE resolving the bearer", async () => {
+  it("decides before it reads the key", async () => {
     const order: string[] = [];
-    guardConnectorAccess.mockImplementation(async () => {
-      order.push("guard");
+    decide.mockImplementationOnce(async () => {
+      order.push("decision");
+      return { server: makeRow(), readKey };
     });
-    resolveExternalMcpServerBearer.mockImplementation(async () => {
-      order.push("bearer");
+    readKey.mockImplementation(async () => {
+      order.push("key");
       return "upstream-secret";
     });
+    // red-first-expect: No "getExternalMcpServerById" export is defined
     await POST(rpcRequest(execToolCall) as never, ctx());
-    expect(order).toEqual(["guard", "bearer"]);
+    expect(order).toEqual(["decision", "key"]);
   });
 
-  it("any guard failure (not just the typed deny) fails closed with 403", async () => {
-    guardConnectorAccess.mockRejectedValue(new Error("unexpected"));
+  it("any failure of the decision fails closed with 403 and tells nothing", async () => {
+    decide.mockRejectedValue(new Error("unexpected"));
+    // red-first-expect: No "getExternalMcpServerById" export is defined
     const res = await POST(rpcRequest(execToolCall) as never, ctx());
     expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -149,7 +136,7 @@ describe("external MCP proxy — auth & authz", () => {
 
 describe("external MCP proxy — native allowedTools enforcement at the boundary", () => {
   it("rejects a tools/call for a native tool not in allowedTools, even when not execute_tool", async () => {
-    getExternalMcpServerById.mockReturnValue(
+    allow(
       makeRow({ allowedTools: ["execute_tool"] }),
     );
     const res = await POST(
@@ -163,6 +150,7 @@ describe("external MCP proxy — native allowedTools enforcement at the boundary
     );
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32601);
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -173,11 +161,12 @@ describe("external MCP proxy — native allowedTools enforcement at the boundary
     );
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32602);
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it("allows a native tool that IS in allowedTools", async () => {
-    getExternalMcpServerById.mockReturnValue(
+    allow(
       makeRow({ allowedTools: ["get_tool_catalog"], allowedCatalogTools: null }),
     );
     const res = await POST(
@@ -209,6 +198,7 @@ describe("external MCP proxy — method allowlist & batch denial", () => {
     );
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32601);
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -223,27 +213,21 @@ describe("external MCP proxy — method allowlist & batch denial", () => {
 });
 
 describe("external MCP proxy — disabled & unknown rows fail closed", () => {
-  it("fails closed for an unknown row", async () => {
-    getExternalMcpServerById.mockReturnValue(undefined);
-    const res = await POST(rpcRequest(execToolCall) as never, ctx("does-not-exist"));
-    const json = (await res.json()) as { error?: { message: string } };
-    expect(json.error?.message).toContain("unknown server");
-    expect(global.fetch).not.toHaveBeenCalled();
-  });
-
-  it("fails closed for a disabled row, before bearer resolution", async () => {
-    getExternalMcpServerById.mockReturnValue(makeRow({ enabled: false }));
-    const res = await POST(rpcRequest(execToolCall) as never, ctx());
-    const json = (await res.json()) as { error?: { message: string } };
-    expect(json.error?.message).toContain("disabled");
-    expect(resolveExternalMcpServerBearer).not.toHaveBeenCalled();
+  it.each(["unknown", "disabled"])("refuses a %s server before reading its key", async (kind) => {
+    // red-first-expect: No "getExternalMcpServerById" export is defined
+    const message = "This server is not registered or is switched off. An administrator can register it or switch it on.";
+    decide.mockRejectedValue(Object.assign(new Error(message), { connectionUseDenied: true }));
+    const res = await POST(rpcRequest(execToolCall) as never, ctx(kind));
+    expect(res.status, "Expected a registration refusal").toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden", message });
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 
 describe("external MCP proxy — Layer-B catalog allowlist retained", () => {
   it("rejects an execute_tool toolName not in allowedCatalogTools", async () => {
-    getExternalMcpServerById.mockReturnValue(
+    allow(
       makeRow({ allowedCatalogTools: ["create_company"] }),
     );
     const res = await POST(
@@ -257,6 +241,7 @@ describe("external MCP proxy — Layer-B catalog allowlist retained", () => {
     );
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32602);
+    expect(readKey).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
@@ -295,5 +280,29 @@ describe("external MCP proxy — bounded upstream, failures map to JSON-RPC erro
     const res = await POST(rpcRequest(execToolCall) as never, ctx());
     const json = (await res.json()) as { error?: { code: number } };
     expect(json.error?.code).toBe(-32603);
+  });
+
+  it("asks for the connection as the signed-in person, and answers a refusal with 403 and no upstream call", async () => {
+    getActorContext.mockResolvedValue({ ...ACTOR, organizationId: "org-1", authSource: "ui" });
+    decide.mockRejectedValue(
+      Object.assign(new Error("An administrator of the organization can give access."), {
+        connectionUseDenied: true,
+      }),
+    );
+    const res = await POST(
+      rpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" }) as never,
+      ctx(),
+    );
+    // red-first-expect: No "getExternalMcpServerById" export is defined
+    expect(res.status, "Expected a forbidden response").toBe(403);
+    expect(await res.json()).toMatchObject({
+      message: "An administrator of the organization can give access.",
+    });
+    expect(decide).toHaveBeenCalledWith(makeRow().id, {
+      userId: "user-1",
+      organizationId: "org-1",
+      authSource: "ui",
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

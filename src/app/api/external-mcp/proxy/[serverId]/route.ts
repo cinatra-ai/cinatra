@@ -25,10 +25,9 @@ import "server-only";
 //      validates the session and resolves an ActorContext, returning undefined
 //      for a forged/expired/absent session. No session => 401, and we do not
 //      leak row existence.
-//   2. `guardConnectorAccess(row.id, actor)` enforces tenant/ownership/role
-//      visibility through the canonical authorization kernel — the SAME path
-//      the intended LLM-injection flow uses (external-mcp-registry.ts). Deny
-//      => 403, before bearer resolution.
+//   2. `decideExternalMcpServerUse` decides once, on the stored registration,
+//      for the person and the organization of the call (cinatra#7169). A refusal
+//      is recorded and answered with 403 and its reason, before the key is read.
 //   3. Native `allowedTools` (Layer A) is re-enforced at the proxy boundary
 //      for every `tools/call` — the LLM provider could be pointed at this
 //      route directly, so we cannot rely on injection-time filtering alone.
@@ -38,14 +37,11 @@ import "server-only";
 import type { NextRequest } from "next/server";
 
 import { getActorContext } from "@/lib/auth-session";
-import { CONNECTOR_ACCESS_DENIED, guardConnectorAccess } from "@/lib/connectors-scope-guard";
 import { fetchWithTimeout } from "@/lib/fetch-with-timeout";
 import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
-import {
-  getExternalMcpServerById,
-  resolveExternalMcpServerBearer,
-  type ExternalMcpServerRecord,
-} from "@/lib/external-mcp-registry";
+import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
+import { decideExternalMcpServerUse } from "@/lib/external-mcp-server-use";
+import { isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
 
 type JsonRpcRequest = {
   jsonrpc: "2.0";
@@ -154,27 +150,21 @@ export async function POST(
     return jsonRpcError(body?.id ?? null, -32600, "invalid JSON-RPC request");
   }
 
-  const row = getExternalMcpServerById(serverId);
-  if (!row) {
-    return jsonRpcError(body.id, -32600, `unknown server: ${serverId}`);
-  }
-  if (!row.enabled) {
-    return jsonRpcError(body.id, -32600, `server disabled: ${serverId}`);
-  }
-
-  // --- AuthZ: tenant/ownership/role visibility via the canonical kernel,
-  // BEFORE the stored upstream bearer is resolved. Mirrors the intended
-  // LLM-injection path in external-mcp-registry.ts. Fail-closed. ---
+  // --- AuthZ: one decision for the person and the organization of this call.
+  // Everything below uses only the server and the key it returns. ---
+  let decision;
   try {
-    await guardConnectorAccess(row.id, actor);
-  } catch (guardErr) {
-    const code = (guardErr as Error & { code?: string }).code;
-    if (code === CONNECTOR_ACCESS_DENIED || code === "ACTOR_CONTEXT_MISSING") {
-      return Response.json({ error: "forbidden" }, { status: 403 });
-    }
-    // Unexpected guard failure: fail closed.
-    return Response.json({ error: "forbidden" }, { status: 403 });
+    decision = await decideExternalMcpServerUse(serverId, {
+      userId: actor.principalId,
+      organizationId: actor.organizationId ?? null,
+      authSource: actor.authSource,
+    });
+  } catch (err) {
+    // Anything that is no refusal of the decision fails closed, without a reason.
+    const message = isConnectionUseDeniedError(err) ? { message: (err as Error).message } : {};
+    return Response.json({ error: "forbidden", ...message }, { status: 403 });
   }
+  const { server: row, readKey } = decision;
 
   // Method allowlist: only known-safe methods, `tools/call`, pass beyond here.
   // Notifications and unknown methods are denied rather than forwarded.
@@ -189,7 +179,7 @@ export async function POST(
   // Layer B validation: gate `tools/call name=execute_tool` against the
   // row's allowed_catalog_tools.
   const verdict = validateExecuteToolCall({
-    serverId,
+    server: row,
     jsonRpc: {
       jsonrpc: body.jsonrpc,
       id: body.id,
@@ -203,7 +193,7 @@ export async function POST(
 
   // Resolve the upstream bearer server-side. The LLM provider never sees it,
   // and we only reach here for an authenticated + authorized caller.
-  const bearer = await resolveExternalMcpServerBearer(row);
+  const bearer = await readKey();
 
   const upstreamHeaders: Record<string, string> = {
     "content-type": "application/json",
