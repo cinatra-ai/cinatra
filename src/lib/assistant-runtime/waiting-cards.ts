@@ -5,9 +5,9 @@ import "server-only";
  * answered it: they were written before the question was there.
  *
  * WHAT WAITS IS ASKED WHERE IT IS DECIDED, and not in the message that shows it: the run, the
- * review, the choice of skills and the schedule have a state of their own. Only a form in the
- * text has none. It is open as long as it stands in the last message, and only then does the
- * page offer it.
+ * review, the choice of skills, the schedule and the tool that wants a yes have a state of
+ * their own. Only a form in the text has none. It is open as long as it stands in the last
+ * message, and only then does the page offer it.
  *
  * ONLY A CARD THAT THIS PERSON MAY ANSWER HOLDS. The others would hold for ever. The right is
  * the one that the button of the card needs.
@@ -20,9 +20,11 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import { enforceReviewRunAccess } from "@cinatra-ai/agents/artifact-review-gate-store";
+import { enforcePublishDecisionAccess } from "@cinatra-ai/agents/publish-decision-actions";
 import { PERSON_WAIT_RUN_STATUSES } from "@cinatra-ai/agents/run-status";
 import { resolveProposalForReader } from "@cinatra-ai/agents/trigger-schedule-proposal-service";
 
+import { AuthzError } from "@/lib/authz/errors";
 import { resolveBoundTurnActor } from "@/lib/lifecycle/bound-turn-actor";
 import { decodeLifecycleGateRef, decodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
@@ -100,7 +102,7 @@ async function openCards(threadId: string, messages: Message[], behind: string |
       }
     }
   }
-  return [...(await openForms(messages.at(-1), behind)), ...proposals, ...(await cardsOfRuns(threadId, behind, runs, reviews))];
+  return [...(await openForms(messages.at(-1), behind)), ...proposals, ...(await storedCards(threadId, behind, runs, reviews))];
 }
 
 /** The page offers only a form in the last message, and only when its extension is there. */
@@ -123,28 +125,31 @@ const RIGHTS = {
   start: ["execute"],
   review: ["approveHitl"],
 } as const;
+type StoredCard = { name: string; of: string; kind: keyof typeof RIGHTS | "publish" | "tool"; before: boolean };
 
 /**
  * The questions of these runs, and of the runs that they started as their parts. A review
  * goes on in the next one when the work was changed. `since` of a question is the time of its
  * screen; a run that has none waits from its beginning.
+ *
+ * A tool that destroys something waits for the yes of the person who had it called. Its row
+ * does not name the conversation, so it counts where an answer ran at that time.
  */
-async function cardsOfRuns(
+async function storedCards(
   threadId: string,
   behind: string | null,
   runs: string[],
   reviews: { runId: string; reviewTaskId: string }[],
 ): Promise<Card[]> {
-  if (runs.length === 0 && reviews.length === 0) return [];
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
         text: `WITH RECURSIVE
             run AS (
-              SELECT id, status, pause_generation, created_at FROM ${table("agent_runs")} WHERE id = ANY($3::text[])
+              SELECT id, status, pause_generation, reset_generation, created_at FROM ${table("agent_runs")} WHERE id = ANY($3::text[])
               UNION
-              SELECT part.id, part.status, part.pause_generation, part.created_at
+              SELECT part.id, part.status, part.pause_generation, part.reset_generation, part.created_at
                 FROM run JOIN ${table("agent_runs")} part ON part.parent_run_id = run.id),
             review AS (
               SELECT id, run_id, status, created_at FROM ${table("artifact_review_gates")}
@@ -155,17 +160,26 @@ async function cardsOfRuns(
                 FROM review JOIN ${table("lifecycle_repair")} repair ON repair.gate_id = review.id
                 JOIN ${table("artifact_review_gates")} next ON next.id = repair.successor_gate_id),
             card AS (
-              SELECT concat_ws(':', 'run', id, status, pause_generation) AS name, id AS run_id,
-                     CASE status WHEN 'pending_approval' THEN 'question' ELSE 'start' END AS kind,
-                     COALESCE((SELECT max(screen.materialized_at) FROM ${table("agent_run_hitl_gates")} screen
-                                WHERE screen.run_id = run.id), created_at) AS since
-                FROM run WHERE status = ANY($6::text[])
+              SELECT concat_ws(':', 'run', id, status, pause_generation) AS name, id AS of,
+                     CASE WHEN status <> 'pending_approval' THEN 'start' WHEN publish.since IS NULL THEN 'question' ELSE 'publish' END AS kind,
+                     COALESCE(publish.since, (SELECT max(screen.materialized_at) FROM ${table("agent_run_hitl_gates")} screen
+                                               WHERE screen.run_id = run.id), created_at) AS since
+                FROM run, LATERAL (SELECT max(created_at) AS since FROM ${table("agent_run_publish_decisions")} asked
+                                    WHERE asked.run_id = run.id AND asked.status = 'parked'
+                                      AND COALESCE(asked.run_generation, run.reset_generation) = run.reset_generation) publish
+               WHERE status = ANY($6::text[])
               UNION ALL
               SELECT 'review:' || id, run_id, 'review', created_at FROM review WHERE status = 'pending'
               UNION ALL
               SELECT 'skills:' || id, run_id, 'start', created_at FROM ${table("lifecycle_continuation_park")}
-               WHERE run_id IN (SELECT id FROM run) AND checkpoint = 'recommendation' AND status = 'parked')
-          SELECT name, run_id AS "runId", kind,
+               WHERE run_id IN (SELECT id FROM run) AND checkpoint = 'recommendation' AND status = 'parked'
+              UNION ALL
+              SELECT 'tool:' || id, concat_ws(' ', org_id, user_id), 'tool', created_at FROM ${table("connector_instance_pending_call")} call
+               WHERE status = 'pending' AND expires_at > clock_timestamp() AND surface = 'chat'
+                 AND EXISTS (SELECT 1 FROM ${table("assistant_turns")} answer
+                              WHERE answer.thread_id = $1 AND answer.run_id IS NOT NULL AND answer.superseded_at IS NULL
+                                AND call.created_at BETWEEN answer.created_at AND answer.updated_at))
+          SELECT name, of, kind,
                  since < COALESCE((SELECT max(created_at) FROM ${table("assistant_turns")}
                                     WHERE thread_id = $1 AND message_id = $2 AND run_id IS NOT NULL), clock_timestamp()) AS before
             FROM card ORDER BY since`,
@@ -176,19 +190,29 @@ async function cardsOfRuns(
       },
     ],
   });
-  return ((found?.rows ?? []) as { name: string; runId: string; kind: keyof typeof RIGHTS; before: boolean }[])
-    .map(({ name, runId, kind, before }) => ({
-      name,
-      before,
-      mayAnswer: async (person) => {
-        const as = await resolveBoundTurnActor(person);
-        // The caller has just found this person in the organization.
-        if (!as) throw new Error("the rights of the person could not be read");
-        for (const right of RIGHTS[kind]) {
-          const access = await enforceReviewRunAccess(runId, as.actor, right, as.roleHints);
-          if (!access.ok) return false;
-        }
-        return true;
-      },
-    }));
+  return ((found?.rows ?? []) as StoredCard[]).map((card) => ({
+    name: card.name,
+    before: card.before,
+    mayAnswer: (person) => mayAnswer(card, person),
+  }));
+}
+
+async function mayAnswer({ kind, of }: StoredCard, person: Person): Promise<boolean> {
+  if (kind === "tool") return of === `${person.orgId} ${person.userId}`;
+  const as = await resolveBoundTurnActor(person);
+  // The caller has just found this person in the organization.
+  if (!as) throw new Error("the rights of the person could not be read");
+  if (kind === "publish") {
+    // Asked as for the person at the button; it only reads.
+    const access = { runId: of, actorContext: { ...as.actor, source: "route" as const }, roleHints: as.roleHints };
+    return enforcePublishDecisionAccess(access).then(() => true, (error: unknown) => {
+      if (error instanceof AuthzError) return false;
+      throw error;
+    });
+  }
+  for (const right of RIGHTS[kind]) {
+    const access = await enforceReviewRunAccess(of, as.actor, right, as.roleHints);
+    if (!access.ok) return false;
+  }
+  return true;
 }

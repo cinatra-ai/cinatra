@@ -2,12 +2,16 @@
 // are an open card is asked in `src/lib/__tests__/waiting-cards-7965.integration.test.ts`.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AuthzError } from "@/lib/authz/errors";
+
 const runPostgresQueriesAsync = vi.hoisted(() => vi.fn());
 const enforceReviewRunAccess = vi.hoisted(() => vi.fn());
+const enforcePublishDecisionAccess = vi.hoisted(() => vi.fn());
 const resolveBoundTurnActor = vi.hoisted(() => vi.fn());
 const resolveProposalForReader = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", () => ({ enforceReviewRunAccess }));
+vi.mock("@cinatra-ai/agents/publish-decision-actions", () => ({ enforcePublishDecisionAccess }));
 vi.mock("@cinatra-ai/agents/trigger-schedule-proposal-service", () => ({ resolveProposalForReader }));
 vi.mock("@/lib/lifecycle/bound-turn-actor", () => ({ resolveBoundTurnActor }));
 vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => [] }));
@@ -20,7 +24,7 @@ const person = { userId: "u-1", orgId: "org-1" };
 const messages = [{ id: "a-1", role: "assistant", parts: [{ kind: "tool_call", id: "c", name: "agent_run", runId: "run-1" }] }];
 const proposal = [{ id: "a-1", role: "assistant", dataParts: [{ viewType: "trigger_schedule_proposal", ref: "proposal.of-a-schedule" }] }];
 const rows = (...kinds: string[]) =>
-  runPostgresQueriesAsync.mockResolvedValue([{ rows: kinds.map((kind) => ({ name: `${kind}:1`, runId: `run-of-${kind}`, kind, before: false })) }]);
+  runPostgresQueriesAsync.mockResolvedValue([{ rows: kinds.map((kind) => ({ name: `${kind}:1`, of: `run-of-${kind}`, kind, before: false })) }]);
 const waits = (known: string[] = [], shown: Record<string, unknown>[] = messages) => {
   expect(cardWaitsFor, "the server knows the open cards").toBeTypeOf("function");
   return cardWaitsFor({ ...person, threadId: "t-1", messages: shown, known });
@@ -33,6 +37,8 @@ describe("the person and an open card", () => {
     vi.resetAllMocks();
     resolveBoundTurnActor.mockResolvedValue({ actor: { userId: "u-1" }, orgId: "org-1", roleHints: { orgRole: "member" } });
     enforceReviewRunAccess.mockResolvedValue({ ok: true });
+    enforcePublishDecisionAccess.mockResolvedValue({});
+    runPostgresQueriesAsync.mockResolvedValue([{ rows: [] }]);
   });
 
   it.each([
@@ -55,6 +61,24 @@ describe("the person and an open card", () => {
     expect(await waits()).toBe(false);
   });
 
+  it("asks the rule of the publish card itself, as this person at the button", async () => {
+    rows("publish");
+    resolveBoundTurnActor.mockResolvedValue({ actor: { userId: "u-1", source: "agent" }, orgId: "org-1", roleHints: { orgRole: "member" } });
+    expect(await waits()).toBe(true);
+    expect(enforcePublishDecisionAccess).toHaveBeenCalledWith({
+      runId: "run-of-publish", actorContext: { userId: "u-1", source: "route" }, roleHints: { orgRole: "member" },
+    });
+    enforcePublishDecisionAccess.mockRejectedValue(new AuthzError({ statusCode: 403, reason: "forbidden", message: "No." }));
+    expect(await waits()).toBe(false);
+    expect(asked()).toEqual([]);
+  });
+
+  it.each([["org-1 u-1", true], ["org-1 u-2", false], ["org-2 u-1", false]])("a tool of %s waits for this person: %s", async (of, holds) => {
+    runPostgresQueriesAsync.mockResolvedValue([{ rows: [{ name: "tool:1", of, kind: "tool", before: false }] }]);
+    expect(await waits()).toBe(holds);
+    expect(await waits(["tool:1"])).toBe(false);
+  });
+
   it("looks at the next card when one is known, or for somebody else", async () => {
     rows("review", "question", "start");
     enforceReviewRunAccess.mockImplementation(async (runId: string) => ({ ok: runId === "run-of-start" }));
@@ -67,6 +91,7 @@ describe("the person and an open card", () => {
     ["the cards", () => runPostgresQueriesAsync.mockRejectedValue(new Error("no reply"))],
     ["the person", () => resolveBoundTurnActor.mockResolvedValue(null)],
     ["the run", () => enforceReviewRunAccess.mockRejectedValue(new Error("no reply"))],
+    ["the run whose question it is", () => rows("publish") && enforcePublishDecisionAccess.mockRejectedValue(new Error("no reply"))],
   ])("does not say that no card waits when %s cannot be read", async (_what, given) => {
     rows("start");
     given();
@@ -88,8 +113,9 @@ describe("the person and an open card", () => {
     await expect(waits([], proposal)).rejects.toThrow("no reply");
   });
 
-  it("asks nothing of the database when no message shows a card", async () => {
-    expect(await waits([], [{ id: "q-1", role: "user", parts: messages[0]!.parts }, { id: "a-2", role: "assistant", content: "Hi" }])).toBe(false);
-    expect(runPostgresQueriesAsync).not.toHaveBeenCalled();
+  it("looks for the agents that an assistant shows, and not for those that a person names", async () => {
+    await waits([], [{ id: "q-1", role: "user", parts: messages[0]!.parts }]);
+    await waits();
+    expect(runPostgresQueriesAsync.mock.calls.map(([{ queries }]) => queries[0].values[2])).toEqual([[], ["run-1"]]);
   });
 });

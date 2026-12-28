@@ -133,6 +133,31 @@ async function choiceOfSkills(runId: string, checkpoint = "recommendation") {
   return () => db.query(`UPDATE cinatra."lifecycle_continuation_park" SET status = 'released' WHERE id = $1`, [id]);
 }
 
+/** The agent asks whether it may publish. */
+async function publishes(runId: string, over: { ago?: number; attempt?: number } = {}) {
+  const id = `publish-${randomUUID()}`;
+  await db.query(
+    `INSERT INTO cinatra."agent_run_publish_decisions" (id, org_id, run_id, node_id, gate_task_id, surfaced_values, created_at, expires_at, run_generation)
+     VALUES ($1, 'org-1', $2, 'post', $1, '[]', now() - $3 * interval '1 second', now() + interval '1 day', $4)`,
+    [id, runId, over.ago ?? 30, over.attempt ?? 0],
+  );
+}
+/** A tool that destroys something waits for the word of the person, since `ago` seconds. */
+async function parked(over: { user?: string; ago?: number; surface?: string } = {}) {
+  const { parkPendingCall } = await import("@/lib/connector-instance-pending-call-store");
+  const call = await parkPendingCall({
+    connectorKey: "shop", instanceId: "shop-1", serverId: `server-${randomUUID()}`, toolName: "delete_page", args: { page: 7 },
+    inputSchema: {}, rawAnnotations: {}, endpointUrl: "https://shop.example.test/mcp", derivedClass: "destructive",
+    surface: over.surface ?? "chat", userId: over.user ?? "u-1", orgId: "org-1",
+  });
+  if (!("id" in call)) throw new Error(call.outcome);
+  await db.query(`UPDATE cinatra."connector_instance_pending_call" SET created_at = now() - $2 * interval '1 second' WHERE id = $1`, [call.id, over.ago ?? 30]);
+  return {
+    denied: () => db.query(`UPDATE cinatra."connector_instance_pending_call" SET status = 'denied', args = NULL WHERE id = $1`, [call.id]),
+    late: () => db.query(`UPDATE cinatra."connector_instance_pending_call" SET expires_at = now() - interval '1 second' WHERE id = $1`, [call.id]),
+  };
+}
+
 /** A message that waits, as the route will store it: with the cards from before. */
 async function add(threadId: string, id: string, over: { user?: string; behind?: string | null } = {}) {
   const messages = (read(threadId)?.messages ?? []) as Record<string, unknown>[];
@@ -188,7 +213,11 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     vi.unstubAllEnvs();
   });
   beforeEach(() => asked.clear());
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    // These belong to the person and not to one conversation.
+    await db.query(`DELETE FROM cinatra."connector_instance_pending_call"`);
+  });
 
   /** Each kind of card, and what its answer changes. */
   const kinds: [string, () => Promise<{ shown: Shown; answered: () => Promise<unknown> }>][] = [
@@ -222,6 +251,10 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     ["the choice of skills", async () => {
       const run = await agent("queued");
       return { shown: { run }, answered: await choiceOfSkills(run) };
+    }],
+    ["a tool that destroys something", async () => {
+      const { denied } = await parked();
+      return { shown: { content: "Shall I delete it?" }, answered: denied };
     }],
     ["the schedule of an agent", async () => {
       const run = await agent("pending_trigger");
@@ -290,6 +323,56 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     await answer(thread, "a-1", { run }, 60);
     await add(thread, "m-1", { behind: "a-1" });
     expect(await after(thread)).toBe("card m-1");
+  });
+
+  it("holds for the question whether an old agent may publish, and not for that of an earlier attempt", async () => {
+    const [thread, other] = [await conversation(), await conversation()];
+    const [run, again] = [await agent("pending_approval", { ago: 300 }), await agent("pending_approval", { ago: 300 })];
+    await publishes(run);
+    await publishes(again, { attempt: -1 });
+    await answer(thread, "a-1", { run }, 60);
+    await answer(other, "a-1", { run: again }, 60);
+    for (const id of [thread, other]) await add(id, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("card m-1");
+    expect(await after(other)).toBe("free");
+  });
+
+  it("holds for the question whether to publish of an agent that belongs to nobody, whoever of the organization wrote", async () => {
+    const run = await agent("pending_approval");
+    await publishes(run);
+    const holds = async (user: string) => {
+      const thread = await conversation();
+      await answer(thread, "a-1", { run });
+      await add(thread, "m-1", { behind: "a-1", user });
+      return after(thread);
+    };
+    expect([await holds("u-1"), await holds("u-2")]).toEqual(["card m-1", "free"]);
+    await db.query(`UPDATE cinatra."agent_runs" SET run_by = NULL WHERE id = $1`, [run]);
+    expect([await holds("u-1"), await holds("u-2")]).toEqual(["card m-1", "card m-1"]);
+  });
+
+  it.each([
+    ["of another person", () => parked({ user: "u-2" })],
+    ["from before the answer", () => parked({ ago: 90 })],
+    ["that came after the answer, so from another conversation", () => parked({ ago: -5 })],
+    ["that did not come from a conversation", () => parked({ surface: "session" })],
+    ["whose time is over", async () => (await parked()).late()],
+  ])("holds nothing for a tool %s", async (_which, make) => {
+    const thread = await conversation();
+    await make();
+    await answer(thread, "a-1", { content: "Something else." }, 60);
+    await add(thread, "m-1", { behind: "a-1" });
+    expect(await after(thread)).toBe("free");
+  });
+
+  it("holds nothing for a tool of an answer that the person asked again", async () => {
+    const thread = await conversation();
+    await parked();
+    await answer(thread, "a-1", { content: "Shall I delete it?" }, 60);
+    await db.query(`UPDATE cinatra."assistant_turns" SET superseded_at = now() WHERE thread_id = $1`, [thread]);
+    await answer(thread, "a-2", { content: "Something else." }, 5);
+    await add(thread, "m-1", { behind: "a-2" });
+    expect(await after(thread)).toBe("free");
   });
 
   it("holds nothing for an agent that waits for a check and not for a person", async () => {
@@ -470,7 +553,7 @@ describe.skipIf(!RUN)("an open card and the messages that wait", () => {
     expect(await after(thread)).toBe("card m-1");
     const { version } = await lane(thread);
     // The pages show the hold, so they hear of it once.
-    expect(BigInt(version)).toBe(BigInt(before.version) + 1n);
+    expect(BigInt(version)).toBe(BigInt(before.version) + BigInt(1));
     expect(await isDue()).toBe(true);
     await look(thread);
     expect(await isDue()).toBe(true);
