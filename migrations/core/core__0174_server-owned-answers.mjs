@@ -37,8 +37,10 @@
 // and a CHECK on an existing table as such. Nothing is removed or rewritten:
 // `write_version` has a constant default, which Postgres stores in the catalog.
 //
-// The application waits for both tables until `up` is done. It adds the same columns
-// itself when it starts, and `up` then finds everything done.
+// The application waits for both tables until `up` is done. THE CONVERSATIONS COME FIRST,
+// also in `down`: a save locks them before their messages, and in the other order one of
+// the two would fail. The application adds the same columns itself when it starts, and
+// `up` then finds everything done.
 //
 // DOWN drops only what `up` added: versions, leases and end reasons. No message
 // and no text of an answer is in these columns.
@@ -47,6 +49,10 @@
 
 /** Idempotent DDL mirroring the bootstrap leaf: safe to run before or after it. */
 export const serverOwnedAnswersUpSql = [
+  `ALTER TABLE assistant_threads
+    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS last_writer_id text,
+    ADD COLUMN IF NOT EXISTS last_writer_seq bigint`,
   `ALTER TABLE assistant_turns
     ADD COLUMN IF NOT EXISTS message_id text,
     ADD COLUMN IF NOT EXISTS prompt_message_id text,
@@ -54,10 +60,6 @@ export const serverOwnedAnswersUpSql = [
     ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
     ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
     ADD COLUMN IF NOT EXISTS end_reason text`,
-  `ALTER TABLE assistant_threads
-    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
-    ADD COLUMN IF NOT EXISTS last_writer_id text,
-    ADD COLUMN IF NOT EXISTS last_writer_seq bigint`,
   `DO $$
     BEGIN
       IF NOT EXISTS (
@@ -81,6 +83,10 @@ export const serverOwnedAnswersUpSql = [
 
 /** The statements of `down`: they remove only what `up` added. */
 export const serverOwnedAnswersDownSql = [
+  `ALTER TABLE assistant_threads
+    DROP COLUMN IF EXISTS last_writer_seq,
+    DROP COLUMN IF EXISTS last_writer_id,
+    DROP COLUMN IF EXISTS write_version`,
   "DROP INDEX IF EXISTS assistant_turns_message_idx",
   "DROP INDEX IF EXISTS assistant_turns_answer_message_uniq",
   "DROP INDEX IF EXISTS assistant_turns_one_running_answer_uniq",
@@ -92,10 +98,6 @@ export const serverOwnedAnswersDownSql = [
     DROP COLUMN IF EXISTS answer_slot,
     DROP COLUMN IF EXISTS prompt_message_id,
     DROP COLUMN IF EXISTS message_id`,
-  `ALTER TABLE assistant_threads
-    DROP COLUMN IF EXISTS last_writer_seq,
-    DROP COLUMN IF EXISTS last_writer_id,
-    DROP COLUMN IF EXISTS write_version`,
 ];
 
 /** @param {Pick<import("node-pg-migrate").MigrationBuilder, "sql">} pgm */
