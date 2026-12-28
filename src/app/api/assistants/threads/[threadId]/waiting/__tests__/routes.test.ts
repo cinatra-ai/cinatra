@@ -36,6 +36,9 @@ const all = (await import("../route").catch(() => ({}))) as typeof import("../ro
 const one = (await import("../[messageId]/route").catch(() => ({}))) as typeof import("../[messageId]/route");
 const now = (await import("../[messageId]/send/route").catch(() => ({}))) as typeof import("../[messageId]/send/route");
 
+const client = (await import("../../../../../../../../packages/chat/src/waiting-messages-client").catch(() => ({}))) as
+  typeof import("../../../../../../../../packages/chat/src/waiting-messages-client");
+
 const message = { id: "m-1", content: "Hello" };
 /** Each action, with a body that is right. */
 const ACTIONS = {
@@ -193,5 +196,51 @@ describe("the messages that wait", () => {
     signIn("u-owner");
     for (const body of bodies) expect((await act(action, { body })).status, JSON.stringify(body)?.slice(0, 60)).toBe(400);
     expect(touched()).toEqual([]);
+  });
+
+  // cinatra#7966: the requests of the page and these addresses are written in two places.
+  it("understands each request of the page", async () => {
+    expect(client.addWaitingMessage, "the page has the requests").toBeTypeOf("function");
+    signIn("u-owner");
+    vi.stubGlobal("fetch", (address: string, init: RequestInit) => {
+      const request = new Request(`https://app.test${address}`, init);
+      const [threadId, , messageId, send] = new URL(address, "https://app.test").pathname.split("/").slice(4);
+      const routes = (messageId ? (send ? now : one) : all) as unknown as Record<string, typeof one.PATCH>;
+      return routes[request.method](request, { params: Promise.resolve({ threadId, messageId }) });
+    });
+    const file = { artifactId: "a", representationRevisionId: "r", digest: "d", mime: "m", originKind: "upload" as const };
+    const ask = (change: Parameters<typeof client.changeWaitingMessage>[3]) => client.changeWaitingMessage("t-1", "m-1", "page-a", change);
+    try {
+      expect(await client.addWaitingMessage("t-1", { message: { ...message, attachments: [file] }, behind: "a-1", assistant: "writer" })).toBe("done");
+      expect(await client.addWaitingMessage("t-1", { message, behind: null })).toBe("done");
+      expect(seen.add.mock.calls.map(([{ content, behind, assistant }]) => ({ content, behind, assistant }))).toEqual([
+        { content: { ...message, attachments: [file] }, behind: "a-1", assistant: "writer" }, { content: message, behind: null, assistant: null },
+      ]);
+      for (const editing of ["begin", "renew", "leave"] as const) expect(await ask({ editing })).toBe("done");
+      expect(await ask({ text: "Other" })).toBe("done");
+      expect(await ask({ sendNow: { answer: "a-1" } })).toBe("done");
+      expect(await ask("delete")).toBe("done");
+      expect(seen.change.mock.calls.map(([{ page, change }]) => [page, change.kind])).toEqual([
+        ["page-a", "edit"], ["page-a", "renew"], ["page-a", "leave"], ["page-a", "save"], ["", "send-now"], ["page-a", "delete"],
+      ]);
+      expect(seen.stop.mock.calls).toEqual([[{ threadId: "t-1", answer: "a-1" }]]);
+      for (const code of ["being-edited", "already-sent", "edit-lost", "no-organization"]) {
+        seen.change.mockResolvedValue(code);
+        expect(await ask({ text: "Other" })).toBe(code);
+      }
+      seen.add.mockResolvedValue("too-many");
+      expect(await client.addWaitingMessage("t-1", { message, behind: null })).toBe("too-many");
+      seen.conversation.mockReturnValue({ messages: [], slackMode: true });
+      expect(await client.addWaitingMessage("t-1", { message, behind: null })).toBe("several-assistants");
+      seen.read.mockResolvedValue({
+        hold: "stopped", sendNext: "m-1",
+        messages: [{ id: "m-1", content: message, askedByUserId: "u-owner", assistant: null, beingEdited: false, refused: false }],
+      });
+      expect(await client.readWaitingMessages("t-1")).toEqual({
+        hold: "stopped", messages: [{ message, askedByUserId: "u-owner", assistant: null, beingEdited: false, refused: false, next: true }],
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
