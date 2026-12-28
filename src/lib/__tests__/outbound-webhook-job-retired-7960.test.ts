@@ -45,8 +45,12 @@ describe("the outgoing webhook job is gone", () => {
     expect(Object.keys(JSON.parse(read("packages/webhooks/package.json")).exports)).not.toContain("./outbound");
   });
 
-  it("a fresh database gets no table for failed deliveries", () => {
-    expect(read("src/lib/drizzle-store.ts")).not.toContain("webhook_outbound_dead_letter");
+  // The statements a fresh database is built from, the imported schema parts included.
+  it("a fresh database gets neither of the two tables", async () => {
+    const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+    const statements = buildCreateStoreSchemaQueries("cinatra").map((query) => (query as { text: string }).text).join("\n");
+    expect(statements).toContain('"agent_run_triggers"');
+    expect(statements).not.toMatch(/webhook_outbound_dead_letter|assistant_profiles/);
   });
 
   it("the migration drops both tables, and its way back creates both", async () => {
