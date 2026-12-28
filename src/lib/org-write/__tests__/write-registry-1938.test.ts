@@ -385,10 +385,10 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
     // take-over of a dead send, banned to the sweep);
     // cinatra#7964 added 11 (the running answer of a conversation and the version
-    // of a save, enumerated above); cinatra#7965 added 8 (the messages
+    // of a save, enumerated above); cinatra#7965 added 9 (the messages
     // that wait, that are sent, and that were sent).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 11 + 8 = 67.
-    expect(banned.size).toBe(67);
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 11 + 9 = 68.
+    expect(banned.size).toBe(68);
   });
 });
 

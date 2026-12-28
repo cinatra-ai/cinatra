@@ -18,7 +18,7 @@ import "server-only";
  */
 import { z } from "zod";
 
-import { answerInPlace, CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
+import { CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
 import { chatMessageSchema, MAX_NAME_LENGTH } from "@/lib/assistant-chat-message-schema";
 import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { stopAnswer } from "@/lib/assistant-runtime/answer-run";
@@ -48,9 +48,11 @@ const newMessageSchema = z
   })
   .strict();
 const changeSchema = z.union([
-  z.object({ editing: z.boolean(), page: name }).strict(),
+  z.object({ editing: z.enum(["begin", "renew", "leave"]), page: name }).strict(),
   z.object({ text: z.string(), page: name }).strict(),
 ]);
+/** The answer that the page sees running, by its run or by the message that shows it. */
+const sendSchema = z.object({ answer: name.nullish() }).strict();
 
 const laneOf = (threadId: string): WaitingLane => ({ threadId, place: CONVERSATION_SLOT });
 
@@ -94,7 +96,7 @@ export async function handleReadWaiting(request: Request, { params }: At<Convers
   return Response.json({
     hold,
     messages: messages.map(({ id, content, askedByUserId, assistant, beingEdited, refused }) => ({
-      message: content, askedByUserId, assistant, beingEdited, refused, next: id === sendNext && !refused,
+      message: content, askedByUserId, assistant, beingEdited, refused, next: id === sendNext,
     })),
   });
 }
@@ -150,7 +152,7 @@ export async function handleChangeWaiting(request: Request, { params }: At<OneMe
   const wanted = body.data;
   return change(at, person, wanted.page, "text" in wanted
     ? { kind: "save", text: wanted.text, userId: person.userId, orgId: person.orgId }
-    : { kind: wanted.editing ? "edit" : "leave" });
+    : { kind: wanted.editing === "begin" ? "edit" : wanted.editing });
 }
 
 /** DELETE, with `?page=` when that page changes the message now. */
@@ -161,16 +163,18 @@ export async function handleDeleteWaiting(request: Request, { params }: At<OneMe
   return change(at, person, new URL(request.url).searchParams.get("page") ?? "", { kind: "delete" });
 }
 
-/** POST .../send: this one next, alone, whatever holds the others. The answer that runs now
- *  is told to stop. It is read before the order is stored: another one can have the place
- *  after that, perhaps the answer to this very message. */
+/** POST .../send: this one next, alone, whatever holds the others. The answer that the page
+ *  names is told to stop, and no other: when the page asks again, one that began after the
+ *  click can have the place, perhaps the answer to this very message. */
 export async function handleSendWaiting(request: Request, { params }: At<OneMessage>): Promise<Response> {
   const at = await params;
   const person = await whoAsks(request, at.threadId);
   if (!person) return nobody();
-  const running = person.allowed ? await answerInPlace(at.threadId, CONVERSATION_SLOT) : null;
+  const body = sendSchema.safeParse(await request.json().catch(() => null));
+  if (!body.success) return badRequest();
+  const { answer } = body.data;
   return change(at, person, "", { kind: "send-now" }, async () => {
-    if (running) await stopAnswer({ threadId: at.threadId, answer: running, waitMs: 0 });
+    if (answer) await stopAnswer({ threadId: at.threadId, answer });
   });
 }
 
@@ -188,7 +192,7 @@ async function change(
   if (result !== "done") return conflict(result);
   await then?.();
   // While a page changes a message, nothing can be sent that could not be sent before.
-  if (wanted.kind !== "edit") lookSoon(lane);
+  if (wanted.kind !== "edit" && wanted.kind !== "renew") lookSoon(lane);
   return new Response(null, { status: 204 });
 }
 
@@ -213,11 +217,14 @@ export async function goBehindWaiting(input: Person & {
   const written = input.messages.at(-1);
   // A saved form asks for an answer without a new message.
   if (!id || written?.role !== "user" || !orgId) return null;
-  // The page did not hear the reply and sends it again. It has its answer, or gets it.
+  const conversation = readConversation(threadId);
+  const takes = !conversation.several && (await personDecides(threadId, conversation));
+  // The page did not hear the reply and sends it again. It has its answer, or gets it. Asked
+  // after the lane: when the same message is sent twice at once, the other one can have
+  // stored it and the server can have sent it, and then nothing waits any more.
   const before = await waitedBefore(threadId, id);
   if (before) return accepted(before);
-  const conversation = readConversation(threadId);
-  if (conversation.several || !(await personDecides(threadId, conversation))) return null;
+  if (!takes) return null;
   if (boundCard && (await answersCard({ claim: boundCard, userId, orgId, id, text: written.content }))) return null;
   return store({
     threadId, person: { userId, orgId }, conversation, behind: null, assistant: input.assistant,

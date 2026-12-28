@@ -103,6 +103,8 @@ type State = {
   sendNext: string | null;
   /** The message that a change is about was sent already, or a page has asked it itself. */
   sent: boolean;
+  /** It was sent, or waited, and a person took it out. */
+  removed: boolean;
 };
 
 const run = (queries: { text: string; values: unknown[] }[]) =>
@@ -123,7 +125,8 @@ const behindBegan = (message: string) =>
 
 const readState = ({ threadId, place }: WaitingLane, messageId = "", more = "") => ({
   text: `SELECT l.version::text AS version, l.hold, l.send_next AS "sendNext",
-                (EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3)
+                EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3 AND superseded_at IS NOT NULL) AS removed,
+                (EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3 AND superseded_at IS NULL)
                   OR EXISTS (SELECT 1 FROM ${TURNS} a WHERE a.thread_id = $1 AND a.prompt_message_id = $4
                                 AND a.run_id IS NOT NULL AND a.superseded_at IS NULL)) AS sent, ${more}
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -160,7 +163,7 @@ export async function waitedBefore(threadId: string, messageId: string): Promise
 }
 
 /** What the server looks at when it decides whether something is sent. */
-export type Lane = Omit<State, "sent"> & {
+export type Lane = Omit<State, "sent" | "removed"> & {
   /** The answer that the page saw running. `awaited`: its row can still come. `missing`: it
    *  should be there by now, so that question got no answer. */
   behind: "none" | "began" | "awaited" | "missing";
@@ -195,7 +198,8 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
            WHEN l.look_after > clock_timestamp() THEN 'awaited' ELSE 'missing' END AS behind,
       COALESCE((SELECT CASE WHEN a.lease_expires_at < clock_timestamp() THEN 'lost' ELSE 'taken' END FROM ${TURNS} a
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
-      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
+      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")}
+                 AND (a.stop_reason = 'late' OR a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL)) AS stopped,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
       EXISTS (SELECT 1 FROM ${TURNS} asked
                WHERE asked.thread_id = l.thread_id AND asked.run_id IS NULL AND asked.superseded_at IS NULL
@@ -298,8 +302,8 @@ export async function addWaitingMessage(
            ON CONFLICT DO NOTHING`,
     values: [input.threadId, input.place],
   };
-  const added = await change<AddedMessage>(input, [makeLane], input.id, ({ messages, sent }) => {
-    if (sent) return { answer: "sent-already" };
+  const added = await change<AddedMessage>(input, [makeLane], input.id, ({ messages, sent, removed }) => {
+    if (sent || removed) return { answer: "sent-already" };
     if (messages.some((message) => message.id === input.id)) return { answer: "waits-already" };
     if (messages.length >= MAX_WAITING_MESSAGES) return { answer: "too-many" };
     return {
@@ -340,8 +344,11 @@ export async function addWaitingMessage(
 }
 
 export type WaitingChange =
-  /** The page changes the message, or still does: nothing is sent by itself meanwhile. */
+  /** The page changes the message from now on: nothing is sent by itself meanwhile. */
   | { kind: "edit" }
+  /** The page still does. Only when no other page took the change over since: a page that
+   *  slept has the text from before, and must not write it over the new one. */
+  | { kind: "renew" }
   /** The person left the change without saving. */
   | { kind: "leave" }
   /** Only the text changes. The message is now the word of the person who saved it.
@@ -358,8 +365,8 @@ export type ChangedMessage =
   | "being-edited"
   /** It was sent, or it is the next one ("send-now") and only a delete is still possible. */
   | "already-sent"
-  /** The time of this page was over and another page changed the message since. Its
-   *  text stays, and the page shows its own to the person. */
+  /** The time of this page was over and another page changed the message since. The text of
+   *  that one stays, and this page shows its own to the person. */
   | "edit-lost"
   /** The word of another person would belong to no organization, so it could never be sent. */
   | "no-organization"
@@ -378,13 +385,15 @@ export async function changeWaitingMessage(
     const mine = message.editingBy === input.page;
     if (message.beingEdited && (!mine || wanted.kind === "send-now")) return { answer: "being-edited" };
     const next = sendNext === message.id;
-    if (next && (wanted.kind === "edit" || wanted.kind === "save")) return { answer: "already-sent" };
+    if (next && (wanted.kind === "edit" || wanted.kind === "renew" || wanted.kind === "save")) return { answer: "already-sent" };
     const update = (set: string, ...values: unknown[]) => ({
       answer: "done" as const,
       write: { parts: `changed AS (UPDATE ${MESSAGES} m SET ${set} FROM lane WHERE ${own})`, values: [input.id, ...values] },
     });
     switch (wanted.kind) {
       case "edit":
+      case "renew":
+        if (wanted.kind === "renew" && !mine) return { answer: "edit-lost" };
         return update(
           "editing_by = $5, editing_until = clock_timestamp() + $6::int * interval '1 millisecond'", input.page, EDIT_LEASE_MS,
         );
@@ -405,13 +414,21 @@ export async function changeWaitingMessage(
         return next ? { answer } : { answer, write: { ...write, set: "send_next = $4" } };
       }
       case "delete":
+        // As with a sent message that is removed: a row without its words stays, so that neither
+        // an old copy of a page nor a request that comes late brings the message back.
         return {
           answer: "done",
           write: {
             parts: `changed AS (DELETE FROM ${MESSAGES} m USING lane WHERE ${own}),
               taken_out AS (DELETE FROM ${TURNS} copy USING lane WHERE copy.id = $6),
+              remembered AS (
+                INSERT INTO ${TURNS} (id, thread_id, role, status, superseded_at)
+                SELECT $7, thread_id, 'user', 'completed', now() FROM lane ON CONFLICT DO NOTHING),
               unpinned AS (DELETE FROM ${PINS} p USING lane WHERE p.referrer_kind = 'chat_waiting_message' AND p.referrer_id = $5)`,
-            values: [input.id, pinOf(input, input.id), buildLegacyMirrorTurnId(input.threadId, input.id)],
+            values: [
+              input.id, pinOf(input, input.id), buildLegacyMirrorTurnId(input.threadId, input.id),
+              sentRowId(buildLegacyMirrorTurnId(input.threadId, input.id)),
+            ],
           },
         };
     }
@@ -447,15 +464,23 @@ export async function holdLane(
 
 /**
  * A person pressed "Stop" for an answer, named by its run or by the message that shows it.
- * What waits stays for the person, ALSO WHEN THE ANSWER HAD JUST ENDED: then its row says
- * nothing of the stop. Only the last answer that had the place counts, and only when nothing
- * was sent after it: an answer that already runs has a "Stop" of its own.
+ * What waits stays for the person, ALSO WHEN THE ANSWER HAD JUST ENDED: then its row learns of
+ * the stop here, for a message that was written before and comes only now. Only the last
+ * answer that had the place counts, and only when nothing was sent after it: an answer that
+ * already runs has a "Stop" of its own.
  */
 export async function holdAfterStop(input: { threadId: string; answer: string }): Promise<void> {
   for (let tries = 0; tries < MAX_TRIES; tries++) {
     const [found] = await run([
       {
-        text: `SELECT l.place, l.version::text AS version FROM ${LANES} l
+        text: `WITH ended AS (
+                 UPDATE ${TURNS} a SET stop_reason = 'late'
+                  WHERE a.thread_id = $1 AND (a.run_id = $2 OR a.message_id = $2) AND a.answer_slot IS NOT NULL
+                    AND a.status <> 'running' AND (a.stop_requested_at IS NULL OR a.stop_reason = 'unseen')
+                    AND a.stop_reason IS DISTINCT FROM 'late'
+                    AND NOT EXISTS (SELECT 1 FROM ${TURNS} later
+                                     WHERE later.thread_id = a.thread_id AND later.answer_slot = a.answer_slot AND ${after("later", "a")}))
+               SELECT l.place, l.version::text AS version FROM ${LANES} l
                 WHERE l.thread_id = $1 AND ${waitsIn()}
                   AND EXISTS (SELECT 1 FROM ${TURNS} a
                                WHERE ${counts("a")} AND (a.run_id = $2 OR a.message_id = $2)

@@ -8,7 +8,7 @@ const seen = vi.hoisted(() => ({
   admin: false,
   owner: null as { ownerUserId: string | null; teamId: string | null } | null,
   row: null as { orgId: string | null; ownerUserId: string | null } | null,
-  read: vi.fn(), add: vi.fn(), change: vi.fn(), stop: vi.fn(), look: vi.fn(), answerInPlace: vi.fn(), conversation: vi.fn(),
+  read: vi.fn(), add: vi.fn(), change: vi.fn(), stop: vi.fn(), look: vi.fn(), conversation: vi.fn(),
 }));
 vi.mock("@/lib/auth-session", () => ({ getAuthSession: async () => seen.session, isPlatformAdmin: () => seen.admin }));
 vi.mock("@/lib/chat-thread-store", () => ({
@@ -18,7 +18,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
 vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: () => seen.row, reconstructThreadPayload: (id: string) => seen.conversation(id),
 }));
-vi.mock("@/lib/assistant-answer-store", () => ({ CONVERSATION_SLOT: "conversation", answerInPlace: seen.answerInPlace }));
+vi.mock("@/lib/assistant-answer-store", () => ({ CONVERSATION_SLOT: "conversation" }));
 vi.mock("@/lib/assistant-runtime/answer-run", () => ({ stopAnswer: seen.stop, startAnswer: vi.fn() }));
 vi.mock("@/lib/assistant-runtime/waiting-cards", () => ({ cardsFromBefore: async () => ["card-1"], cardWaitsFor: vi.fn() }));
 vi.mock("@/lib/assistant-runtime/watch-waiting-messages", () => ({ lookSoon: seen.look }));
@@ -41,11 +41,12 @@ const message = { id: "m-1", content: "Hello" };
 const ACTIONS = {
   read: () => [all.GET, "GET"],
   add: () => [all.POST, "POST", { message }],
-  "begin a change": () => [one.PATCH, "PATCH", { editing: true, page: "page-a" }],
-  "leave a change": () => [one.PATCH, "PATCH", { editing: false, page: "page-a" }],
+  "begin a change": () => [one.PATCH, "PATCH", { editing: "begin", page: "page-a" }],
+  "renew a change": () => [one.PATCH, "PATCH", { editing: "renew", page: "page-a" }],
+  "leave a change": () => [one.PATCH, "PATCH", { editing: "leave", page: "page-a" }],
   save: () => [one.PATCH, "PATCH", { text: "Other", page: "page-a" }],
   delete: () => [one.DELETE, "DELETE"],
-  "send now": () => [now.POST, "POST"],
+  "send now": () => [now.POST, "POST", { answer: "a-1" }],
 } as const;
 type Action = keyof typeof ACTIONS;
 const names = Object.keys(ACTIONS) as Action[];
@@ -69,7 +70,7 @@ const signIn = (id: string, orgId: string | null = "org-1") => {
 };
 const touched = () => [seen.read, seen.add, seen.change, seen.stop, seen.look].flatMap((done) => done.mock.calls);
 const DONE: Record<Action, number> = {
-  read: 200, add: 202, "begin a change": 204, "leave a change": 204, save: 204, delete: 204, "send now": 204,
+  read: 200, add: 202, "begin a change": 204, "renew a change": 204, "leave a change": 204, save: 204, delete: 204, "send now": 204,
 };
 
 describe("the messages that wait", () => {
@@ -83,7 +84,6 @@ describe("the messages that wait", () => {
     seen.add.mockResolvedValue("added");
     seen.change.mockResolvedValue("done");
     seen.stop.mockResolvedValue(true);
-    seen.answerInPlace.mockResolvedValue("run-1");
     seen.conversation.mockReturnValue({ messages: [] });
   });
 
@@ -144,13 +144,13 @@ describe("the messages that wait", () => {
     expect(seen.add).toHaveBeenCalledOnce();
   });
 
-  it("looks at them after each action, but not when a change begins or nothing was done", async () => {
+  it("looks at them after each action, but not while a page changes one or when nothing was done", async () => {
     signIn("u-owner");
     for (const action of names) {
       seen.look.mockClear();
       await act(action);
       expect(seen.look.mock.calls, action).toEqual(
-        action === "read" || action === "begin a change" ? [] : [[{ threadId: "t-1", place: "conversation" }]]);
+        ["read", "begin a change", "renew a change"].includes(action) ? [] : [[{ threadId: "t-1", place: "conversation" }]]);
     }
     seen.look.mockClear();
     seen.change.mockResolvedValue("already-sent");
@@ -170,16 +170,13 @@ describe("the messages that wait", () => {
     expect(seen.stop).not.toHaveBeenCalled();
   });
 
-  it("stores the order first, and then stops the answer that ran before it", async () => {
+  it("stores the order first, and then stops the answer that the page names, and only that one", async () => {
     signIn("u-owner");
-    seen.answerInPlace.mockImplementation(async () => { expect(seen.change).not.toHaveBeenCalled(); return "run-1"; });
     seen.stop.mockImplementation(async () => { expect(seen.change).toHaveBeenCalledOnce(); return true; });
     expect((await act("send now")).status).toBe(204);
-    expect(seen.stop.mock.calls).toEqual([[{ threadId: "t-1", answer: "run-1", waitMs: 0 }]]);
-    seen.answerInPlace.mockResolvedValue(null);
-    seen.answerInPlace.mockImplementation(async () => null);
+    expect(seen.stop.mock.calls).toEqual([[{ threadId: "t-1", answer: "a-1" }]]);
     seen.stop.mockClear();
-    expect((await act("send now")).status).toBe(204);
+    for (const body of [{}, { answer: null }]) expect((await act("send now", { body })).status).toBe(204);
     expect(seen.stop).not.toHaveBeenCalled();
   });
 
@@ -190,7 +187,8 @@ describe("the messages that wait", () => {
       { message: { ...message, attachments: Array(21).fill({ artifactId: "a", representationRevisionId: "r", digest: "d", mime: "m", originKind: "upload" }) } },
       { message, assistant: "x".repeat(201) }, { message, behind: "" }, { message, behind: "x".repeat(201) },
     ]],
-    ["save", ["no JSON", null, {}, { text: "x" }, { editing: true }, { editing: true, text: "x", page: "p" }, { text: 7, page: "p" }, { text: "x", page: "" }, { text: "x", page: "x".repeat(201) }]],
+    ["send now", ["no JSON", null, { answer: "" }, { answer: 7 }, { answer: "x".repeat(201) }, { run: "r" }]],
+    ["save", ["no JSON", null, {}, { text: "x" }, { editing: "begin" }, { editing: true, page: "p" }, { editing: "begin", text: "x", page: "p" }, { text: 7, page: "p" }, { text: "x", page: "" }, { text: "x", page: "x".repeat(201) }]],
   ])("takes no body of another shape: %s", async (action, bodies) => {
     signIn("u-owner");
     for (const body of bodies) expect((await act(action, { body })).status, JSON.stringify(body)?.slice(0, 60)).toBe(400);

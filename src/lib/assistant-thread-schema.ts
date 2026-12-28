@@ -264,7 +264,8 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // answer, each with the time until when that counts (`readAgain`). `ran_tools`: the
     // tools of our own MCP server that ran for an answer, as `[{ id, name, failed? }]`
     // (`noteRanTool`). `stop_reason`: 'unseen' when the server asked an answer to stop that
-    // nobody sees (`MAX_UNSEEN_ANSWERS`), and empty when a person did.
+    // nobody sees (`MAX_UNSEEN_ANSWERS`), and empty when a person did. 'late' when a person
+    // did it after the end, which only the messages that wait want to know (`holdAfterStop`).
     { text: `ALTER TABLE "${s}"."assistant_turns"
       ADD COLUMN IF NOT EXISTS read_by jsonb,
       ADD COLUMN IF NOT EXISTS ran_tools jsonb,

@@ -1748,8 +1748,8 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "holdAfterStop",
     capability: "content.write",
     orgIdExtractor:
-      "none at the store boundary (thread-scoped UPDATE through holdLane; the thread row carries the org axis, and the caller authorizes the thread)",
-    storageReferences: ["assistant_waiting_lanes"],
+      "none at the store boundary (thread-scoped UPDATE of the ended answer and, through holdLane, of its lane; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns", "assistant_waiting_lanes"],
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: ["src/app/api/assistants/threads/[threadId]/stop/route.ts"],

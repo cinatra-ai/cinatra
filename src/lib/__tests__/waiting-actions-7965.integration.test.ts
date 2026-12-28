@@ -84,7 +84,8 @@ async function call(route: keyof typeof routes, method: string, threadId: string
 }
 const add = (threadId: string, id: string, behind?: string, more: object = {}) =>
   call("all", "POST", threadId, "", { message: { id, content: `text of ${id}` }, ...(behind ? { behind } : {}), ...more });
-const sendNow = (threadId: string, id: string) => call("send", "POST", threadId, id);
+/** The page sees `answer` running. */
+const sendNow = (threadId: string, id: string, answer: string | null = "a-1") => call("send", "POST", threadId, id, { answer });
 const patch = (threadId: string, id: string, body: object) => call("one", "PATCH", threadId, id, body);
 const stop = (threadId: string, answer: string) => call("stop", "POST", threadId, "", { answer });
 
@@ -120,6 +121,23 @@ const save = (threadId: string, id: string, n: number, content = `text of ${id}`
   `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal) VALUES ($1, $2, 'user', 'completed', $3, $4) ON CONFLICT DO NOTHING`,
   [`legacy:${threadId.length}:${threadId}:${id}`, threadId, JSON.stringify({ id, role: "user", content }), n],
 );
+/** The page saves its whole list, with the statements of the application. */
+async function pageSaves(threadId: string, ...ids: string[]) {
+  const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
+  const messages = [{ id: "q-1", role: "user", content: "question 1" }, ...ids.map((id) => ({ id, role: "user", content: `text of ${id}` }))];
+  // Two pages can save at once, and each needs a transaction of its own.
+  const page = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+  await page.connect();
+  try {
+    await page.query("BEGIN");
+    for (const { text, values } of buildAssistantThreadMirrorQueries({
+      schemaName: "cinatra", explicitMirrorOrgId: "org-1", actorUserId: "u-1", thread: { id: threadId, title: "T", ownerUserId: "u-1", messages },
+    })) await page.query(text, values);
+    await page.query("COMMIT");
+  } finally {
+    await page.end();
+  }
+}
 /** A question whose answer runs until the test ends it. */
 async function question(threadId: string, n = 1) {
   await save(threadId, `q-${n}`, n, `question ${n}`);
@@ -263,6 +281,56 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(fake.asked).toHaveLength(1);
     });
 
+    it("goes behind them also when no look has stored yet that the person has to go on, and a card is open", async () => {
+      const ends = {
+        "a stop": async (thread: string, first: Awaited<ReturnType<typeof question>>) => { await stop(thread, "a-1"); await first.end(); },
+        "an error": async (_: string, first: Awaited<ReturnType<typeof question>>) => first.end("error"),
+        "a server that is gone": (thread: string) => db.query(`UPDATE ${TURNS} SET lease_expires_at = now() - interval '1 second' WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]),
+        "a question without an answer": async (thread: string, first: Awaited<ReturnType<typeof question>>) => {
+          await first.end();
+          await db.query(`UPDATE cinatra."assistant_waiting_lanes" SET behind = 'a-never', look_after = now() - interval '1 second' WHERE thread_id = $1`, [thread]);
+        },
+      };
+      runs.onAnswerEnded(() => {});
+      for (const [name, end] of Object.entries(ends)) {
+        const thread = await conversation();
+        const card = await agentAsks(-1);
+        await showed(thread, card.runId);
+        const first = await question(thread);
+        await add(thread, "m-1", "a-1");
+        await end(thread, first);
+        expect(await ask(thread, "m-2"), name).toBe("202 added");
+        await first.end();
+        await card.decide();
+      }
+      (await import("@/lib/assistant-runtime/watch-waiting-messages")).watchWaitingMessages(AbortSignal.abort());
+    });
+
+    it("is answered once when it is sent twice at the same moment", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await first.end("error");
+      await soon(thread, "error m-1");
+      // The second request asks whether the message is known, and is slow after that.
+      let go: () => void = () => {};
+      const before = store.waitedBefore;
+      const slow = vi.spyOn(store, "waitedBefore").mockImplementationOnce(async (...about) => {
+        const known = await before(...about);
+        await new Promise<void>((resolve) => { go = resolve; });
+        return known;
+      });
+      const second = ask(thread, "m-2");
+      await vi.waitFor(() => expect(slow).toHaveBeenCalledOnce());
+      expect(await ask(thread, "m-2")).toBe("202 added");
+      await soon(thread, "free");
+      await quiet(thread);
+      go();
+      expect(await second).toBe("202 sent-already");
+      await quiet(thread);
+      expect(answered(thread)).toEqual(["text of m-2"]);
+    });
+
     it("takes them along when the question before them got no answer", async () => {
       const thread = await conversation();
       await add(thread, "m-1", "a-never");
@@ -298,7 +366,29 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(answered(thread)).toEqual(["text of m-2", "text of m-1"]);
     });
 
-    it("goes behind them with an old card on the screen, but not when it is the answer to that card", async () => {
+    it("is answered alone when it is the answer to a card, and the others stay", async () => {
+      const refs = await import("@/lib/lifecycle/lifecycle-card-ref");
+      const thread = await conversation();
+      const card = await agentAsks();
+      await db.query(`UPDATE cinatra."agent_runs" SET status = 'pending_approval' WHERE id = $1`, [card.runId]);
+      await db.query(`INSERT INTO cinatra."artifact_review_gates" (id, run_id, org_id, review_task_id, status, pinned_targets)
+        VALUES ($1, $1, 'org-1', $1, 'pending', '[]')`, [card.runId]);
+      await showed(thread, card.runId);
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await stop(thread, "a-1");
+      await first.end();
+      await soon(thread, "stopped m-1");
+      const ref = refs.encodeLifecycleGateRef({ runId: card.runId, reviewTaskId: card.runId })!;
+      for (const [id, text] of [["m-2", "please continue"], ["m-3", "reject it"]] as const) {
+        expect(await ask(thread, id, { card: { refs: [ref], screenRunIds: [] }, text }), text).toBe("200 answered");
+        await quiet(thread);
+      }
+      expect(fake.asked).toMatchObject([{ card: true }, { card: true }]);
+      expect(await waits(thread)).toBe("stopped m-1");
+    });
+
+    it("goes behind them with an old card on the screen when it is not the answer to that card", async () => {
       const thread = await conversation();
       const card = await agentAsks();
       await showed(thread, card.runId);
@@ -315,9 +405,11 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
 
     it("goes to the end while a page changes one of them, and all are sent when the change ends", async () => {
       const thread = await conversation();
+      // The person saw this card before the first of them was written.
+      await showed(thread, (await agentAsks()).runId);
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
-      expect(await patch(thread, "m-1", { editing: true, page: "p-1" })).toBe("204");
+      expect(await patch(thread, "m-1", { editing: "begin", page: "p-1" })).toBe("204");
       await first.end();
       expect(await ask(thread, "m-2")).toBe("202 added");
       expect(await waits(thread)).toBe("free m-1 m-2");
@@ -325,6 +417,17 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await soon(thread, "free");
       await quiet(thread);
       expect(fake.asked.map(({ words }) => words.slice(-2))).toEqual([["new words", "text of m-2"]]);
+    });
+
+    it("is answered alone when the server refused all that wait", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await db.query(`UPDATE cinatra."assistant_waiting_messages" SET refused_at = now() WHERE thread_id = $1`, [thread]);
+      await first.end();
+      expect(await ask(thread, "m-2")).toBe("200 answered");
+      await quiet(thread);
+      expect(await waits(thread)).toBe("free m-1 refused");
     });
 
     it("is answered after those of another person, and each one with the rights of its writer", async () => {
@@ -422,16 +525,36 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(answered(thread)).toEqual(["text of m-2", "text of m-1"]);
     });
 
+    it("stops only the answer that the page names, also when the page asks again later", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      let finish: () => void = () => {};
+      fake.answer = (words) => (words === "text of m-1" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve());
+      await first.end();
+      await soon(thread, "free");
+      await add(thread, "m-2");
+      // It did not hear the reply to its first click, and another answer runs by now.
+      for (const answer of ["a-1", null]) expect(await sendNow(thread, "m-2", answer)).toBe("204");
+      await look(thread);
+      expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND stop_requested_at IS NOT NULL`, [thread])).rows).toEqual([]);
+      expect(await waits(thread)).toBe("free m-2");
+      finish();
+      await soon(thread, "free");
+      await quiet(thread);
+      expect(answered(thread)).toEqual(["text of m-1", "text of m-2"]);
+    });
+
     it("says that a message is being changed, was sent, or does not wait", async () => {
       const thread = await conversation();
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
-      await patch(thread, "m-1", { editing: true, page: "p-1" });
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
       expect(await sendNow(thread, "m-1")).toBe("409 being-edited");
       expect(await sendNow(thread, "m-9")).toBe("404");
       // The answer was not stopped for that.
       expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND stop_requested_at IS NOT NULL`, [thread])).rows).toEqual([]);
-      await patch(thread, "m-1", { editing: false, page: "p-1" });
+      await patch(thread, "m-1", { editing: "leave", page: "p-1" });
       await first.end();
       await soon(thread, "free");
       expect(await sendNow(thread, "m-1")).toBe("409 already-sent");
@@ -461,6 +584,23 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await look(thread);
       expect(await waits(thread)).toBe("stopped m-1");
       expect(fake.asked).toEqual([]);
+    });
+
+    it("holds a message that was on its way when the answer ended and the person stopped it", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await first.end();
+      expect(await stop(thread, "a-1")).toBe("204");
+      await add(thread, "m-1", "a-1");
+      await soon(thread, "stopped m-1");
+      expect(fake.asked).toEqual([]);
+      // The answer itself stays whole. A new message of the person goes on.
+      const { rows } = await db.query(`SELECT end_reason, stop_requested_at FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(rows).toEqual([{ end_reason: "done", stop_requested_at: null }]);
+      await add(thread, "m-2");
+      await soon(thread, "free");
+      await quiet(thread);
+      expect(answered(thread)).toEqual(["text of m-2"]);
     });
 
     it("changes nothing when they were sent already: the next answer has a stop of its own", async () => {
@@ -523,13 +663,13 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
       expect(await patch(thread, "m-1", { text: "x", page: "p-1" })).toBe("409 edit-lost");
-      expect(await patch(thread, "m-1", { editing: true, page: "p-1" })).toBe("204");
+      expect(await patch(thread, "m-1", { editing: "begin", page: "p-1" })).toBe("204");
       expect((await seen(thread)).messages).toMatchObject([{ beingEdited: true }]);
-      expect(await patch(thread, "m-1", { editing: true, page: "p-2" })).toBe("409 being-edited");
+      expect(await patch(thread, "m-1", { editing: "begin", page: "p-2" })).toBe("409 being-edited");
       expect(await call("one", "DELETE", thread, "m-1")).toBe("409 being-edited");
       expect(await patch(thread, "m-1", { text: "new words", page: "p-1" })).toBe("204");
       expect((await seen(thread)).messages).toMatchObject([{ message: { id: "m-1", content: "new words" }, beingEdited: false }]);
-      await patch(thread, "m-1", { editing: true, page: "p-1" });
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
       expect(await call("one", "DELETE", thread, "m-1", undefined, "?page=p-1")).toBe("204");
       expect(await call("one", "DELETE", thread, "m-1")).toBe("404");
       await first.end();
@@ -537,12 +677,31 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(shown(thread)).toEqual(["question 1", "[answer 1]"]);
     });
 
+    it("is over for a page that slept while another one changed the message", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      const sleeps = () => db.query(`UPDATE cinatra."assistant_waiting_messages" SET editing_until = now() - interval '1 second' WHERE thread_id = $1`, [thread]);
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
+      await sleeps();
+      // Nobody else came, so it goes on.
+      expect(await patch(thread, "m-1", { editing: "renew", page: "p-1" })).toBe("204");
+      await sleeps();
+      expect(await patch(thread, "m-1", { editing: "begin", page: "p-2" })).toBe("204");
+      expect(await patch(thread, "m-1", { text: "words of page 2", page: "p-2" })).toBe("204");
+      for (const late of [{ editing: "renew" }, { text: "old words" }]) expect(await patch(thread, "m-1", { ...late, page: "p-1" })).toBe("409 edit-lost");
+      expect((await seen(thread)).messages).toMatchObject([{ message: { content: "words of page 2" }, beingEdited: false }]);
+      await first.end();
+      await soon(thread, "free");
+      await quiet(thread);
+    });
+
     it("by another person makes it the word of that person, who needs an organization for it", async () => {
       const thread = await conversation("the team");
       const first = await question(thread);
       await add(thread, "m-1", "a-1");
       signIn("u-2", null);
-      await patch(thread, "m-1", { editing: true, page: "p-2" });
+      await patch(thread, "m-1", { editing: "begin", page: "p-2" });
       expect(await patch(thread, "m-1", { text: "words of B", page: "p-2" })).toBe("409 no-organization");
       signIn("u-2", "org-2");
       expect(await patch(thread, "m-1", { text: "words of B", page: "p-2" })).toBe("204");
@@ -582,31 +741,35 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
   });
 
   it("is in one place only: a page that still has a waiting message in its list does not bring it back", async () => {
-    const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
     const thread = await conversation();
     const first = await question(thread);
-    /** The page saves its whole list, with the statements of the application. */
-    const pageSaves = async (...ids: string[]) => {
-      const messages = [{ id: "q-1", role: "user", content: "question 1" }, ...ids.map((id) => ({ id, role: "user", content: `text of ${id}` }))];
-      await db.query("BEGIN");
-      for (const { text, values } of buildAssistantThreadMirrorQueries({
-        schemaName: "cinatra", explicitMirrorOrgId: "org-1", actorUserId: "u-1", thread: { id: thread, title: "T", ownerUserId: "u-1", messages },
-      })) await db.query(text, values);
-      await db.query("COMMIT");
-    };
     // The page saves a new message before it knows that it has to wait.
-    await pageSaves("m-1");
+    await pageSaves(thread, "m-1");
     expect(shown(thread)).toEqual(["question 1", "text of m-1"]);
     expect(await add(thread, "m-1", "a-1")).toBe("202 added");
     expect(shown(thread)).toEqual(["question 1"]);
-    await pageSaves("m-1");
+    await pageSaves(thread, "m-1");
     expect([shown(thread), await waits(thread)]).toEqual([["question 1"], "free m-1"]);
     await first.end();
     await soon(thread, "free");
     await quiet(thread);
-    await pageSaves("m-1");
+    await pageSaves(thread, "m-1");
     expect(shown(thread)).toEqual(["question 1", "[answer 1]", "text of m-1", "[re text of m-1]"]);
     expect(answered(thread)).toEqual(["text of m-1"]);
+  });
+
+  it("does not come back after it was deleted, with an old copy of a page or a request that comes late", async () => {
+    const thread = await conversation();
+    const first = await question(thread);
+    await add(thread, "m-1", "a-1");
+    expect(await call("one", "DELETE", thread, "m-1")).toBe("204");
+    await pageSaves(thread, "m-1");
+    expect(await add(thread, "m-1", "a-1")).toBe("202 sent-already");
+    // Another page that still shows it hears that it is gone, and not that it was sent.
+    expect(await sendNow(thread, "m-1")).toBe("404");
+    await first.end();
+    await quiet(thread);
+    expect([shown(thread), await waits(thread), answered(thread)]).toEqual([["question 1", "[answer 1]"], "free", []]);
   });
 
   it("loses nothing and sends nothing twice, in whatever order a person adds, stops, sends, deletes and goes on", async () => {
@@ -632,7 +795,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
         }
         const id = added[pick(added.length)]!;
         if (what < 5) await stop(thread, last.message_id);
-        else if (what < 6) await sendNow(thread, id);
+        else if (what < 6) await sendNow(thread, id, last.message_id);
         else if (what < 7) await new Promise((resolve) => setTimeout(resolve, pick(120)));
         else if ((await call("one", "DELETE", thread, id)) === "204") deleted.add(id);
       };
@@ -651,6 +814,8 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
         }, { timeout: 20_000, interval: 1_000 });
       }
       await quiet(thread);
+      // An old page that has all of them saves its list.
+      await pageSaves(thread, ...added);
       const words = shown(thread).filter((text) => text.startsWith("text of ")).map((text) => text.slice("text of ".length));
       expect(words.toSorted(), `seed ${seed}`).toEqual(added.filter((id) => !deleted.has(id)).sort());
     };

@@ -240,7 +240,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
       // its pins, take its page copy away; change a message, delete it, its pins and
       // its page copy; refuse messages.
-      "src/lib/assistant-waiting-store.ts": 10,
+      "src/lib/assistant-waiting-store.ts": 12,
       "src/lib/assistant-sent-messages.ts": 1,
     });
   });
@@ -361,7 +361,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     const pinned: Record<string, string[]> = {
       "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "handOverWaitingMessages", "noteAnswerTool", "noteRanTool", "readAgain", "requestAnswerStop", "sendWaitingMessages", "stopReading"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
-      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "refuseWaitingMessages"],
+      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "holdAfterStop", "refuseWaitingMessages"],
       "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
