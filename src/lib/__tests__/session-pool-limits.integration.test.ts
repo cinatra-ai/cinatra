@@ -185,6 +185,7 @@ describe.skipIf(!RUN)("the pool of the sessions, when connections go silent", ()
     const lost = vi.fn();
     process.on("unhandledRejection", lost);
     try {
+      await full();
       postgres.silence();
       await Promise.all(many(PLACES, page).map((one) => outcome(one)));
       expect(sessions.betterAuthPool.totalCount).toBe(0);
