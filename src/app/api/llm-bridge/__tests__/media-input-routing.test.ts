@@ -1019,6 +1019,16 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     });
 
     // red-first-expect: to deeply equal
+    it("stops when the answer is nested too deep, after a failure the step declares", async () => {
+      const deep = `"other":${"[".repeat(10_000)}${"]".repeat(10_000)}`;
+      const schema = { output_schema: step({ transcript: T, language: T }) };
+      for (const text of [`{${deep}}`, `{"transcript":"hello",${deep}}`]) {
+        expect(await answerOf(text, schema)).toEqual(stopped("its answer is nested deeper than 100 levels"));
+      }
+      expect(await answerOf(FAILURE_ANSWER.replace(/\}\s*$/, `,${deep}}`), schema)).toEqual({ status: 422, body: FAILURE_RESPONSE });
+    });
+
+    // red-first-expect: to deeply equal
     it("stops when plain words answer a step that declares more than one text", async () => {
       expect(await answerOf("hello", { output_schema: step({ text: T, language: T }) })).toEqual(
         stopped("its answer holds none of the declared outputs text, language"),

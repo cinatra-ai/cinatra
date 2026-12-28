@@ -127,6 +127,7 @@ function sentence(reason: string): string {
 }
 
 const EMPTY_ANSWER = "the model gave an empty answer";
+const TOO_DEEP = `its answer is nested deeper than ${DEPTH_MAX} levels`;
 
 /** Whether one text named `name` is all the step declares. */
 function takesPlainText(properties: unknown, name = "output"): boolean {
@@ -173,7 +174,7 @@ export function readOpenOutputs(
     const names = Object.keys((schema.properties ?? {}) as object).join(", ");
     return stopped(raw, `its answer is not a JSON object with the declared outputs ${names}`);
   }
-  if (isTooDeep(parsed)) return stopped(raw, `its answer is nested deeper than ${DEPTH_MAX} levels`);
+  if (isTooDeep(parsed)) return stopped(raw, TOO_DEEP);
   const said = JSON.stringify(parsed);
   const removed = new Set<string>();
   try {
@@ -208,6 +209,7 @@ export function readMediaAnswer(
   }
   // No provider holds the model to the schema here: the JSON may stand in a code fence.
   const own = raw.trim() ? parseStructuredJson<unknown>(raw) : null;
+  if (isTooDeep(own)) return { said: raw, answer: words, removed: [], mismatch: sentence(TOO_DEEP) };
   const mismatch = requiredOutputMismatch(raw, own, schema, false);
   return isObject(own)
     ? { said: JSON.stringify(own), answer: own, removed: [], mismatch }
