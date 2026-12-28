@@ -112,7 +112,14 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 export async function checkSubmissionFiles(files) {
   const findings = [];
-  for (const entry of files) {
+  // The list is taken apart first: what walking it throws is not passed on either.
+  let entries;
+  try {
+    entries = [...files];
+  } catch {
+    throw new ScannerError("(unreadable file list)");
+  }
+  for (const entry of entries) {
     // What an entry whose path cannot be read is called.
     let file = "(unreadable path)";
     try {

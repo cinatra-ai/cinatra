@@ -170,6 +170,17 @@ it.each([
   checkError(error, `(unreadable path) (${kind})`, value);
 });
 
+it.each([
+  ["whose iterator throws", (value) => ({ [Symbol.iterator]: thrownBy(value) })],
+  ["whose element getter throws", (value) => Object.defineProperty([], 0, { enumerable: true, get: thrownBy(value) })],
+  ["that is none", () => null],
+])("fails closed on a file list %s, without its text", async (_, list) => {
+  const value = token();
+  const error = await checkSubmissionFiles(list(value)).then(() => null, (reason) => reason);
+  expect(error?.constructor.name).toBe("ScannerError");
+  checkError(error, "(unreadable file list)", value);
+});
+
 const pe = Buffer.alloc(132);
 pe.write("MZ");
 pe.writeUInt32LE(128, 0x3c);
