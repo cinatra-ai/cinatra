@@ -120,13 +120,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost or left does not stand for its message any more.
+        // An answer that was lost does not stand for its message any more. One whose page
+        // went away does: its page can ask again, and two answers would do everything twice.
         text: `SELECT id, run_id, lease_expires_at::text AS lease,
                       status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
                       COALESCE(message_id = $2, false) AS same_message
                  FROM ${TURNS}
                 WHERE thread_id = $1 AND run_id IS NOT NULL
-                  AND ((message_id = $2 AND COALESCE(end_reason, '') NOT IN ('lost', 'left'))
+                  AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
                        OR (answer_slot = $3 AND status = 'running'))
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
@@ -217,9 +218,14 @@ export async function checkAnswer(
   return row.stopping === true ? "stop" : "go-on";
 }
 
-/** Postgres stores no zero character and no half of a character pair. */
-export const storable = (_key: string, value: unknown) =>
-  typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;
+/** Postgres stores no zero character and no half of a character pair, also not in the
+ *  name of a property: a model chooses the names in what it hands to a tool. */
+const storableText = (text: string) => text.replaceAll("\0", "").toWellFormed();
+export const storable = (_key: string, value: unknown) => {
+  if (typeof value === "string") return storableText(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, inside]) => [storableText(name), inside]));
+};
 
 /**
  * Close the answer of a run, with the text it has. False: somebody closed it
@@ -227,9 +233,8 @@ export const storable = (_key: string, value: unknown) =>
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `left`: the page that waited for it went away. The same message asked again
-   *  gets a new answer. It is written only until an answer goes on without its page
-   *  (a later step of cinatra#7964). `lost` is not here: a claim writes it. */
+  /** `left`: the page that waited for it went away. It is still the answer of its
+   *  message. `lost` is not here: a claim writes it. */
   reason: "done" | "stopped" | "error" | "left";
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
