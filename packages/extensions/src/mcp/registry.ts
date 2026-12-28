@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpRuntimeToolCallback, McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { resolveCallerPlatformRole } from "@cinatra-ai/agents/frame-role-hints";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { createExtensionsPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
@@ -9,8 +9,7 @@ import * as schemas from "./schemas";
 // ---------------------------------------------------------------------------
 // Admin-gated MCP tool registration for extensions primitives.
 //
-// Admin gate: getAuthSession() + isPlatformAdmin() (session-based).
-// Actor construction: mcpRequestContextStorage (request context for userId/orgId).
+// Authorize and record the same caller from the request frame.
 // ---------------------------------------------------------------------------
 
 // `annotations`: `extensions_purge` stores nothing, but core's classification table
@@ -139,47 +138,18 @@ export function registerExtensionsPrimitives(server: McpRuntimeToolServer) {
         annotations: TOOL_META[name]?.annotations,
       },
       (async (input: unknown) => {
-        // Resolve the session up-front for every mutating tool and use
-        // session.user.id (the identity that just passed the admin gate) as
-        // the canonical actor.userId. The request context is populated from a
-        // separate source, so any drift between it and the session check would
-        // let the audit log record an actor that was not the one who actually
-        // authorized the call.
-        let sessionUserId: string | undefined;
+        const store = mcpRequestContextStorage.getStore();
+        const userId = store?.userId;
+        let platformRole = store?.platformRole;
         if (requiresAdminGate(name)) {
-          // Accept admin via either path:
-          //   1. cookie-authenticated session that passes isPlatformAdmin,
-          //   2. MCP request context already stamped with
-          //      platformRole:"platform_admin" by an upstream trusted code
-          //      path (e.g. chat route -> /api/mcp transport, which reads
-          //      the session role at the request boundary into
-          //      mcpRequestContextStorage).
-          // Path (2) is required because MCP traffic originating from a
-          // cookie-authenticated chat assistant can arrive here with no
-          // headers after streaming-response context detaches the cookie;
-          // getAuthSession() returns null even though the actor is admin.
-          const session = await getAuthSession();
-          const sessionIsAdmin = !!session && isPlatformAdmin(session);
-          const ctxStore = mcpRequestContextStorage.getStore();
-          const ctxIsAdmin = ctxStore?.platformRole === "platform_admin";
-          if (!sessionIsAdmin && !ctxIsAdmin) {
+          platformRole = await resolveCallerPlatformRole({ userId, platformRole });
+          if (platformRole !== "platform_admin") {
             return {
               content: [{ type: "text" as const, text: "Admin access required" }],
               isError: true,
             };
           }
-          // Prefer the session user id when available so audit rows match
-          // the identity that opened the cookie; fall back to the trusted
-          // context userId stamped by the MCP transport.
-          sessionUserId = session?.user?.id ?? ctxStore?.userId ?? undefined;
         }
-
-        // For non-mutating tools (extensions_search), fall back to the
-        // request-context userId for actor enrichment — no audit row is
-        // written so the looser identity binding is acceptable.
-        const store = mcpRequestContextStorage.getStore();
-        const userId = sessionUserId ?? store?.userId ?? undefined;
-        const platformRole = store?.platformRole;
         const orgId = store?.orgId ?? undefined;
 
         const actor: Actor = {
@@ -192,14 +162,7 @@ export function registerExtensionsPrimitives(server: McpRuntimeToolServer) {
           // Forward platformRole so downstream handlers (audit, lifecycle)
           // see the trusted admin hint without re-reading cookies.
           ...(platformRole ? { platformRole } : {}),
-          // Forward the transport-resolved org-membership role. Guarded on
-          // the stamped userId matching the store's userId: the role was
-          // resolved for the store's (orgId, userId) pair, and the admin
-          // gate above may have preferred a session userId — never pair the
-          // store's role with a different principal.
-          ...(store?.orgRole && userId && userId === (store?.userId ?? undefined)
-            ? { orgRole: store.orgRole }
-            : {}),
+          ...(store?.orgRole && userId && orgId ? { orgRole: store.orgRole } : {}),
         };
 
         // Dispatch to the typed handler. extensions_search does not take an

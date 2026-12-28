@@ -142,6 +142,35 @@ export async function resolveCallerPlatformRole(
   }
 }
 
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGrants"> & { roleNames?: string[] };
+
+/**
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
+ * project grants and role names of the caller's own user id in the organization
+ * the request states, never of another one the person belongs to. A request that
+ * states none gets none of these three. They are read only for a person's own
+ * call, and together: when one read fails, none of them is returned.
+ */
+export async function resolveCallerRights(
+  actor: CallerEnvelope & { orgId?: string | null },
+): Promise<CallerRights> {
+  const { userId, orgId } = actor;
+  const platformRole = await resolveCallerPlatformRole(actor);
+  const rights: CallerRights = platformRole ? { platformRole } : {};
+  if (!userId || !orgId || !isPersonalCall(actor)) return rights;
+
+  try {
+    const { readTeamsForUser, readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
+    const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+    const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
+    return { ...rights, teamIds, projectGrants, roleNames };
+  } catch {
+    return rights;
+  }
+}
+
 /**
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
