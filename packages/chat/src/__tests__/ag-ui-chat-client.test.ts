@@ -680,8 +680,8 @@ describe("driveAssistantChatTurn", () => {
       await drive;
       const asked = fetchMock.mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string).answer);
       expect(asked).toEqual([
-        { messageId: "a1", promptMessageId: "p1", several: false },
-        { messageId: "a1", promptMessageId: "p1", several: false },
+        { messageId: "a1", promptMessageId: "p1" },
+        { messageId: "a1", promptMessageId: "p1" },
       ]);
     } finally {
       vi.useRealTimers();

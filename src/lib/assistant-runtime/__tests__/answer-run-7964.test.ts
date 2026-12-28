@@ -2,7 +2,7 @@
 // `src/lib/__tests__/answer-run-7964.integration.test.ts` runs it on real ones.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn() }));
+const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), readAgain: vi.fn(), stopReading: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
 vi.mock("@cinatra-ai/a2a", () => log);
@@ -17,20 +17,18 @@ vi.mock("node:timers/promises", () => {
 });
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { startAnswer, readAnswer, answerClosed } = (await import("@/lib/assistant-runtime/answer-run")
+const { startAnswer, readFromElsewhere } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
 type Produce = Parameters<typeof startAnswer>[0]["produce"];
 
-async function run(produce: Produce, several = false) {
+async function run(produce: Produce) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several, produce,
+    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
-  // One page reads it, as on the road of the chat.
-  const goes = readAnswer(answer.runId);
-  return { ...answer, pageGoes: goes };
+  return answer;
 }
 
 /** An assistant that does not listen: it says more only when the test says so. */
@@ -64,6 +62,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
     store.endAnswer.mockResolvedValue(true);
+    store.stopReading.mockResolvedValue(undefined);
     log.xaddRunEvent.mockResolvedValue("1-0");
     log.expireRunStream.mockResolvedValue(undefined);
   });
@@ -103,10 +102,31 @@ describe("the run of an answer", () => {
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
-  it("takes the place of the conversation, but none when several assistants answer", async () => {
-    await (await run(async () => {})).ended;
-    await (await run(async () => {}, true)).ended;
-    expect(store.claimAnswer.mock.calls.map(([asked]) => asked.slot)).toEqual(["conversation", null]);
+  it("says a good end only when it is stored", async () => {
+    let stored = (): void => {};
+    store.endAnswer.mockReturnValue(new Promise((resolve) => { stored = () => resolve(true); }));
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.endAnswer).toHaveBeenCalledOnce();
+    expect(types().at(-1)).toBe("TEXT_MESSAGE_END");
+    stored();
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(types().at(-1)).toBe("RUN_FINISHED");
+  });
+
+  it("ends with an error when somebody closed the answer before its assistant came to the end", async () => {
+    // The process stood still, and no renewal has seen it yet.
+    store.endAnswer.mockResolvedValue(false);
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(types()).not.toContain("RUN_FINISHED");
+    expect(log.xaddRunEvent.mock.calls.at(-1)?.[1]).toMatchObject({ type: "RUN_ERROR", runId: "r-1", threadId: "t-1", message: expect.any(String) });
   });
 
   it("starts nothing when another answer has the place", async () => {
@@ -114,7 +134,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "taken", runId: "r-other" });
     const produce = vi.fn();
     const answer = await startAnswer({
-      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false, produce,
+      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
     });
     expect(answer).toEqual({ kind: "taken", runId: "r-other" });
     expect(produce).not.toHaveBeenCalled();
@@ -124,7 +144,7 @@ describe("the run of an answer", () => {
   it("goes on after its page went away, gives up its place at once, and stores all of its text", async () => {
     const assistant = deaf();
     const answer = await run(assistant.produce);
-    answer.pageGoes();
+    answer.leave();
     expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(store.endAnswer).not.toHaveBeenCalled();
@@ -142,7 +162,7 @@ describe("the run of an answer", () => {
     const assistant = deaf();
     const answer = await run(assistant.produce);
     store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
-    answer.pageGoes();
+    answer.leave();
     await vi.advanceTimersByTimeAsync(3_100);
     expect(store.checkAnswer.mock.calls.filter(([, how]) => how.renew).map(([, how]) => how.left)).toEqual([true, true]);
     assistant.more();
@@ -159,26 +179,10 @@ describe("the run of an answer", () => {
       send("done", {});
     });
     await vi.advanceTimersByTimeAsync(10);
-    answer.pageGoes();
+    answer.leave();
     stored();
     await answer.ended;
     expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.left])).toEqual([["done", undefined]]);
-  });
-
-  it("goes on for the other page that reads it", async () => {
-    const assistant = deaf();
-    const answer = await run(assistant.produce);
-    const second = readAnswer("r-1");
-    answer.pageGoes();
-    answer.pageGoes();
-    expect(store.checkAnswer).not.toHaveBeenCalled();
-    second();
-    expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
-    assistant.more();
-    await answer.ended;
-    // Nobody can leave an answer that has ended.
-    readAnswer("r-1")();
-    expect(store.checkAnswer).toHaveBeenCalledTimes(1);
   });
 
   it("renews while it works, and not after its end", async () => {
@@ -243,8 +247,36 @@ describe("the run of an answer", () => {
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "error", content: expect.objectContaining({ content: "Only in the database" }),
     });
-    await vi.advanceTimersByTimeAsync(10_000);
+    // Ten seconds are for everything that the answer waits for there.
+    await vi.advanceTimersByTimeAsync(100);
+    let ended = false;
+    void answer.ended.then(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toBe(true);
     await expect(answer.ended).resolves.toEqual({ logComplete: false });
+  });
+
+  it("gives a slow log ten seconds for the last words, the end and its time together", async () => {
+    const slow = (event: string, ms: number) => async (_run: string, { type }: { type: string }) => {
+      if (type === event) await new Promise((resolve) => setTimeout(resolve, ms));
+    };
+    const said: Produce = async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    };
+    const from = Date.now();
+    log.xaddRunEvent.mockImplementation(async (id, event) => {
+      await slow("TEXT_MESSAGE_CONTENT", 6_000)(id, event);
+      await slow("RUN_FINISHED", 6_000)(id, event);
+    });
+    const answer = await run(said);
+    void vi.advanceTimersByTimeAsync(30_000);
+    // Its text is stored, and its end is not in the log.
+    await expect(answer.ended).resolves.toEqual({ logComplete: false });
+    expect(Date.now() - from).toBeLessThanOrEqual(10_100);
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "done", content: expect.objectContaining({ content: "All of it" }),
+    });
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {
@@ -259,7 +291,7 @@ describe("the run of an answer", () => {
     });
   });
 
-  it("tries again to write the end, at last without the text, and never throws", async () => {
+  it("tries again to write the end, at last without the text, never throws, and claims no good end", async () => {
     store.endAnswer.mockRejectedValue(new Error("database away"));
     const answer = await run(async (send) => {
       send("text", { content: "All of it" });
@@ -268,17 +300,32 @@ describe("the run of an answer", () => {
     await expect(answer.ended).resolves.toEqual({ logComplete: true });
     const text = expect.objectContaining({ content: "All of it" });
     expect(store.endAnswer.mock.calls.map(([end]) => end.content)).toEqual([text, text, null]);
+    expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
-  it("tells a reader of another run when that answer is closed", async () => {
-    expect(answerClosed, "a reader can wait for the end").toBeTypeOf("function");
-    store.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
+  it("counts as a reader of an answer that another request started, until that answer is closed", async () => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    store.readAgain.mockResolvedValueOnce("lease-1").mockRejectedValueOnce(new Error("database away")).mockResolvedValue(null);
     let closed = false;
-    void answerClosed("r-other", new AbortController().signal).then(() => { closed = true; });
-    await vi.advanceTimersByTimeAsync(6_500);
+    void readFromElsewhere("r-other", new AbortController().signal).then(() => { closed = true; });
+    await vi.advanceTimersByTimeAsync(9_500);
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(600);
     expect(closed).toBe(true);
-    expect(store.checkAnswer).toHaveBeenCalledWith("r-other", { renew: false });
+    expect(store.readAgain.mock.calls).toEqual([["r-other"], ["r-other"], ["r-other"]]);
+    expect(store.stopReading).not.toHaveBeenCalled();
+  });
+
+  it("says when that reader goes away, and nothing after it", async () => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    store.readAgain.mockResolvedValue("lease-1");
+    const page = new AbortController();
+    const reading = readFromElsewhere("r-other", page.signal);
+    await vi.advanceTimersByTimeAsync(3_100);
+    page.abort();
+    await reading;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.readAgain).toHaveBeenCalledTimes(1);
+    expect(store.stopReading.mock.calls).toEqual([["r-other"]]);
   });
 });

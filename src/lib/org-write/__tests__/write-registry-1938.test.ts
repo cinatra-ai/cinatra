@@ -354,7 +354,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
       "takeOverDeadSend",
       // the running answer of a conversation and the version of a save (cinatra#7964), banned from day one; the registry names each caller
-      "buildAnswerClaim", "claimAnswer", "checkAnswer", "endAnswer", "requestAnswerStop", "buildThreadWriteVersionQuery",
+      "buildAnswerClaim", "claimAnswer", "checkAnswer", "endAnswer", "readAgain", "stopReading", "requestAnswerStop", "buildThreadWriteVersionQuery",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -384,7 +384,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#7964 added 6 (the running answer of a conversation and the version
     // of a save, enumerated above).
     // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 6 = 54.
-    expect(banned.size).toBe(54);
+    expect(banned.size).toBe(56);
   });
 });
 

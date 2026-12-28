@@ -499,13 +499,12 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
   const question = { threadId: "th1", messages: [{ role: "user", content: "hi" }] };
   const answer = { messageId: "m-2", promptMessageId: "m-1" };
 
-  it("asks for the answer under the page's own names, and takes a place unless several answer", async () => {
+  it("asks for the answer under the page's own names, and always for the place of the conversation", async () => {
     await readSse(await POST(chatReq({ ...question, answer })));
-    await readSse(await POST(chatReq({ ...question, answer: { ...answer, several: true } })));
-    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([
-      expect.objectContaining({ ...answer, slot: "conversation" }),
-      expect.objectContaining({ ...answer, slot: null }),
-    ]);
+    expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([expect.objectContaining({ ...answer, slot: "conversation" })]);
+    // Whether several assistants answer here is said by the stored conversation. A page cannot say it.
+    expect((await POST(chatReq({ ...question, answer: { ...answer, several: true } }))).status).toBe(400);
+    expect(claimAnswer).toHaveBeenCalledOnce();
   });
 
   it("409s while another answer runs, with a code and its run, and asks no assistant", async () => {
@@ -535,6 +534,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(closed).toBe(false);
+    expect(JSON.stringify(xaddRunEvent.mock.calls)).not.toContain("RUN_FINISHED");
     store();
     expect(await body).toContain('"type":"RUN_FINISHED"');
   });
