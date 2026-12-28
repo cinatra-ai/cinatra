@@ -579,11 +579,11 @@ describe("assistant_send", () => {
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("ended");
     let reason: unknown;
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<() => void> }) => {
-      await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { stopSignal: AbortSignal; beforeTool: () => Promise<() => void> }) => {
+      await new Promise((resolve) => args.stopSignal.addEventListener("abort", resolve, { once: true }));
       await expect(args.beforeTool()).rejects.toThrow("ended");
-      reason = args.signal.reason;
-      throw args.signal.reason;
+      reason = args.stopSignal.reason;
+      throw args.stopSignal.reason;
     });
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.code).toBe("TURN_FAILED");
@@ -630,10 +630,10 @@ describe("assistant_send", () => {
   it("ends at once when its answer is stopped, with the text so far (cinatra#7964)", async () => {
     mocks.checkAnswer.mockResolvedValue("stop");
     const said = [["Half an answer"], []];
-    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; send: (event: string, data: unknown) => void }) => {
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { stopSignal: AbortSignal; send: (event: string, data: unknown) => void }) => {
       for (const content of said.shift() ?? []) args.send("text", { content });
       // Some assistants have a last word in the same moment.
-      args.signal.addEventListener("abort", () => args.send("text", { content: " (cut off)" }), { once: true });
+      args.stopSignal.addEventListener("abort", () => args.send("text", { content: " (cut off)" }), { once: true });
       // It does not obey, and says more after a while.
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       args.send("text", { content: " and more" });

@@ -224,11 +224,15 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the answer is stopped or the client disconnects (#503). The
-   *  runtime then ends the turn itself, with every provider: no further model
-   *  step and no further tool that core runs. A tool that already runs is
-   *  finished first. */
+  /** Aborted when nothing can take the answer up any more, for example when its
+   *  log cannot be written. It is only handed to the adapter. A page that goes
+   *  away is no reason: its answer goes on and is stored (cinatra#7836). */
   signal?: AbortSignal;
+  /** Aborted by a person's Stop, and by nothing else (cinatra#7836, see
+   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  provider: no further model step and no further tool that core runs. A tool
+   *  that already runs is finished first. */
+  stopSignal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
    *  to end, and the tool does not start (cinatra#7964). Else its result is called when
    *  the tool has ended. Pass it exactly when
@@ -878,7 +882,7 @@ export async function runAssistantTurn(
   runtimeConfig: AssistantRuntimeConfig,
   args: RunChatTurnArgs,
 ): Promise<void> {
-  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal } = args;
+  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal, stopSignal } = args;
   // S5 (cinatra#1221) — the public-site (WordPress/Drupal) widget path. When
   // present, the caller is the `/api/assistants/chat` broker-auth branch, which
   // has already run the full dual-token fail-closed sequence and built this
@@ -1585,8 +1589,8 @@ export async function runAssistantTurn(
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
   // adapter contract — `AbortSignal.any` already composes the caller's signal
   // with the 120s ceiling, so the guard is a third source on that same wire.
-  // Not every adapter passes it on while it streams, so the caller's signal is
-  // also obeyed in the callbacks below (`signal?.throwIfAborted()`).
+  // Not every adapter passes it on while it streams, so a person's Stop is also
+  // obeyed in the callbacks below (`stopSignal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
   const noProgressAbort = new AbortController();
   // A private sentinel carried as the abort REASON, so this runtime's own
@@ -1758,15 +1762,16 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR the no-progress guard (cinatra#2580) so a torn-down or stalled
-      // stream stops LLM/MCP work promptly. The guard's controller never
+      // Abort on the 120s ceiling OR the caller's signal OR a person's Stop
+      // (cinatra#7836) OR the no-progress guard (cinatra#2580) so a stopped or
+      // stalled turn stops LLM/MCP work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
       // An answer with a row has no ceiling here: its limits hold for every adapter
-      // and come through the caller's signal (`answer-limits.ts`, cinatra#7964).
+      // and come through `stopSignal` (`answer-limits.ts`, cinatra#7964).
       signal: AbortSignal.any([
         ...(signal ? [signal] : []),
+        ...(stopSignal ? [stopSignal] : []),
         ...(args.beforeTool ? [] : [AbortSignal.timeout(120_000)]),
         noProgressAbort.signal,
       ]),
@@ -1784,7 +1789,7 @@ export async function runAssistantTurn(
       } : {}),
       onTextDelta: (delta) => {
         // Leaving the adapter's read of the stream closes the request too.
-        signal?.throwIfAborted();
+        stopSignal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1800,7 +1805,7 @@ export async function runAssistantTurn(
       onToolCall: (call) => {
         // A call with a server label already ran at the provider and is only
         // reported here. Any other starts after this callback.
-        if (!call.serverLabel) signal?.throwIfAborted();
+        if (!call.serverLabel) stopSignal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
@@ -1837,7 +1842,7 @@ export async function runAssistantTurn(
         });
       },
       onStepStart: (step) => {
-        signal?.throwIfAborted();
+        stopSignal?.throwIfAborted();
         // cinatra#2240 — a provider step is BEGINNING. Necessary but NOT
         // sufficient on its own; see the dispatch-boundary note above the try.
         providerStepStarted = true;

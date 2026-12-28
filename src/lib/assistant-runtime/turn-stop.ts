@@ -1,8 +1,9 @@
 import "server-only";
 
 // The one way to stop a running answer on purpose (cinatra#7836). Whoever runs
-// a turn opens its stop and hands the signal to `runAssistantTurn`; whoever may
-// stop it names the same key. The caller checks the access first.
+// a turn opens its stop and hands the signal to `runAssistantTurn` as its
+// `stopSignal`; whoever may stop it names the same key. The caller checks the
+// access first.
 //
 // TWO LIMITS. The stops are held in this process, so a stop reaches only the
 // turns that this process runs. And a stop that comes before its turn waits 60
