@@ -4880,7 +4880,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: { test: (path) => isTestFile(path) && /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(path) }, label: "a test file" },
+  { re: { test: (path) => isTestFile(path) && CODE_FILE_RE.test(path) }, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },

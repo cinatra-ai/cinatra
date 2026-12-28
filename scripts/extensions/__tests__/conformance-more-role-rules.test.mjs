@@ -201,8 +201,8 @@ describe("the rules follow what the product reads", () => {
   });
 
   it("the published files may hold no test file, by the same name rule", () => {
-    const files = ["src/a.test.ts", "src/a.test.browser.ts", "src/a.spec.node.mjs", "src/__tests__/a.ts", "src/latest.browser.ts", "src/test.ts"];
-    expect(rules.checkPacklist({ files: ["src"] }, { files, error: null }, () => false).map((f) => f.file)).toEqual(files.slice(0, 4));
+    const files = ["src/a.test.ts", "src/a.test.browser.ts", "src/a.spec.node.mjs", "src/a.test.mts", "src/a.spec.cts", "src/a.test.browser.mts", "src/a.spec.node.cts", "src/__tests__/a.ts", "src/latest.browser.mts", "src/test.cts"];
+    expect(rules.checkPacklist({ files: ["src"] }, { files, error: null }, () => false).map((f) => f.file)).toEqual(files.slice(0, 8));
   });
 
   it("the UI packages are the ones the host serves, and the dependency fields are the ones the inventory reads", () => {
