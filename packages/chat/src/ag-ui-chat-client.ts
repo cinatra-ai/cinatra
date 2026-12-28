@@ -65,7 +65,7 @@ import { extractErrorMessage } from "./renderer/stream-normalizers";
 // the renderer so the projection and the view cannot drift about which parts a
 // layout mode may not suppress.
 import { lifecycleSlotParts, turnCarriesLifecycleItems } from "./assistant-parts";
-import { placeJoinedAnswer } from "./join-running-answer";
+import { furtherCopy, placeJoinedAnswer } from "./join-running-answer";
 import type { UiMessage, UiThread, UiThreadSummary } from "./types";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -778,12 +778,12 @@ export async function driveAssistantChatTurn(
           anyEventSeen = true;
           lastState = state;
           if (slack) return; // whole-turn atomic reveal below
+          const answer = projectConversationMessage(state, { assistantId, authorUserId });
           ui.updateMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantId
-                ? projectConversationMessage(state, { assistantId, authorUserId })
-                : msg,
-            ),
+            prev.map((msg) => {
+              if (msg.id !== assistantId) return msg;
+              return options.joinRunId ? furtherCopy(msg, answer) : answer;
+            }),
           );
         },
         onEvent: (event, state) => {

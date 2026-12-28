@@ -66,7 +66,17 @@ describe("a window that opens while an answer runs", () => {
     expect(window.result.current.messages).toEqual([...before, answer]);
   });
 
-  it("does not read when the last question has its answer", async () => {
+  it("shows a late answer also when the next question already has its own", async () => {
+    const next: UiMessage[] = [{ id: "q9", role: "user", content: "And then?" }, { id: "a9", role: "assistant", content: "Then this." }];
+    reads.mockReturnValue({ messages: [...before, answer, ...next] });
+    reads.mockReturnValueOnce({ messages: [...before, ...next], runningAnswers: [running] });
+    const window = await open([...before, ...next], 0);
+    expect(window.result.current.messages).toEqual([...before, ...next]);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(window.result.current.messages).toEqual([...before, answer, ...next]);
+  });
+
+  it("does not read when each question has its answer", async () => {
     await open([...before, answer], 3);
     expect(reads).not.toHaveBeenCalled();
   });

@@ -51,21 +51,31 @@ function isOpenQuestion(messages: UiMessage[], { messageId, promptMessageId }: J
   return next?.role !== "assistant" || next.id === messageId;
 }
 
+/** A joined answer is read from its first word. Until it has come as far as the copy
+ *  that is on the page, the copy stays: the person can press "Stop" at any moment, and
+ *  the page then saves what it shows. */
+export function furtherCopy(copy: UiMessage, joined: UiMessage): UiMessage {
+  if (copy.content.length <= joined.content.length) return joined;
+  return { ...copy, error: undefined, errorRaw: undefined, liveStatus: joined.liveStatus };
+}
+
 /** Put a joined answer in place of its own copy, else behind its question. */
 export function placeJoinedAnswer(messages: UiMessage[], answer: UiMessage, promptMessageId?: string | null): UiMessage[] {
   if (messages.some((message) => message.id === answer.id)) {
-    return messages.map((message) => (message.id === answer.id ? answer : message));
+    return messages.map((message) => (message.id === answer.id ? furtherCopy(message, answer) : message));
   }
   const question = messages.findIndex((message) => message.id === promptMessageId);
   return question < 0 ? [...messages, answer] : messages.toSpliced(question + 1, 0, answer);
 }
 
-/** Take the whole answer of the server where this page lost its connection. */
+/** Take the answer of the server where this page lost its connection: the whole one, or
+ *  the one that broke off later, with its own error. */
 export function repairBrokenAnswers(shown: UiMessage[], stored: UiMessage[]): UiMessage[] {
-  const whole = new Map(stored.filter((message) => !message.error).map((message) => [message.id, message]));
+  const there = new Map(stored.map((message) => [message.id, message]));
   const repaired = shown.map((message) => {
-    const other = message.error ? whole.get(message.id) : undefined;
-    return other?.content.startsWith(message.content) ? other : message;
+    const other = message.error ? there.get(message.id) : undefined;
+    if (!other?.content.startsWith(message.content)) return message;
+    return other.content === message.content && other.error === message.error ? message : other;
   });
   return repaired.some((message, at) => message !== shown[at]) ? repaired : shown;
 }
@@ -105,8 +115,9 @@ export function useLateAnswer(input: {
     latest.current = input;
   });
   const { threadId } = input;
-  const last = input.opened?.at(-1);
-  const waits = last?.role === "user" || Boolean(last?.error);
+  // Any of them, not only the last one: the answer to a later question can be faster.
+  const waits = Boolean(input.opened?.some((message, at, all) =>
+    message.error || (message.role === "user" && all[at + 1]?.role !== "assistant")));
   useEffect(() => {
     if (!waits) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
