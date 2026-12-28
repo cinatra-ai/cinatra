@@ -14,6 +14,7 @@ const findAssistantTurnByRunId = vi.fn();
 const getAssistantThread = vi.fn();
 const loadChatThreadForActorAccess = vi.fn();
 const subscribeToAgUiEventsWithId = vi.fn();
+const readFromElsewhere = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -22,6 +23,9 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/assistant-thread-store", () => ({
   findAssistantTurnByRunId: (id: string) => findAssistantTurnByRunId(id),
   getAssistantThread: (id: string) => getAssistantThread(id),
+}));
+vi.mock("@/lib/assistant-runtime/answer-run", () => ({
+  readFromElsewhere: (runId: string, signal: AbortSignal) => readFromElsewhere(runId, signal),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
   loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
@@ -62,6 +66,7 @@ beforeEach(() => {
   });
   getAssistantThread.mockReturnValue(null);
   subscribeToAgUiEventsWithId.mockImplementation(oneTerminalEvent);
+  readFromElsewhere.mockReturnValue(new Promise(() => {}));
 });
 
 describe("GET /api/assistants/runs/[runId]/stream", () => {
@@ -115,6 +120,26 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "someone-else", orgId: null });
     const res = await GET(...req("r1"));
     expect(res.status).toBe(404);
+  });
+
+  it("counts as a reader of the answer for as long as it reads (cinatra#7964)", async () => {
+    await (await GET(...req("r1"))).text();
+    const [runId, signal] = readFromElsewhere.mock.calls[0] as [string, AbortSignal];
+    expect([readFromElsewhere.mock.calls.length, runId, signal.aborted]).toEqual([1, "r1", true]);
+
+    // A reader that goes away in the middle.
+    subscribeToAgUiEventsWithId.mockImplementation(async function* () { await new Promise(() => {}); });
+    await (await GET(...req("r1"))).body!.cancel();
+    expect((readFromElsewhere.mock.calls[1] as [string, AbortSignal])[1].aborted).toBe(true);
+  });
+
+  it("ends when the answer was closed and its log has no end (cinatra#7964)", async () => {
+    readFromElsewhere.mockResolvedValue(undefined);
+    subscribeToAgUiEventsWithId.mockImplementation(async function* (_run: string, { signal }: { signal: AbortSignal }) {
+      yield { id: "1-0", event: { type: "TEXT_MESSAGE_CONTENT", delta: "Half" } };
+      if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    });
+    expect(await (await GET(...req("r1"))).text()).toContain("Half");
   });
 
   it("passes a VALID Last-Event-ID through as the resume cursor and drops junk", async () => {

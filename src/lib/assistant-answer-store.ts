@@ -15,12 +15,18 @@ import "server-only";
  * answer that somebody closed cannot be opened again by a late writer.
  *
  * An answer without a slot takes no place: in a conversation with several
- * assistants, each gives its own at the same time. Rows from before these
- * columns have no slot and no lease, so they block nothing and nobody closes them.
+ * assistants, each gives its own at the same time.
  *
  * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
  * says `left` from then on, also after its end. So the next question starts at
- * once, and the same message asked again gets a new answer.
+ * once. The same message asked again still finds this answer: two of them would do
+ * everything twice.
+ *
+ * ANOTHER REQUEST CAN READ THE ANSWER, on any server: a page repeats a request that
+ * failed, before or after the server knows that it failed. Each such reader has a name
+ * and says every few seconds that it reads (`read_by`). While one does, the answer keeps
+ * its place, or takes it back when it is still free. When it is not free, both answers
+ * go on: the older one runs anyway, and nothing starts twice.
  *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person.
  * Asynchronous throughout: a run renews its row while it also streams its text.
@@ -46,11 +52,14 @@ export const LEFT_LEASE_MS = 600_000;
 /** So many answers that nobody sees run in one conversation at the most. Each costs
  *  money to its end, so the next question asks the oldest ones to stop. */
 export const MAX_UNSEEN_ANSWERS = 3;
+/** How long one word of a reader counts. */
+const READER_MS = 10_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
 const RETRY_MS = 250;
 const FOREIGN_KEY_VIOLATION = "23503";
+const UNIQUE_VIOLATION = "23505";
 const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
 /** Later than now, by the milliseconds in the named parameter. */
@@ -59,6 +68,16 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
  *  longer lease, but it is renewed as often as the others. */
 const RENEWED = `lease_expires_at >= clock_timestamp()
   + CASE WHEN end_reason = 'left' THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
+/** Several assistants answer in this conversation. Only its stored state says so: what a
+ *  request says would let anybody start a second answer beside the first. */
+const several = (thread: string) =>
+  `COALESCE((SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread}) = 'true', false)`;
+/** How much longer the lease of an answer whose page went away is. It is renewed as often
+ *  as the others. A last renewal from before its page went can still have given it the short one. */
+const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' AND lease_expires_at > clock_timestamp() + ${ANSWER_LEASE_MS} * interval '1 millisecond'
+  THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
+/** Another request than the one that started it reads this answer. */
+const IS_READ = "EXISTS (SELECT 1 FROM jsonb_each_text(read_by) reader WHERE reader.value::timestamptz > clock_timestamp())";
 
 export type AnswerRequest = {
   threadId: string;
@@ -68,9 +87,8 @@ export type AnswerRequest = {
   messageId: string | null;
   /** The message that is answered. */
   promptMessageId: string | null;
-  /** {@link CONVERSATION_SLOT}, or null when several assistants answer. A
-   *  conversation that is stored as one with several takes no slot either: a page
-   *  from before cinatra#7964 does not say it. */
+  /** {@link CONVERSATION_SLOT}, or null for none. In a conversation that is stored as one
+   *  with several assistants, no answer takes one. */
   slot: string | null;
   /** Also write the turn of the person, for a caller that keeps no transcript. A
    *  claim that does not start writes none. */
@@ -81,8 +99,9 @@ export type AnswerRequest = {
 export type AnswerClaim =
   /** The answer is ours: run it, renew it, end it. */
   | { kind: "started"; runId: string; turnId: string }
-  /** The same message was asked before: read that answer, do not give a second. */
-  | { kind: "joined"; runId: string; turnId: string }
+  /** The same message was asked before: read that answer, do not give a second. `reader`
+   *  is the name under which this request already counts as its reader. */
+  | { kind: "joined"; runId: string; turnId: string; reader: string }
   /** Another answer runs in this conversation. */
   | { kind: "taken"; runId: string }
   /** The conversation was deleted. */
@@ -123,8 +142,7 @@ export function buildAnswerClaim(request: AnswerRequest): {
                    (id, thread_id, run_id, assistant_user_id, role, status,
                     message_id, prompt_message_id, answer_slot, lease_expires_at)
                  VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
-                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
-                     THEN NULL ELSE $7 END,
+                   CASE WHEN ${several("$2")} THEN NULL ELSE $7 END,
                    ${inMs("$8")})
                  ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
   return {
@@ -152,13 +170,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost or left does not stand for its message any more.
+        // An answer that was lost does not stand for its message any more. One whose page
+        // went away does: its page can ask again, and two answers would do everything twice.
         text: `SELECT id, run_id, lease_expires_at::text AS lease,
                       status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
                       COALESCE(message_id = $2, false) AS same_message
                  FROM ${TURNS}
                 WHERE thread_id = $1 AND run_id IS NOT NULL
-                  AND ((message_id = $2 AND COALESCE(end_reason, '') NOT IN ('lost', 'left'))
+                  AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
                        OR (answer_slot = $3 AND status = 'running'))
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
@@ -196,14 +215,17 @@ export function buildAnswerClaim(request: AnswerRequest): {
  * lease: it is alive, and the claim is refused. It does neither: its server is
  * gone, and ours starts when the lease is over. An answer that was told to stop
  * cannot renew, so the wait ends with the lease at the latest.
+ *
+ * The same message asked again waits for a sign of life in the same way, and counts as a
+ * reader from its first look on. So the answer cannot lose its place meanwhile.
  */
 export async function claimAnswer(
   /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
-  const { queries, read } = buildAnswerClaim(request);
-  let seen: { runId: string; lease: string } | null = null;
+  const { runId: reader, queries, read } = buildAnswerClaim(request);
+  let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
     let found: AnswerTry;
@@ -215,10 +237,14 @@ export async function claimAnswer(
       throw error;
     }
     if (found?.kind === "started") return found;
-    if (found) {
+    if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
+      const running = await readAgain(found.runId, reader);
+      if (running === null) continue; // It ended since: look again at once.
+      seen = { runId: found.runId, lease: running.lease };
+    } else if (found) {
       const { runId, turnId, lease } = found;
       const renewed = seen !== null && !found.stopping && (seen.runId !== runId || seen.lease !== lease);
-      if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId };
+      if (found.sameMessage && (renewed || !found.running)) return { kind: "joined", runId, turnId, reader };
       if (!found.sameMessage && renewed) return { kind: "taken", runId };
       seen = { runId, lease };
     }
@@ -241,8 +267,9 @@ export type AnswerOrder =
  * that was told to stop is not renewed: whatever happens to its run, its
  * conversation is free again when the lease is over.
  *
- * With `left`, the renewal also gives up the place (see above). Every renewal of
- * such an answer says it, so it is no loss when one of them fails.
+ * With `left`, the page that started it is gone, and the renewal also gives up the place
+ * unless another request reads the answer. Every renewal of such an answer says it, so it
+ * is no loss when one of them fails.
  */
 export async function checkAnswer(
   runId: string,
@@ -252,10 +279,14 @@ export async function checkAnswer(
     text: `SELECT status, stop_requested_at IS NOT NULL AS stopping, stop_reason FROM ${TURNS} WHERE run_id = $1`,
     values: [runId] as unknown[],
   };
+  const lease = options.leaseMs ?? ANSWER_LEASE_MS;
+  const set = options.left
+    ? `lease_expires_at = CASE WHEN ${IS_READ} THEN ${inMs("$2")} ELSE ${inMs("$3")} END,
+       answer_slot = CASE WHEN ${IS_READ} THEN answer_slot END, end_reason = CASE WHEN ${IS_READ} THEN end_reason ELSE 'left' END`
+    : `lease_expires_at = ${inMs("$2")}`;
   const renew = {
-    text: `UPDATE ${TURNS} SET lease_expires_at = ${inMs("$2")}${options.left ? ", answer_slot = NULL, end_reason = 'left'" : ""}
-            WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
-    values: [runId, options.leaseMs ?? (options.left ? LEFT_LEASE_MS : ANSWER_LEASE_MS)],
+    text: `UPDATE ${TURNS} SET ${set} WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
+    values: [runId, lease, ...(options.left ? [options.leaseMs ?? LEFT_LEASE_MS] : [])],
   };
   const results = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
@@ -267,20 +298,48 @@ export async function checkAnswer(
   return row.stop_reason === "unseen" ? "unseen" : "stop";
 }
 
-/** Whether an answer still runs, and a living server renews it. One without a lease is
- *  from before this change: nobody knows, so it counts as running. */
-export async function answerRuns(runId: string): Promise<boolean> {
-  const [found] = await runPostgresQueriesAsync({
-    connectionString: getPostgresConnectionString(),
-    queries: [
-      {
-        text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = 'running'
-                  AND COALESCE(${RENEWED}, true)`,
-        values: [runId],
-      },
-    ],
+/**
+ * Another request than the one that started this answer reads it, under the name `reader`.
+ * It says so every {@link ANSWER_RENEW_MS}, and gets the lease, and whether a living server
+ * renews it. Null: the answer does not run any more.
+ *
+ * The first page can be gone, and the server of the answer with it. So the answer has its
+ * place again if nobody took it, and its lease is as long as every other one after its last
+ * renewal: nobody waits ten minutes for a server that says nothing.
+ */
+export async function readAgain(runId: string, reader: string): Promise<{ lease: string; alive: boolean } | null> {
+  const read = (place: string) =>
+    runPostgresQueriesAsync({
+      connectionString: getPostgresConnectionString(),
+      queries: [
+        {
+          text: `UPDATE ${TURNS} AS mine
+                    SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($3::text, ${inMs("$2")}),
+                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
+                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease, lease_expires_at > clock_timestamp() AS alive`,
+          values: [runId, READER_MS, reader],
+        },
+      ],
+    });
+  const free = `CASE WHEN NOT ${several("mine.thread_id")} AND NOT EXISTS (
+      SELECT 1 FROM ${TURNS} other
+       WHERE other.thread_id = mine.thread_id AND other.answer_slot = '${CONVERSATION_SLOT}' AND other.status = 'running')
+    THEN '${CONVERSATION_SLOT}' END`;
+  const [found] = await read(`COALESCE(answer_slot, ${free})`).catch((error: { code?: unknown }) => {
+    // A new question took the place in this moment.
+    if (error.code !== UNIQUE_VIOLATION) throw error;
+    return read("answer_slot");
   });
-  return found?.rowCount === 1;
+  return (found?.rows[0] as { lease: string; alive: boolean } | undefined) ?? null;
+}
+
+/** This reader went away. When it was the last one, and the first page is gone too, the
+ *  next renewal gives up the place. */
+export async function stopReading(runId: string, reader: string): Promise<void> {
+  await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `UPDATE ${TURNS} SET read_by = read_by - $2::text WHERE run_id = $1 AND status = 'running'`, values: [runId, reader] }],
+  });
 }
 
 /** A tool works for this answer (`assistant-runtime/answer-limits.ts`). While an answer
@@ -312,22 +371,18 @@ export type JoinableAnswer = {
 };
 
 /**
- * The answers that run in a conversation now. One that somebody stopped or removed is
- * not here, and none that a newer answer to the same message has replaced.
+ * The answers that run in a conversation now, without those that somebody stopped or
+ * removed.
  */
 export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[]> {
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS} answer
+        text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS}
                 WHERE thread_id = $1 AND status = 'running' AND run_id IS NOT NULL AND message_id IS NOT NULL
                   AND ${RENEWED}
                   AND stop_requested_at IS NULL AND superseded_at IS NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM ${TURNS} newer
-                     WHERE newer.thread_id = $1 AND newer.message_id = answer.message_id AND newer.run_id IS NOT NULL
-                       AND (newer.created_at, newer.id) > (answer.created_at, answer.id))
                 ORDER BY created_at`,
         values: [threadId],
       },
@@ -341,9 +396,14 @@ export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[
   }));
 }
 
-/** Postgres stores no zero character and no half of a character pair. */
-const storable = (_key: string, value: unknown) =>
-  typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;
+/** Postgres stores no zero character and no half of a character pair, also not in the
+ *  name of a property: a model chooses the names in what it hands to a tool. */
+const storableText = (text: string) => text.replaceAll("\0", "").toWellFormed();
+const storable = (_key: string, value: unknown) => {
+  if (typeof value === "string") return storableText(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, inside]) => [storableText(name), inside]));
+};
 
 /**
  * Close the answer of a run, with the text it has. False: somebody closed it
@@ -353,9 +413,8 @@ export async function endAnswer(input: {
   runId: string;
   /** `lost` is not here: a claim writes it. */
   reason: "done" | "stopped" | "error";
-  /** Its page went away before the end. The state still says how it ended, but the
-   *  row keeps `left`: the text can be cut, and the same message can have another
-   *  answer by now. */
+  /** The page that started it went away before the end. When nobody else reads it, the row
+   *  keeps `left`; the state still says how it ended. It is still the answer of its message. */
   left?: boolean;
   content: Record<string, unknown> | null;
 }): Promise<boolean> {
@@ -364,14 +423,15 @@ export async function endAnswer(input: {
     queries: [
       {
         text: `UPDATE ${TURNS}
-                  SET status = $2, end_reason = $3, content = COALESCE($4::jsonb, content),
-                      lease_expires_at = NULL, updated_at = now()
+                  SET status = $2, end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE $3 END,
+                      content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now()
                 WHERE run_id = $1 AND status = 'running'`,
         values: [
           input.runId,
           input.reason === "error" ? "error" : "completed",
-          input.left ? "left" : input.reason,
+          input.reason,
           input.content === null ? null : JSON.stringify(input.content, storable),
+          input.left === true,
         ],
       },
     ],
