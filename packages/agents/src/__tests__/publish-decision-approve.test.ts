@@ -1120,8 +1120,12 @@ describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
 // cinatra#7468: a corrected item goes out only by an Allow of a person who may read it.
 describe("Allow of a card that shows a person's correction (cinatra#7468)", () => {
   const RECORDED = { artifactId: "art-1", representationRevisionId: "rev-1" };
-  const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1",
-    shownVersions: { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) } } as never);
+  const allow = () => {
+    // Asserted before it is called, so a tree without the key fails on this line and not on a call of nothing.
+    expect(publishItemVersionsKey, "the key of the shown revisions exists").toBeTypeOf("function");
+    return approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1",
+      shownVersions: { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) } } as never);
+  };
 
   beforeEach(() => {
     corrected.versions = { "rev-1": "rev-2" };
