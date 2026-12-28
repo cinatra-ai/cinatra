@@ -1317,7 +1317,22 @@ export async function readUsersByIds(
  * `user.role` column directly. Better Auth's admin plugin stores roles as a
  * comma-separated string ("user,admin"), so we apply the same comma-split
  * test used by `src/lib/auth-session.ts:isPlatformAdmin`.
- *
+ * Returns `false` for a missing row and propagates read errors.
+ */
+export async function lookupUserIsPlatformAdmin(userId: string): Promise<boolean> {
+  const rows = await betterAuthDb
+    .select({ role: betterAuthUsers.role })
+    .from(betterAuthUsers)
+    .where(eq(betterAuthUsers.id, userId))
+    .limit(1);
+  return String(rows[0]?.role ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .includes("admin");
+}
+
+/**
  * Used by the MCP cube-tools transport: the MCP identity chain carries only
  * `{userId, organizationId}` (no role), so the `llm_usage` cube's
  * platform-admin visibility gate needs this explicit by-userId lookup.
@@ -1325,16 +1340,7 @@ export async function readUsersByIds(
  */
 export async function readUserIsPlatformAdmin(userId: string): Promise<boolean> {
   try {
-    const rows = await betterAuthDb
-      .select({ role: betterAuthUsers.role })
-      .from(betterAuthUsers)
-      .where(eq(betterAuthUsers.id, userId))
-      .limit(1);
-    return String(rows[0]?.role ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean)
-      .includes("admin");
+    return await lookupUserIsPlatformAdmin(userId);
   } catch {
     return false;
   }
