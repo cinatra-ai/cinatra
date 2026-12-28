@@ -1603,6 +1603,19 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
+    // The name of a tool of our own MCP server that ran for an answer.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "noteRanTool",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE of the row of an answer; the caller is the tool call of that run)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/started-agent.ts"],
+  },
+
+  {
     module: "src/lib/assistant-answer-store.ts",
     exportName: "requestAnswerStop",
     capability: "content.write",

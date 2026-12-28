@@ -264,6 +264,10 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
     // (`MAX_UNSEEN_ANSWERS`). Empty when a person did. A column that may be empty needs
     // no numbered migration (migrations/README.md, "Additive").
     { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS stop_reason text` },
+    // `ran_tools`: the tools of our own MCP server that ran for an answer, as
+    // `[{ id, name, failed? }]` (`noteRanTool`). A column that may be empty needs no
+    // numbered migration (migrations/README.md, "Additive").
+    { text: `ALTER TABLE "${s}"."assistant_turns" ADD COLUMN IF NOT EXISTS ran_tools jsonb` },
     // THE WAITING MESSAGES (cinatra#7965): written while an answer runs, and sent by
     // the server later. Two new tables and two nullable columns, so this start-up DDL
     // is the whole story, also on an upgrade (migrations/README.md, "Additive").
