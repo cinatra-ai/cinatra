@@ -80,6 +80,7 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     assistantHandleMap: new Map(),
     takeBack: () => {},
     isTakenBack: () => false,
+    rememberMentions: () => {},
     waitForExternalReply: () => {},
     streamResponse: async () => {},
     ...over,

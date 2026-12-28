@@ -115,6 +115,9 @@ const OUTSIDE = {
   externalMentions: [{ handle: "acme", assistantUserId: "id-acme", offset: 0, length: 5 }],
 };
 
+/** The same while Cinatra is paused: another assistant takes part, and nobody is waited for. */
+const PAUSED = { ...OUTSIDE, activeHandle: undefined, isBroadcast: true };
+
 /** `together`: the layout in which several assistants take part. */
 async function mount(together = false) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -235,7 +238,7 @@ describe("the wait for an assistant behind an outside service", () => {
     ["the page is left", async (view: View) => view.unmount()],
     ["another conversation is opened", async () => openThread(OTHER)],
     ["the message is edited", async (view: View) => {
-      resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+      resolveMessageRouting.mockResolvedValue(PAUSED);
       await editTo(view, "@acme never mind");
     }],
   ])("does not start when %s while it is open who answers", async (_what, leave) => {
@@ -253,7 +256,7 @@ describe("the wait for an assistant behind an outside service", () => {
   it("ends when its message is edited, and nobody answers for a paused assistant", async () => {
     const view = await mount(true);
     await send(view, "@acme what is new?");
-    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    resolveMessageRouting.mockResolvedValue(PAUSED);
     await editTo(view, "@acme never mind");
     await passTheWait();
     expect(turns).toHaveLength(0);
@@ -302,7 +305,7 @@ describe("the wait for an assistant behind an outside service", () => {
     ["the page is left", async (view: View) => view.unmount()],
     ["another conversation is opened", async () => openThread(OTHER)],
     ["the message is edited", async (view: View) => {
-      resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+      resolveMessageRouting.mockResolvedValue(PAUSED);
       await editTo(view, "@acme never mind");
     }],
   ])("ends in the page that was built anew when %s", async (_what, leave) => {
@@ -323,7 +326,7 @@ describe("the wait for an assistant behind an outside service", () => {
     const save = Promise.withResolvers<void>();
     saving = save.promise;
     resolveMessageRouting.mockImplementation(async (text: string) =>
-      text.includes("old") ? first : { shouldCallLlm: false, isBroadcast: true });
+      text.includes("old") ? first : PAUSED);
     await submitEdit(view, "@acme what is old?");
     await submitEdit(view, "@acme never mind");
     saving = undefined;
@@ -346,9 +349,81 @@ describe("the wait for an assistant behind an outside service", () => {
       settleRemovableRunIds: async () => {}, activeThreadId: THREAD, currentThreadId: () => THREAD,
       loadedThreadCreatedAt: () => null, threads: [], setActiveAssistantHandle: () => {}, taggedAssistantUserIds: [],
       pausedParticipants: [], assistantHandleMap: new Map(), streamResponse: async () => {},
-      takeBack, isTakenBack: () => false, waitForExternalReply: () => {},
+      takeBack, isTakenBack: () => false, rememberMentions: () => {}, waitForExternalReply: () => {},
     } as unknown as Parameters<typeof editAndResend>[0], "edited", "a new text");
     expect([...takeBack.mock.calls[0]![0]]).toEqual(["edited", "below"]);
+  });
+
+  it.each([
+    ["one assistant is asked", OUTSIDE, false],
+    ["Cinatra is paused", PAUSED, false],
+    ["the message was edited", OUTSIDE, true],
+  ])(
+    "a page that is built anew before it is known who answers still asks the outside assistant, when %s", async (_what, routed, edited) => {
+      // red-first-expect: to deeply equal { 'id-acme': 'pending' }
+      const asked = Promise.withResolvers<unknown>();
+      const view = await mount(true);
+      if (edited) await send(view, "@acme what is old?");
+      resolveMessageRouting.mockReturnValueOnce(asked.promise);
+      await (edited ? editTo : send)(view, "@acme what is new?");
+      await rebuild(view);
+      asked.resolve(routed);
+      await pass(500);
+      // What the service reads: the stored message that waits for its answer.
+      const [message] = stored as { mentionState?: unknown }[];
+      expect(message.mentionState).toEqual({ "id-acme": "pending" });
+
+      stored = [
+        { ...message, mentionState: { "id-acme": "handled" } },
+        { id: "a1", role: "assistant", content: "from outside", authorUserId: "id-acme" },
+      ];
+      await pass(4_000);
+      expect(view.getByText("from outside")).toBeTruthy();
+      await passTheWait();
+      expect(turns).toHaveLength(0);
+    });
+
+  it("keeps asking the outside assistant when the page is built anew before the message was stored with it", async () => {
+    // red-first-expect: to deeply equal { 'id-acme': 'pending' }
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    const save = Promise.withResolvers<void>();
+    saving = save.promise;
+    asked.resolve(OUTSIDE);
+    await pass(100);
+    await rebuild(view);
+    saving = undefined;
+    save.resolve();
+    await pass(200);
+    resolveMessageRouting.mockResolvedValue(PAUSED);
+    await send(view, "@acme and this?");
+    await pass(200);
+    expect(stored).toHaveLength(2);
+    expect((stored[0] as { mentionState?: unknown }).mentionState).toEqual({ "id-acme": "pending" });
+  });
+
+  it("a text that was edited again is not stored again when the page is left", async () => {
+    // red-first-expect: to contain 'never mind'
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    resolveMessageRouting.mockResolvedValue(PAUSED);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    saving = first.promise;
+    await submitEdit(view, "@acme what is old?");
+    await submitEdit(view, "@acme never mind");
+    saving = second.promise;
+    first.resolve();
+    await pass(200);
+    expect(JSON.stringify(stored)).toContain("what is old?");
+    view.unmount();
+    saving = undefined;
+    second.resolve();
+    await pass(200);
+    expect(JSON.stringify(stored)).toContain("never mind");
+    expect(JSON.stringify(stored)).not.toContain("what is old?");
   });
 
   it("in the ordinary layout, an edited message is answered once", async () => {

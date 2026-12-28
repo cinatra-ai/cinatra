@@ -85,6 +85,7 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     assistantHandleMap: new Map(),
     takeBack: () => {},
     isTakenBack: () => false,
+    rememberMentions: () => {},
     waitForExternalReply: () => {},
     streamResponse: async () => {},
     ...over,

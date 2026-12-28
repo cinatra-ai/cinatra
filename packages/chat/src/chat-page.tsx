@@ -58,7 +58,7 @@ import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as Threa
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
-import { isTakenBack, takeBack, useExternalReplyWait } from "./use-external-reply-wait";
+import { isTakenBack, rememberMentions, takeBack, useExternalReplyWait } from "./use-external-reply-wait";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -492,7 +492,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   const { pendingExternalHandle, startExternalWait } = useExternalReplyWait(activeThreadId, messages, ({ contextMessages, promptId, boundCard, settled }) => {
     void streamResponse(contextMessages, "cinatra", undefined, undefined, undefined, promptId, boundCard).finally(settled);
-  });
+  }, setMessages);
 
   // Poll the thread list so new conversations created externally (e.g. via MCP) appear in the
   // sidebar without a reload. Runs always (not gated on activeThreadId) at a slower cadence.
@@ -764,7 +764,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
-        takeBack, isTakenBack, waitForExternalReply,
+        takeBack, isTakenBack, rememberMentions, waitForExternalReply,
       },
       messageId,
       newContent,
@@ -972,6 +972,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // Attach the routed mention chips (pending external, or in-band host-runtime).
     setMessages((prev) => attachRoutingMentionsToMessage(prev, userMessage.id, routing));
+    rememberMentions(threadId, userMessage.id, routing.externalMentions);
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);
 

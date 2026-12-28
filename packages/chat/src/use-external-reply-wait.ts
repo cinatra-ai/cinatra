@@ -3,8 +3,8 @@
 // it stays silent (cinatra#7877).
 import { useEffect, useRef, useState } from "react";
 
-import { EXTERNAL_TAKEOVER_MS } from "./chat-routing";
-import type { UiMessage as Message } from "./types";
+import { applyExternalMentionsToMessages, EXTERNAL_TAKEOVER_MS } from "./chat-routing";
+import type { Mention, UiMessage as Message } from "./types";
 
 type Wait = {
   threadId: string | null;
@@ -19,6 +19,8 @@ type Page = {
   threadId: string | null;
   show: (handle: string | null) => void;
   takeOver: (wait: Wait) => void;
+  /** Look again for messages that miss their mentions. */
+  refresh: () => void;
 };
 
 // Outside the component, because the page can be mounted afresh while the reader
@@ -28,6 +30,10 @@ type Page = {
 const pages = new Set<Page>();
 const waits = new Map<string | null, { wait: Wait; timer: number }>();
 const takenBack = new Set<string>();
+/** Message → the outside assistants that it asks. The service finds the message by
+ *  them, so they must reach the list that is saved: a page that was rebuilt before
+ *  they were known loads the message without them. */
+const mentionsOf = new Map<string, { threadId: string | null; mentions: Mention[] }>();
 /** The message of each edit, and the messages that the edit removes. */
 const edits = new Map<string, ReadonlySet<string>>();
 
@@ -43,6 +49,13 @@ function endWait(threadId: string | null) {
 
 /** Whether an edit removed this message, or a later edit replaced its own. */
 export const isTakenBack = (messageId: string) => takenBack.has(messageId);
+
+/** Keep the outside mentions of a message while a page shows its conversation. */
+export function rememberMentions(threadId: string | null, messageId: string, mentions: Mention[] | undefined) {
+  if (!mentions?.length || pagesOf(threadId).length === 0) return;
+  mentionsOf.set(messageId, { threadId, mentions });
+  pagesOf(threadId).forEach((page) => page.refresh());
+}
 
 /** An edit begins: nobody may answer the messages it removes any more. */
 export function takeBack(removed: ReadonlySet<string>, editedMessageId: string) {
@@ -76,8 +89,10 @@ export function useExternalReplyWait(
   activeThreadId: string | null,
   messages: Message[],
   takeOver: (wait: Wait) => void,
+  setMessages: (update: (prev: Message[]) => Message[]) => void,
 ) {
   const [pendingExternalHandle, setPendingExternalHandle] = useState<string | null>(null);
+  const [looked, setLooked] = useState(0);
   const takeOverRef = useRef(takeOver);
   useEffect(() => {
     takeOverRef.current = takeOver;
@@ -91,16 +106,26 @@ export function useExternalReplyWait(
       threadId: activeThreadId,
       show: setPendingExternalHandle,
       takeOver: (wait) => takeOverRef.current(wait),
+      refresh: () => setLooked((n) => n + 1),
     };
     pages.add(page);
     page.show(waits.get(activeThreadId)?.wait.handle ?? null);
     return () => {
       pages.delete(page);
       queueMicrotask(() => {
-        if (pagesOf(activeThreadId).length === 0) endWait(activeThreadId);
+        if (pagesOf(activeThreadId).length > 0) return;
+        endWait(activeThreadId);
+        for (const [id, kept] of mentionsOf) if (kept.threadId === activeThreadId) mentionsOf.delete(id);
       });
     };
   }, [activeThreadId]);
+
+  useEffect(() => {
+    for (const { id, mentions } of messages) {
+      const kept = mentionsOf.get(id);
+      if (kept && !mentions?.length && !isTakenBack(id)) setMessages((prev) => applyExternalMentionsToMessages(prev, id, kept.mentions));
+    }
+  }, [messages, looked, setMessages]);
 
   // It ends as well when its answer arrives, from the assistant through the poll
   // or from Cinatra. A page that still loads the conversation says nothing yet.

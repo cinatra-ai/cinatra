@@ -72,6 +72,8 @@ export type EditAndResendDeps = {
   takeBack: (removedMessageIds: ReadonlySet<string>, editedMessageId: string) => void;
   /** Whether a later edit replaced this message meanwhile. */
   isTakenBack: (messageId: string) => boolean;
+  /** Keep the outside mentions for a page that is built anew meanwhile. */
+  rememberMentions: (threadId: string | null, messageId: string, mentions: Mention[]) => void;
   /** Wait for an outside assistant, with the takeover a sent message has. */
   waitForExternalReply: (threadId: string | null, handle: string, contextMessages: Message[], promptId: string) => void;
   userId?: string;
@@ -295,9 +297,12 @@ export async function editAndResend(
   // does not happen: the user navigated away mid-edit.
   if (!stillOnOriginThread()) return;
 
-  setMessages(truncated);
   // The reader edited again while this edit was being saved: only that text counts.
+  // Asked BEFORE the list changes: the page saves its list, and that save would
+  // land behind the one of the later edit and bring this text back.
   if (deps.isTakenBack(editedMessage.id)) return;
+
+  setMessages(truncated);
 
   // THE DISPATCH CONTEXT ENDS AT THE EDITED PROMPT, AND IS NOT THE PAYLOAD.
   // `truncated` is the PERSISTENCE payload and is right for that job: a save
@@ -388,6 +393,7 @@ export async function editAndResend(
     if (editPending && editPending.length > 0) {
       const pending = editPending;
       setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
+      deps.rememberMentions(threadId, editedMessage.id, pending);
       if (!editBroadcast) deps.waitForExternalReply(threadId, editHandle ?? "the assistant", dispatchContext, editedMessage.id);
     }
     return;
