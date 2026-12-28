@@ -621,6 +621,27 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(answered(thread)).toEqual(["text of m-1", "text of m-2"]);
     });
 
+    it("changes nothing when it names an answer from before the one that runs", async () => {
+      const thread = await conversation();
+      const card = await agentAsks(-1);
+      await showed(thread, card.runId);
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await first.end();
+      await soon(thread, "card m-1");
+      let finish: () => void = () => {};
+      fake.answer = () => new Promise((resolve) => { finish = resolve; });
+      const alone = ask(thread, "m-2");
+      await vi.waitFor(() => expect(answered(thread)).toEqual(["text of m-2"]));
+      expect(await stop(thread, "a-1")).toBe("204");
+      finish();
+      expect(await alone).toBe("200 answered");
+      await quiet(thread);
+      await look(thread);
+      expect(await waits(thread)).toBe("card m-1");
+      await card.decide();
+    });
+
     it("takes back a send now", async () => {
       const thread = await conversation();
       await question(thread);
