@@ -250,5 +250,13 @@ export default defineConfig({
       dependencies: ["setup"],
       use: { ...desktopChrome, storageState: STORAGE_STATE, viewport: { width: 1440, height: 1200 } },
     },
+    {
+      // cinatra#7965: messages wait for an answer, and the server sends them. Here for the
+      // same reason.
+      name: "waiting-messages",
+      testMatch: /waiting-messages\.spec\.ts/,
+      dependencies: ["setup"],
+      use: { ...desktopChrome, storageState: STORAGE_STATE, viewport: { width: 1440, height: 1200 } },
+    },
   ],
 });

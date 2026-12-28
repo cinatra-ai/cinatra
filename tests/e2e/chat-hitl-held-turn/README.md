@@ -54,6 +54,22 @@ It adds about five minutes to the run. To run it alone:
 pnpm test:e2e:chat-hitl-held-turn --project=answer-outlives-its-page
 ```
 
+## The messages that wait
+
+`waiting-messages.spec.ts` runs in the same job, too
+([#7965](https://github.com/cinatra-ai/cinatra/issues/7965)). While a slow answer runs, three
+messages come through the routes, because the page has no way to let one wait yet. The page is
+loaded again and then closed. When it opens again, the three stand there in their order, with
+one answer, and they stay so after the page has saved its list. The test runs twice: Cinatra
+answers, and a made-up second assistant answers (`addAssistant` in `probes.ts`; the test takes
+its rows away again).
+
+It adds about five minutes to the run. To run it alone:
+
+```
+pnpm test:e2e:chat-hitl-held-turn --project=waiting-messages
+```
+
 ## Running it
 
 ```

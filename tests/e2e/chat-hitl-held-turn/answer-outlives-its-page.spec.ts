@@ -8,42 +8,17 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 
-import { CHAT_PROMPT, CONVERSATION_LIST, HELD_TURN_MESSAGE } from "./constants";
+import { HELD_TURN_MESSAGE } from "./constants";
 import { countRuns, readAnswers } from "./probes";
-
-/** Enough seconds for a slow machine to load the page again in the middle. */
-const STEPS = 90;
-const WHOLE_ANSWER_MS = (STEPS + 60) * 1_000;
-/** The first question can wait for the compiler, as in `held-turn.spec.ts`. */
-const FIRST_ANSWER_MS = Number(process.env.E2E_CHAT_HITL_FIRST_TURN_MS ?? 900_000);
-const PAGE_MS = 180_000;
+import { FIRST_ANSWER_MS, PAGE_MS, send, STEPS, steps, WHOLE_ANSWER_MS } from "./slow-answers";
 
 const upTo = (last: number): number[] => Array.from({ length: last }, (_, at) => at + 1);
-
-/** The numbers of the steps that the page shows, in their order. */
-async function steps(page: Page): Promise<number[]> {
-  const text = await page.locator(CONVERSATION_LIST).innerText().catch(() => "");
-  return [...text.matchAll(/Step (\d+) of \d+\./g)].map(([, step]) => Number(step));
-}
-
-async function send(page: Page, text: string): Promise<string> {
-  const prompt = page.locator(CHAT_PROMPT);
-  await expect(prompt).toBeEditable({ timeout: PAGE_MS });
-  await prompt.click();
-  await page.keyboard.insertText(text);
-  const asked = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/assistants/chat",
-    { timeout: PAGE_MS },
-  );
-  await prompt.press("Enter");
-  return ((await asked).postDataJSON() as { threadId: string }).threadId;
-}
 
 /** Ask in a new conversation, wait until the answer has begun, and load the page
  *  again. The answer is shown from its first word, and goes on growing. */
 async function askAndReload(page: Page, text: string): Promise<{ threadId: string; shown: number }> {
   await page.goto("/chat", { waitUntil: "domcontentloaded", timeout: PAGE_MS });
-  const threadId = await send(page, text);
+  const { threadId } = await send(page, text);
   await expect.poll(async () => (await steps(page)).length, { timeout: FIRST_ANSWER_MS }).toBeGreaterThan(1);
 
   await page.reload({ waitUntil: "domcontentloaded", timeout: PAGE_MS });
