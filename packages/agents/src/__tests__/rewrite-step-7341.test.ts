@@ -162,9 +162,6 @@ describe("rewriteStep", () => {
   it.each([
     "{{ heading ~ draft }}",
     "{{ heading }} {{ items | join(draft) }}",
-    "{% if draft %}fixed{% endif %}",
-    "{% for line in draft %}{{ line }}{% endfor %}",
-    "{% set held = draft %}{{ held }}",
     "{{ {\"a\": draft}[\"a\"] }}",
   ])("reads every variable of %s", (content) => {
     expect(checkRewriteSteps(feeding(content))).toEqual({ ok: true });
@@ -176,10 +173,37 @@ describe("rewriteStep", () => {
     "{{ body is not draft }}",
     "{{ body ~ \"draft }}\" }}",
     "{{ range(draft=1) }}{{ body }}",
-    "{% set draft = body %}{{ body }}",
-    "{% for draft in body %}{% endfor %}",
-  ])("takes no variable from a name, string or target in %s", (content) => {
+  ])("takes no variable from a name or string in %s", (content) => {
     expect(checkRewriteSteps(feeding(content))).toEqual(notFed);
+  });
+  // A statement can bind a name of the text (the first case files items, not draft), so such a text is not read.
+  it.each([
+    "{% for draft in items %}{{ draft }}{% endfor %}",
+    "{% set draft = body %}{{ draft }}",
+    "{% with draft = body %}{{ draft }}{% endwith %}",
+    "{% macro show(draft) %}{{ draft }}{% endmacro %}{{ show(body) }}",
+    "{% raw %}{{ draft }}{% endraw %}",
+    "{%- if draft -%}fixed{% endif %}",
+  ])("refuses the filing text %s", (content) => {
+    expect(checkRewriteSteps(feeding(content))).toEqual(invalid("filing text with a template statement cannot be read"));
+  });
+  it("reads a text whose only statement stands in a comment", () => {
+    expect(checkRewriteSteps(feeding("{# {% if x %} #}{{ draft }}"))).toEqual({ ok: true });
+  });
+  it("reads an edge written as a reference to one defined beside it", () => {
+    const base = flow([draft, file], []);
+    const doc = { ...base, data_flow_connections: [ref("fed")],
+      $referenced_components: { ...base.$referenced_components, fed: edge("draft", "file") } };
+    expect(checkRewriteSteps(doc)).toEqual({ ok: true });
+    expect(checkRewriteSteps({ ...doc, data_flow_connections: [ref("gone")] })).toEqual(invalid("unresolved data edge node"));
+  });
+  it.each([
+    ["a model that is defined", { scribe_model: node("scribe_model", "OpenAiConfig") }, { ok: true }],
+    ["a model that is defined nowhere", {}, invalid("unresolved agent model")],
+  ])("takes a writer whose agent names %s", (_label, models, expected) => {
+    const writer = { ...node("draft", "AgentNode"), agent: ref("scribe") };
+    const scribe = { ...node("scribe", "Agent"), llm_config: ref("scribe_model") };
+    expect(checkRewriteSteps(flow([writer, file]), { scribe, ...models })).toEqual(expected);
   });
   it("follows a publishing path through a later name of an expression", () => {
     const publish = node("send", "ApiNode", { publishes: true });

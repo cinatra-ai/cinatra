@@ -1010,14 +1010,12 @@ export function targetsLlmBridge(url: unknown): boolean {
 
 /** The words of an expression that never name a variable. */
 const EXPRESSION_WORDS: ReadonlySet<string> = new Set([
-  "and", "or", "not", "in", "is", "if", "else", "recursive", "true", "false", "none", "True", "False", "None",
+  "and", "or", "not", "in", "is", "if", "else", "true", "false", "none", "True", "False", "None",
 ]);
 const WORD_AT = /\w+/y;
 
-/** The variables a template reads: each word of each expression and statement that is no word of the language, no
- * attribute, filter or test name, no keyword argument or target, and not part of a string. */
-function* filingInputNames(content: string): Generator<string> {
-  // Remove complete comments first, since their removal can join parts of a name.
+/** The filing text without its complete comments, removed first since their removal can join parts of a name. */
+function withoutComments(content: string): string {
   const parts: string[] = [];
   let cursor = 0;
   while (true) {
@@ -1029,14 +1027,18 @@ function* filingInputNames(content: string): Generator<string> {
     cursor = close + 2;
   }
   parts.push(content.slice(cursor));
-  const template = parts.join("");
+  return parts.join("");
+}
 
-  // One pass over every "{{ }}" and "{% %}". A pack writes this text, so nothing is searched again.
+/** The variables the placeholders of a template read: each word of each "{{ }}" that is no word of the language, no
+ * attribute, filter or test name, no keyword argument, and not part of a string. Statements ("{% %}") are not read
+ * here: the caller refuses a text that holds one. */
+function* placeholderNames(template: string): Generator<string> {
+  // One pass over every "{{ }}". A pack writes this text, so nothing is searched again.
   let at = 0;
   while (at < template.length) {
-    const tag = template[at + 1] === "%";
     // In "{{{ name }}" the placeholder starts one brace later.
-    if (template[at] !== "{" || !(tag || (template[at + 1] === "{" && template[at + 2] !== "{"))) {
+    if (template[at] !== "{" || template[at + 1] !== "{" || template[at + 2] === "{") {
       at += 1;
       continue;
     }
@@ -1044,16 +1046,13 @@ function* filingInputNames(content: string): Generator<string> {
     let depth = 0;
     let before = ""; // the word or mark before this one
     let test = false; // after "is": the next word names a test
-    let loop = false; // after "for": the words up to "in" are its targets
-    let target = false; // after "set": the next word is its target
-    let first = tag; // the first word of a "{% %}" names the tag
     let closed = false;
     for (at += 2; at < template.length && !closed; ) {
       const char = template[at];
       WORD_AT.lastIndex = at;
       const word = WORD_AT.exec(template)?.[0];
       if (word === undefined) {
-        if (depth <= 0 && char === (tag ? "%" : "}") && template[at + 1] === "}") {
+        if (depth <= 0 && char === "}" && template[at + 1] === "}") {
           closed = true;
           at += 2;
         } else if (char === '"' || char === "'") {
@@ -1071,15 +1070,7 @@ function* filingInputNames(content: string): Generator<string> {
       at += word.length;
       const previous = before;
       before = word;
-      if (first) {
-        first = false;
-        loop = word === "for";
-        target = word === "set";
-      } else if (loop) {
-        loop = word !== "in";
-      } else if (target) {
-        target = false;
-      } else if (test) {
+      if (test) {
         test = word === "not";
       } else if (word === "is") {
         test = true;
@@ -1157,6 +1148,8 @@ export function checkRewriteSteps(
       const flags = flagsOf(node);
       const agent = node.component_type === "AgentNode" ? resolveHeldComponent(node.agent, scopes) : null;
       if (node.component_type === "AgentNode" && node.agent != null && !agent) problem ??= "unresolved agent";
+      const model = agent?.llm_config;
+      if (isPlainObject(model) && "$component_ref" in model && !resolveHeldComponent(model, scopes)) problem ??= "unresolved agent model";
       // A step is named by its own id, as the runtime names it; edges name the reference.
       const id = typeof node.id === "string" ? node.id : key;
       const leaf = flagsOf(agent);
@@ -1188,16 +1181,19 @@ export function checkRewriteSteps(
       }
     }
     const lookup = (held: unknown) => local.get(componentRefId(held) ?? "");
-    for (const edge of Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : []) {
+    for (const written of Array.isArray(flow.data_flow_connections) ? flow.data_flow_connections : []) {
+      // An edge may be written as a reference to one defined beside it, as the graph reader of the other checks takes it.
+      const edge = resolveHeldComponent(written, scopes);
       const source = lookup(edge?.source_node);
       const dest = lookup(edge?.destination_node);
-      if (!source || !dest) {
+      if (!edge || !source || !dest) {
         problem ??= "unresolved data edge node";
         continue;
       }
-      const edges = dest.inputs.get(edge.destination_input) ?? [];
-      edges.push({ source, output: edge.source_output });
-      dest.inputs.set(edge.destination_input, edges);
+      const port = edge.destination_input as string;
+      const edges = dest.inputs.get(port) ?? [];
+      edges.push({ source, output: edge.source_output as string });
+      dest.inputs.set(port, edges);
     }
   }
 
@@ -1237,7 +1233,11 @@ export function checkRewriteSteps(
     const stack: [Step, string, boolean][] = [];
     const content = isPlainObject(data.input) ? data.input[field] : undefined;
     if (typeof content === "string") {
-      for (const name of filingInputNames(content)) stack.push([filing, name, false]);
+      const template = withoutComments(content);
+      // A statement binds names in many forms (for, set, with, macro, call) and can quote a placeholder (raw), so
+      // which names of such a text are inputs is not known here.
+      if (template.includes("{%")) return refuse("filing text with a template statement cannot be read");
+      for (const name of placeholderNames(template)) stack.push([filing, name, false]);
     }
     // Each incoming edge list identifies one (step, input) port. Ordinary
     // steps depend on all inputs, so expand them only once per path state.
