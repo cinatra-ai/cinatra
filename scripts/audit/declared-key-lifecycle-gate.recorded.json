@@ -193,14 +193,22 @@
         {
           "function": "assigned-skills",
           "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; a list that names container_skills while a declared connector serves a tool of that name loses the skills. No pinned agent declares it; the lifecycle test reports such an agent."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "run-start-skills",
           "item": "tool-named-container-skills",
-          "open": "cinatra#6457",
-          "note": "As for the assigned skills."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "context",
@@ -211,8 +219,16 @@
         {
           "function": "code-execution",
           "item": "sandbox-not-listed",
-          "open": "cinatra#6457",
-          "note": "A model step inside an optional step keeps its tool list; without the sandbox in it, the step has none although a person switched code execution on. Not read by a test."
+          "tests": [
+            {
+              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
+              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
+              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+            }
+          ]
         },
         {
           "function": "publish-decision",
@@ -226,8 +242,28 @@
         {
           "function": "stop",
           "item": "stop-while-it-runs",
-          "open": "cinatra#6415",
-          "note": "A person's Stop while an optional step runs: no test proves that the step's tolerance does not carry the run on."
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the optional step fails after the Stop: the failure is not tolerated, no next step may call, and the run stays stopped"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the Stop lands while the failure is being recorded: the failure is not tolerated"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the stopped run starts again while the failure is being recorded: the failure of the old attempt is not tolerated"
+            },
+            {
+              "file": "packages/agents/src/__tests__/optional-step-stopped-run-6457.integration.test.ts",
+              "name": "the Stop lands after the failure was recorded: the next step may not call, and its own failure is not tolerated"
+            },
+            {
+              "file": "docker/wayflow/tests/test_optional_step_runtime.py",
+              "name": "test_a_failure_the_host_does_not_record_stops_the_run"
+            }
+          ]
         }
       ]
     },
@@ -237,8 +273,8 @@
           "function": "context",
           "tests": [
             {
-              "file": "src/lib/artifacts/__tests__/context-route-declaration-gate.test.ts",
-              "name": "token-served composed call anchors via declaration and binds the child package"
+              "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
+              "name": "accepts the mounted %s step without a parent install"
             }
           ]
         }
@@ -308,8 +344,12 @@
         {
           "function": "context",
           "item": "step-the-author-placed",
-          "open": "cinatra#6457",
-          "note": "The marker of a context step the author placed keeps the loader from adding its own; no test shows that a person's choice arrives through such a step."
+          "tests": [
+            {
+              "file": "docker/wayflow/tests/test_context_subflow_injection.py",
+              "name": "test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it"
+            }
+          ]
         }
       ]
     },
@@ -345,6 +385,15 @@
     "riskClass": {
       "remark": "not read by stage 1",
       "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/oas-compiler-publishing-steps.test.ts",
+              "name": "a risk class or an approval setting takes no publishing step off the list"
+            }
+          ]
+        },
         {
           "function": "schedule",
           "tests": [

@@ -4,6 +4,23 @@
 // version or knip.json change can allow additions for unchanged code.
 // Stale entries are printed. They fail only in a pull request that edits the baseline.
 // Until struck, they remain accepted even if the same name goes unused again.
+//
+// A second run in Knip's production mode has a record of its own: exports and
+// types that only tests use (cinatra#7808). It holds what Knip itself reports
+// one by one and the first run does not report. An entry is the file and the
+// name of the declaration, whoever imports it. knip.json marks the production
+// entries; a new program that is started and not imported is an entry there.
+// A name that stood in one record on the base may stand in the other one: when
+// its test is added or taken away, --write moves it, with the base set.
+// Old code can fail as new, and it is a true finding: when production starts to
+// use one export of a file that only tests used, Knip names the other exports of
+// that file for the first time. In the first run it is the same for a file that
+// was unused as a whole and gets its first test.
+// Three ways out: remove the export, use it in production code, or tag it
+// @internal if it exists only for tests.
+// Not read (next stage): a new file that only tests use, a new export in such a
+// file, a re-export of everything, members of enums and namespaces. Exports of
+// a package's entry file and extensions are outside both runs.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -13,6 +30,11 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { parse as parseYaml } from "yaml";
 
 const path = "scripts/audit/unused-code-ratchet.baseline.json";
+const testOnlyPath = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
+const testOnlyKinds = ["exports", "types"];
+const testOnlyHint = "Only tests use what follows. Remove it, use it in production code, or tag it @internal if it " +
+  "exists only for tests. It can be old code: production just started to use another export of a file that only " +
+  "tests used.";
 const kinds = [
   "files", "dependencies", "devDependencies", "optionalPeerDependencies",
   "exports", "types", "enumMembers", "namespaceMembers",
@@ -20,11 +42,11 @@ const kinds = [
 const options = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
-function runKnip() {
-  return spawnSync("pnpm", ["exec", "knip", "--no-exit-code", "--reporter", "json"], options);
+function runKnip(...extra) {
+  return spawnSync("pnpm", ["exec", "knip", ...extra, "--no-exit-code", "--reporter", "json"], options);
 }
 
-export function scan(source = runKnip) {
+export function scan(source = () => runKnip()) {
   const { status, signal, error, stdout, stderr } = source();
   if (error) throw error;
   const diagnostic = stripVTControlCharacters(`${stderr}\n${stdout}`)
@@ -54,12 +76,20 @@ export function scan(source = runKnip) {
           continue;
         }
         if (!nonempty(item?.name)) throw new Error(`Missing ${kind} name in ${row.file}`);
-        const name = item.namespace ? `${item.namespace}.${item.name}` : item.name;
+        // Of a member, knip's namespace is the declared enum or namespace. Of an export or a type it is
+        // the name that some importer gave to the whole module, which says nothing about the declaration.
+        const parent = kind.endsWith("Members") ? item.namespace : undefined;
+        const name = parent ? `${parent}.${item.name}` : item.name;
         keys.add(JSON.stringify([kind, row.file, name]));
       }
     }
   }
   return keys;
+}
+
+/** The exports and types of the production run that the first run does not report. */
+export function testOnly(production, all) {
+  return new Set([...production.difference(all)].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0])));
 }
 
 function baselineKeys(doc) {
@@ -96,20 +126,20 @@ function readLocal(file) {
 
 const runGit = (args) => execFileSync("git", args, options);
 
-export function changesRecord(event, git = runGit) {
+export function changesRecord(event, git = runGit, record = path) {
   if (event !== "pull_request") return false;
   // The merge commit's first parent can be newer than the event's base.
-  return git(["diff", "--name-only", "HEAD^1", "--", path]) !== "";
+  return git(["diff", "--name-only", "HEAD^1", "--", record]) !== "";
 }
 
-export function readBase(ref, git = runGit, read = readLocal) {
+export function readBase(ref, git = runGit, read = readLocal, record = path) {
   if (!ref.trim()) throw new Error("Missing base ref");
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   const exists = (file) => git(["ls-tree", "--name-only", commit, "--", file]).trim() !== "";
   const show = (file) => git(["show", `${commit}:${file}`]);
-  if (!exists(path)) return null;
-  const doc = JSON.parse(show(path));
-  if (doc === null) throw new Error(`Invalid ${path} at ${ref}`);
+  if (!exists(record)) return null;
+  const doc = JSON.parse(show(record));
+  if (doc === null) throw new Error(`Invalid ${record} at ${ref}`);
   const changes = [];
   if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
   const config = exists("knip.json") ? JSON.parse(show("knip.json")) : null;
@@ -130,16 +160,19 @@ export function readBase(ref, git = runGit, read = readLocal) {
   return { ...doc, changes, canAdd };
 }
 
-export function check(doc, current, base, mode, recordChanged = false) {
+/** `otherBase` is the other record at the base. */
+export function check(doc, current, base, mode, recordChanged = false, otherBase = null) {
   const listed = baselineKeys(doc);
+  // A name that one of the two records held at the base is not new; it may have moved.
+  const held = new Set([base, otherBase].flatMap((record) => (record === null ? [] : [...baselineKeys(record)])));
   let findings = listed;
   if (mode === "--init") findings = current;
-  if (mode === "--write") findings = listed.intersection(current);
+  if (mode === "--write") findings = listed.union(held).intersection(current);
   const errors = [];
   const changes = base?.changes ?? [];
   const notices = [];
   if (base !== null) {
-    const added = findings.difference(baselineKeys(base));
+    const added = findings.difference(held);
     for (const key of added) {
       if (!changes.length) {
         errors.push(`Baseline grew ${key}. Only a change to the knip version or knip.json may add entries.`);
@@ -152,6 +185,10 @@ export function check(doc, current, base, mode, recordChanged = false) {
     }
   }
   const unlisted = current.difference(findings);
+  if (unlisted.intersection(held).size) {
+    errors.push("A record at the base held one of these names. Set UNUSED_CODE_RATCHET_BASE to the base and run " +
+      "node scripts/audit/unused-code-ratchet.mjs --write to move it.");
+  }
   for (const key of unlisted) {
     errors.push(`New unused ${key}. Remove it or use it.`);
   }
@@ -173,21 +210,35 @@ export function check(doc, current, base, mode, recordChanged = false) {
 function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (rest.length || ![undefined, "--write", "--init"].includes(mode)) throw new Error("Unknown arguments");
-  const doc = JSON.parse(readFileSync(path, "utf8"));
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
-  const base = ref === undefined ? null : readBase(ref);
-  const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME);
-  const { errors, findings, notice } = check(doc, scan(), base, mode, recordChanged);
-  if (notice) console.log(`[unused-code-ratchet] ${notice}`);
-  if (mode === "--write" || (mode === "--init" && !errors.length)) {
-    writeFileSync(path, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
-  }
-  if (errors.length) {
-    console.error(errors.join("\n"));
-    process.exitCode = 1;
-    return;
-  }
-  console.log(`[unused-code-ratchet] OK — ${findings.length} listed findings`);
+  const all = scan();
+  const runs = [
+    { record: path, label: "unused-code-ratchet", current: all },
+    {
+      record: testOnlyPath, label: "unused-code-ratchet test-only", hint: testOnlyHint,
+      current: testOnly(scan(() => runKnip("--production")), all),
+    },
+  ].map((run) => ({
+    ...run,
+    doc: JSON.parse(readFileSync(run.record, "utf8")),
+    base: ref === undefined ? null : readBase(ref, runGit, readLocal, run.record),
+  }));
+  runs.forEach(({ record, label, hint, current, doc, base }, index) => {
+    const recordChanged = !mode && changesRecord(process.env.GITHUB_EVENT_NAME, runGit, record);
+    const { errors, findings, notice } = check(doc, current, base, mode, recordChanged, runs[1 - index].base);
+    if (notice) console.log(`[${label}] ${notice}`);
+    if (mode === "--write" || (mode === "--init" && !errors.length)) {
+      writeFileSync(record, JSON.stringify({ reasons: doc.reasons, findings }, null, 2) + "\n");
+    }
+    if (errors.length) {
+      // A stale entry is no new finding, so the ways out of one do not fit it.
+      const finding = hint && errors.some((error) => /^(New unused|Baseline grew) /.test(error));
+      console.error([...(finding ? [`[${label}] ${hint}`] : []), ...errors].join("\n"));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`[${label}] OK — ${findings.length} listed findings`);
+  });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

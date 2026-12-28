@@ -99,6 +99,7 @@ import {
   checkManifestShape,
   hostPeerValueImportFindings,
   readmeFindings,
+  sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
   candidateFile,
@@ -108,6 +109,7 @@ import {
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -1056,7 +1058,7 @@ async function proveSplitsAtBase({ repoRoot, ref, base, head }) {
  * lacks it fails closed.
  */
 export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, env = process.env, headList } = {}) {
-  const { compareFloorWithBase, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
+  const { compareFloorWithBase, introducesList, readFileAtBase } = await import("../audit/lib/floor-base-guard.mjs");
   const gate = "extension-conformance-gate";
   const result = compareFloorWithBase({
     gate,
@@ -1091,12 +1093,8 @@ export async function checkBaselineAgainstBase({ repoRoot = DEFAULT_SDK_ROOT, en
     }
     result.lines.push(...notices);
   }
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(repoRoot, result.ref, BASELINE_REL).ok) {
-    const scriptAtBase = readFileAtBase(repoRoot, result.ref, SCRIPT_REL);
-    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(BASELINE_REL) : /is not on the base/.test(scriptAtBase.reason);
-    if (introducing) {
-      return { ok: true, lines: [`[${gate}] the base "${result.ref}" holds neither the list ${BASELINE_REL} nor a script that names it: the introducing change; nothing to compare.`] };
-    }
+  if (result.status === "unreadable" && result.ref && introducesList(repoRoot, result.ref, { list: BASELINE_REL, script: SCRIPT_REL, unnamed: true })) {
+    return { ok: true, lines: [`[${gate}] the base "${result.ref}" holds neither the list ${BASELINE_REL} nor a script that names it: the introducing change; nothing to compare.`] };
   }
   return result;
 }
@@ -1154,6 +1152,13 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   }
 
   const findings = [
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install.
+    ...fileNameCaseFindings(pkg, regularFiles, {
+      published: resolvePacklist(packageDir).files ?? regularFiles,
+      readme: true,
+    }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
     ...checkManifest(packageDir, pkg, rules),
     ...checkCtxPorts(packageDir, rules, pkg),
@@ -1208,6 +1213,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
     findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+    findings.push(...sdkCopyFindings(pkg, published));
     findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).

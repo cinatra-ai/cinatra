@@ -713,11 +713,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       scheduledAt: z
         .string()
         .datetime()
+        .nullable()
         .optional()
         .describe(
           "ISO datetime when scheduled triggers fire. Required for triggerType='scheduled'.",
         ),
       cronExpression: z.string().max(256)
+        .nullable()
         .optional()
         .describe(
           "Cron expression (5-field). Required for triggerType='recurring'. Max 256 chars.",
