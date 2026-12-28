@@ -74,7 +74,12 @@ async function post(data: unknown, source: MessageEventSource | null, origin = w
     await Promise.resolve();
   });
 }
-const ticked = (item: string, rows: unknown) => ({ type: MESSAGE_TYPE, item, rows, reader: "mark-1" });
+/** One document's report of all its ticks, from the address the frame has now unless another is named. */
+const reported = (items: unknown, address = document.querySelector("iframe")!.src) => ({ type: MESSAGE_TYPE, address, items, reader: "mark-1" });
+const ticked = (item: string, rows: unknown, address?: string) => reported([{ item, rows }], address);
+/** The document of the frame's address has loaded. This environment loads none itself. */
+const loaded = (frame: HTMLIFrameElement) =>
+  Object.defineProperty(frame, "contentDocument", { configurable: true, value: document.implementation.createHTMLDocument() });
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 async function press(name: string): Promise<void> {
   fireEvent.click(button(name));
@@ -125,6 +130,19 @@ describe.each(HOSTS)("on %s", (host) => {
   });
 });
 
+it("a report is the whole state: a list that is gone from it has no ticked row", async () => {
+  const { frames } = await mountCard("page_gate_region", { gate: ["rev-1"] });
+  const source = frames()[0].contentWindow;
+  await post(ticked("rev-1", ["r1"]), source);
+  expect(button("Continue").disabled).toBe(false);
+  await post(reported([]), source);
+  // red-first-expect: expected false to be true
+  expect(button("Continue").disabled).toBe(true);
+  await post(ticked("rev-1", ["r2"]), source);
+  await press("Continue");
+  expect(posted.map((body) => body.tickedRows)).toEqual([{ representationRevisionId: "rev-1", rows: ["r2"], reader: "mark-1" }]);
+});
+
 it("a message from another frame or in another form changes nothing", async () => {
   const { frames } = await mountCard("page_gate_region", { gate: ["rev-1"] });
   const first = frames()[0].contentWindow;
@@ -136,7 +154,8 @@ it("a message from another frame or in another form changes nothing", async () =
   await post(ticked("rev-1", ["r9"]), first, "https://evil.example");
   await post(ticked("rev-1", [{ key: "r9" }]), first);
   await post({ ...ticked("rev-1", ["r9"]), values: ["a value"] }, first);
-  await post({ type: MESSAGE_TYPE, item: "rev-1", rows: ["r9"] }, first);
+  await post(reported([{ item: "rev-1", rows: ["r9"], values: ["a value"] }]), first);
+  await post({ type: MESSAGE_TYPE, address: frames()[0].src, items: [{ item: "rev-1", rows: ["r9"] }] }, first);
   await press("Continue");
   // red-first-expect: to deeply equal
   expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-1", rows: ["r1"], reader: "mark-1" });
@@ -149,6 +168,7 @@ it("the review of a new version starts without the ticks of the earlier one", as
   expect(button("Continue").disabled).toBe(true);
   await show("successor");
   expect(button("Continue").disabled).toBe(false);
+  loaded(frames()[0]);
   await post(ticked("rev-2", ["r1", "r2"]), frames()[0].contentWindow);
   await press("Continue");
   expect(posted[0].tickedRows).toEqual({ representationRevisionId: "rev-2", rows: ["r1", "r2"], reader: "mark-1" });
@@ -158,12 +178,14 @@ it("another person on the same open review does not send the ticks of the one be
   const person = (name: string): LifecycleCardAuth => ({ headers: () => ({ "X-Cinatra-Widget-User-Token": name }), credentials: "omit" });
   const { frames, show } = await mountCard("site_widget", { gate: ["rev-1"] });
   await show("gate", person("first"));
+  loaded(frames()[0]);
   await post(ticked("rev-1", ["r1"]), frames()[0].contentWindow);
   expect(button("Continue").disabled).toBe(false);
   await show("gate", person("second"));
   // Not "no ticks": that would let every row go on under boxes that say otherwise.
   // red-first-expect: expected false to be true
   expect(button("Continue").disabled).toBe(true);
+  loaded(frames()[0]);
   await post(ticked("rev-1", ["r1", "r2"]), frames()[0].contentWindow);
   await press("Continue");
   expect(posted).toHaveLength(1);
@@ -175,6 +197,7 @@ describe.each(HOSTS)("the ticks go with the document that reported them, on %s",
   async function waitsForAReport(frames: () => HTMLIFrameElement[]): Promise<void> {
     expect(button("Comment").disabled).toBe(false);
     expect(button("Regenerate").disabled).toBe(false);
+    loaded(frames()[0]);
     await post(ticked("rev-1", ["r1", "r2"]), frames()[0].contentWindow);
     await press("Continue");
     expect(posted.map((body) => body.tickedRows)).toEqual([
@@ -192,6 +215,48 @@ describe.each(HOSTS)("the ticks go with the document that reported them, on %s",
       await settle();
       expect(frames()[0]).toBe(before);
       expect(before.src).not.toBe(address);
+      // red-first-expect: expected false to be true
+      expect(button("Continue").disabled).toBe(true);
+      // The earlier document still stands in the frame and speaks late, then so does
+      // what it had sent before the next one stood there.
+      await post(ticked("rev-1", ["r1"], address), before.contentWindow);
+      expect(button("Continue").disabled).toBe(true);
+      loaded(before);
+      await post(ticked("rev-1", ["r1"], address), before.contentWindow);
+      expect(button("Continue").disabled).toBe(true);
+      await waitsForAReport(frames);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+  });
+
+  it("the address before, while the document that had it still stands", async () => {
+    const { frames } = await mountCard(host, { gate: ["rev-1"] });
+    const frame = frames()[0];
+    const address = frame.src;
+    await post(ticked("rev-1", ["r1"]), frame.contentWindow);
+    try {
+      document.documentElement.classList.add("dark");
+      await settle();
+      expect(frame.src).not.toBe(address);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+    await settle();
+    expect(frame.src).toBe(address);
+    await post(ticked("rev-1", ["r1"], address), frame.contentWindow);
+    // red-first-expect: expected false to be true
+    expect(button("Continue").disabled).toBe(true);
+    await waitsForAReport(frames);
+  });
+
+  it("a late report before any other: Continue waits, and does not let every row go on", async () => {
+    const { frames } = await mountCard(host, { gate: ["rev-1"] });
+    const address = frames()[0].src;
+    try {
+      document.documentElement.classList.add("dark");
+      await settle();
+      await post(ticked("rev-1", ["r1"], address), frames()[0].contentWindow);
       // red-first-expect: expected false to be true
       expect(button("Continue").disabled).toBe(true);
       await waitsForAReport(frames);

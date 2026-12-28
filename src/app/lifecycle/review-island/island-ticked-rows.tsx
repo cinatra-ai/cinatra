@@ -15,9 +15,13 @@
 // AN ATTRIBUTE, NOT AN EVENT: a view may be on screen before this listener is, and
 // a state that stands in the document is read whenever the listener arrives.
 //
+// EVERY REPORT IS THE WHOLE STATE: all items that have ticks in the document at that
+// moment, under the document's own address. A list that is taken away, or replaced by
+// an error, is missing from the next report, so its rows are no longer ticked.
+//
 // An attribute that cannot be read, or a second one under the same item, counts as
-// no ticked row, so the card does not go on with rows nobody chose. A view that
-// draws no such attribute posts nothing, and its item is reviewed as ever.
+// no ticked row, so the card does not go on with rows nobody chose. A document that
+// never draws such an attribute posts nothing, and its item is reviewed as ever.
 // ---------------------------------------------------------------------------
 
 import { useEffect } from "react";
@@ -45,21 +49,22 @@ export function IslandTickedRowsReporter({ reader }: { reader: string }): null {
   useEffect(() => {
     // Not framed: there is no card to tell.
     if (window.parent === window) return;
-    const told = new Map<string, string>();
-    const tell = (item: string, rows: string[]) =>
-      window.parent.postMessage({ type: ISLAND_TICKED_ROWS_MESSAGE_TYPE, item, rows, reader }, window.location.origin);
+    // Which document speaks: the card takes a report only from the one it shows now.
+    const address = document.URL;
+    let told = "[]";
+    const tell = (items: Array<{ item: string; rows: string[] }>) => {
+      const state = JSON.stringify(items);
+      if (state === told) return;
+      told = state;
+      window.parent.postMessage({ type: ISLAND_TICKED_ROWS_MESSAGE_TYPE, address, items, reader }, window.location.origin);
+    };
     const report = () => {
       const ticked = new Map<string, string[]>();
       for (const element of document.querySelectorAll(`[${TICKED_ROWS_ATTRIBUTE}]`)) {
         const item = itemOf(element);
         if (item !== null) ticked.set(item, ticked.has(item) ? [] : tickedRowsOf(element));
       }
-      for (const [item, rows] of ticked) {
-        const state = JSON.stringify(rows);
-        if (told.get(item) === state) continue;
-        told.set(item, state);
-        tell(item, rows);
-      }
+      tell([...ticked].map(([item, rows]) => ({ item, rows })));
     };
     const observer = new MutationObserver(report);
     observer.observe(document.body, {
@@ -70,10 +75,7 @@ export function IslandTickedRowsReporter({ reader }: { reader: string }): null {
     });
     // A document that reloads itself takes its ticks with it: until the next one
     // reports, no row is ticked. Then it says its ticks again if it comes back.
-    const leave = () => {
-      for (const item of told.keys()) tell(item, []);
-      told.clear();
-    };
+    const leave = () => tell([]);
     window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", report);
     report();
@@ -81,6 +83,7 @@ export function IslandTickedRowsReporter({ reader }: { reader: string }): null {
       observer.disconnect();
       window.removeEventListener("pagehide", leave);
       window.removeEventListener("pageshow", report);
+      leave();
     };
   }, [reader]);
   return null;

@@ -1,13 +1,14 @@
 // cinatra#7947 — the ticked rows on the server's road to the ONE decision core: the
 // decide route, the shared input validator, the decision helper, and the read of the
 // reviewed version's rows.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
 
-const p = vi.hoisted(() => ({ commit: vi.fn(), text: vi.fn(), targets: [{ artifactId: "list", representationRevisionId: "rev-2" }] }));
+const p = vi.hoisted(() => ({ commit: vi.fn(), text: vi.fn(), recorded: "", stored: Buffer.alloc(0), targets: [{ artifactId: "list", representationRevisionId: "rev-2" }] }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   enforceReviewRunAccess: async () => ({ ok: true }),
@@ -27,6 +28,28 @@ vi.mock("@/app/artifacts/[id]/review-target-prepare", () => ({
   bindArtifactReviewPorts: () => ({ revisionMember: () => ({ mime: "application/json" }), readArtifact: () => ({ kind: "absent" }) }),
 }));
 vi.mock("@/lib/artifacts/artifact-representation-text", () => ({ readArtifactRepresentationText: p.text }));
+
+// What the real reader reads: the record of the version, and the bytes that lie there now.
+vi.mock("@/lib/artifacts/artifact-service", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  getArtifact: () => ({ latestRepresentationRevisionId: "rev-2" }),
+}));
+vi.mock("@/lib/artifacts/artifact-read", () => ({
+  resolveArtifactVersionForServe: () => ({
+    mime: "application/json",
+    storageKey: "list",
+    sizeBytes: Buffer.byteLength(p.recorded),
+    sha256: createHash("sha256").update(p.recorded).digest("hex"),
+  }),
+}));
+vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
+  createLocalDiskBlobStore: () => ({
+    openRangeByStorageKey: async ({ start, end }: { start: number; end: number }) => ({
+      stream: [p.stored.subarray(start, end + 1)],
+      totalSize: p.stored.length,
+    }),
+  }),
+}));
 
 import { encodeLifecycleGateRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
@@ -88,6 +111,29 @@ describe("the ticked rows of a Continue", () => {
     p.text.mockResolvedValue({ text: LIST, truncated: true });
     expect(await decide({ disposition: "continue", ...ticks(["a"]) })).toBe("error");
     expect(p.commit).not.toHaveBeenCalled();
+  });
+
+  it("are checked against the bytes that were recorded, never against others in their place", async () => {
+    const real = await vi.importActual<{ readArtifactRepresentationText: (input: unknown) => Promise<unknown> }>(
+      "@/lib/artifacts/artifact-representation-text",
+    );
+    p.text.mockImplementation(real.readArtifactRepresentationText);
+    p.recorded = LIST;
+    const otherKeys = LIST.replace('"key":"c"', '"key":"z"');
+    expect(otherKeys).toHaveLength(LIST.length);
+    const notText = Buffer.from(LIST);
+    notText[LIST.indexOf("value of a")] = 0xff;
+    for (const stored of [Buffer.from(otherKeys), Buffer.from(JSON.stringify({ rows: [{ key: "z" }] })), notText]) {
+      p.stored = stored;
+      for (const row of ["a", "z"]) {
+        // red-first-expect: expected 400 to be
+        expect(await decide({ disposition: "continue", ...ticks([row]) })).toBe("error");
+      }
+    }
+    expect(p.commit).not.toHaveBeenCalled();
+    p.stored = Buffer.from(LIST);
+    expect(await decide({ disposition: "continue", ...ticks(["c"]) })).toBe("decided");
+    expect(p.commit.mock.calls[0][0].auditRows).toMatchObject([{ tickedRows: ["c"] }]);
   });
 
   it("are refused, and nothing is stored, from a frame drawn for another person, organization or review", async () => {

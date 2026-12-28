@@ -240,7 +240,13 @@ export function bindSubmitDecisionPorts(ctx: ReviewActorContext): SubmitDecision
     readItemRowKeys: async (target) => {
       const { readArtifactRepresentationText } = await import("@/lib/artifacts/artifact-representation-text");
       const { readArtifactItemRowKeys } = await import("@/lib/artifacts/artifact-item-rows");
-      const read = await readArtifactRepresentationText({ orgId: ctx.orgId, actor: kernelActor, ...target });
+      const read = await readArtifactRepresentationText({
+        orgId: ctx.orgId,
+        actor: kernelActor,
+        ...target,
+        // The keys of the version as it was recorded, never of bytes that took its place.
+        wholeAsRecorded: true,
+      });
       // A cut text would hide rows: refuse it, never read it as a shorter list.
       if (read.truncated) throw new Error("the reviewed list is too long to be read whole");
       return readArtifactItemRowKeys(read.text);

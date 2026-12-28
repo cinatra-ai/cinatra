@@ -42,7 +42,11 @@ function add(parent: Element, attrs: Record<string, string>): HTMLElement {
 }
 const item = (key: string, parent: Element = document.body) => add(parent, { "data-island-target-key": key });
 const view = (parent: Element, rows: string) => add(parent, { "data-ticked-rows": rows });
-const told = (key: string, rows: string[]) => [{ type: MESSAGE_TYPE, item: key, rows, reader: "mark" }, window.location.origin];
+/** One report: every item with ticks, each as [item, rows]. */
+const told = (...items: Array<[string, string[]]>) => [
+  { type: MESSAGE_TYPE, address: document.URL, items: items.map(([key, rows]) => ({ item: key, rows })), reader: "mark" },
+  window.location.origin,
+];
 const settle = () => act(async () => void (await Promise.resolve()));
 
 it("tells the ticks of a view that is on screen before the reporter, and of one that comes later", async () => {
@@ -50,10 +54,10 @@ it("tells the ticks of a view that is on screen before the reporter, and of one 
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
   render(<IslandTickedRowsReporter reader="mark" />);
-  expect(posted).toEqual([told("rev-a", ["r1", "r2"])]);
+  expect(posted).toEqual([told(["rev-a", ["r1", "r2"]])]);
   view(item("rev-b"), '["x"]');
   await settle();
-  expect(posted.slice(1)).toEqual([told("rev-b", ["x"])]);
+  expect(posted.slice(1)).toEqual([told(["rev-a", ["r1", "r2"]], ["rev-b", ["x"]])]);
 });
 
 it("tells each change once, and nothing when only the drawing changes", async () => {
@@ -67,7 +71,7 @@ it("tells each change once, and nothing when only the drawing changes", async ()
   await settle();
   list.setAttribute("data-ticked-rows", "[]");
   await settle();
-  expect(posted.slice(1)).toEqual([told("rev-a", ["r2"]), told("rev-a", [])]);
+  expect(posted.slice(1)).toEqual([told(["rev-a", ["r2"]]), told(["rev-a", []])]);
 });
 
 it("names the host's item, not one the view draws, and counts what it cannot read as no ticked row", async () => {
@@ -80,7 +84,7 @@ it("names the host's item, not one the view draws, and counts what it cannot rea
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
   render(<IslandTickedRowsReporter reader="mark" />);
-  expect(posted).toEqual([told("rev-a", ["r1"]), told("rev-c", []), told("rev-d", []), told("rev-e", [])]);
+  expect(posted).toEqual([told(["rev-a", ["r1"]], ["rev-c", []], ["rev-d", []], ["rev-e", []])]);
 });
 
 it("tells nothing for an item without ticks, for ticks outside every item, and when nobody frames it", async () => {
@@ -97,15 +101,32 @@ it("tells nothing for an item without ticks, for ticks outside every item, and w
   expect(posted).toEqual([]);
 });
 
+it.each([
+  ["its attribute is taken away", (list: HTMLElement) => list.removeAttribute("data-ticked-rows")],
+  ["an error stands in its place", (list: HTMLElement) => list.replaceWith(add(document.body, { role: "alert" }))],
+])("an item is missing from the next report when %s", async (_, change) => {
+  const list = view(item("rev-a"), '["r1"]');
+  view(item("rev-b"), '["x"]');
+  // red-first-expect: Cannot find module
+  const { IslandTickedRowsReporter } = await loadRoad();
+  render(<IslandTickedRowsReporter reader="mark" />);
+  change(list);
+  await settle();
+  expect(posted.slice(1)).toEqual([told(["rev-b", ["x"]])]);
+  document.querySelector("[data-ticked-rows]")!.remove();
+  await settle();
+  expect(posted.slice(2)).toEqual([told()]);
+});
+
 it("says that no row is ticked when the document leaves, and its ticks again when it comes back", async () => {
   view(item("rev-a"), '["r1","r2"]');
   // red-first-expect: Cannot find module
   const { IslandTickedRowsReporter } = await loadRoad();
   render(<IslandTickedRowsReporter reader="mark" />);
   window.dispatchEvent(new Event("pagehide"));
-  expect(posted.slice(1)).toEqual([told("rev-a", [])]);
+  expect(posted.slice(1)).toEqual([told()]);
   window.dispatchEvent(new Event("pageshow"));
-  expect(posted.slice(2)).toEqual([told("rev-a", ["r1", "r2"])]);
+  expect(posted.slice(2)).toEqual([told(["rev-a", ["r1", "r2"]])]);
 });
 
 it("the island document mounts the reporter", () => {
