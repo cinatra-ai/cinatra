@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const query = vi.fn();
-const runPostgresQueriesSync = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync }));
-vi.mock("@/lib/database", () => ({ getPostgresConnectionString: () => "postgres://test", postgresSchema: "cinatra" }));
 beforeEach(() => {
   query.mockReset();
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
@@ -22,17 +19,24 @@ const insert = async () => (await import("../connection-identity-store")).insert
 
 it("brings the former identity of the same owner back instead of writing a new one", async () => {
   query.mockResolvedValueOnce({ rows: [row] });
-  expect(await insert()).toMatchObject({ id: "row-1", ownerUserId: "u-1", created: true, revived: true });
+  expect(await insert()).toMatchObject({ id: "row-1", ownerUserId: "u-1", created: true });
   expect(query).toHaveBeenCalledOnce();
   const [sql, values] = query.mock.calls[0];
   // The whole statement: the last former row of exactly this connection and
   // owner, and only while no live row holds the connection.
   const table = `"cinatra"."nango_connection"`;
-  expect(sql.replace(/\s+/g, " ").replace(/ RETURNING .*/, "")).toBe(
-    `UPDATE ${table} SET deleted_at = NULL, ended_by_disconnect = NULL WHERE deleted_at IS NOT NULL AND ended_by_disconnect AND id = (SELECT id FROM ${table} ` +
+  const columns = Object.keys(row).join(", ");
+  expect(sql.replace(/\s+/g, " ").replaceAll(columns, "<columns>")).toBe(
+    `WITH revived AS ( UPDATE ${table} SET deleted_at = NULL, ended_by_disconnect = NULL ` +
+      `WHERE deleted_at IS NOT NULL AND ended_by_disconnect AND id = (SELECT id FROM ${table} ` +
       "WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2 AND connector_key = $3 " +
       "AND connection_id = $4 AND owner_user_id = $5 AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 1) " +
-      `AND NOT EXISTS (SELECT 1 FROM ${table} WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL)`,
+      `AND NOT EXISTS (SELECT 1 FROM ${table} WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL) ` +
+      "RETURNING <columns> ), untouched AS ( " +
+      // In the same write: only a default sharing that nobody had touched goes.
+      `DELETE FROM "cinatra"."extension_access_policy" AS stored USING revived ` +
+      "WHERE stored.resource_kind = 'connection' AND stored.resource_id = revived.id::text " +
+      "AND stored.policy ->> 'seededDefault' = 'true' ) SELECT <columns> FROM revived",
   );
   expect(values).toEqual([null, "@example/a", "a", "c-1", "u-1"]);
 });
@@ -64,20 +68,4 @@ it("passes any other store error on", async () => {
   query.mockRejectedValueOnce(new Error("the store is unreachable"));
   await expect(insert()).rejects.toThrow("the store is unreachable");
   expect(query).toHaveBeenCalledOnce();
-});
-
-it.each([
-  ["replaces only an untouched default when asked to", { replaceUntouched: true },
-    "DO UPDATE SET policy = EXCLUDED.policy, updated_at = now() " +
-      "WHERE extension_access_policy.policy ->> 'seededDefault' = 'true' RETURNING resource_id"],
-  ["leaves every stored sharing alone otherwise", undefined, "DO NOTHING RETURNING resource_id"],
-])("%s", async (_, options, onConflict) => {
-  runPostgresQueriesSync.mockReturnValueOnce([{ rows: [], rowCount: 0 }]);
-  const { seedExtensionAccessPolicyIfAbsent } = await import("../permissions-store");
-  const policy: Parameters<typeof seedExtensionAccessPolicyIfAbsent>[2] = {
-    runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
-  };
-  expect(await seedExtensionAccessPolicyIfAbsent("connection", "row-1", policy, "u-1", options)).toBe(false);
-  const [{ text }] = runPostgresQueriesSync.mock.lastCall![0].queries;
-  expect(text.replace(/\s+/g, " ").split("ON CONFLICT (resource_kind, resource_id) ")[1]).toBe(onConflict);
 });

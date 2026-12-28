@@ -190,13 +190,7 @@ export async function registerSavedConnectionIdentity(input: {
         }
       : defaultAccessPolicyForKind("connection");
   const policy = { ...basePolicy, seededDefault: true };
-  if (row.revived) {
-    // A former registration brings the sharing a person set on it. A seed that
-    // nobody touched is no choice: what THIS save asks for takes its place.
-    await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId, { replaceUntouched: true });
-  } else {
-    await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId);
-  }
+  await seedExtensionAccessPolicyIfAbsent("connection", row.id, policy, ownerUserId);
   return row;
 }
 

@@ -98,8 +98,10 @@ export async function POST(
       },
       resolveAction: (packageName, action) =>
         resolveExtensionUiAction(packageName, action),
-      around: (packageName, run) =>
-        runEndingDisconnectedRegistrations({ packageName, actionId, actor }, run),
+      around: async (run) => {
+        const install = await loadRow(installId);
+        return install ? runEndingDisconnectedRegistrations({ install, actionId, actor }, run) : run();
+      },
       // NON-DEFAULT installs serve their version-keyed retained action,
       // fail-closed (a refuse never falls through to the default's action).
       resolveVersionedAction: (packageName, version, action) => {

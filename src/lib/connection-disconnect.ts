@@ -12,22 +12,33 @@ import {
   listConnectionIdentitiesOfConnector,
   softDeleteNangoConnection,
 } from "@cinatra-ai/extensions/connection-identity-store";
+import type { readInstalledExtensionById } from "@cinatra-ai/extensions/canonical-store";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
 import { hasSavedRecord } from "@/lib/connection-identity-seam";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import { resolveRuntimeConnectorUiRecord } from "@/lib/extension-install-resolution";
 
 type Action = {
-  packageName: string;
+  /** The addressed installation: several versions of a connector can be installed. */
+  install: NonNullable<Awaited<ReturnType<typeof readInstalledExtensionById>>>;
   actionId: string;
   actor: Parameters<typeof resolveRuntimeConnectorUiRecord>[1];
 };
 
-/** The same manifest the setup page draws its buttons from. */
-async function isDisconnect({ packageName, actionId, actor }: Action): Promise<boolean> {
-  const manifest =
-    (await resolveRuntimeConnectorUiRecord(packageName, actor)) ?? STATIC_EXTENSION_MANIFEST[packageName];
-  const render = chooseConnectorUiRender(manifest);
+/** The role that the manifest of exactly this installation gives the action. */
+async function isDisconnect({ install, actionId, actor }: Action): Promise<boolean> {
+  const { makeDefaultInstallAnchorsResolver } = await import("@/lib/extension-install-anchor");
+  const anchorsOf = await makeDefaultInstallAnchorsResolver(install.organizationId, "exact-org", {
+    readGrant: async () => null,
+  });
+  const own = await resolveRuntimeConnectorUiRecord(install.packageName, actor, {
+    resolveTrustAnchor: async (name) => (await anchorsOf(name)).find((anchor) => anchor.installId === install.id) ?? null,
+  });
+  // The image's manifest speaks for the default installation of its own version
+  // only. Without a manifest of its own, an installation has no disconnect.
+  const image = STATIC_EXTENSION_MANIFEST[install.packageName];
+  const isImage = install.isDefault !== false && image?.version === install.version;
+  const render = chooseConnectorUiRender(own ?? (isImage ? image : null));
   if (render.kind !== "schema-config") return false;
   const fields = [render.surface.fields, ...(render.surface.tabs ?? []).map((tab) => tab.fields)].flat();
   return fields.some(
@@ -50,7 +61,7 @@ export async function runEndingDisconnectedRegistrations(
   action: Action,
   run: () => unknown,
 ): Promise<unknown> {
-  const { packageName } = action;
+  const { packageName } = action.install;
   const before = await guarded(packageName, [], async () =>
     (await listConnectionIdentitiesOfConnector(packageName)).filter(hasSavedRecord),
   );

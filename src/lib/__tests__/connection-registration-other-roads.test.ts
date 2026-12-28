@@ -90,7 +90,7 @@ beforeEach(() => {
   state.policies.clear();
   state.sharingFails = false;
   vi.stubGlobal("__cinatraConnectionIdentityPool", {
-    query: (sql: string, values: unknown[]) => queryConnectionTable(state.rows, sql, values),
+    query: (sql: string, values: unknown[]) => queryConnectionTable(state.rows, sql, values, state.policies),
   });
   vi.stubGlobal("fetch", async () => ({ ok: true, status: 200 }));
 });

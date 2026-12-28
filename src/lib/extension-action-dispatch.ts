@@ -87,7 +87,7 @@ export type DispatchExtensionUiActionDeps = {
    * It is part of the bounded run: a handler that settles after the bound has
    * passed still gets the host's part.
    */
-  around?: (packageName: string, run: () => unknown) => Promise<unknown>;
+  around?: (run: () => unknown) => Promise<unknown>;
   /**
    * How long to wait for the action handler before giving up on it and
    * answering the person. Defaults to
@@ -232,7 +232,7 @@ export async function dispatchExtensionUiAction(
   // bounded by this same code instead of by a second spelling of it.
   const { around } = deps;
   const outcome = await runBoundedInExtensionEgressScope(
-    around ? () => around(install.packageName, run) : run,
+    around ? () => around(run) : run,
     timeoutMs,
   );
   if (outcome.kind === "value") {

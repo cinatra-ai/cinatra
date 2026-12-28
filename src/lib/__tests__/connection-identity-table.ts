@@ -11,6 +11,7 @@ export async function queryConnectionTable(
   rows: ConnectionRow[],
   sql: string,
   values: unknown[],
+  policies: Map<string, Record<string, unknown>>,
 ): Promise<{ rows: ConnectionRow[] }> {
   const live = (key: unknown, id: unknown) =>
     rows.filter((row) => !row.deleted_at && row.connector_key === key && row.connection_id === id);
@@ -33,6 +34,7 @@ export async function queryConnectionTable(
     if (!last || (sql.includes("AND ended_by_disconnect") && !last.ended_by_disconnect)) return { rows: [] };
     last.deleted_at = null;
     if (sql.includes("ended_by_disconnect = NULL")) last.ended_by_disconnect = null;
+    if (sql.includes("DELETE FROM") && policies.get(last.id)?.seededDefault) policies.delete(last.id);
     return { rows: [last] };
   }
   if (sql.includes("SET deleted_at = now()")) {

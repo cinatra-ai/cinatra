@@ -17,72 +17,91 @@ const state = vi.hoisted(() => ({
   saved: [] as string[],
   role: "disconnect" as string | undefined,
   storeFails: "" as "" | "reading" | "ending",
-  place: "fields" as "fields" | "tab" | "image",
+  place: "image fields" as "image fields" | "image tab" | "store fields" | "store tab",
+  installs: [] as Record<string, unknown>[],
+  trusted: true,
+  sharingFails: false,
   connectedMeanwhile: false,
 }));
 
 const query = async (sql: string, values: unknown[]) => {
   if (state.storeFails === "ending" && sql.includes("SET deleted_at = now()")) throw new Error("the store is unreachable");
   if (state.storeFails === "reading" && sql.includes("connector_package_id = $1")) throw new Error("the store is unreachable");
-  return queryConnectionTable(state.rows, sql, values);
+  return queryConnectionTable(state.rows, sql, values, state.policies);
 };
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
-  seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>, _by: string, options?: { replaceUntouched?: boolean }) => {
-    const stored = state.policies.get(id);
-    if (stored && !(options?.replaceUntouched && stored.seededDefault)) return false;
+  seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>) => {
+    if (state.sharingFails) throw new Error("the store is unreachable");
+    if (state.policies.has(id)) return false;
     state.policies.set(id, policy);
     return true;
   },
 }));
-vi.mock("@cinatra-ai/extensions/canonical-store", () => {
-  const install = {
-    id: "install-1", packageName: PACKAGE, kind: "connector", status: "active", version: "1.0.0",
-    ownerLevel: "platform", ownerId: null, organizationId: null, isDefault: true,
-    connectorConnectionDeclaration: { connectionKeys: [KEY] },
-  };
-  return {
-    readInstalledExtensionById: async (id: string) => (id === install.id ? install : null),
-    readInstalledExtensionsByPackageName: async (name: string) => (name === PACKAGE ? [install] : []),
-    listInstalledExtensions: async () => [install],
-  };
-});
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  readInstalledExtensionById: async (id: string) => state.installs.find((install) => install.id === id) ?? null,
+  readInstalledExtensionsByPackageName: async (name: string) => (name === PACKAGE ? state.installs : []),
+  listInstalledExtensions: async () => state.installs,
+}));
 vi.mock("@cinatra-ai/extensions/enforce-extension-access", () => ({ canExtensionAccess: async () => ({ allowed: true }) }));
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => ({ user: { id: state.user }, session: { activeOrganizationId: ORG } }),
 }));
 vi.mock("@/lib/extension-host-actor", () => ({ resolveExtensionActorContext: async () => ({ principalId: state.user }) }));
 vi.mock("@/lib/extensions", () => ({}));
-const surface = (place: string) => {
-  const connect = { kind: "named-action", label: "Connect", actionId: "save", role: "connect" };
-  const disconnect = { kind: "named-action", label: "Disconnect", actionId: "clear", ...(state.role ? { role: state.role } : {}) };
+/** A manifest. "swapped": the same two actions with the roles the other way round. */
+const surface = (kind: "fields" | "tab" | "none" | "swapped") => {
+  const [save, clear] = kind === "swapped" ? ["clear", "save"] : ["save", "clear"];
+  const connect = { kind: "named-action", label: "Connect", actionId: save, role: "connect" };
+  const disconnect = { kind: "named-action", label: "Disconnect", actionId: clear, ...(state.role ? { role: state.role } : {}) };
+  const check = { kind: "named-action", label: "Check", actionId: "check" };
   return {
     uiSurface: "schema-config",
     configSchema: {
       title: "Made up",
-      fields: place === "tab" ? [{ kind: "named-action", label: "Check", actionId: "check" }] : [connect, disconnect],
-      ...(place === "tab" ? { tabs: [{ id: "more", label: "More", fields: [connect, disconnect] }] } : {}),
+      fields: kind === "tab" || kind === "none" ? [check] : [connect, disconnect],
+      ...(kind === "tab" ? { tabs: [{ id: "more", label: "More", fields: [connect, disconnect] }] } : {}),
     },
   };
 };
+/** The surface at the place under test, and none at the other one. */
+const surfaceIn = (home: "image" | "store") =>
+  surface(!state.place.startsWith(home) ? "none" : state.place.endsWith("tab") ? "tab" : "fields");
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_MANIFEST: {
     get [PACKAGE]() {
-      return surface("fields");
+      if (state.connectedMeanwhile) state.saved = [ID];
+      return { version: "1.0.0", ...surfaceIn("image") };
     },
   },
 }));
-vi.mock("@/lib/extension-install-resolution", () => ({
-  resolveRuntimeConnectorUiRecord: async () => {
-    if (state.connectedMeanwhile) state.saved = [ID];
-    return state.place === "image" ? null : surface(state.place);
-  },
+// The installed files and the journal of installs; the choice between them is real.
+vi.mock("@/lib/extension-store-io", async (original) => ({
+  ...(await original<object>()),
+  discoverStoreRecordsV2: async () => [
+    { packageName: PACKAGE, kind: "connector", declaredDigest: "digest-of-the-sibling", ...surface("swapped") },
+    { packageName: PACKAGE, kind: "connector", declaredDigest: "digest-of-the-default", ...surfaceIn("store") },
+  ],
+}));
+vi.mock("@/lib/extension-install-ops", async (original) => {
+  const op = async (_: string, __: string | null, version = "0.0.0") =>
+    ({ phase: "finalized", digest: version === "0.0.0" ? "digest-of-the-default" : "digest-of-the-sibling" });
+  return { ...(await original<object>()), readInstallOp: op, readInstallOpForVersion: op };
+});
+vi.mock("@/lib/extension-package-store", async (original) => ({
+  ...(await original<object>()),
+  verifyMaterializedPackageIntegrity: async () => true,
+}));
+vi.mock("@/lib/extension-trust", async (original) => ({
+  ...(await original<object>()),
+  classifyExtensionTrust: () => ({ trusted: state.trusted }),
 }));
 
 import { POST } from "@/app/api/extensions/[installId]/actions/[actionId]/route";
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { __resetExtensionUiRegistry, registerExtensionUiAction } from "@/lib/extension-ui-registry";
+import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { queryConnectionTable, type ConnectionRow } from "./connection-identity-table";
 
@@ -91,15 +110,21 @@ type Surface = {
   clearNangoConnectionRecords(key: string): Promise<void>;
 };
 
+const installed = (id: string, version: string, isDefault: boolean, type: "bundled" | "verdaccio") => ({
+  id, version, isDefault, packageName: PACKAGE, kind: "connector", status: "active",
+  ownerLevel: "platform", ownerId: null, organizationId: null,
+  source: { type, version, integrity: "sha512-made-up", contentHash: "made-up", registryUrl: "https://registry.example.com" },
+  connectorConnectionDeclaration: { connectionKeys: [KEY] },
+});
+
 /** The connector: "save" and "clear" make the same call to drop the record. */
 function registerConnector() {
   const gateway = () =>
     createExtensionHostContext(PACKAGE, ["capabilities"], {}, { imageCode: true })
       .capabilities.resolveProviders(NANGO_SYSTEM_CAPABILITY)[0].impl as Surface;
-  registerExtensionUiAction({
-    packageName: PACKAGE,
+  const actions = [{
     id: "save",
-    handler: async (input) => {
+    handler: async (input: unknown) => {
       if (input === "bad key") {
         await gateway().clearNangoConnectionRecords(KEY);
         return { banner: "error" };
@@ -111,11 +136,9 @@ function registerConnector() {
       });
       return { banner: "saved" };
     },
-  });
-  registerExtensionUiAction({
-    packageName: PACKAGE,
+  }, {
     id: "clear",
-    handler: async (input) => {
+    handler: async (input: unknown) => {
       if (input === "fails") throw new Error("the service is unreachable");
       if (input === "one of two") {
         state.saved = state.saved.filter((id) => id !== ID);
@@ -126,13 +149,19 @@ function registerConnector() {
       if (input === "fails late") throw new Error("the page could not be refreshed");
       return { banner: "cleared" };
     },
-  });
+  }];
+  for (const action of actions) registerExtensionUiAction({ packageName: PACKAGE, ...action });
+  for (const version of ["1.0.0", "2.0.0"]) {
+    const sibling = beginVersionKeyedRegistration(PACKAGE, version);
+    for (const action of actions) sibling.retainUiAction(action);
+    sibling.commit();
+  }
 }
 
-const press = async (actionId: string, input?: string) => {
+const press = async (actionId: string, input?: string, installId = "install-1") => {
   const response = await POST(
     new Request("http://localhost", { method: "POST", body: JSON.stringify(input ?? null) }),
-    { params: Promise.resolve({ installId: "install-1", actionId }) },
+    { params: Promise.resolve({ installId, actionId }) },
   );
   return response.status;
 };
@@ -140,13 +169,14 @@ const live = () => state.rows.filter((row) => !row.deleted_at);
 const narrowed = { runListVisibility: ["team:t-1"], runDataVisibility: ["team:t-1"], runExecuteVisibility: ["team:t-1"] };
 
 beforeEach(async () => {
-  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: "", place: "fields", connectedMeanwhile: false });
+  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: "", place: "image fields", connectedMeanwhile: false, trusted: true, sharingFails: false });
+  state.installs = [installed("install-1", "1.0.0", true, "bundled")];
   state.policies.clear();
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
   __resetCapabilityRegistry();
   __resetExtensionUiRegistry();
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@cinatra-ai/nango-connector",
+    packageName: "@example/connection-service",
     impl: {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),
@@ -195,10 +225,54 @@ it("does not bring back a default sharing that nobody had chosen", async () => {
   expect(JSON.stringify(state.policies.get(row.id))).not.toContain("workspace");
 });
 
-it.each(["tab", "image"] as const)("reads the role where the setup page reads it: %s", async (place) => {
-  state.place = place;
+it("leaves no former default sharing behind when the new one cannot be written", async () => {
+  const [row] = live();
+  state.policies.set(row.id, { runListVisibility: ["workspace"], seededDefault: true });
   expect(await press("clear")).toBe(200);
-  expect(live()).toEqual([]);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  state.sharingFails = true;
+  expect(await press("save", "for me only")).toBe(200);
+  expect(live()).toMatchObject([{ id: row.id }]);
+  expect(state.policies.has(row.id)).toBe(false);
+
+  state.sharingFails = false;
+  expect(await press("save", "for me only")).toBe(200);
+  expect(state.policies.get(row.id)).toMatchObject({ seededDefault: true });
+  expect(JSON.stringify(state.policies.get(row.id))).not.toContain("workspace");
+});
+
+it.each(["image fields", "image tab", "store fields", "store tab"] as const)(
+  "reads the role where the setup page reads it: %s",
+  async (place) => {
+    state.place = place;
+    if (place.startsWith("store")) state.installs = [installed("install-1", "1.0.0", true, "verdaccio")];
+    expect(await press("clear")).toBe(200);
+    expect(live()).toEqual([]);
+  },
+);
+
+it.each([
+  ["the default's disconnect", "install-1", "clear", undefined, 0],
+  ["the default's refused new key", "install-1", "save", "bad key", 1],
+  ["the sibling's disconnect", "install-2", "save", "bad key", 0],
+  ["the sibling's other action", "install-2", "clear", undefined, 1],
+])("reads the role from the addressed version: %s", async (_, installId, actionId, input, left) => {
+  state.place = "store fields";
+  state.installs = [installed("install-1", "1.0.0", true, "verdaccio"), installed("install-2", "2.0.0", false, "verdaccio")];
+  expect(await press(actionId, input, installId)).toBe(200);
+  expect(state.saved).toEqual([]);
+  expect(live()).toHaveLength(left);
+});
+
+it.each([
+  ["another version than the image's", "3.0.0", true],
+  ["a sibling of the image's version", "1.0.0", false],
+])("does not take the image's manifest for an installation without a trusted one: %s", async (_, version, isDefault) => {
+  state.trusted = false;
+  state.installs = [installed("install-1", version, isDefault, "verdaccio")];
+  expect(await press("clear")).toBe(200);
+  expect(state.saved).toEqual([]);
+  expect(live()).toHaveLength(1);
 });
 
 it("ends the registration of an action that settles after the answer was given", async () => {

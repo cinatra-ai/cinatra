@@ -17,7 +17,8 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
-const TABLE = `"${schemaName.replaceAll('"', '""')}"."nango_connection"`;
+const SCHEMA = `"${schemaName.replaceAll('"', '""')}"`;
+const TABLE = `${SCHEMA}."nango_connection"`;
 
 declare global {
   // eslint-disable-next-line no-var
@@ -217,6 +218,10 @@ export async function listConnectionIdentitiesOfConnector(
  * Make the last retired row of the same connection and the same owner live
  * again, when the declared disconnect ended it. Null when there is none, when
  * another road ended it, or when a live row holds the connection.
+ *
+ * The same statement removes a default sharing that nobody had touched: it is no
+ * choice, and the save that follows seeds its own. As one write, a fault after it
+ * leaves no former sharing on a live row; without any, the owner alone has access.
  */
 async function reviveFormerIdentity(
   pool: import("pg").Pool,
@@ -224,7 +229,8 @@ async function reviveFormerIdentity(
 ): Promise<RawRow | null> {
   try {
     const result = await pool.query<RawRow>(
-      `UPDATE ${TABLE} SET deleted_at = NULL, ended_by_disconnect = NULL
+      `WITH revived AS (
+       UPDATE ${TABLE} SET deleted_at = NULL, ended_by_disconnect = NULL
         WHERE deleted_at IS NOT NULL AND ended_by_disconnect
           AND id = (SELECT id FROM ${TABLE}
                      WHERE organization_id IS NOT DISTINCT FROM $1 AND connector_package_id = $2
@@ -233,7 +239,12 @@ async function reviveFormerIdentity(
                      ORDER BY deleted_at DESC LIMIT 1)
           AND NOT EXISTS (SELECT 1 FROM ${TABLE}
                            WHERE connector_key = $3 AND connection_id = $4 AND deleted_at IS NULL)
-        RETURNING ${COLUMNS}`,
+        RETURNING ${COLUMNS}
+       ), untouched AS (
+       DELETE FROM ${SCHEMA}."extension_access_policy" AS stored USING revived
+        WHERE stored.resource_kind = 'connection' AND stored.resource_id = revived.id::text
+          AND stored.policy ->> 'seededDefault' = 'true'
+       ) SELECT ${COLUMNS} FROM revived`,
       [input.organizationId, input.connectorPackageId, input.connectorKey, input.connectionId, input.ownerUserId],
     );
     return result.rows[0] ?? null;
@@ -255,7 +266,7 @@ async function reviveFormerIdentity(
  * disconnect (`byDisconnect` below), the former row comes back instead of a new
  * one, and with it the sharing and the co-owners he had set on it. After every
  * other end of a registration a new row is written. `created` is true then as well: this call put
- * the live row there. `revived` says that it is a former one.
+ * the live row there.
  */
 export async function insertNangoConnection(input: {
   organizationId: string | null;
@@ -263,10 +274,10 @@ export async function insertNangoConnection(input: {
   connectorKey: string;
   connectionId: string;
   ownerUserId: string;
-}): Promise<NangoConnectionIdentity & { created: boolean; revived?: true }> {
+}): Promise<NangoConnectionIdentity & { created: boolean }> {
   const pool = await getPool();
   const revived = await reviveFormerIdentity(pool, input);
-  if (revived) return { ...toIdentity(revived), created: true, revived: true };
+  if (revived) return { ...toIdentity(revived), created: true };
   const inserted = await pool.query<RawRow>(
     `INSERT INTO ${TABLE}
        (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
