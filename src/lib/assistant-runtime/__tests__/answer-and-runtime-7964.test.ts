@@ -157,7 +157,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     }
   });
 
-  it("has no second limit for a provider that listens, and a turn without an answer row keeps its own", async () => {
+  it("has no second limit for a provider that listens, and a turn without an answer row gets the hard end", async () => {
     const timer = vi.spyOn(AbortSignal, "timeout");
     provider = async (input) => input.onTextDelta("All of it");
     await (await ask()).ended;
@@ -167,7 +167,7 @@ describe("an answer of the real runtime whose page goes away", () => {
       actorContext: { actorType: "user", userId: "u-1" } as never,
       userId: "u-1", platformRole: "member", sessionOrgId: null, send: () => {}, turnIdentity: { turnId: "w-1", runId: "w-1" },
     });
-    expect(timer.mock.calls).toEqual([[120_000]]);
+    expect(timer.mock.calls).toEqual([[600_000]]);
     timer.mockRestore();
   });
 

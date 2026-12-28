@@ -315,7 +315,7 @@ function turnArgs(send: (event: string, data: unknown) => void, surface: Surface
 // The fetch interceptor — the wire boundary.
 // ---------------------------------------------------------------------------
 
-type CapturedRequest = { url: string; body: Record<string, unknown> };
+type CapturedRequest = { url: string; body: Record<string, unknown>; signal?: AbortSignal | null };
 
 const captured: CapturedRequest[] = [];
 let responder: (req: CapturedRequest, callIndex: number) => Response = () => {
@@ -345,7 +345,7 @@ function installFetchInterceptor() {
         body = { __unparsed: rawBody };
       }
     }
-    const req: CapturedRequest = { url, body };
+    const req: CapturedRequest = { url, body, signal: init?.signal };
     const index = captured.length;
     captured.push(req);
     return responder(req, index);
@@ -1275,12 +1275,13 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
       type: "function", name: "look_up", description: "Look something up",
       parameters: { type: "object", properties: {} }, execute: lookUp,
     }];
-    responder = (_request, index) => index > 0 ? STEP[provider].last() : new Response(
+    responder = (request, index) => index > 0 ? STEP[provider].last() : new Response(
       new ReadableStream<Uint8Array>({
         async start(controller) {
+          // As the network does it for an adapter that listens to a stop.
+          request.signal?.addEventListener("abort", () => controller.error(request.signal?.reason));
           for (const event of STEP[provider].before) controller.enqueue(wire(event));
           await goOn.opened;
-          // An adapter that listens has closed the request by now.
           try {
             for (const event of STEP[provider].after) controller.enqueue(wire(event));
             controller.close();
@@ -1359,7 +1360,10 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
   describe("at a limit in time", () => {
     // The SDK of OpenAI begins a stream with a timer, so the clock goes on by itself too.
     beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
-    afterEach(() => void vi.useRealTimers());
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
 
     it("starts no tool and no further paid step after five minutes without a word", async () => {
       await ask();
@@ -1371,6 +1375,33 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
       toolEnds.open();
       await turnOver;
       expect([lookUp.mock.calls.length, captured.length]).toEqual([0, 1]);
+    });
+
+    it("is told to end after ten minutes, and not after two, when its caller brings no limits", async () => {
+      // The clock of the test does not move the one of AbortSignal.
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const end = new AbortController();
+        setTimeout(() => end.abort(new DOMException("The time is over", "TimeoutError")), ms);
+        return end.signal;
+      });
+      let told: AbortSignal | undefined;
+      state.streamImpl = (input) => {
+        told = input.signal as AbortSignal;
+        return composedStream(input);
+      };
+      const spoke = door();
+      const turn = runAssistantTurn(
+        buildCinatraAssistantRuntimeConfig(),
+        turnArgs((event) => { if (event === "text") spoke.open(); }, surfaces()[0]),
+      );
+      await spoke.opened;
+      await vi.advanceTimersByTimeAsync(599_000);
+      expect(told?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(told?.aborted).toBe(true);
+      goOn.open();
+      toolEnds.open();
+      await turn;
     });
 
     it("starts no further paid step after ten minutes, while a tool works", async () => {

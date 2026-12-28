@@ -60,6 +60,7 @@ import {
   issueTurnLentActionGrant,
   type TurnBoundCard,
 } from "@/lib/lifecycle/bound-card-binding";
+import { LENGTH_LIMIT_MS } from "./answer-limits";
 import { askBeforeTools } from "./ask-before-tools";
 import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
@@ -1766,12 +1767,13 @@ export async function runAssistantTurn(
       // no-progress guard (cinatra#2580) so a stopped or stalled turn stops LLM/MCP
       // work promptly. The guard's controller never aborts on a progressing turn.
       // An answer with a row has its limits in time in `stopSignal`, where they hold
-      // for every adapter (`answer-limits.ts`, cinatra#7964). A turn without one, the
-      // window of a run, keeps a ceiling of its own here.
+      // for every adapter (`answer-limits.ts`, cinatra#7964). A caller that brings no
+      // limits, the window of a run, gets the same hard end here. Only an adapter that
+      // listens to a signal while it streams obeys it.
       signal: AbortSignal.any([
         ...(signal ? [signal] : []),
         ...(stopSignal ? [stopSignal] : []),
-        ...(args.beforeTool ? [] : [AbortSignal.timeout(120_000)]),
+        ...(args.beforeTool ? [] : [AbortSignal.timeout(LENGTH_LIMIT_MS)]),
         noProgressAbort.signal,
       ]),
       logLabel: "chat",
