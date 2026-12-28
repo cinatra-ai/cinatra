@@ -1313,23 +1313,22 @@ export async function listPendingCallsForViewer(
   return rows.map(rowToPendingCallRecord);
 }
 
-/** The waiting calls of one AI step of an agent run, over all its visits, in the order they were made (cinatra#6469):
- * what the run stops for after that step. Only calls of the generation and attempt the run is in now are answered,
- * both read in the same statement. */
-export async function listWaitingRunCallsOfStep(
-  step: Pick<RunCallVisit, "orgId" | "runId" | "stepId">,
+/** Did the AI step `stepId` leave a call that waits, in the attempt `attemptId` of the run (cinatra#6469)? The run and its
+ * calls are read in one statement: null when the run does not run under that attempt at that moment. */
+export async function attemptLeftWaitingCall(
+  step: Pick<RunCallVisit, "orgId" | "runId" | "attemptId" | "stepId">,
   deps?: PendingCallStoreDeps,
-): Promise<ConnectorInstancePendingCallRecord[]> {
+): Promise<boolean | null> {
   const { query, pendingCallTable, runsTable } = resolveDeps(deps);
-  const rows = await query<PendingCallRow>(
-    `SELECT ${PENDING_CALL_COLUMNS} FROM ${pendingCallTable}
-      WHERE run_id = $1 AND org_id = $2 AND run_step_id = $3 AND status = 'pending'
-        AND (run_generation, run_attempt_id) =
-          (SELECT reset_generation, execution_attempt_id FROM ${runsTable} WHERE id = $1 AND org_id = $2)
-      ORDER BY created_at, id`,
-    [step.runId, step.orgId, step.stepId],
+  const [run] = await query<{ waiting: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM ${pendingCallTable} c
+        WHERE c.run_id = r.id AND c.org_id = r.org_id AND c.run_step_id = $4 AND c.status = 'pending'
+          AND c.run_generation = r.reset_generation AND c.run_attempt_id = r.execution_attempt_id) AS waiting
+       FROM ${runsTable} r
+      WHERE r.id = $1 AND r.org_id = $2 AND r.status = 'running' AND r.execution_attempt_id = $3`,
+    [step.runId, step.orgId, step.attemptId, step.stepId],
   );
-  return rows.map(rowToPendingCallRecord);
+  return run ? run.waiting === true : null;
 }
 
 /** Point read by id, lazy-flipping the row first if stale. `null` when absent, and

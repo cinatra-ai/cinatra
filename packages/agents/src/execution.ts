@@ -634,7 +634,7 @@ import {
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, heldCallsStopIsRecorded, holdRunAtPublishGate } from "./publish-decision-actions";
 import { HELD_CALLS_GATE_NODE_PREFIX } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
@@ -2426,6 +2426,15 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate } = args;
   const taskState = task.status?.state;
+
+  // cinatra#6469: a stop for held calls told again, after its decision was recorded, is old as a whole. It is recognised
+  // before any write below: the run may wait at a later stop by now, and its row and the latest-task key name that one.
+  if (taskState === "input-required" && (await heldCallsStopIsRecorded(run, task, extractCinatraGateNodeClaim(
+    (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history)))) {
+    console.log(`[wayflow] run=${runId} task=${task.id}: this stop is recorded already; nothing is written`);
+    args.onAnswerNotApplied?.();
+    return;
+  }
 
   // cinatra#3745: the run's a2a_task_id is the gate identity a resume claim binds
   // to, so the answer's task id is written BEFORE anything below can park the

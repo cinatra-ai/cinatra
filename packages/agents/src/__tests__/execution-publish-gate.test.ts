@@ -358,25 +358,6 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     expect(onInterruptSpy).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["the run already waits at this gate, reported twice", { status: "pending_approval", a2aTaskId: TASK, resetGeneration: 0 }, 0],
-    ["the run waits at a later gate", { status: "pending_approval", a2aTaskId: "task-gate-2", resetGeneration: 0 }, 1],
-    ["the next attempt waits", { status: "pending_approval", a2aTaskId: TASK, resetGeneration: 1 }, 1],
-    ["the run has ended", { status: "stopped", a2aTaskId: TASK, resetGeneration: 0 }, 1],
-  ])("a lost move, %s: the decision closes only when nothing waits on it", async (_name, now, closed) => {
-    storeMock.transitionRunStatus.mockRejectedValueOnce(Object.assign(new Error("stale"), { code: "stale_from_status" }));
-    storeMock.readAgentRunById.mockResolvedValueOnce({ ...makeRun(), ...now } as never);
-    await pause(sign(GATE));
-    expect(decisions.decide).toHaveBeenCalledTimes(closed);
-  });
-
-  it("a lost move whose run cannot be read closes nothing: the sweep closes the decision of an ended run", async () => {
-    storeMock.transitionRunStatus.mockRejectedValueOnce(Object.assign(new Error("stale"), { code: "stale_from_status" }));
-    storeMock.readAgentRunById.mockRejectedValueOnce(new Error("db down"));
-    await pause(sign(GATE));
-    expect(decisions.decide).not.toHaveBeenCalled();
-  });
-
   it.each([{}, { attestation: "" }, { attestation: 7 }])("a stop for held calls with no signature (%o) fails the run of a template that publishes nothing", async (signature) => {
     bindTemplate(makeTemplate([]));
     await pause({ node: "cinatra_held_calls_gate__write", ...signature });
