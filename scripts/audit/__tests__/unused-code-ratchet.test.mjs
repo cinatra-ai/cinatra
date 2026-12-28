@@ -760,6 +760,32 @@ test("a recorded file is renamed with its entry, or moves into a test folder", (
   }
 }, 180_000);
 
+// The extension says how a text parses, so the base's copy is read under the name it has there.
+test.each([
+  [".ts", ".tsx", "export const same = <T>(value: T) => value;", "export const same = <T,>(value: T) => value;"],
+  [".tsx", ".ts", "export const same = () => <p>press ` to open</p>;", "export const same = () => \"press to open\";"],
+])("a recorded %s file that becomes %s keeps the exports it had", (from, to, old, moved) => {
+  const rest = "export function help() {}\nexport function other() {}\nexport function third() {}\nexport function fourth() {}\n";
+  const names = ["same", "help", "other", "third", "fourth"];
+  const project = madeUpProject({
+    "src/lib.ts": lib, "src/main.ts": production, [`src/helper${from}`]: `${old}\n${rest}`,
+    "src/__tests__/lib.test.ts": uses(`../helper${from}`, ...names),
+  });
+  try {
+    project.asBase();
+    expect(project.found()[1]).toEqual([whole(`src/helper${from}`)]);
+    renameSync(join(project.dir, `src/helper${from}`), join(project.dir, `src/helper${to}`));
+    project.write(`src/helper${to}`, `${moved}\n${rest}`);
+    project.write("src/__tests__/lib.test.ts", uses(`../helper${to}`, ...names));
+    project.git("add", "-A");
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()[1]).toEqual([whole(`src/helper${to}`)]);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
 test("a first test for a file that was unused as a whole may not bring an export with it", () => {
   const dead = "export function old() {}\n";
   const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/dead.ts": dead, "src/__tests__/lib.test.ts": calls("first") });

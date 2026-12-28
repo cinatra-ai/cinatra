@@ -157,7 +157,9 @@ export function newExports(current, base, otherBase, read = readLocal) {
   const held = [base, otherBase].flatMap((record) => (record === null ? [] : [...baselineKeys(record)]));
   const recorded = [...current.intersection(new Set(held))].map((key) => JSON.parse(key));
   return recorded.filter(([kind]) => kind === "files").flatMap(([, file]) => {
-    const before = declared(file, base.copy(file) ?? "");
+    const copy = base.copy(file);
+    // The extension says how a text parses: the copy is read under the name it has on the base.
+    const before = copy === null ? new Set() : declared(copy.file, copy.text);
     const now = declared(file, read(file));
     if (now.size <= before.size) return [];
     return [...now.difference(before)].map((name) => `New export ${JSON.stringify([file, name])} in a file that only ` +
@@ -218,10 +220,10 @@ export function readBase(ref, git = runGit, read = readLocal, record = path) {
     return recorded.has(JSON.stringify(moved)) ? [entry] : [entry, moved];
   });
   const before = new Map([...renames].map(([from, to]) => [to, from]));
-  /** The base's copy of the file that stands under this name now; null when the base holds none. */
+  /** The base's copy of the file that stands under this name now, with its name there; null when there is none. */
   const copy = (file) => {
     const old = before.get(file) ?? file;
-    return exists(old) ? show(old) : null;
+    return exists(old) ? { file: old, text: show(old) } : null;
   };
   const changes = [];
   if (knipVersion(show) !== knipVersion(read)) changes.push("knip version");
