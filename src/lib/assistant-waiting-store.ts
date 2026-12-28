@@ -8,9 +8,13 @@ import "server-only";
  * change is decided again on what is there now. So every decision below is made on the
  * state that it changes, and no transaction stays open between two calls.
  *
- * THE LANE IS LOCKED FIRST, then the message and last its pins. A delete of the
- * conversation takes them in the same order. So the two never wait for each other, and
- * the delete finds every pin that a change has made.
+ * THE CONVERSATION IS LOCKED FIRST, then the lane, the message, its page copy and last
+ * its pins. A delete of the conversation begins there too. So the two never wait for each
+ * other, and the delete finds every pin that a change has made.
+ *
+ * A MESSAGE THAT WAITS IS NOT IN THE CONVERSATION. A page saves a new message before it
+ * asks for the answer, so the message can be there already: its copy goes when it begins
+ * to wait. `assistant-sent-messages.ts` has the rule for a save at the same moment.
  *
  * A FILE STAYS as long as a message has it: each message has a pin of its own.
  *
@@ -22,6 +26,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { extractAttachmentRefsFromThreadPayload } from "@/lib/artifacts/artifact-refs-store";
 import { storable } from "@/lib/assistant-answer-store";
+import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
@@ -40,6 +45,7 @@ const THREADS = table("assistant_threads");
 const LANES = table("assistant_waiting_lanes");
 const MESSAGES = table("assistant_waiting_messages");
 const PINS = table("artifact_refs");
+const TURNS = table("assistant_turns");
 
 /** A conversation, and the place in it (`answer_slot` of the answer) that they wait for. */
 export type WaitingLane = { threadId: string; place: string };
@@ -88,8 +94,9 @@ export async function readWaitingMessages(lane: WaitingLane): Promise<WaitingMes
 
 /** The head of every change: `lane` has a row only when the version is still $3. The
  *  parameters $1 to $3 are the lane's; the parts of a change begin with $4. */
-const CHANGED_LANE = `WITH lane AS (UPDATE ${LANES} SET version = version + 1
-  WHERE thread_id = $1 AND place = $2 AND version = $3::bigint RETURNING thread_id, place)`;
+const CHANGED_LANE = `WITH conversation AS (SELECT id FROM ${THREADS} WHERE id = $1 FOR KEY SHARE),
+  lane AS (UPDATE ${LANES} l SET version = version + 1 FROM conversation
+  WHERE l.thread_id = conversation.id AND l.place = $2 AND l.version = $3::bigint RETURNING l.thread_id, l.place)`;
 
 /** What a change does with the state that it finds: an answer without a write, or the
  *  parts of its statement and the answer after it. */
@@ -153,6 +160,7 @@ export async function addWaitingMessage(
             SELECT thread_id, place, $4,
                    (SELECT COALESCE(max(position), 0) + 1 FROM ${MESSAGES} WHERE thread_id = $1 AND place = $2),
                    $5::jsonb, $6, $7, $8 FROM lane),
+          taken_out AS (DELETE FROM ${TURNS} copy USING lane WHERE copy.id = $11),
           pinned AS (
             INSERT INTO ${PINS}
               (id, org_id, artifact_id, representation_revision_id, digest, mime, origin_kind,
@@ -169,6 +177,7 @@ export async function addWaitingMessage(
         values: [
           input.id, JSON.stringify(input.content, storable), input.askedByUserId, input.askedInOrgId, input.assistant,
           pinOf(input, input.id), JSON.stringify(files.map((file) => ({ id: randomUUID(), ...file }))),
+          buildLegacyMirrorTurnId(input.threadId, input.id),
         ],
       },
     };
@@ -232,8 +241,9 @@ export async function changeWaitingMessage(
           answer: "done",
           write: {
             parts: `changed AS (DELETE FROM ${MESSAGES} m USING lane WHERE ${own}),
+              taken_out AS (DELETE FROM ${TURNS} copy USING lane WHERE copy.id = $6),
               unpinned AS (DELETE FROM ${PINS} p USING lane WHERE p.referrer_kind = 'chat_waiting_message' AND p.referrer_id = $5)`,
-            values: [input.id, pinOf(input, input.id)],
+            values: [input.id, pinOf(input, input.id), buildLegacyMirrorTurnId(input.threadId, input.id)],
           },
         };
     }

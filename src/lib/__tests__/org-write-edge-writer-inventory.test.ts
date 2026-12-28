@@ -184,6 +184,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-answer-store.ts",
     "src/lib/thread-write-version.ts",
     "src/lib/assistant-waiting-store.ts",
+    "src/lib/assistant-sent-messages.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -234,8 +235,10 @@ describe("newly registered stores — writer-set lockstep", () => {
       "src/lib/assistant-answer-store.ts": 7,
       "src/lib/thread-write-version.ts": 1,
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
-      // its pins; change a message, delete it and its pins.
-      "src/lib/assistant-waiting-store.ts": 7,
+      // its pins, take its page copy away; change a message, delete it, its pins and
+      // its page copy.
+      "src/lib/assistant-waiting-store.ts": 9,
+      "src/lib/assistant-sent-messages.ts": 1,
     });
   });
 
@@ -356,6 +359,7 @@ describe("newly registered stores — writer-set lockstep", () => {
       "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "requestAnswerStop"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
       "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage"],
+      "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);

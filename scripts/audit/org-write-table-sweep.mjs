@@ -107,8 +107,10 @@ const COVERED_PREFIXES = [
   // save must know. Single-purpose modules, registered and pinned like the above.
   "src/lib/assistant-answer-store.ts",
   "src/lib/thread-write-version.ts",
-  // cinatra#7965: the messages that wait in a conversation. As above.
+  // cinatra#7965: the messages that wait in a conversation, and those that were sent.
+  // As above.
   "src/lib/assistant-waiting-store.ts",
+  "src/lib/assistant-sent-messages.ts",
   "src/lib/connect-sites-store.ts",
   "src/lib/widget-user-auth.ts",
   "src/lib/drizzle-store.ts", // DDL owner

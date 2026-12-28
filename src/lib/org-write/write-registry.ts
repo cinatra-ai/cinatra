@@ -1623,7 +1623,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor:
       "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
-    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "assistant_turns", "artifact_refs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: [],
@@ -1635,10 +1635,24 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor:
       "none at the store boundary (thread- and message-scoped UPDATE or DELETE; the thread row carries the org axis, and the caller authorizes the thread)",
-    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "assistant_turns", "artifact_refs"],
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: [],
+  },
+
+  {
+    // cinatra#7965. The messages that waited and were sent, in the save of a page. A
+    // STATEMENT BUILDER: it belongs to the transaction of the save.
+    module: "src/lib/assistant-sent-messages.ts",
+    exportName: "buildSentMessagesSaveQuery",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped UPDATE, composed into the transaction of the save that authorized the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/project-inheritance.ts"],
   },
 
   // — chat thread persistence facade (same sweep, same chat family):

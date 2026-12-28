@@ -39,6 +39,9 @@ import {
 // unique index.
 import { allocateByAttempt, slugifyTitle } from "@cinatra-ai/chat/thread-slug";
 import {
+  inTheirPlace, isSentMessage, keptByTheServerSql, messageRowSql, sentMessageColumns, waitsSql,
+} from "@/lib/assistant-sent-messages";
+import {
   AssignmentScopeSnapshotError,
   buildRunCreationAssignmentScopeSnapshot,
   serializeAssignmentScopeSnapshot,
@@ -1287,6 +1290,9 @@ export const RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX = "legacy:";
  *  Fail-loud rejects explicit ids in the reserved legacy-mirror namespace. */
 export function appendAssistantTurn(input: AppendAssistantTurnInput): AssistantTurn {
   ensurePostgresSchema();
+  if (input.id && isSentMessage(input.id)) {
+    throw new Error("appendAssistantTurn: this id belongs to a message that waited (cinatra#7965)");
+  }
   if (input.id?.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX)) {
     throw new Error(
       `appendAssistantTurn: turn id namespace "${RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX}" is reserved for the legacy chat_threads mirror (cinatra#1037 P2b)`,
@@ -1709,7 +1715,8 @@ export function setAssistantThreadPauseParticipant(
 /** The set of thread ids that hold DURABLE /chat content (cinatra#1037 P5.6 PR2
  *  CUTOVER). A thread is POST-cutover (readable/listable) iff it has >=1
  *  LEGACY-MIRROR turn (deterministic `legacy:` id, run_id NULL) with non-NULL
- *  `content` — the DB-observable exclusion predicate (codex-converged). The
+ *  `content` — the DB-observable exclusion predicate (codex-converged). Since
+ *  cinatra#7965 also iff a message waits in it, or was sent after it waited. The
  *  legacy-mirror scope is load-bearing: a runtime-native turn (bare UUID, run_id
  *  set) also carries content but is a DIFFERENT representation and must never
  *  false-include a pre-EXPAND shadow. Pre-cutover threads (content-less shadows
@@ -1725,7 +1732,8 @@ export function listAssistantThreadIdsWithDurableContent(): Set<string> {
         text: `SELECT DISTINCT thread_id FROM "${schema}"."assistant_turns"
                WHERE content IS NOT NULL
                  AND run_id IS NULL
-                 AND id LIKE '${RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX}%'`,
+                 AND ${messageRowSql("id")}
+               UNION SELECT thread_id FROM "${schema}"."assistant_waiting_messages"`,
         values: [],
       },
     ],
@@ -1797,7 +1805,6 @@ export function listAssistantThreadSummariesForOwnerInOrg(
 ): AssistantThreadSummary[] {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
   const [res] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
@@ -1806,13 +1813,13 @@ export function listAssistantThreadSummariesForOwnerInOrg(
                FROM "${schema}"."assistant_threads" at
                WHERE at.org_id = $1
                  AND at.owner_user_id = $2
-                 AND EXISTS (
+                 AND (EXISTS (
                    SELECT 1 FROM "${schema}"."assistant_turns" tt
                    WHERE tt.thread_id = at.id
                      AND tt.content IS NOT NULL
                      AND tt.run_id IS NULL
-                     AND tt.id LIKE '${prefix}%'
-                 )
+                     AND ${messageRowSql("tt.id")}
+                 ) OR ${waitsSql(postgresSchema, "at.id")})
                ORDER BY at.created_at DESC, at.id
                LIMIT $3`,
         values: [orgId, ownerUserId, limit],
@@ -2890,14 +2897,16 @@ export function assembleThreadPayloadFromParts(
   scalars: Record<string, unknown> | null,
   /** The ended answers that name their message (`storedAnswersOf`). */
   answers: ReadonlyMap<string, StoredAnswer> = new Map(),
+  /** A message waits (cinatra#7965): the conversation is there, also without another one. */
+  waits = false,
 ): Record<string, unknown> | null {
   const contentTurns = turns.filter(
     (t) =>
       t.content !== null &&
       t.runId === null &&
-      t.id.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX),
+      (t.id.startsWith(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX) || isSentMessage(t.id)),
   );
-  if (contentTurns.length === 0) return null; // pre-cutover: no durable /chat content
+  if (contentTurns.length === 0 && !waits) return null; // pre-cutover: no durable /chat content
 
   // The spine ROWS, not just their content: the fold-in places a turn the spine
   // does not carry against the spine's own `created_at` stamps, which live on
@@ -2961,7 +2970,8 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
       // runner; SET TRANSACTION must precede the first query in the tx).
       { text: `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, values: [] },
       {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
+        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at,
+                      ${waitsSql(postgresSchema, "$1")} AS waits
                FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
         values: [threadId],
       },
@@ -3002,6 +3012,8 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
         //     Since cinatra#7964 also an ended answer that names its message,
         //     when the page's copy does not have all of its text. An older answer to
         //     a question that was asked again is left out with its cards.
+        //     And a message that the server sent (cinatra#7965), once: a copy of it
+        //     that a page saved does not count.
         //   * COLUMNS. The raw `result` is stripped from the run-bound rows that
         //     DO come back. `projectDurableAssistantTurn` reads a tool_result's
         //     `id`/`resultLabel`/`serverLabel` and never its `result`, and these
@@ -3021,12 +3033,14 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                             FROM jsonb_array_elements(content->'parts') WITH ORDINALITY AS e(part, ord)
                         ))
                       END AS content,
-                      created_at, updated_at, ${storedAnswerColumns(`"${schema}"."assistant_turns"`)}
+                      created_at, updated_at, ${storedAnswerColumns(`"${schema}"."assistant_turns"`)},
+                      ${sentMessageColumns(`"${schema}"."assistant_turns"`)}
                FROM "${schema}"."assistant_turns"
                WHERE thread_id = $1
                  AND content IS NOT NULL
                  AND (
-                   (run_id IS NULL AND id LIKE '${prefix}%')
+                   (run_id IS NULL AND ${messageRowSql("id")}
+                     AND NOT (id LIKE '${prefix}%' AND ${keptByTheServerSql(postgresSchema, `"assistant_turns".id`)}))
                    OR (
                      run_id IS NOT NULL
                      AND superseded_at IS NULL
@@ -3054,11 +3068,12 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   if (!threadRow) return null;
   const thread = mapAssistantThreadRow(threadRow);
   const scalars = toContentOrNull(threadRow.scalars);
-  const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
+  const rows = inTheirPlace(turnsRes?.rows ?? []);
+  const turns = rows.map((r) => mapAssistantTurnRow(r));
   const pausedParticipants = (pauseRes?.rows ?? []).map(
     (r) => String((r as Record<string, unknown>).participant_id),
   );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars, storedAnswersOf(turnsRes?.rows ?? []));
+  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars, storedAnswersOf(rows), threadRow.waits === true);
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2
