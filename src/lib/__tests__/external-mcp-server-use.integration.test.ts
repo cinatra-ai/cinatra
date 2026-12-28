@@ -196,9 +196,8 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ["the owner uses a connection without an organization", true, "no organization", OWNER, null],
     ["nobody else does, also when it is shared", true, "no organization", MEMBER, "not_visible"],
     ["a member uses a registration of the own organization", true, "organization", MEMBER, null, { scope: "org", orgId: OWN }],
-    ["a member uses a server without a key that is open to the organization", false, "organization", MEMBER, null],
-    ["another organization does not use it", false, "organization", OUTSIDER, "cross_org"],
-    ["a colleague does not use a private server without a key", false, "owner", MEMBER, "not_visible"],
+    ["a server without a saved key names no connection: a member does not use it", false, "organization", MEMBER, "no_saved_connection"],
+    ["a server without a saved key names no connection: its owner does not either", false, "owner", OWNER, "no_saved_connection"],
     ["a server that is switched off is used by nobody", true, "organization", OWNER, "switched_off", { enabled: false }],
     ["a person uses the own registration", true, "organization", OWNER, null, { scope: "user", userId: OWNER }],
     ["a colleague does not, also when its connection is open to the organization", true, "organization", MEMBER, "not_open_to_call", { scope: "user", userId: OWNER }],
@@ -232,23 +231,29 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: refused }]);
   });
 
-  it.each([["before its owner is recorded", false], ["after the record was removed", true]] as const)(
-    "a server without a key is used by nobody %s, and by its members once it is saved again", async (_name, removed) => {
-      const { server, connectionId, recordId } = await register(false, removed ? "organization" : "no record");
-      onTestFinished(() => deleteExternalMcpServer(server.id));
-      if (removed) await identities.softDeleteNangoConnection(recordId!);
-      for (const [who, session] of [[MEMBER], [OUTSIDER], [OWNER, { platformRole: "platform_admin" }]] as const) {
-        signIn(who, session);
-        expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
-      }
-      const refused = { decision: "denied", reason: "no_recorded_owner" };
-      expect(await records(server.id, recordId)).toEqual([refused, refused, refused]);
-      await registerExternalMcpKeylessConnectionIdentity(connectionId, { ownerUserId: OWNER, organizationId: OWN, seed: "workspace" });
-      signIn(MEMBER);
-      expect(await callThroughProxy(server.id)).toMatchObject({ status: 200, contacts: [{ url: server.serverUrl, authorization: null }] });
-      signIn(OUTSIDER);
+  it("decides on the connection that the registration names, not on one found by the id of the server", async () => {
+    // Saved for one organization without a key, then for the other one with another address.
+    const { server, connectionId, recordId } = await register(false, "organization");
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const moved = { ...server, serverUrl: `${server.serverUrl}/moved` };
+    upsertExternalMcpServer(moved);
+    expect(await identities.readNangoConnectionByNaturalKey("externalMcp", connectionId)).toMatchObject({ id: recordId, organizationId: OWN });
+    for (const who of [MEMBER, OWNER, OUTSIDER]) {
+      signIn(who);
       expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
-    });
+    }
+    const refused = { decision: "denied", reason: "no_saved_connection" };
+    expect(await records(server.id, recordId)).toEqual([refused, refused, refused]);
+    // Saved with a key, it names its connection: the organization of that one counts.
+    const key = randomUUID();
+    const saved = randomUUID();
+    await importExternalMcpApiKeyConnection(saved, key, { ownerUserId: OUTSIDER, organizationId: OTHER, seed: "workspace" });
+    upsertExternalMcpServer({ ...moved, nangoConnectionId: saved });
+    signIn(MEMBER);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+    signIn(OUTSIDER);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 200, contacts: [{ url: moved.serverUrl, authorization: `Bearer ${key}` }] });
+  });
 
   it.each(["team", "Global", "", "everyone"])("a registration with the scope %j is open to nobody", async (scope) => {
     const { server, recordId } = await register(true, "organization", { orgId: OWN });

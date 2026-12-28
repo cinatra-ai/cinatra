@@ -9,7 +9,6 @@ import {
 } from "@/lib/connection-use-gate";
 import { getPooledDb } from "@/lib/db/pooled";
 import {
-  externalMcpKeylessConnectionId,
   listExternalMcpServers,
   readExternalMcpServerKey,
   toExternalMcpServerRecord,
@@ -27,8 +26,9 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-conf
  *
  * The organization that counts is the one on the record of the connection; the
  * registration itself has none. A registration of one person serves that
- * person. What is not known is refused: a server without the record of its
- * owner, with or without a key, is used by nobody until it is saved again.
+ * person. What is not known is refused: a registration has to name its
+ * connection itself. One without a saved key names none, so it is used by nobody
+ * here, and so is one whose connection has no record of its owner.
  */
 
 type UseRow = ExternalMcpServerRow & {
@@ -52,13 +52,12 @@ async function readForUse(serverId: string, call: ConnectionCall): Promise<UseRo
   const { rows } = await pool.query<UseRow>(
     `SELECT r.*,
             (SELECT to_jsonb(c) FROM ${s}."nango_connection" c
-              WHERE c.connector_key = $2 AND c.connection_id = k.id AND c.deleted_at IS NULL LIMIT 1) AS connection,
+              WHERE c.connector_key = $2 AND c.connection_id = r.nango_connection_id AND c.deleted_at IS NULL LIMIT 1) AS connection,
             (SELECT m.role FROM public."member" m
-              WHERE m."organizationId" = $4 AND m."userId" = $5 LIMIT 1) AS member_role
+              WHERE m."organizationId" = $3 AND m."userId" = $4 LIMIT 1) AS member_role
        FROM ${s}."external_mcp_servers" r
-      CROSS JOIN LATERAL (SELECT COALESCE(r.nango_connection_id, $3 || r.id) AS id) k
       WHERE r.id = $1`,
-    [serverId, CONNECTOR_KEY, externalMcpKeylessConnectionId(""), call.organizationId, call.userId],
+    [serverId, CONNECTOR_KEY, call.organizationId, call.userId],
   );
   return rows[0] ?? null;
 }
@@ -105,7 +104,7 @@ export async function decideExternalMcpServerUse(
     refuseConnectionForCall({
       connectorKey: CONNECTOR_KEY,
       registrationId,
-      connectionId: server?.nangoConnectionId ?? externalMcpKeylessConnectionId(registrationId),
+      connectionId: server?.nangoConnectionId ?? null,
       source: "external-mcp-server-use",
       reason,
       call,
@@ -125,11 +124,14 @@ export async function decideExternalMcpServerUse(
   if (!orgRole) return refuse("not_a_member", notOpen);
   if (!isOpenToCall(row, call)) return refuse("not_open_to_call", notOpen);
 
+  if (!server.nangoConnectionId) {
+    return refuse("no_saved_connection", "This server has no saved connection. An administrator must save it again with its key.");
+  }
   const c = row.connection;
   if (!c) {
     return refuse(
       "no_recorded_owner",
-      "This server has no recorded owner. An administrator must save it again, with its key if it has one.",
+      "This server has no recorded owner. An administrator must save it again with its key.",
     );
   }
   const identity: NangoConnectionIdentity = {

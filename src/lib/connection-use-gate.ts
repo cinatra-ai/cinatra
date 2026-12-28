@@ -675,7 +675,8 @@ export async function enforceConnectionUseForCall(input: {
 export async function refuseConnectionForCall(input: {
   connectorKey: string;
   registrationId: string;
-  connectionId: string;
+  /** Null when the registration names no connection. */
+  connectionId: string | null;
   reason: string;
   call: ConnectionCall;
   source: string;
