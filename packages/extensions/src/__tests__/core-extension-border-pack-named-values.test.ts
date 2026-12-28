@@ -1,18 +1,15 @@
 // `pack-named-value-in-core` (cinatra#4866): core writes no name after an installed agent, artifact
-// or skill. The cases run the whole check on a made-up tree with made-up packages.
-import { afterEach, describe, expect, it, vi } from "vitest";
+// or skill. The cases run the whole check on a made-up tree with made-up packages, so they need no
+// installed extension; the product's own tree is read in core-extension-border.test.ts.
+import { afterEach, describe, expect, it } from "vitest";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 
-// The last case scans the product's own tree.
-vi.setConfig({ testTimeout: 180_000 });
-
 const RULE = "pack-named-value-in-core";
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
-const LEDGER = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-baseline.json");
 /** Made-up packages, each with the kind that its manifest declares, if it declares one. */
 const PACKS: Record<string, string | undefined> = {
   "maple-notes-agent": "agent",
@@ -187,14 +184,5 @@ describe("core/extension border: names written after a pack", () => {
     }
     // red-first-expect: The refusal names the package
     expect(refusal, "The refusal names the package").toContain("@example-org/fern-list-agent");
-  });
-
-  it("finds on the product's own tree exactly the recorded places", () => {
-    const doc = JSON.parse(readFileSync(LEDGER, "utf8")) as { rules: string[]; entries: { rule: string; key: string }[] };
-    const entries = doc.entries.filter((entry) => entry.rule === RULE);
-    expect(doc.rules).toContain(RULE);
-    const found = gate.scanRepository().findings.filter((f) => f.rule === RULE);
-    // red-first-expect: The scan finds the recorded places
-    expect(found.map((f) => `${f.file}::${f.detail}`).sort(), "The scan finds the recorded places").toEqual(entries.map((entry) => entry.key).sort());
   });
 });
