@@ -1310,7 +1310,11 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     await spoke.opened;
     return answer;
   }
-  const stop = async () => (await import("../answer-run")).stopAnswer({ threadId: "t-1", answer: "r-1" });
+  const stop = async () => {
+    const { stopAnswer } = await import("../answer-run");
+    expect(stopAnswer, "a person can stop an answer").toBeTypeOf("function");
+    await stopAnswer({ threadId: "t-1", answer: "r-1" });
+  };
   const endedAs = (reason: string, text: string) =>
     expect(answers.endAnswer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ reason, content: expect.objectContaining({ content: text }) }),
