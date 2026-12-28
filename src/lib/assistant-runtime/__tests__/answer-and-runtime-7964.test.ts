@@ -58,13 +58,13 @@ import { buildCinatraAssistantRuntimeConfig } from "../cinatra-assistant-config"
 import { runAssistantTurn } from "../runtime";
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { readAnswer, startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
+const { startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
 async function ask() {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several: false,
+    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
     produce: (send, signal, turnIdentity, beforeTool) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
         messages: [{ role: "user", content: "Start the agent" }],
@@ -73,7 +73,7 @@ async function ask() {
       }),
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
-  return { ...answer, pageGoes: readAnswer(answer.runId) };
+  return answer;
 }
 
 describe("an answer of the real runtime whose page goes away", () => {
@@ -106,7 +106,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     };
     const answer = await ask();
     await spoke;
-    answer.pageGoes();
+    answer.leave();
     pageHasGone();
     await answer.ended;
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({

@@ -576,7 +576,7 @@ describe("assistant_send", () => {
   });
 
   it("ends the work when its answer was closed by somebody else (cinatra#7964)", async () => {
-    mocks.checkAnswer.mockResolvedValue("ended");
+    mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
     let reason: unknown;
     mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; beforeTool: () => Promise<void> }) => {
       await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
@@ -587,6 +587,54 @@ describe("assistant_send", () => {
     const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
     expect(out.code).toBe("TURN_FAILED");
     expect(String(reason)).toContain("ended");
+  });
+
+  it.each([
+    ["its log does not reply", (slow: Promise<never[]>) => { mocks.xaddRunEvent.mockReturnValueOnce(slow); }],
+    ["the history is read", (slow: Promise<never[]>) => { mocks.readRecentRunEventsReverse.mockReturnValue(slow); }],
+  ])("renews its answer from the claim on, also while %s (cinatra#7964)", async (_when, waitFor) => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    mocks.listAssistantTurns.mockReturnValue([
+      { id: "t2", threadId: "thread-1", runId: "run-old", assistantUserId: CINATRA_ID, role: "assistant", status: "completed", createdAt: "", updatedAt: "" },
+    ]);
+    let replies = (_events: never[]): void => {};
+    waitFor(new Promise((resolve) => { replies = resolve; }));
+    const out = call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, memberFrame);
+    await vi.waitFor(() => expect(mocks.checkAnswer).toHaveBeenCalledWith("run-1", expect.objectContaining({ renew: true })), { timeout: 4_500 });
+    expect(mocks.runAssistantTurn).not.toHaveBeenCalled();
+    replies([]);
+    expect((await out).status).toBe("completed");
+  });
+
+  it("does not hold the conversation for ever when its log never replies (cinatra#7964)", async () => {
+    mocks.xaddRunEvent.mockReturnValue(new Promise(() => {}));
+    mocks.expireRunStream.mockReturnValue(new Promise(() => {}));
+    const out = call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    await vi.waitFor(() => expect(mocks.endAnswer).toHaveBeenCalled(), { timeout: 12_000 });
+    mocks.checkAnswer.mockClear();
+    expect((await out).status).toBe("completed");
+    expect(mocks.checkAnswer).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("asks once more whether the answer is still its own before it starts the assistant (cinatra#7964)", async () => {
+    // A long read stopped the whole process, so no renewal has seen it.
+    mocks.checkAnswer.mockResolvedValue("ended");
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.code).toBe("TURN_FAILED");
+    expect(mocks.runAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["somebody closed it", async () => false],
+    ["the database does not take it", async () => { throw new Error("database away"); }],
+  ])("reports no success when the end of its answer was not stored: %s (cinatra#7964)", async (_why, end) => {
+    // The provider said all of its text, whatever it was told.
+    mocks.endAnswer.mockImplementation(end);
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out).toMatchObject({ status: "failed", code: "TURN_FAILED" });
+    expect(JSON.stringify(out)).not.toContain("hello from the assistant");
+    const said = mocks.xaddRunEvent.mock.calls.map(([, event]) => (event as { type: string }).type);
+    expect(said).toEqual(["user_message", "turn_error"]);
   });
 
   it("reconstructs prior-turn history (best-effort) for a continuation send", async () => {
@@ -641,7 +689,8 @@ describe("assistant_send", () => {
     const end = mocks.xaddRunEvent.mock.calls.findIndex(([, event]) => event.type === "final_message");
     expect(mocks.endAnswer.mock.invocationCallOrder[0]!).toBeLessThan(mocks.xaddRunEvent.mock.invocationCallOrder[end]!);
     await new Promise((resolve) => setTimeout(resolve, 1_200));
-    expect(mocks.checkAnswer).not.toHaveBeenCalled();
+    // Only the look before the assistant started.
+    expect(mocks.checkAnswer.mock.calls).toEqual([["run-1", { renew: true, left: false }]]);
   });
 
   it("surfaces a runtime failure as a structured code with NO raw exception text", async () => {
