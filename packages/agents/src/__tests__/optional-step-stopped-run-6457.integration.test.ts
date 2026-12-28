@@ -88,9 +88,10 @@ const personStops = (run: Run) => stop({ runId: run.id, fromStatus: "running", a
   readRun: () => store.readAgentRunById(run.id) });
 const statusOf = async (run: Run) =>
   (await admin.query(`SELECT status FROM ${S}."agent_runs" WHERE id = $1`, [run.id])).rows[0]?.status as string;
+/** The failures the run keeps: which step, and in which attempt. */
 const recordedOf = async (run: Run) =>
-  (await admin.query(`SELECT node_id FROM ${S}."agent_run_optional_step_failures" WHERE run_id = $1 ORDER BY node_id`, [run.id]))
-    .rows.map((row: { node_id: string }) => row.node_id);
+  (await admin.query(`SELECT node_id, execution_attempt_id FROM ${S}."agent_run_optional_step_failures" WHERE run_id = $1 ORDER BY node_id`, [run.id]))
+    .rows.map((row: { node_id: string; execution_attempt_id: string }) => ({ node: row.node_id, attempt: row.execution_attempt_id }));
 
 beforeAll(async () => {
   if (!HAS_DB) return;
@@ -125,7 +126,7 @@ describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
   it("nobody stops the run: the failed optional step is recorded and the next step may call", async () => {
     const run = await startRun();
     expect(await stepFails(run, "read_site")).toEqual(RECORDED);
-    expect(await recordedOf(run)).toEqual(["read_site"]);
+    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: run.attempt }]);
     expect(await nextCallAllowed(run, "child_read")).toBe(true);
     expect(await statusOf(run)).toBe("running");
   });
@@ -171,7 +172,7 @@ describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
     expect(await personStops(run)).toBeNull();
     expect(await nextCallAllowed(run, "child_read")).toBe(false);
     expect(await stepFails(run, "child_read")).toEqual(NOT_RUNNING);
-    expect(await recordedOf(run)).toEqual(["read_site"]);
+    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: run.attempt }]);
     expect(await statusOf(run)).toBe("stopped");
   });
 
@@ -185,5 +186,6 @@ describe.skipIf(!HAS_DB)("a person's Stop while an optional step runs", () => {
     expect(await nextCallAllowed(run, "child_read")).toBe(false);
     expect(await recordedOf(run)).toEqual([]);
     expect(await stepFails(again, "read_site")).toEqual(RECORDED);
+    expect(await recordedOf(run)).toEqual([{ node: "read_site", attempt: again.attempt }]);
   });
 });
