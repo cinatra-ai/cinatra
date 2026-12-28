@@ -83,7 +83,7 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
     // count-badge.test.tsx holds the values: 16px pill, mono bold digits, 4px
     // x-padding. A size at the call site could move the digits.
     expect(classes).toBeDefined();
-    const own = classes!.split(" ").filter((c) => /^-?(h|min-h|w|min-w|size|p[xytrbl]?|m[xytrbl]?|text-badge|text-micro|leading|border|font)-/.test(c));
+    const own = classes!.split(" ").filter((c) => /^-?((min-|max-)?[hw]|size|scale|translate|p[xytrbl]?|m[xytrbl]?|leading|border|font)(-|$)|^text-(badge|micro|xs|sm|base|lg|\[)/.test(c));
     expect(own).toEqual([]);
   });
 
