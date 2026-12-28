@@ -311,7 +311,8 @@ function declaredChatStepFor(
   return chatSteps.get(name);
 }
 
-function isHiddenTool(
+/** The chat shows no step for this tool. */
+export function isHiddenTool(
   name: string,
   chatSteps: DeclaredChatSteps = NO_DECLARED_CHAT_STEPS,
   serverLabel?: string,

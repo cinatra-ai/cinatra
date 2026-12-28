@@ -410,6 +410,20 @@ export async function changeEndedAnswer(
 }
 
 /**
+ * A tool of our own MCP server ran for this answer, which can still run or have ended.
+ * It has a place of its own in the row, because the end of the answer writes `content`.
+ */
+export async function noteRanTool(runId: string, tool: { id: string; name: string; failed?: true }): Promise<void> {
+  await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{
+      text: `UPDATE ${TURNS} SET ran_tools = COALESCE(ran_tools, '[]'::jsonb) || $2::jsonb WHERE run_id = $1`,
+      values: [runId, JSON.stringify([tool])],
+    }],
+  });
+}
+
+/**
  * A person asks the run of an answer to stop; it reads this wherever it runs. `answer` is
  * the run, or the message that shows it: a page knows that one before the answer
  * has begun. Null: this conversation has no such answer, or not yet.

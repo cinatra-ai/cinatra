@@ -89,7 +89,7 @@ const state = vi.hoisted(() => ({
 // Assertion 8: the answer of a conversation without its database and its log.
 const answers = vi.hoisted(() => ({
   claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(),
-  answerToolQuietMs: vi.fn(),
+  answerToolQuietMs: vi.fn(), changeEndedAnswer: vi.fn(), noteRanTool: vi.fn(),
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
@@ -1415,6 +1415,130 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
       toolEnds.open();
       await turnOver;
       expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 1]);
+    });
+  });
+
+  describe("and the tools of our server that the provider called by itself", () => {
+    let stream: ReadableStreamDefaultController<Uint8Array>;
+    const push = (...events: Array<Record<string, unknown>>) => {
+      for (const event of events) stream.enqueue(wire(event));
+    };
+    const breath = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const starts = (at: number) => provider === "openai"
+      ? push({ type: "response.output_item.added", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}" } })
+      : push({ type: "content_block_start", index: at, content_block: { type: "mcp_tool_use", id: `mcp_${at}`, name: "save_it", server_name: "cinatra", input: {} } },
+          { type: "content_block_stop", index: at });
+    /** Our server has run the tool, and the provider tells its result to the answer. */
+    const ends = async (at: number) => {
+      const content = [{ type: "text", text: `saved ${at}` }];
+      const { keepWhatRan } = await import("../started-agent");
+      expect(keepWhatRan, "our server keeps what ran").toBeTypeOf("function");
+      await keepWhatRan("r-1", "save_it", { content });
+      if (provider === "openai") {
+        push({ type: "response.output_item.done", output_index: at, item: { id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}", output: `saved ${at}`, status: "completed" } });
+      } else {
+        push({ type: "content_block_start", index: at + 2, content_block: { type: "mcp_tool_result", tool_use_id: `mcp_${at}`, is_error: false, content } },
+          { type: "content_block_stop", index: at + 2 });
+      }
+      await breath();
+    };
+    const says = async () => {
+      if (provider === "openai") {
+        push({ type: "response.output_item.added", output_index: 3, item: { id: "msg_2", type: "message", role: "assistant", phase: "final_answer", content: [] } },
+          { type: "response.content_part.added", output_index: 3, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+          { type: "response.output_text.delta", output_index: 3, content_index: 0, delta: "More" });
+      } else {
+        push({ type: "content_block_start", index: 5, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 5, delta: { type: "text_delta", text: "More" } });
+      }
+      await breath();
+    };
+    const drops = () => { try { stream.error(new Error("socket closed")); } catch { /* closed by a stop */ } };
+
+    /** The calls that a reload shows: from the stored answer and from what our server noted. */
+    async function reload() {
+      const { assembleThreadPayloadFromParts } = await import("@/lib/assistant-thread-store");
+      const { ranAnswersOf, storedAnswersOf } = await import("@/lib/assistant-answer-read");
+      const row = { id: "turn-1", message_id: "m-2", prompt_message_id: "m-1", ran_tools: answers.noteRanTool.mock.calls.map(([, tool]) => tool) };
+      const turn = { threadId: "t-1", assistantUserId: null, status: "completed" as const, createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:00.000Z" };
+      const { content } = answers.endAnswer.mock.calls[0]![0];
+      const payload = assembleThreadPayloadFromParts(
+        { id: "t-1" } as never,
+        [
+          { ...turn, id: "legacy:t-1:m-1", runId: null, role: "user", content: { id: "m-1", role: "user", content: "Save both" } },
+          { ...turn, id: "turn-1", runId: "r-1", role: "assistant", content: JSON.parse(JSON.stringify(content)) },
+        ],
+        [], null, storedAnswersOf([row]), ranAnswersOf([row]),
+      );
+      const [, answer] = payload!.messages as Array<{ parts: Array<Record<string, unknown>> }>;
+      return answer!.parts.filter((part) => part.kind === "tool_call").map((part) => [part.name, part.status]);
+    }
+
+    beforeEach(() => {
+      answers.noteRanTool.mockReset();
+      responder = (request, index) => index > 0 ? STEP[provider].last() : new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+            request.signal?.addEventListener("abort", () => controller.error(request.signal?.reason));
+            push(...STEP[provider].before, STEP[provider].after[0]!);
+            starts(1);
+            starts(2);
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    });
+
+    it("shows the one that ended after \"Stop\", when the connection drops before the other", async () => {
+      const answer = await ask();
+      await stop();
+      await ends(1);
+      drops();
+      await answer.ended;
+      await turnOver;
+      endedAs("stopped", "Half");
+      expect(await reload()).toEqual([["save_it", "completed"]]);
+    });
+
+    it("shows each once that ended before \"Stop\", with text behind them", async () => {
+      const answer = await ask();
+      await ends(1);
+      await ends(2);
+      await says();
+      await stop();
+      drops();
+      await answer.ended;
+      await turnOver;
+      endedAs("stopped", "HalfMore");
+      expect(await reload()).toEqual([["save_it", "completed"], ["save_it", "completed"]]);
+    });
+
+    it("shows each once when nobody ends the answer", async () => {
+      const answer = await ask();
+      await ends(1);
+      await ends(2);
+      if (provider === "openai") {
+        const { response } = STEP.openai.after.at(-1) as { response: Record<string, unknown> & { output: unknown[] } };
+        const calls = [1, 2].map((at) => ({ id: `mcp_${at}`, type: "mcp_call", name: "save_it", server_label: "cinatra", arguments: "{}", output: `saved ${at}`, status: "completed" }));
+        push({ type: "response.completed", response: { ...response, output: [response.output[0], ...calls] } });
+      } else {
+        push({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" });
+      }
+      stream.close();
+      await answer.ended;
+      endedAs("done", "Half");
+      expect(answers.endAnswer.mock.calls[0]![0].content.parts.filter((part: { type: string }) => part.type === "tool_call")).toHaveLength(2);
+      expect(await reload()).toEqual([["save_it", "completed"], ["save_it", "completed"]]);
+    });
+
+    it("shows the one that ended when the connection drops without a stop", async () => {
+      const answer = await ask();
+      await ends(1);
+      drops();
+      await answer.ended;
+      endedAs("error", "Half");
+      expect(await reload()).toEqual([["save_it", "completed"]]);
     });
   });
 });

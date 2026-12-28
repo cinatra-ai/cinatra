@@ -27,6 +27,10 @@ import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import {
   newestAnswerSql,
   pageCopyPrefix,
+  type RanAnswer,
+  ranAnswersOf,
+  ranAnswersSql,
+  showRanTools,
   showStoredAnswers,
   type StoredAnswer,
   storedAnswerColumns,
@@ -2890,6 +2894,8 @@ export function assembleThreadPayloadFromParts(
   scalars: Record<string, unknown> | null,
   /** The ended answers that name their message (`storedAnswersOf`). */
   answers: ReadonlyMap<string, StoredAnswer> = new Map(),
+  /** The ended answers for which tools of our own server ran (`ranAnswersOf`). */
+  ran: ReadonlyArray<RanAnswer> = [],
 ): Record<string, unknown> | null {
   const contentTurns = turns.filter(
     (t) =>
@@ -2910,8 +2916,13 @@ export function assembleThreadPayloadFromParts(
     const message = answer && projectDurableAssistantTurn(answer.messageId, turn.content, turn.assistantUserId);
     return message ? [{ answer, message }] : [];
   });
-  const messages = showStoredAnswers(
-    folded, stored, scalars?.slackMode === true, new Set(contentTurns.map((turn) => turn.content?.id)),
+  const several = scalars?.slackMode === true;
+  const known = new Set<unknown>([...folded.map((message) => message.id), ...stored.map(({ answer }) => answer.messageId)]);
+  // Stopped before its first word, but a tool ran.
+  const wordless = ran.filter(({ answer }) => !known.has(answer.messageId));
+  const messages = showRanTools(
+    showStoredAnswers(folded, [...stored, ...wordless], several, new Set(contentTurns.map((turn) => turn.content?.id))),
+    ran, several,
   );
 
   const payload: Record<string, unknown> = {
@@ -2953,7 +2964,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
-  const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
+  const [, threadRes, turnsRes, pauseRes, ranRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
     queries: [
@@ -3047,6 +3058,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
                WHERE thread_id = $1 ORDER BY participant_id`,
         values: [threadId],
       },
+      { text: ranAnswersSql(`"${schema}"."assistant_turns"`), values: [threadId, pageCopyPrefix(threadId)] },
     ],
   });
 
@@ -3058,7 +3070,9 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const pausedParticipants = (pauseRes?.rows ?? []).map(
     (r) => String((r as Record<string, unknown>).participant_id),
   );
-  return assembleThreadPayloadFromParts(thread, turns, pausedParticipants, scalars, storedAnswersOf(turnsRes?.rows ?? []));
+  return assembleThreadPayloadFromParts(
+    thread, turns, pausedParticipants, scalars, storedAnswersOf(turnsRes?.rows ?? []), ranAnswersOf(ranRes?.rows ?? []),
+  );
 }
 
 /** One pending @mention of an assistant on a user message (cinatra#1037 P5.6 PR2
