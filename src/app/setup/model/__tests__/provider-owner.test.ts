@@ -127,5 +127,11 @@ it("offers the provider of the one owner and hands the key to that package", asy
   expect(await cardIsDisabled()).toBe(false);
   await expect(selectSetupProviderAction(submission())).rejects.toThrow(/^\/setup\/model\?stay=1$/);
   await continueSetupModelStepAction(null, submission());
-  expect(handOver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ installId: `the install of ${A}` }));
+  expect(handOver).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      installId: `the install of ${A}`,
+      actionId: "saveConnection",
+      input: expect.objectContaining({ apiKey: "a made-up key" }),
+    }),
+  );
 });

@@ -32,14 +32,19 @@ import { readOpenAIConnection } from "@/lib/openai-connection-store";
 // the openai connector registers at activation (lazy/guarded host-access
 // cutover). Connector absent → the degraded info state below replaces the
 // connection form.
-import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
+import { getLlmProviderSurface, getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 
 /** The OpenAI key-console page the helper links to (pinned by cinatra#2389). */
 const OPENAI_KEY_CONSOLE_URL = "https://platform.openai.com/api-keys";
 
+/** The surface of the one package that owns the provider; no other package gets the stored connection. */
+function ownedSurface() {
+  return getLlmProviderSurfacePackageName("openai") === null ? null : getLlmProviderSurface("openai");
+}
+
 /** Does this host have a live, ready OpenAI connection? Used by the orchestrator. */
 export async function isOpenAIConnectionReady(): Promise<boolean> {
-  const surface = getLlmProviderSurface("openai");
+  const surface = ownedSurface();
   if (!surface) return false;
   const connection = readOpenAIConnection();
   const configured = await surface.getConfiguredConnection?.(connection ?? undefined);
@@ -47,7 +52,7 @@ export async function isOpenAIConnectionReady(): Promise<boolean> {
 }
 
 export async function SetupOpenAIProviderStep({ keyReopened }: { keyReopened?: boolean }) {
-  const openAISurface = getLlmProviderSurface("openai");
+  const openAISurface = ownedSurface();
   if (!openAISurface) {
     // Degraded mode: the openai connector is not installed/active on this
     // host. Render an explanatory state instead of a connection form that

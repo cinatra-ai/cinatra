@@ -26,6 +26,7 @@ import { ExtensionResolutionPanel } from "../../../packages/extensions/src/scree
 vi.mock("@/app/configuration/skills/actions", () => ({ setScheduleAction: vi.fn() }));
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => ({ getConfiguredConnection: async () => null }),
+  getLlmProviderSurfacePackageName: () => "@example/model-connector",
 }));
 vi.mock("@/lib/setup-readiness-saga", () => ({ isAnthropicUploadOptInStanding: () => false }));
 vi.mock("@cinatra-ai/extensions/screens/marketplace-detail-modal", () => ({
