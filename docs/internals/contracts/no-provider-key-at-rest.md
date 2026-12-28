@@ -59,8 +59,7 @@ Setup, `make dev` and `npm run services` start the indexer without a key, also
 when it had one before. Run `npm run kg:refresh` with the application running
 after each of them, and after connecting, rotating or disconnecting a provider.
 It scopes compose to the checkout before running `kg:up`. A production
-installation uses `npm run kg:up:prod` instead; its setup names it in the last
-line.
+installation uses `npm run kg:up:prod` instead, and its setup names that command.
 
 - **The residual exposure is a credential in a process environment**, readable
   by the same user: this script, the `docker compose` child, and — because that

@@ -24,7 +24,7 @@ const repoRoot = path.resolve(__dirname, "..");
 // The keys that carry the resolved provider KEY. It uses pydantic-settings
 // (`__` nested delimiter) for its own config AND graphiti_core reads the bare
 // OPENAI_API_KEY during internal initialization, so all three carry the same
-// value. Every other setting (database wiring, SEMAPHORE_LIMIT, CONFIG_PATH) is
+// value. Every other setting (database wiring, SEMAPHORE_LIMIT) is
 // static and stays in the compose `environment:` block: those are not
 // interpolated, share no key with this file, and so never hit the
 // empty-override trap.
@@ -643,13 +643,15 @@ export async function generateGraphitiEnv({
   });
 
   const production = command?.includes("docker-compose.yml") && !command.includes("docker-compose.dev.yml");
-  const again = production ? "kg:up:prod" : "kg:refresh";
+  const again = production ? "`npm run kg:up:prod`"
+    : command?.length ? "`npm run kg:refresh`"
+    : "`npm run kg:refresh` (in production `npm run kg:up:prod`)";
   const resolved = await resolve({ baseEnv });
   const { env, hasKey, embedder, rejected } = buildGraphitiEnv(resolved?.key, resolved?.provider);
   if (!resolved || resolved.noInstanceKey || rejected) {
     warn(resolved?.noInstanceKey
       ? "CINATRA_ENCRYPTION_KEY is not set, so the indexer key cannot be requested. The running container was left untouched."
-      : `The indexer key could not be verified, so the running container was left untouched — run \`npm run ${again}\` once the application is ready.`);
+      : `The indexer key could not be verified, so the running container was left untouched — run ${again} once the application is ready.`);
     return { state: "unreadable", ran: false, status: 1, wrote: false, swept, sweptKeyBearing };
   }
 
@@ -705,7 +707,7 @@ export async function generateGraphitiEnv({
   if (hasKey) {
     log(ran
       ? "[gen-graphiti-env] knowledge-graph provider key CONFIGURED and passed to compose."
-      : "[gen-graphiti-env] knowledge-graph provider key CONFIGURED — run `npm run kg:refresh` to apply it.");
+      : `[gen-graphiti-env] knowledge-graph provider key CONFIGURED — run ${again} to apply it.`);
     return {
       state: "configured",
       embedder,
@@ -719,7 +721,7 @@ export async function generateGraphitiEnv({
   }
   warn(
     "[gen-graphiti-env] Knowledge-graph extraction is off. Local recall still works. " +
-      `Connect a supported provider in the app and run \`npm run ${again}\`.`,
+      `Connect a supported provider in the app and run ${again}.`,
   );
   return {
     state: "absent",

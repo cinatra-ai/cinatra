@@ -51,8 +51,9 @@ async function refresh(former: string | null, saved: Connections, status = 0) {
     return answer;
   });
 
-  const previous = former ? buildGraphitiEnv(password(former), former).env : null;
-  let container: Record<string, string | undefined> | null = previous;
+  // A start of the whole stack leaves a container without any provider variable.
+  const previous: Record<string, string | undefined> = former ? buildGraphitiEnv(password(former), former).env : {};
+  let container = previous;
   const output: string[] = [];
   const log = (line: string) => output.push(line);
   const result = await generateGraphitiEnv({
@@ -84,7 +85,7 @@ for (const former of [null, first]) {
     ["selected but disconnected", first, { [second]: "readable" }, null, off],
     ["selected and unreadable", second, { ...both, [second]: "unreadable" }, former, untouched],
     ["unsupported by the image", unsupported, both, null, off],
-  ])(`former container ${former ? "keyed" : "none"} — %s`, async (_, selected, saved, running, message) => {
+  ])(`former container ${former ? "with" : "without"} a key — %s`, async (_, selected, saved, running, message) => {
     if (selected) rows.set(selection, JSON.stringify(selected));
     const { previous, container, output, result, answers } = await refresh(former, saved);
     expect(output).toMatch(message);
@@ -99,8 +100,8 @@ for (const former of [null, first]) {
     expect(answers).toEqual([message === untouched ? { status: 503, body: "" } : { status: 200, body: expect.stringContaining("ciphertext") }]);
     if (message === untouched) expect(asked).toEqual([selected ?? first]);
     if (selected === unsupported) expect(asked).toEqual([]);
-    expect(providers.filter(id => Object.values(container ?? {}).includes(password(id)))).toEqual(running ? [running] : []);
-    if (running) expect(container?.LLM__PROVIDER).toBe(running);
+    expect(providers.filter(id => Object.values(container).includes(password(id)))).toEqual(running ? [running] : []);
+    if (running) expect(container.LLM__PROVIDER).toBe(running);
   });
 }
 
@@ -129,7 +130,7 @@ it.each<[string, string, string | undefined, string | null]>([
   const { previous, container, result, answers } = await refresh(first, both);
   if (expected) {
     expect(asked).toEqual([expected]);
-    expect(container?.LLM__PROVIDER).toBe(expected);
+    expect(container.LLM__PROVIDER).toBe(expected);
     expect(result.state).toBe("configured");
   } else {
     expect(asked).toEqual([]);

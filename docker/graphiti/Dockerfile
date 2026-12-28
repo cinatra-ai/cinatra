@@ -135,6 +135,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
     CMD curl -fsS http://localhost:8000/health || exit 1
 
-# CONFIG_PATH is set by compose to the mounted cinatra config; `--no-sync` keeps
-# uv from re-resolving at container start.
+# Compose adds `--config` with the mounted cinatra config; `--no-sync` keeps uv
+# from re-resolving at container start.
 CMD ["uv", "run", "--no-sync", "main.py"]

@@ -574,11 +574,10 @@ services:
     # npm run kg:refresh supplies its key. Each make dev or npm run services
     # starts it without a key again.
     environment:
-      # The upstream server is YAML-first: CONFIG_PATH selects the file, and env
+      # The upstream server is YAML-first: `--config` below selects the file, and env
       # vars (pydantic-settings, `__` nested delimiter) deep-merge OVER it. So
       # this file holds the static shape and the generator supplies the provider
       # selection — the two never share a key.
-      CONFIG_PATH: /app/mcp/config/cinatra.yaml
       # Database wiring is static and shares no key with the generated set.
       DATABASE__PROVIDER: neo4j
       DATABASE__PROVIDERS__NEO4J__URI: bolt://neo4j:7687
@@ -601,6 +600,9 @@ services:
       OPENAI_API_KEY:
     volumes:
       - ./docker/graphiti/config.yaml:/app/mcp/config/cinatra.yaml:ro
+    # The server takes the path of its configuration from this argument only. It
+    # overwrites CONFIG_PATH with the argument's default, the image's own file.
+    command: ["uv", "run", "--no-sync", "main.py", "--config", "/app/mcp/config/cinatra.yaml"]
     depends_on:
       neo4j:
         condition: service_healthy

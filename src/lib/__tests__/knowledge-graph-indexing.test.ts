@@ -89,8 +89,12 @@ it("reports a silent connector after ten seconds", async () => {
   vi.useFakeTimers();
   metadata.set(committed, JSON.stringify("first"));
   keys.set("first", () => new Promise(() => {}));
-  const result = expect(readIndexerKey()).rejects.toThrow(failed);
-  await vi.advanceTimersByTimeAsync(10000);
+  let ended = false;
+  const result = expect(readIndexerKey().finally(() => { ended = true; })).rejects.toThrow(failed);
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(ended).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ended).toBe(true);
   await result;
 });
 

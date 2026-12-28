@@ -288,7 +288,8 @@ info "Starting infrastructure (Postgres + Redis$WAYFLOW_LABEL)..."
 # Strip GRAPHITI_GENERATED_NAMES (scripts/gen-graphiti-env.mjs), so no provider
 # variable of this shell reaches the indexer.
 # Whole-stack starts leave the indexer keyless. With the application running,
-# npm run kg:refresh supplies its key. Each make dev or npm run services
+# npm run kg:refresh supplies its key (in production npm run kg:up:prod).
+# Each make dev or npm run services
 # starts it without a key again.
 # shellcheck disable=SC2086
 env -u LLM__PROVIDER -u LLM__PROVIDERS__OPENAI__API_KEY -u LLM__PROVIDERS__OPENAI__API_URL -u LLM__PROVIDERS__ANTHROPIC__API_KEY -u EMBEDDER__PROVIDER -u EMBEDDER__MODEL -u EMBEDDER__DIMENSIONS -u EMBEDDER__PROVIDERS__OPENAI__API_URL -u EMBEDDER__PROVIDERS__OPENAI__API_KEY -u OPENAI_API_KEY docker compose -f docker-compose.yml -f docker-compose.dev.yml $COMPOSE_PROFILE_ARGS up -d
@@ -524,7 +525,11 @@ if [ "$LOAD_SEED" = "1" ]; then
   pnpm seed || warn "Sample data load reported an issue. Re-run with: pnpm seed"
 fi
 
-node scripts/gen-graphiti-env.mjs --sweep-only
+if [ "$RESOLVED_MODE" = "production" ]; then
+  npm run --silent kg:sweep -- --production
+else
+  npm run --silent kg:sweep
+fi
 
 # ── Service check ─────────────────────────────────────────────────────────────
 

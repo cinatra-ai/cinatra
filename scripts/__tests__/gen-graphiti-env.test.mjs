@@ -772,6 +772,15 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     return (end === -1 ? rest : rest.slice(0, end)).join("\n");
   }
 
+  it("names the mounted configuration with the argument the server reads", () => {
+    // Without the argument the server takes the image's own file and does not start without a key.
+    const block = graphitiServiceBlock();
+    const mounted = block.match(/docker\/graphiti\/config\.yaml:([^:\s]+):ro/)[1];
+    const command = JSON.parse(block.match(/^ {4}command: (\[.*\])$/m)[1]);
+    expect(command.slice(-2)).toEqual(["--config", mounted]);
+    expect(block).not.toMatch(/^\s+CONFIG_PATH:/m);
+  });
+
   it("does NOT read an env_file — that road is gone", () => {
     // `env_file:` on this service is the defect: it is what made a decrypted
     // key on disk the way the container got configured. Comment lines are

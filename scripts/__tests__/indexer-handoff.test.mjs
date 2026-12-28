@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { GRAPHITI_KEY_NAMES, GRAPHITI_NO_LLM_SENTINEL, generateGraphitiEnv, imageProviders, parseArgs } from "../gen-graphiti-env.mjs";
 import { decryptSecret, encryptSecret } from "../../src/lib/instance-secrets.ts";
@@ -127,6 +128,31 @@ test("lets the setup take an argument", () => {
   expect(parseArgs(["--sweep-only", "--production"]).production).toBe(true);
   expect(scripts["setup:prod"]).toMatch(/&& npm run kg:sweep -- --production$/);
   expect(scripts["kg:sweep"]).toMatch(/--sweep-only$/);
+});
+
+// The last step of scripts/setup.sh, run by the shell with an npm that only says what it was given.
+test.each([["production", " -- --production"], ["development", ""]])("the setup ends for %s with its own command", (mode, flag) => {
+  const setup = readFileSync(new URL("../setup.sh", import.meta.url), "utf8");
+  const steps = setup.match(/^if \[ "\$RESOLVED_MODE" = "production" \]; then\n(?:  .*\n|else\n)*?fi$/gm).filter(step => step.includes("kg:sweep"));
+  expect(steps).toHaveLength(1);
+  expect(setup.replace(steps[0], "")).not.toMatch(/kg:sweep|--sweep-only/);
+  const said = execFileSync("bash", ["-euc", `npm() { echo "$*"; }\n${steps[0]}`], { env: { ...process.env, RESOLVED_MODE: mode }, encoding: "utf8" });
+  expect(said).toBe(`run --silent kg:sweep${flag}\n`);
+});
+
+test("names both commands when it does not know the kind of installation", async () => {
+  for (const reply of [configured, () => new Response(null, {status: 404}), value => seal(value, {state: "absent", provider: null})]) {
+    const { output } = await attempt(reply, { command: [] });
+    expect(output.join()).toMatch(/npm run kg:refresh.*npm run kg:up:prod/);
+  }
+});
+
+test("gives the application twenty seconds", async () => {
+  const limit = vi.spyOn(AbortSignal, "timeout");
+  const { requests } = await attempt(configured);
+  expect(limit.mock.calls).toEqual([[20_000]]);
+  expect(requests[0].signal).toBe(limit.mock.results[0].value);
+  limit.mockRestore();
 });
 
 test("names the production command after a production start", async () => {
