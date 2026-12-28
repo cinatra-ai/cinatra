@@ -337,6 +337,8 @@ export async function holdRunAtPublishGate(args: {
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
     return true;
   }
+  // cinatra#7458: only this stop writes the reviewed items. A row or a value of the flow under their name is dropped.
+  declaredRows = declaredRows.filter((row) => row.input !== REVIEWED_ITEMS_ROW.input);
   const surfacedValues = surfacedValuesOf(task);
   delete surfacedValues[REVIEWED_ITEMS_ROW.input];
   const card = { declared: declaredRows, surfacedValues };

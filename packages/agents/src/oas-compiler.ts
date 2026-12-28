@@ -87,6 +87,7 @@ import {
   isPublishRowInput,
   isPublishRowLabel,
   publishDecisionIslandRefInputFits,
+  REVIEWED_ITEMS_ROW,
   type PublishRowColumn,
   type PublishRowDeclaration,
   type PublishRowsMap,
@@ -1955,6 +1956,10 @@ export function collectPublishRows(
       }
       if (typeof input !== "string" || !titles.has(input)) {
         return { ok: false, error: `PUBLISH_ROWS_UNKNOWN_INPUT: ${where}.input does not name an input of the node` };
+      }
+      // The stop writes the reviewed items under this name (cinatra#7458), so no step declares a row for it.
+      if (input === REVIEWED_ITEMS_ROW.input) {
+        return { ok: false, error: `PUBLISH_ROWS_RESERVED_INPUT: ${where}.input names "${REVIEWED_ITEMS_ROW.input}", which Cinatra fills with the reviewed items itself` };
       }
       // The decision store freezes no declaration whose input is empty or longer, so such a row would compile and then
       // lose its frozen rows at dispatch; it is refused here, by the store's own predicate.

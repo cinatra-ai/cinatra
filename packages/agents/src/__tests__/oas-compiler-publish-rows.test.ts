@@ -119,6 +119,20 @@ describe("cinatra#4150 — a malformed declaration refuses the compile", () => {
     });
   });
 
+  it("the name of the reviewed items is refused in a row of every kind", () => {
+    const input = "cinatra_reviewed_items";
+    const inputs = [...INPUTS, { title: input, type: "array" }];
+    for (const row of [{ label: "Items", input }, { kind: "artifacts", label: "Items", input },
+      { kind: "list", label: "Items", input, columns: [{ label: "Id", field: "artifactId" }] }]) {
+      const doc = flowWith({ publish: publishNode({ publishes: true, publishRows: [ROWS[0], row] }, { inputs }) });
+      // red-first-expect: to deeply equal { ok: false, error: StringMatching
+      expect(collect(doc, ["publish"])).toEqual({
+        ok: false,
+        error: expect.stringMatching(/^PUBLISH_ROWS_RESERVED_INPUT: node "publish" metadata\.cinatra\.publishRows\[1\]\.input /),
+      });
+    }
+  });
+
   it("an error never quotes a label or an input the pack wrote", () => {
     const SECRET = "sk-live-SECRET-0123";
     for (const rows of [[{ label: SECRET, input: "content", x: 1 }], [{ label: "Post", input: SECRET }], [{ label: `${SECRET}\n`, input: "content" }]]) {
