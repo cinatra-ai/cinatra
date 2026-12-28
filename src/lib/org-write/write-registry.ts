@@ -1602,6 +1602,32 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     allowedImporters: [],
   },
 
+  // cinatra#7965. The messages that wait in a conversation. Nothing calls these yet,
+  // so nobody may: each caller is named when it comes.
+  {
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "addWaitingMessage",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "changeWaitingMessage",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread- and message-scoped UPDATE or DELETE; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
   // — chat thread persistence facade (same sweep, same chat family):
   //   src/lib/database.ts composes its OWN raw-SQL transactions for the chat
   //   thread lifecycle (builders live in project-inheritance.ts /
@@ -1638,7 +1664,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor:
       "none at the call boundary (delete keyed by thread id; the deleted rows carry their own org axis)",
-    storageReferences: ["artifact_refs", "assistant_threads", "assistant_turns", "chat_threads"],
+    storageReferences: [
+      "artifact_refs", "assistant_threads", "assistant_turns", "assistant_waiting_lanes",
+      "assistant_waiting_messages", "chat_threads",
+    ],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {
@@ -1657,7 +1686,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "deleteAllChatThreadsFromDatabase",
     capability: "content.write",
     orgIdExtractor: "none (owner_user_id-scoped sweep across the user's orgs)",
-    storageReferences: ["artifact_refs", "assistant_threads", "assistant_turns", "chat_threads"],
+    storageReferences: [
+      "artifact_refs", "assistant_threads", "assistant_turns", "assistant_waiting_lanes",
+      "assistant_waiting_messages", "chat_threads",
+    ],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {

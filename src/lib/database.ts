@@ -1282,6 +1282,8 @@ export function deleteChatThreadFromDatabase(
   // OWNER-or-org-admin authz (actions.ts::deleteChatThread) is unchanged.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const inheritance = require("@/lib/project-inheritance") as typeof import("@/lib/project-inheritance");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const waitingPins = require("@/lib/artifacts/artifact-refs-store") as typeof import("@/lib/artifacts/artifact-refs-store");
   const mirrorDelete = inheritance.buildAssistantThreadMirrorDeleteQuery(
     postgresSchema,
     threadId,
@@ -1297,6 +1299,7 @@ WHERE referrer_kind = 'chat_thread' AND referrer_id = $1`,
       },
       mirrorDelete,
       { text: delThread.text, values: delThread.values ?? [] },
+      waitingPins.buildLeftWaitingPinsDeleteQuery(postgresSchema, threadId),
     ],
   });
 }
@@ -1328,6 +1331,8 @@ export function deleteAllChatThreadsFromDatabase(ownerUserId: string) {
   const schema = postgresSchema.replaceAll('"', '""');
   const ownedLegacyIds = `SELECT id FROM "${schema}"."assistant_threads"
 WHERE owner_user_id = $1 AND origin = 'legacy-chat'`;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const waitingPins = require("@/lib/artifacts/artifact-refs-store") as typeof import("@/lib/artifacts/artifact-refs-store");
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -1350,6 +1355,7 @@ WHERE referrer_kind = 'chat_thread' AND referrer_id IN (${ownedLegacyIds})`,
 WHERE owner_user_id = $1 AND origin = 'legacy-chat'`,
         values: [ownerUserId],
       },
+      waitingPins.buildLeftWaitingPinsDeleteQuery(postgresSchema, null),
     ],
   });
 }

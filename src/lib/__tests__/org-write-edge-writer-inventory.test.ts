@@ -183,6 +183,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-turn-supersede.ts",
     "src/lib/assistant-answer-store.ts",
     "src/lib/thread-write-version.ts",
+    "src/lib/assistant-waiting-store.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -232,6 +233,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // stop.
       "src/lib/assistant-answer-store.ts": 5,
       "src/lib/thread-write-version.ts": 1,
+      // cinatra#7965: raise the version of a lane; make the lane, add a message and
+      // its pins; change a message, delete it and its pins.
+      "src/lib/assistant-waiting-store.ts": 7,
     });
   });
 
@@ -347,10 +351,11 @@ describe("newly registered stores — writer-set lockstep", () => {
     expect(registryWriters("src/lib/assistant-turn-supersede.ts")).toEqual(detected);
   });
 
-  it("the running answer and the version of a conversation: every DML export stays registered (cinatra#7964)", () => {
+  it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
     const pinned: Record<string, string[]> = {
       "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "checkAnswer", "endAnswer", "requestAnswerStop"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
+      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);

@@ -218,7 +218,7 @@ export async function checkAnswer(
 }
 
 /** Postgres stores no zero character and no half of a character pair. */
-const storable = (_key: string, value: unknown) =>
+export const storable = (_key: string, value: unknown) =>
   typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;
 
 /**
