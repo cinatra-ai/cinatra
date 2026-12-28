@@ -58,6 +58,7 @@ import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as Threa
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend } from "./message-edit-flow";
+import { useExternalReplyWait } from "./use-external-reply-wait";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
   saveChatThreadInOrder,
@@ -68,7 +69,6 @@ import {
   extractAgentName,
 } from "./ag-ui-chat-client";
 import {
-  EXTERNAL_TAKEOVER_MS,
   countMentions,
   shouldEnterSlackModeOnSend,
   attachRoutingMentionsToMessage,
@@ -160,7 +160,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Map of assistantId → display handle for per-assistant typing indicator bubbles in Slack mode.
   const [typingIndicators, setTypingIndicators] = useState<Map<string, string>>(new Map());
   const [activeAssistantHandle, setActiveAssistantHandle] = useState<string | undefined>();
-  const [pendingExternalHandle, setPendingExternalHandle] = useState<string | null>(null);
   const [greeting, setGreeting] = useState(DEFAULT_GREETING);
   const [autosaveEnabled, setAutosaveEnabled] = useState(false);
   const [autosaveVisible, setAutosaveVisible] = useState(false);
@@ -280,7 +279,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
   const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
-  const externalReplyTimerRef = useRef<number | null>(null);
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
@@ -492,19 +490,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
   }, [activeThreadId, hasActiveStream, startThreadNameRead]);
 
-  // Clear the pending-external-reply state as soon as an assistant message arrives
-  // (either from the external assistant via polling, or from the @cinatra fallback).
-  useEffect(() => {
-    if (!pendingExternalHandle) return;
-    const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "assistant") {
-      setPendingExternalHandle(null);
-      if (externalReplyTimerRef.current) {
-        clearTimeout(externalReplyTimerRef.current);
-        externalReplyTimerRef.current = null;
-      }
-    }
-  }, [messages, pendingExternalHandle]);
+  const { pendingExternalHandle, startExternalWait, endExternalWait } = useExternalReplyWait(activeThreadId, messages);
 
   // Poll the thread list so new conversations created externally (e.g. via MCP) appear in the
   // sidebar without a reload. Runs always (not gated on activeThreadId) at a slower cadence.
@@ -776,10 +762,21 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         activeAssistantHandle,
         setActiveAssistantHandle,
         taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        endExternalWait, waitForExternalReply,
       },
       messageId,
       newContent,
     );
+  }
+
+  // Wait for an assistant that answers through an outside service. When it stays
+  // silent, Cinatra answers the message that was waited for.
+  function waitForExternalReply(threadId: string | null, handle: string, contextMessages: Message[], promptId: string, boundCard?: Parameters<typeof streamResponse>[6], settled?: () => void) {
+    // The reader may have opened another conversation while it was found out who answers.
+    if (activeThreadIdRef.current !== threadId) return;
+    startExternalWait({ threadId, handle, promptId }, () => {
+      void streamResponse(contextMessages, "cinatra", undefined, undefined, undefined, promptId, boundCard).finally(settled);
+    });
   }
 
   async function sendMessage(text: string) {
@@ -985,16 +982,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      setPendingExternalHandle(plan.handle);
-      if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
-      externalReplyTimerRef.current = window.setTimeout(() => {
-        externalReplyTimerRef.current = null;
-        // Cinatra takeover — launch the stream FIRST so beginStream() registers the
-        // abort controller in the same render batch that clears pendingExternalHandle
-        // (removes the visible gap before the cinatra thinking indicator).
-        void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
-        setPendingExternalHandle(null);
-      }, EXTERNAL_TAKEOVER_MS);
+      waitForExternalReply(threadId, plan.handle, currentMessages, userMessage.id, boundCardClaim ?? undefined, settleTheClaimedCards);
       return;
     }
 

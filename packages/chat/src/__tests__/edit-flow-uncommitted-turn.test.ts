@@ -78,6 +78,8 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    endExternalWait: () => {},
+    waitForExternalReply: () => {},
     streamResponse: async () => {},
     ...over,
   };

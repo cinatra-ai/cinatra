@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+// red-first-expect: to have a length of +0 but got 1
+/**
+ * The wait for an assistant that answers through an outside service, on the
+ * mounted page (cinatra#7877): it belongs to one message in one conversation.
+ */
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+
+vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: "light" }) }));
+vi.mock("@/lib/auth-client", () => ({
+  authClient: { useSession: () => ({ data: null, isPending: false }) },
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/chat",
+  useSearchParams: () => new URLSearchParams(),
+}));
+const resolveMessageRouting = vi.fn();
+vi.mock("../actions", () => ({
+  resolveMessageRouting: (...a: unknown[]) => resolveMessageRouting(...a),
+  setAssistantPauseState: vi.fn(async () => undefined),
+}));
+vi.mock("../../../agents/src/run-recommendation-actions", () => ({
+  getRunRecommendationHoldStateAction: vi.fn(async () => ({ state: "none" })),
+  confirmRunRecommendationAction: vi.fn(async () => ({ ok: true, dispatched: true })),
+  skipRunRecommendationAction: vi.fn(async () => ({ ok: true, dispatched: true })),
+}));
+const hitlScreenStateMock = vi.fn(async () => ({ state: "none" }) as Record<string, unknown>);
+// The HITL screen card's own server-only entry, stubbed for the same reason
+// (cinatra#2930, lifecycle-b W3): the column mounts that card beside the §V one
+// now, and an unstubbed `"use server"` module fails the whole lazy chat chunk.
+// The default answer is "no screen", so a suite that is not about this kind sees
+// exactly what it saw before the card existed.
+vi.mock("../../../agents/src/agent-hitl-screen-actions", () => ({
+  getAgentHitlScreenStateAction: () => hitlScreenStateMock(),
+}));
+vi.mock("../../../agents/src/hitl-actions", () => ({
+  approveReviewTask: vi.fn(async () => undefined),
+  rejectReviewTask: vi.fn(async () => undefined),
+}));
+
+vi.mock("../../../agents/src/server-actions", () => ({
+  getRunRecommendedSkillsAction: vi.fn(async () => []),
+  getSkillsForAgentAction: vi.fn(async () => []),
+  getFieldRendererContextForAgentBuilderAction: vi.fn(async () => ({})),
+  confirmRunSkillSelectionAction: vi.fn(async () => ({ ok: true })),
+}));
+
+vi.mock("../pending-call-actions", () => ({
+  listPendingToolConfirmations: async () => ({ rows: [] }),
+  decidePendingToolCall: async () => ({ ok: true }),
+}));
+
+vi.mock("../undo-actions", () => ({
+  recentUndoableChangeSetForRunAction: async () => ({ changeSetId: null }),
+}));
+
+vi.mock("@/components/data-safety/undo-toast", () => ({
+  undoDeepLink: (id: string) => `/objects?undo=${id}`,
+}));
+
+vi.mock("../inline-agent-run-card", () => ({
+  InlineAgentRunCard: ({ runId }: { runId: string }) => (
+    <div data-inline-run-card={runId} />
+  ),
+}));
+
+type Turn = { threadId: string; messages: unknown };
+/** The turns that Cinatra was asked to answer. */
+const turns: Turn[] = [];
+vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
+  ensureAssistantChatWireNegotiated: vi.fn(async () => true),
+  driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
+    turns.push(turn);
+  }),
+}));
+
+// Some Node builds expose a global `localStorage` that SHADOWS jsdom's and
+// throws on use, which the composer's prompt field reads on mount.
+if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "function") {
+  const store = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    },
+  });
+}
+
+import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
+
+const THREAD = "thr-one";
+const OTHER = "thr-other";
+const thread = (id: string, messages: unknown[]) => ({
+  id, title: id, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", messages,
+});
+/** The answer to "who answers?": an assistant behind an outside service. */
+const OUTSIDE = {
+  shouldCallLlm: false,
+  activeHandle: "acme",
+  externalMentions: [{ handle: "acme", assistantUserId: "id-acme", offset: 0, length: 5 }],
+};
+
+/** `together`: the layout in which several assistants take part. */
+async function mount(together = false) {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const path = String(url);
+    const json = (value: unknown) => new Response(JSON.stringify(value));
+    if (path === "/api/assistants/threads") return json(init?.method === "POST" ? {} : [thread(THREAD, []), thread(OTHER, [])]);
+    if (path === `/api/assistants/threads/${THREAD}`) return json({ ...thread(THREAD, []), slackMode: together });
+    if (path === `/api/assistants/threads/${OTHER}`) return json(thread(OTHER, [{ id: "u9", role: "user", content: "another question" }]));
+    if (path.startsWith("/api/assistants/threads/")) return json(null);
+    if (path === "/api/assistants/list") return json({ assistants: [] });
+    return json({});
+  }));
+  const { ChatPage } = await import("../chat-page");
+  const view = render(<ChatPage initialThreadId={THREAD} userId="u-1" />);
+  await waitFor(() => expect(view.container.querySelector('[data-testid="chat-prompt-input"]')).not.toBeNull(), { timeout: 10_000 });
+  // The message list sits behind a lazy boundary.
+  await act(async () => {
+    await import("../chat-messages-view");
+    await new Promise((done) => setTimeout(done, 50));
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  return view;
+}
+type View = Awaited<ReturnType<typeof mount>>;
+
+const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const passTheWait = () => pass(EXTERNAL_TAKEOVER_MS + 100);
+
+async function send(view: View, text: string) {
+  const editor = Array.from(view.container.querySelectorAll<HTMLElement>('[data-testid="chat-prompt-input"]')).at(-1)!;
+  editor.textContent = text;
+  fireEvent.input(editor);
+  fireEvent.keyDown(editor, { key: "Enter" });
+  await pass(100);
+}
+
+async function editTo(view: View, text: string) {
+  fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+  const draft = await waitFor(() => {
+    const field = view.container.querySelector("textarea");
+    expect(field).not.toBeNull();
+    return field as HTMLTextAreaElement;
+  });
+  fireEvent.change(draft, { target: { value: text } });
+  fireEvent.keyDown(draft, { key: "Enter" });
+  await pass(200);
+  expect(view.getByText(text)).toBeTruthy();
+}
+
+async function openThread(threadId: string) {
+  act(() => void window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId } })));
+  await pass(200);
+}
+
+beforeEach(() => {
+  turns.length = 0;
+  resolveMessageRouting.mockReset();
+  resolveMessageRouting.mockResolvedValue(OUTSIDE);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("the wait for an assistant behind an outside service", () => {
+  it("ends with Cinatra's answer when that assistant stays silent", async () => {
+    // red-first-pin: ends with Cinatra's answer when that assistant stays silent
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    expect(turns).toHaveLength(0);
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+    expect(turns[0].threadId).toBe(THREAD);
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+  });
+
+  it("ends when the page is left", async () => {
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    view.unmount();
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it("ends when another conversation is opened, also when the reader comes back", async () => {
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    await openThread(OTHER);
+    expect(view.getByText("another question")).toBeTruthy();
+    await openThread(THREAD);
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it.each([
+    ["the page is left", async (view: View) => view.unmount()],
+    ["another conversation is opened", async () => openThread(OTHER)],
+    ["the message is edited", async (view: View) => {
+      resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+      await editTo(view, "@acme never mind");
+    }],
+  ])("does not start when %s while it is open who answers", async (_what, leave) => {
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    await leave(view);
+    asked.resolve(OUTSIDE);
+    await pass(100);
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it("ends when its message is edited, and nobody answers for a paused assistant", async () => {
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, isBroadcast: true });
+    await editTo(view, "@acme never mind");
+    await passTheWait();
+    expect(turns).toHaveLength(0);
+  });
+
+  it("starts anew for the edited message, so that Cinatra answers the new text", async () => {
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    await pass(EXTERNAL_TAKEOVER_MS - 5_000);
+    await editTo(view, "@acme what is old?");
+    await pass(10_000);
+    expect(turns).toHaveLength(0);
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+    expect(JSON.stringify(turns[0].messages)).toContain("what is old?");
+    expect(JSON.stringify(turns[0].messages)).not.toContain("what is new?");
+  });
+
+  it("in a conversation with one assistant, an edited message is answered once", async () => {
+    // red-first-expect: to have a length of 1 but got 2
+    const view = await mount();
+    await send(view, "@acme what is new?");
+    await editTo(view, "@acme what is old?");
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+    expect(JSON.stringify(turns[0].messages)).toContain("what is old?");
+  });
+});

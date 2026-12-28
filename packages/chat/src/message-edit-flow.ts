@@ -68,6 +68,10 @@ export type EditAndResendDeps = {
   taggedAssistantUserIds: string[];
   pausedParticipants: string[];
   assistantHandleMap: Map<string, string>;
+  /** End the wait for an outside assistant when it belongs to a removed message. */
+  endExternalWait: (removedMessageIds: ReadonlySet<string>) => void;
+  /** Wait for an outside assistant, with the takeover a sent message has. */
+  waitForExternalReply: (threadId: string | null, handle: string, contextMessages: Message[], promptId: string) => void;
   userId?: string;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
@@ -133,6 +137,9 @@ export async function editAndResend(
   // (`buildTruncationIntent`, `./turn-stream-registry`).
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
+  // Nobody may still take over for a message this edit removes. Before the
+  // awaits below, so that the takeover cannot start while one of them is open.
+  deps.endExternalWait(removedIdSet);
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -329,6 +336,7 @@ export async function editAndResend(
   // A routing decline (honest no-responder / out-of-band push) must NOT force a
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
+  let editBroadcast = false;
   let editPending: Mention[] | undefined;
 
   try {
@@ -358,6 +366,7 @@ export async function editAndResend(
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;
+    editBroadcast = routing.isBroadcast === true;
   } catch {
     // Routing failed — proceed with current assistant context (legacy stream).
     // The switch can have landed during a routing await that REJECTED too, and
@@ -370,6 +379,7 @@ export async function editAndResend(
     if (editPending && editPending.length > 0) {
       const pending = editPending;
       setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
+      if (!editBroadcast) deps.waitForExternalReply(threadId, editHandle ?? "the assistant", dispatchContext, editedMessage.id);
     }
     return;
   }

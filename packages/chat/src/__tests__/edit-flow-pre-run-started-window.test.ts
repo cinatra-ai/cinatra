@@ -83,6 +83,8 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    endExternalWait: () => {},
+    waitForExternalReply: () => {},
     streamResponse: async () => {},
     ...over,
   };
