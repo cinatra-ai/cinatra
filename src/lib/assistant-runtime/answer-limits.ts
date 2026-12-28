@@ -10,7 +10,8 @@ import { answerToolQuietMs, noteAnswerTool } from "@/lib/assistant-answer-store"
 
 /** The provider said nothing for this long, and no tool of the application works. Some
  *  adapters report nothing while the model thinks or writes the input of a tool, so
- *  this is longer than such a step normally takes. */
+ *  this is longer than such a step normally takes. A tool of a foreign MCP server does
+ *  not say that it works: one that takes longer than this ends the answer. */
 export const SILENCE_LIMIT_MS = 300_000;
 /** The longest time of an answer, whatever happens in it. */
 export const LENGTH_LIMIT_MS = 600_000;
@@ -28,11 +29,14 @@ const minutes = (ms: number) => `${ms / 60_000} minutes`;
 
 /** An answer reached a limit. The person reads the text. */
 export class AnswerLimitError extends Error {
-  constructor(limit: "silence" | "length") {
+  /** `unseen`: too many answers that nobody sees run in this conversation. */
+  constructor(limit: "silence" | "length" | "unseen") {
     super(
-      limit === "silence"
-        ? `The assistant said nothing for ${minutes(SILENCE_LIMIT_MS)}. This answer was ended.`
-        : `This answer took longer than ${minutes(LENGTH_LIMIT_MS)}. It was ended.`,
+      {
+        silence: `The assistant said nothing for ${minutes(SILENCE_LIMIT_MS)}. This answer was ended.`,
+        length: `This answer took longer than ${minutes(LENGTH_LIMIT_MS)}. It was ended.`,
+        unseen: "This answer was ended, because newer questions came before it was complete.",
+      }[limit],
     );
     this.name = "AnswerLimitError";
   }

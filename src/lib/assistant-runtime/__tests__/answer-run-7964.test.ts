@@ -20,6 +20,9 @@ vi.mock("node:timers/promises", () => {
 const { startAnswer, readAnswer, answerClosed, stopAnswer } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
+const { toolWorks } = (await import("@/lib/assistant-runtime/answer-limits")
+  .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-limits");
+
 type Produce = Parameters<typeof startAnswer>[0]["produce"];
 
 async function run(produce: Produce, several = false) {
@@ -242,6 +245,21 @@ describe("the run of an answer", () => {
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: "stopped" }));
   });
 
+  it("does not look complete when it was ended because nobody sees it and newer questions came", async () => {
+    const answer = await run(hangs);
+    answer.pageGoes();
+    store.checkAnswer.mockResolvedValue("stop");
+    await vi.advanceTimersByTimeAsync(1_100);
+    await answer.ended;
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "error", left: true,
+      content: expect.objectContaining({
+        content: "Half an answer",
+        error: expect.objectContaining({ message: "This answer was ended, because newer questions came before it was complete." }),
+      }),
+    });
+  });
+
   it("waits for an answer that has not started yet, and stops it then", async () => {
     expect(stopAnswer, "an answer can be stopped").toBeTypeOf("function");
     store.requestAnswerStop.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValue({ runId: "r-1", running: true });
@@ -442,6 +460,51 @@ describe("the run of an answer", () => {
       await vi.advanceTimersByTimeAsync(20_000);
       await expect(answer.ended).resolves.toEqual({ logComplete: false });
       expect(store.endAnswer).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["of silence", "a slow log", 5, 50],
+      ["of silence", "a log that never replies", 5, Infinity],
+      ["of its length", "a slow log", 10, 50],
+      ["of its length", "a log that never replies", 10, Infinity],
+    ])("stores a whole answer that ends at the moment of the limit %s, with %s", async (_limit, _log, limit, logMs) => {
+      const answer = await run(async (send) => {
+        const until = performance.now() + limit * MINUTE - 20;
+        send("text", { content: "All of it" });
+        for (let left = until - performance.now(); left > 0; left = until - performance.now()) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(left, 4 * MINUTE)));
+          // The provider still says something, except in the last minutes before the limit of silence.
+          if (limit === 10 && left > MINUTE) send("thinking_start", {});
+        }
+        log.xaddRunEvent.mockImplementation(() => new Promise((resolve) => logMs < Infinity && setTimeout(resolve, logMs)));
+      });
+      await vi.advanceTimersByTimeAsync(limit * MINUTE + 10);
+      // The limit has come, and the log still takes the end of the answer.
+      expect(store.endAnswer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(11_000);
+      await answer.ended;
+      expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+        runId: "r-1", reason: logMs < Infinity ? "done" : "error", content: expect.objectContaining({ content: "All of it" }),
+      });
+    });
+
+    it("hears from a long tool of the provider all the time until its end, not only once", async () => {
+      expect(toolWorks, "a tool says that it works").toBeTypeOf("function");
+      store.noteAnswerTool.mockResolvedValue(true);
+      const toolEnds = toolWorks("r-1");
+      await vi.advanceTimersByTimeAsync(12 * MINUTE);
+      // Never silent for a time that comes near the limit.
+      expect(store.noteAnswerTool.mock.calls.length).toBeGreaterThanOrEqual(12);
+      toolEnds();
+      const atItsEnd = store.noteAnswerTool.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(store.noteAnswerTool).toHaveBeenCalledTimes(atItsEnd);
+
+      // Its answer has ended: nobody needs the notes.
+      store.noteAnswerTool.mockClear().mockResolvedValue(false);
+      toolWorks("r-1");
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(store.noteAnswerTool).toHaveBeenCalledTimes(1);
     });
 
     it("watches no answer that has ended", async () => {

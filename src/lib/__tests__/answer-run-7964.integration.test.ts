@@ -10,6 +10,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -292,6 +293,23 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await response.text()).toContain("RUN_ERROR");
   });
 
+  it("ends the page soon after its answer is stored, also when the last event got lost on the way", async () => {
+    const threadId = await conversation();
+    const answer = held("All of it");
+    const page = (await ask(threadId, answer.producer, "m-1")).text();
+    await expect.poll(async () => (await turns(threadId)).length).toBe(1);
+    await delay(200);
+    // The connection on which the page hears of new events breaks for a moment.
+    const redis = new Redis(process.env.REDIS_URL!);
+    await redis.client("KILL", "TYPE", "pubsub");
+    answer.release();
+    await expect.poll(async () => (await turns(threadId))[0].end_reason).toBe("done");
+    const stored = performance.now();
+    expect(await page).not.toContain("RUN_FINISHED");
+    expect(performance.now() - stored).toBeLessThan(7_000);
+    redis.disconnect();
+  }, 20_000);
+
   it("stops at once, keeps the text so far, and takes the next question, although its assistant does not obey", async () => {
     const { stopAnswer } = await import("@/lib/assistant-runtime/answer-run");
     const threadId = await conversation();
@@ -351,7 +369,10 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
 
     await leftAnswer(threadId, "m-4", hangs("m-4"));
     await expect.poll(() => states(threadId), { timeout: 5_000 })
-      .toEqual([["completed", "Half of m-1"], ["running", null], ["running", null], ["running", null]]);
+      .toEqual([["error", "Half of m-1"], ["running", null], ["running", null], ["running", null]]);
+    // It does not look complete to the person who comes back.
+    const { rows } = await db.query(`SELECT content->'error'->>'message' AS why FROM ${TURNS} WHERE thread_id = $1 AND status = 'error'`, [threadId]);
+    expect(rows).toEqual([{ why: "This answer was ended, because newer questions came before it was complete." }]);
     expect(await states(elsewhere)).toEqual([["running", null]]);
 
     // A question that gets no answer of its own stops nothing.
