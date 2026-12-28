@@ -42,7 +42,6 @@ function PaginatedTable({
   const frameRef = React.useRef<HTMLDivElement>(null)
   const [rowCount, setRowCount] = React.useState(0)
   const [pageIndex, setPageIndex] = React.useState(0)
-  const [rowDrawsLine, setRowDrawsLine] = React.useState(false)
   const safePageSize = Number.isFinite(pageSize) && pageSize > 0
     ? pageSize
     : DEFAULT_TABLE_PAGE_SIZE
@@ -90,16 +89,20 @@ function PaginatedTable({
       row.hidden = shouldPaginate && (index < firstVisibleRow || index >= lastVisibleRow)
     })
 
-    // A row draws a line under itself unless it ends its body. Where the last
-    // row shown draws one, the line with the pages draws none of its own.
-    const lastShownRow = rows[Math.min(rows.length, lastVisibleRow) - 1]
-    setRowDrawsLine(
-      shouldPaginate
-        && !frame?.querySelector("tfoot")
-        && Boolean(lastShownRow?.nextElementSibling),
-    )
+    // The line with the pages draws the one line above it, so the last row shown
+    // draws none of its own. A table footer ends the table itself.
+    const lastShownRow = shouldPaginate && !frame?.querySelector("tfoot")
+      ? rows[Math.min(rows.length, lastVisibleRow) - 1]
+      : undefined
+    const ownLine = lastShownRow?.style.borderBottomWidth ?? ""
+    if (lastShownRow) {
+      lastShownRow.style.borderBottomWidth = "0px"
+    }
 
     return () => {
+      if (lastShownRow) {
+        lastShownRow.style.borderBottomWidth = ownLine
+      }
       getTableBodyRows(frame).forEach((row) => {
         row.hidden = false
       })
@@ -138,10 +141,7 @@ function PaginatedTable({
       {shouldPaginate ? (
         <div
           data-slot="table-pagination"
-          className={cn(
-            "flex items-center justify-center gap-3 px-3 py-2 text-xs whitespace-nowrap text-muted-foreground sm:justify-end",
-            !rowDrawsLine && "border-t",
-          )}
+          className="flex items-center justify-center gap-3 border-t px-3 py-2 text-xs whitespace-nowrap text-muted-foreground sm:justify-end"
         >
           <span aria-live="polite" aria-atomic="true">
             {`${firstRow}–${lastRow} of ${rowCount}`}

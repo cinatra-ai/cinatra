@@ -86,13 +86,20 @@ function getLine(container: HTMLElement): HTMLElement {
   return line;
 }
 
-// The body's last row draws no line (TableBody); every other row draws one
-// under itself (TableRow).
-function linesAboveThePages(container: HTMLElement): number {
-  const last = getVisibleBodyRows(container).at(-1);
-  const fromRow = last && last.nextElementSibling ? 1 : 0;
+// The one line above the pages is drawn by the line with the pages. So the last
+// row shown draws none, and every row before it keeps its own.
+function expectOneLineAboveThePages(container: HTMLElement) {
+  const shown = getVisibleBodyRows(container);
 
-  return fromRow + (getLine(container).classList.contains("border-t") ? 1 : 0);
+  expect(getLine(container).classList.contains("border-t")).toBe(true);
+  expect(shown.at(-1)?.style.borderBottomWidth).toBe("0px");
+  for (const row of shown) {
+    expect(row.classList.contains("border-b")).toBe(true);
+  }
+  for (const row of shown.slice(0, -1)) {
+    expect(row.style.borderBottomWidth).toBe("");
+  }
+  expect(shown[0]?.parentElement?.classList.contains("[&_tr:last-child]:border-0")).toBe(true);
 }
 
 function getPaginationLink(container: HTMLElement, label: string): HTMLAnchorElement {
@@ -157,25 +164,59 @@ describe("PaginatedTable", () => {
   it("draws exactly one line between the last row shown and the pages, on every page", async () => {
     const container = await renderTable(26);
 
-    expect(linesAboveThePages(container)).toBe(1);
+    expectOneLineAboveThePages(container);
 
     await act(async () => {
       getPaginationLink(container, "Go to next page").click();
     });
 
-    expect(linesAboveThePages(container)).toBe(1);
+    expectOneLineAboveThePages(container);
 
     await act(async () => {
       getPaginationLink(container, "Go to previous page").click();
     });
 
-    expect(linesAboveThePages(container)).toBe(1);
+    expectOneLineAboveThePages(container);
   });
 
-  it("draws its own line under a table footer", async () => {
+  it("gives a row its own line back when it is no longer the last one shown", async () => {
+    const container = await renderTable(26);
+
+    await act(async () => {
+      getPaginationLink(container, "Go to next page").click();
+    });
+
+    expect(getBodyRows(container)[24]?.style.borderBottomWidth).toBe("");
+  });
+
+  it("draws the line above the pages for plain rows, which draw none", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(async () => {
+      root.render(
+        <PaginatedTable>
+          <tbody>
+            {Array.from({ length: 26 }, (_, index) => (
+              <tr key={index}>
+                <td>Row {index + 1}</td>
+              </tr>
+            ))}
+          </tbody>
+        </PaginatedTable>,
+      );
+    });
+
+    expect(getLine(container).classList.contains("border-t")).toBe(true);
+  });
+
+  it("keeps the line of the last row above a table footer", async () => {
     const container = await renderTable(26, undefined, "Total");
 
     expect(getLine(container).classList.contains("border-t")).toBe(true);
+    expect(getVisibleBodyRows(container).at(-1)?.style.borderBottomWidth).toBe("");
   });
 
   it("tells a screen reader the whole new range after a change of the page", async () => {
