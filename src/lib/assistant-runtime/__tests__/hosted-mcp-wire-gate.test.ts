@@ -315,7 +315,7 @@ function turnArgs(send: (event: string, data: unknown) => void, surface: Surface
 // The fetch interceptor — the wire boundary.
 // ---------------------------------------------------------------------------
 
-type CapturedRequest = { url: string; body: Record<string, unknown> };
+type CapturedRequest = { url: string; body: Record<string, unknown>; signal?: AbortSignal | null };
 
 const captured: CapturedRequest[] = [];
 let responder: (req: CapturedRequest, callIndex: number) => Response = () => {
@@ -345,7 +345,7 @@ function installFetchInterceptor() {
         body = { __unparsed: rawBody };
       }
     }
-    const req: CapturedRequest = { url, body };
+    const req: CapturedRequest = { url, body, signal: init?.signal };
     const index = captured.length;
     captured.push(req);
     return responder(req, index);
@@ -1275,12 +1275,13 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
       type: "function", name: "look_up", description: "Look something up",
       parameters: { type: "object", properties: {} }, execute: lookUp,
     }];
-    responder = (_request, index) => index > 0 ? STEP[provider].last() : new Response(
+    responder = (request, index) => index > 0 ? STEP[provider].last() : new Response(
       new ReadableStream<Uint8Array>({
         async start(controller) {
+          // As the network does it for an adapter that listens to a stop.
+          request.signal?.addEventListener("abort", () => controller.error(request.signal?.reason));
           for (const event of STEP[provider].before) controller.enqueue(wire(event));
           await goOn.opened;
-          // An adapter that listens has closed the request by now.
           try {
             for (const event of STEP[provider].after) controller.enqueue(wire(event));
             controller.close();
