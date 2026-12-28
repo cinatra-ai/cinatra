@@ -537,7 +537,8 @@ LIMIT 1`,
  * EVERY answer a run recorded, of every slot, in the order they were committed
  * (cinatra#7745). A later answer always comes last: `answer_seq` counts through
  * the run under finalize's lock, never by a clock. So an item keeps its place
- * in this list, whatever is answered afterwards.
+ * in this list, whatever is answered afterwards. Two slots can hold the same
+ * number; the slot id then decides, and the two together are unique in a run.
  */
 export function readRunContextAnswers(input: {
   orgId: string;
@@ -552,7 +553,7 @@ export function readRunContextAnswers(input: {
         text: `SELECT parent_package_name, slot_id, answer_seq, refs, selected_by, selection_mode
 FROM "${schema}"."run_context_answers"
 WHERE org_id = $1 AND parent_run_id = $2
-ORDER BY answer_seq ASC`,
+ORDER BY answer_seq ASC, slot_id ASC`,
         values: [input.orgId, input.parentRunId],
       },
     ],

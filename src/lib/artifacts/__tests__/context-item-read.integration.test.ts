@@ -16,6 +16,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { z } from "zod";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
+/** This file makes and drops a schema, so it works in one of its own and never
+ *  in the one the environment names. Set before the product code reads it. */
+const SCHEMA = vi.hoisted(() => {
+  const own = `cinatra_context_item_read_${process.pid}_${Date.now()}`;
+  process.env.SUPABASE_SCHEMA = own;
+  return own;
+});
+
 const directory = vi.hoisted(() => ({ standing: true, teams: ["team-1"] }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAgentRunMcpActor: async () => (directory.standing ? { platformRole: "member" } : null),
@@ -50,8 +58,7 @@ if (process.env.CINATRA_EXTENSION_TABLES_REALDB === "1" && !HAS_DB) {
 }
 const describeDb = HAS_DB ? describe : describe.skip;
 
-const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra_x3031";
-const S = `"${SCHEMA.replaceAll('"', '""')}"`;
+const S = `"${SCHEMA}"`;
 const PACK = "@example/reader-note-artifact";
 const TYPE = `${PACK}:note`;
 const OUTER_AGENT = "@example/outer-agent";
@@ -62,6 +69,7 @@ const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 let admin: Client;
 let dataRoot: string;
 let counter = 0;
+let schemaMade = false;
 
 type Pick = { artifactId: string; revisionId: string; assertionId: string; file: string };
 
@@ -189,8 +197,10 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     process.env.CINATRA_ARTIFACT_DATA_ROOT = dataRoot;
     admin = new Client({ connectionString: DB_URL });
     await admin.connect();
-    await admin.query(`DROP SCHEMA IF EXISTS ${S} CASCADE`);
+    const { postgresSchema } = await import("@/lib/postgres-config");
+    if (postgresSchema !== SCHEMA) throw new Error(`the product code uses the schema ${postgresSchema}, not this file's own`);
     await admin.query(`CREATE SCHEMA ${S}`);
+    schemaMade = true;
     for (const table of [
       `"user" (id text PRIMARY KEY, username text, name text NOT NULL, email text NOT NULL, "emailVerified" boolean NOT NULL)`,
       `"organization" (id text PRIMARY KEY, slug text NOT NULL, name text NOT NULL, "createdAt" timestamptz NOT NULL, "archivedAt" timestamptz, "archiveEpoch" int)`,
@@ -227,7 +237,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     delete process.env.CINATRA_ARTIFACT_DATA_ROOT;
     if (dataRoot) await rm(dataRoot, { recursive: true, force: true });
     if (!admin) return;
-    await admin.query(`DROP SCHEMA IF EXISTS ${S} CASCADE`).catch(() => {});
+    if (schemaMade) await admin.query(`DROP SCHEMA ${S} CASCADE`);
     await admin.end();
   });
 
@@ -385,6 +395,30 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     }
   });
 
+  it("keeps one order for two slots whose answers hold the same number", async () => {
+    const [b, a] = [await seedItem("B", "b"), await seedItem("A", "a")];
+    const runId = await seedRun();
+    for (const [slot, picked] of [["bSlot", b], ["aSlot", a]] as const) {
+      await choose(runId, [picked], slot);
+    }
+    // Rows that count each slot by itself: both answers hold the number 1.
+    await admin.query(`ALTER TABLE ${S}."run_context_answers" DISABLE TRIGGER USER`);
+    // Without this index the rows come as they lie on disk, so only the query itself orders them.
+    const index = (await admin.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'rca_run_slot_seq_idx'", [SCHEMA])).rows[0].indexdef as string;
+    await admin.query(`DROP INDEX ${S}."rca_run_slot_seq_idx"`);
+    try {
+      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
+      const wanted = [["c1", a.artifactId], ["c2", b.artifactId]];
+      expect(await namesOf(runId)).toEqual(wanted);
+      // The place of a row on disk changes; the names do not.
+      await admin.query(`UPDATE ${S}."run_context_answers" SET answer_seq = 1 WHERE parent_run_id = $1 AND slot_id = 'aSlot'`, [runId]);
+      expect(await namesOf(runId)).toEqual(wanted);
+    } finally {
+      await admin.query(index);
+      await admin.query(`ALTER TABLE ${S}."run_context_answers" ENABLE TRIGGER USER`);
+    }
+  });
+
   it("lets the answers of two slots of a run commit only one after the other", async () => {
     const first = await seedItem("First", "first");
     const second = await seedItem("Second", "second");
@@ -395,15 +429,17 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
     try {
       await one.query("BEGIN");
       for (const statement of firstStatements) await one.query(statement.text, statement.values);
-      let done = false;
+      const pidOf = async (client: Client) => (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
+      const [firstPid, secondPid] = [await pidOf(one), await pidOf(two)];
       const following = (async () => {
         await two.query("BEGIN");
         for (const statement of secondStatements) await two.query(statement.text, statement.values);
         await two.query("COMMIT");
-        done = true;
       })();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(done).toBe(false);
+      // PostgreSQL itself says that the second transaction waits for the first.
+      await expect
+        .poll(async () => (await admin.query("SELECT pg_blocking_pids($1) AS pids", [secondPid])).rows[0].pids, { timeout: 20_000 })
+        .toEqual([firstPid]);
       await one.query("COMMIT");
       await following;
       expect(await namesOf(runId)).toEqual([

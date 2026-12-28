@@ -187,6 +187,14 @@ describe("a text comes in parts", () => {
     });
   });
 
+  it("records the answer that tells the length of the text", async () => {
+    const { readPickedContextItem } = await load();
+    await readPickedContextItem({ runId: "run", item: "c1", at: { start: 7 } });
+    expect(h.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: expect.objectContaining({ start: 7, total: 5 }) }),
+    );
+  });
+
   it.each(["", " \n"])("says that %j is empty", async (content) => {
     const { readPickedContextItem } = await load();
     store(content);

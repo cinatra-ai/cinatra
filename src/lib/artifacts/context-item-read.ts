@@ -257,7 +257,10 @@ export async function readPickedContextItem(input: {
       return unavailable("bad-position", "The start position is a whole number from 0 on.");
     }
     if (start >= total) {
-      return unavailable("past-end", `The text of this item ends at position ${total}.`);
+      return given(
+        unavailable("past-end", `The text of this item ends at position ${total}.`),
+        { start, total },
+      );
     }
   }
   start = wholeCharacter(text, start);
