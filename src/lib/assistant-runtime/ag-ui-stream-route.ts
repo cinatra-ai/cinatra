@@ -1,6 +1,7 @@
 import "server-only";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { type AnswerProducer, missingEnd, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, missingEnd, READER_WAITS_MS, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -40,6 +41,8 @@ import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token"
 // ---------------------------------------------------------------------------
 
 const KEEPALIVE_MS = 15_000;
+/** How long the last events may take to a page after the answer is stored. */
+const LAST_EVENTS_MS = 5_000;
 
 /** The refusal of a question while another answer runs (cinatra#7964). */
 const ANSWER_RUNNING_CODE = "answer-running";
@@ -330,14 +333,17 @@ export async function streamAgUiChatTurn(params: {
   }
 
   // Ends the reading of the log: the page went away, or the log broke and its end
-  // can never arrive. A request that joined an answer counts as its reader until then.
+  // can never arrive. A log that is complete can lose its end on the way to this
+  // reader, for example when the connection to Redis broke for a moment. A request that
+  // joined an answer counts as its reader until then.
   const tailAbort = new AbortController();
   // An ALREADY-aborted request signal fires no further events — check first.
   if (request.signal.aborted) tailAbort.abort();
   request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
   if (answer.kind === "started") {
-    void answer.ended.then(({ logComplete }) => {
-      if (!logComplete) tailAbort.abort();
+    void answer.ended.then(async ({ logComplete }) => {
+      if (logComplete) await delay(LAST_EVENTS_MS, undefined, { ref: false });
+      tailAbort.abort();
     });
   } else {
     void readFromElsewhere(runId, tailAbort.signal, answer.reader).then(() => tailAbort.abort());
@@ -384,6 +390,7 @@ export async function streamAgUiChatTurn(params: {
         // id as SSE `id:` (the S1 resume cursor).
         for await (const { id, event } of subscribeToAgUiEventsWithId(runId, {
           signal: tailAbort.signal,
+          inactivityTimeoutMs: READER_WAITS_MS,
         })) {
           if (closed) break;
           sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
