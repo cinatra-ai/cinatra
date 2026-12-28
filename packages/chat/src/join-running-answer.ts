@@ -1,8 +1,15 @@
+"use client";
+
 // An answer goes on at the server when its page goes away (cinatra#7964). The next page
 // reads it from its first word, so a person sees it grow as if they had stayed.
 //
 // Only in a conversation with one assistant. Where several answer, a page shows each
 // answer as a whole at its end, and the regular read of the conversation does that.
+//
+// The window on a public site has no key to the log of an answer that it did not ask
+// for. It shows the answer at its end, too (`useLateAnswer`).
+
+import { useEffect, useRef } from "react";
 
 import type { JoinableAnswer, UiMessage, UiThread } from "./types";
 
@@ -61,4 +68,64 @@ export function repairBrokenAnswers(shown: UiMessage[], stored: UiMessage[]): Ui
     return other?.content.startsWith(message.content) ? other : message;
   });
   return repaired.some((message, at) => message !== shown[at]) ? repaired : shown;
+}
+
+/** Put the stored answers that are not shown behind the questions that they answer. */
+export function addLateAnswers(shown: UiMessage[], stored: UiMessage[]): UiMessage[] {
+  return stored.reduce((messages, message, at) => {
+    const question = stored[at - 1];
+    if (message.role !== "assistant" || question?.role !== "user" || messages.some(({ id }) => id === message.id)) return messages;
+    // The person can have written it anew in the meantime.
+    const asked = messages.findIndex(({ id, content }) => id === question.id && content === question.content);
+    if (asked < 0 || messages[asked + 1]?.role === "assistant") return messages;
+    return placeJoinedAnswer(messages, message, question.id);
+  }, shown);
+}
+
+const BETWEEN_READS_MS = 3_000;
+const FAILED_READS = 20;
+
+/**
+ * A window that opens on a question without an answer reads the conversation again
+ * until no answer runs there. It looks twice: an answer that ends during a read is
+ * neither in its messages nor among the running ones.
+ */
+export function useLateAnswer(input: {
+  threadId: string;
+  /** Read the stored conversation. Null: it could not be read. */
+  read: () => Promise<{ messages: UiMessage[]; runningAnswers: JoinableAnswer[] } | null>;
+  /** What the window opened with. */
+  opened: UiMessage[] | undefined;
+  /** The window reads an answer that it asked for. */
+  isReading: () => boolean;
+  update: (change: (shown: UiMessage[]) => UiMessage[]) => void;
+}): void {
+  const latest = useRef(input);
+  useEffect(() => {
+    latest.current = input;
+  });
+  const { threadId } = input;
+  const waits = input.opened?.at(-1)?.role === "user";
+  useEffect(() => {
+    if (!waits) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let open = true;
+    let failed = 0;
+    let quiet = 0;
+    const look = async (): Promise<void> => {
+      const stored = latest.current.isReading() ? undefined : await latest.current.read();
+      if (!open) return;
+      if (stored) {
+        latest.current.update((shown) => addLateAnswers(shown, stored.messages));
+        quiet = stored.runningAnswers.length > 0 ? 0 : quiet + 1;
+      }
+      failed = stored === null ? failed + 1 : 0;
+      if (quiet < 2 && failed < FAILED_READS) timer = setTimeout(() => void look(), BETWEEN_READS_MS);
+    };
+    void look();
+    return () => {
+      open = false;
+      clearTimeout(timer);
+    };
+  }, [threadId, waits]);
 }

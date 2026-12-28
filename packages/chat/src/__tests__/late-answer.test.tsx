@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+/**
+ * cinatra#7964: the window on a public site opens on a question whose answer still
+ * runs. It cannot read the log of that answer, so it shows it at its end.
+ */
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useConversationColumnTurns } from "../conversation-column";
+import type { UiMessage } from "../types";
+
+const asked: UiMessage = { id: "q2", role: "user", content: "and now?" };
+const before: UiMessage[] = [{ id: "q1", role: "user", content: "hi" }, { id: "a1", role: "assistant", content: "Hello" }, asked];
+const answer: UiMessage = { id: "a2", role: "assistant", content: "The whole answer." };
+const running = { runId: "r-2", messageId: "a2", promptMessageId: "q2", authorUserId: null };
+
+const transport = { authHeaders: () => ({ authorization: "Bearer window" }), credentialsMode: "omit" as const };
+const reads = vi.fn<() => unknown>();
+
+/** Open the window, and let `steps` reads happen. */
+async function open(initialMessages: UiMessage[], steps: number) {
+  const window = renderHook(() => useConversationColumnTurns({ threadId: "t-1", transport, initialMessages }));
+  for (let step = 0; step < steps; step += 1) await act(() => vi.advanceTimersByTimeAsync(3_000));
+  return window;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  reads.mockReset();
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    const read = reads();
+    return read === undefined ? new Response("no", { status: 503 }) : Response.json(read);
+  }));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("a window that opens while an answer runs", () => {
+  it("shows the answer behind its question after it has ended, and then stops reading", async () => {
+    reads.mockReturnValue({ messages: [...before, answer] });
+    reads.mockReturnValueOnce({ messages: before, runningAnswers: [running] });
+    reads.mockReturnValueOnce(undefined); // one read fails
+    reads.mockReturnValueOnce({ messages: before }); // it ends during this read
+    const window = await open(before, 2);
+    expect(window.result.current.messages).toEqual(before);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(window.result.current.messages).toEqual([...before, answer]);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(fetch).mock.calls[0]).toMatchObject([
+      "/api/assistants/threads/t-1", { credentials: "omit", headers: { authorization: "Bearer window" } },
+    ]);
+  });
+
+  it("does not read when the last question has its answer", async () => {
+    await open([...before, answer], 3);
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("stops reading when it is closed, and when nobody replies", async () => {
+    const closed = await open(before, 0);
+    closed.unmount();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockClear();
+    await open(before, 40);
+    expect(reads).toHaveBeenCalledTimes(20);
+  });
+
+  it("says once that an answer has started, with the question", async () => {
+    vi.useRealTimers();
+    const frames = [{ type: "RUN_STARTED", threadId: "t-1", runId: "r-1" }, { type: "TEXT_MESSAGE_START", messageId: "m" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "Hello" }, { type: "RUN_FINISHED", threadId: "t-1", runId: "r-1" }];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""))));
+    const onAnswerStarted = vi.fn();
+    const window = renderHook(() => useConversationColumnTurns({ threadId: "t-1", transport, onAnswerStarted }));
+    await act(async () => window.result.current.onSubmit("hi"));
+    await vi.waitFor(() => expect(window.result.current.messages.at(-1)?.content).toBe("Hello"));
+    expect(onAnswerStarted.mock.calls).toEqual([[[expect.objectContaining({ role: "user", content: "hi" })]]]);
+  });
+
+  it("does not put an answer behind a question that was written anew", async () => {
+    reads.mockReturnValue({ messages: [...before.slice(0, 2), { ...asked, content: "something else" }, answer] });
+    const window = await open(before, 3);
+    expect(window.result.current.messages).toEqual(before);
+  });
+});
