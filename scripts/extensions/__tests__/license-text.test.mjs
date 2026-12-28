@@ -198,8 +198,8 @@ describe("accepted", () => {
     expect(found({ license: "Apache-2.0" }, { LICENSE: apache })).toEqual([]);
   });
 
-  // red-first-pin: accepts the text of Apache-2.0 without its title and its numbers
-  it("accepts the text of Apache-2.0 without its title and its numbers", () => {
+  // red-first-pin: accepts Apache-2.0 without its title and its numbers
+  it("accepts Apache-2.0 without its title and its numbers", () => {
     expect(found({ license: "Apache-2.0" }, { LICENSE: PARTS.slice(1).join("").replace(/^ {3}\d\. /gm, "") })).toEqual([]);
   });
 
