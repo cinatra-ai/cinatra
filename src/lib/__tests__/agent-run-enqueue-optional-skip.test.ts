@@ -63,12 +63,12 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
   it("does NOT throw on an OPTIONAL deny; returns the skipped dep with its reason", async () => {
     requireConnectorAuthority.mockResolvedValue(denyOptional("no_grant"));
     const res = await runConnectorPreflight(
-      { "@cinatra-ai/apollo-connector": { range: "^1.0.0", requirement: "optional" } },
+      { "@example/contact-source-connector": { range: "^1.0.0", requirement: "optional" } },
       ACTOR,
       "use",
     );
     expect(res.skippedOptional).toEqual([
-      { packageId: "@cinatra-ai/apollo-connector", reason: "no_grant" },
+      { packageId: "@example/contact-source-connector", reason: "no_grant" },
     ]);
   });
 
@@ -76,7 +76,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     requireConnectorAuthority.mockResolvedValue(denyRequired("no_grant"));
     await expect(
       runConnectorPreflight(
-        { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } },
+        { "@example/site-connector": { range: "*", requirement: "required" } },
         ACTOR,
         "use",
       ),
@@ -90,7 +90,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     await expect(
       runConnectorPreflight(
         {
-          "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
+          "@example/contact-source-connector": { range: "*", requirement: "optional" },
           "@cinatra-ai/wp": { range: "*", requirement: "required" },
         },
         ACTOR,
@@ -103,27 +103,27 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
     requireConnectorAuthority.mockResolvedValue(denyOptional("no_connection"));
     const res = await runConnectorPreflight(
       {
-        "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" },
+        "@example/contact-source-connector": { range: "*", requirement: "optional" },
         "@cinatra-ai/hunter-connector": { range: "*", requirement: "optional" },
       },
       ACTOR,
       "use",
     );
     expect(res.skippedOptional.map((s) => s.packageId).sort()).toEqual([
-      "@cinatra-ai/apollo-connector",
       "@cinatra-ai/hunter-connector",
+      "@example/contact-source-connector",
     ]);
   });
 
   it("actor-less branch: an OPTIONAL deny skips (never fail-closes on no_actor)", async () => {
     enforceConnectorPolicy.mockReturnValue({ allowed: false, reason: "no_actor" });
     const res = await runConnectorPreflight(
-      { "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" } },
+      { "@example/contact-source-connector": { range: "*", requirement: "optional" } },
       undefined,
       "use",
     );
     expect(res.skippedOptional).toEqual([
-      { packageId: "@cinatra-ai/apollo-connector", reason: "no_actor" },
+      { packageId: "@example/contact-source-connector", reason: "no_actor" },
     ]);
     // The audited helper was never reached (no actor) — but the run isn't failed.
     expect(requireConnectorAuthority).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
 describe("recordOptionalConnectorSkips — audited, run-visible annotation (cinatra#1058)", () => {
   it("emits one audit_events row per skipped dep, tagged with runId + behavior:skip-step-audit", async () => {
     await recordOptionalConnectorSkips("run-9", ACTOR, [
-      { packageId: "@cinatra-ai/apollo-connector", reason: "no_grant" },
+      { packageId: "@example/contact-source-connector", reason: "no_grant" },
     ]);
     expect(logAuditEvent).toHaveBeenCalledTimes(1);
     expect(logAuditEvent).toHaveBeenCalledWith(
@@ -141,12 +141,12 @@ describe("recordOptionalConnectorSkips — audited, run-visible annotation (cina
         organizationId: "org1",
         actorPrincipalId: "u1",
         resourceType: "connector_instance",
-        resourceId: "@cinatra-ai/apollo-connector",
+        resourceId: "@example/contact-source-connector",
         operation: "use",
         decision: "allowed",
         runId: "run-9",
         metadata: expect.objectContaining({
-          packageId: "@cinatra-ai/apollo-connector",
+          packageId: "@example/contact-source-connector",
           requirement: "optional",
           skipped: true,
           behavior: "skip-step-audit",
@@ -160,7 +160,7 @@ describe("recordOptionalConnectorSkips — audited, run-visible annotation (cina
     logAuditEvent.mockRejectedValueOnce(new Error("audit store down"));
     await expect(
       recordOptionalConnectorSkips("run-9", ACTOR, [
-        { packageId: "@cinatra-ai/apollo-connector", reason: "no_grant" },
+        { packageId: "@example/contact-source-connector", reason: "no_grant" },
       ]),
     ).resolves.toBeUndefined();
   });
@@ -174,7 +174,7 @@ describe("enqueueAgentRun — acceptance (cinatra#1058)", () => {
 
     const res = await enqueueAgentRun(
       { runId: "run-1" },
-      { connectorDependencies: { "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" } } },
+      { connectorDependencies: { "@example/contact-source-connector": { range: "*", requirement: "optional" } } },
     );
 
     expect(res.status).toBe("queued");
@@ -183,7 +183,7 @@ describe("enqueueAgentRun — acceptance (cinatra#1058)", () => {
     expect(logAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         runId: "run-1",
-        resourceId: "@cinatra-ai/apollo-connector",
+        resourceId: "@example/contact-source-connector",
         metadata: expect.objectContaining({ behavior: "skip-step-audit" }),
       }),
     );
@@ -197,7 +197,7 @@ describe("enqueueAgentRun — acceptance (cinatra#1058)", () => {
     await expect(
       enqueueAgentRun(
         { runId: "run-2" },
-        { connectorDependencies: { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } } },
+        { connectorDependencies: { "@example/site-connector": { range: "*", requirement: "required" } } },
       ),
     ).rejects.toBeInstanceOf(ConnectorNotConfiguredError);
     expect(enqueueBackgroundJob).not.toHaveBeenCalled();
@@ -211,7 +211,7 @@ describe("enqueueAgentRun — acceptance (cinatra#1058)", () => {
 
     const res = await enqueueAgentRun(
       { runId: "run-3" },
-      { connectorDependencies: { "@cinatra-ai/apollo-connector": { range: "*", requirement: "optional" } } },
+      { connectorDependencies: { "@example/contact-source-connector": { range: "*", requirement: "optional" } } },
     );
     expect(res.status).toBe("queued");
     expect(logAuditEvent).not.toHaveBeenCalled();

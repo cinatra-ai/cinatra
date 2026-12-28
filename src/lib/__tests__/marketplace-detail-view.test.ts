@@ -285,7 +285,7 @@ describe("normalizeDetailDependencies", () => {
     expect(
       normalizeDetailDependencies([
         {
-          packageName: "@cinatra-ai/email-connector",
+          packageName: "@example/mail-connector",
           kind: "connector",
           edgeType: "capability",
           versionConstraint: { kind: "semver-range", range: "^2.0.0" },
@@ -298,8 +298,8 @@ describe("normalizeDetailDependencies", () => {
       ]),
     ).toEqual([
       {
-        packageName: "@cinatra-ai/email-connector",
-        name: "@cinatra-ai/email-connector",
+        packageName: "@example/mail-connector",
+        name: "@example/mail-connector",
         kind: "connector",
         versionRange: "^2.0.0",
       },

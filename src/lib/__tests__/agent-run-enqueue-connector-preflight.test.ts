@@ -52,12 +52,12 @@ beforeEach(() => {
 describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", () => {
   it("passes the projected edge's requirement (not a hardcoded 'required') to requireConnectorAuthority", async () => {
     await runConnectorPreflight(
-      { "@cinatra-ai/apollo-connector": { range: "^1.0.0", requirement: "optional" } },
+      { "@example/contact-source-connector": { range: "^1.0.0", requirement: "optional" } },
       ACTOR,
       "use",
     );
     expect(requireConnectorAuthority).toHaveBeenCalledWith(
-      "@cinatra-ai/apollo-connector",
+      "@example/contact-source-connector",
       ACTOR,
       { mode: "use", requirement: "optional" },
     );
@@ -76,13 +76,13 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason: "no_grant", skipped: false });
     await expect(
       runConnectorPreflight(
-        { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } },
+        { "@example/site-connector": { range: "*", requirement: "required" } },
         ACTOR,
         "use",
       ),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/cinatra-ai/wordpress-mcp-connector/setup",
+      settingsHref: "/connectors/example/site-connector/setup",
       reason: "no_grant",
     });
   });
@@ -121,7 +121,7 @@ describe("enqueueAgentRun — actor self-heal (cinatra#1056, codex D4)", () => {
     await expect(
       enqueueAgentRun(
         { runId: "run-2" },
-        { connectorDependencies: { "@cinatra-ai/wordpress-mcp-connector": { range: "*", requirement: "required" } } },
+        { connectorDependencies: { "@example/site-connector": { range: "*", requirement: "required" } } },
       ),
     ).rejects.toBeInstanceOf(ConnectorNotConfiguredError);
     // Blocked BEFORE enqueue.

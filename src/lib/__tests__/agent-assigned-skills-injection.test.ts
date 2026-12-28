@@ -36,7 +36,7 @@ import {
 } from "../agent-assigned-skills-injection";
 
 const AGENT_PKG = "@example/page-scrape-agent";
-const OWNER_PKG = "@cinatra-ai/list-curation-skill";
+const OWNER_PKG = "@example/list-keeping-skill";
 const SKILL_A = `${OWNER_PKG}:list-curation`;
 const OTHER_PKG = "@cinatra-ai/asset-blog";
 const SKILL_B = `${OTHER_PKG}:generate-blog-ideas`;
@@ -59,7 +59,7 @@ function skill(overrides: Partial<PersistedSkill> = {}): PersistedSkill {
     content: "",
     packageId: "pkg",
     packageName: OWNER_PKG,
-    packageSlug: "cinatra-ai-list-curation-skill",
+    packageSlug: "example-list-keeping-skill",
     usedBy: [],
     level: "workspace",
     ...overrides,
@@ -70,7 +70,7 @@ function descriptor(overrides: Partial<SkillExtensionDescriptor> = {}): SkillExt
   return {
     pkgDir: "/x",
     pkgName: OWNER_PKG,
-    pkgDirName: "list-curation-skill",
+    pkgDirName: "list-keeping-skill",
     kind: "skill",
     dependencies: [],
     capabilities: {},

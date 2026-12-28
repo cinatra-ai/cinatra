@@ -13,15 +13,15 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
       resolution: "guardedOptional",
-      packageName: "@cinatra-ai/wordpress-mcp-connector",
+      packageName: "@example/site-connector",
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: "widget-chat.wordpress-content-editor",
-      relayAgentPackage: "@cinatra-ai/wordpress-agent",
+      relayAgentPackage: "@example/site-editor-agent",
       contextFields: [],
       auth: {
-        tokenConfigKey: "wordpress_widget_auth",
-        instancesConfigKey: "wordpress",
+        tokenConfigKey: "site_widget_auth",
+        instancesConfigKey: "site",
         requiredInstanceFields: [],
       },
     },
@@ -43,12 +43,12 @@ import {
 } from "@/lib/extension-capability-ownership-grants";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
-const PKG = "@cinatra-ai/wordpress-mcp-connector";
+const PKG = "@example/site-connector";
 const OTHER = "@cinatra-ai/squatter-connector";
 const SLUG = "wordpress-runtime-editor";
 const BUILD_SLUG = "wordpress-content-editor";
-const TOKEN_KEY = "wordpress_widget_auth";
-const RELAY = "@cinatra-ai/wordpress-agent";
+const TOKEN_KEY = "site_widget_auth";
+const RELAY = "@example/site-editor-agent";
 const DIGEST = "a".repeat(64);
 
 // ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ function makeCanon(overrides?: Partial<WidgetStreamMetadataCanonV2>): WidgetStre
     subjectNoun: "post",
     auth: {
       tokenConfigKey: TOKEN_KEY,
-      instancesConfigKey: "wordpress",
+      instancesConfigKey: "site",
       requiredInstanceFields: ["applicationPassword", "id", "name", "username"],
       requireUserToken: true,
     },

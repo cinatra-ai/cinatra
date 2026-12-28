@@ -53,11 +53,11 @@ function page(scope: ScopeSurfaceRef): ScopeAssignmentPageModel {
     surface: "agent",
     tab: "skills",
     routeScope: scope,
-    packageName: "@cinatra-ai/author-agent",
+    packageName: "@example/flow-author-agent",
     displayName: "Author Agent",
     scopeLabel: "Scope",
     crossScope: scope.kind === "workspace",
-    target: { surface: "agent", scope, vendor: "cinatra-ai", name: "author-agent" },
+    target: { surface: "agent", scope, vendor: "cinatra-ai", name: "flow-author-agent" },
     admission: { ok: true },
     manifest: null,
     sections: [],
@@ -70,7 +70,7 @@ function renderShell(scope: ScopeSurfaceRef, pathname: string, scopeTitle: strin
     <ScopeSurfaceSettingsShell
       scope={scope}
       scopeTitle={scopeTitle}
-      subject={{ kind: "agent", packageName: "@cinatra-ai/author-agent" }}
+      subject={{ kind: "agent", packageName: "@example/flow-author-agent" }}
       page={page(scope)}
     />,
   );
@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe("the scoped agent settings shell (issue #2809 item 3)", () => {
-  const PATH = `/organizations/${ORG_ID}/agents/cinatra-ai/author-agent/settings`;
+  const PATH = `/organizations/${ORG_ID}/agents/example/flow-author-agent/settings`;
 
   it("heads the trail with the scope's resolved NAME, linked to the scope landing", () => {
     renderShell({ kind: "organization", id: ORG_ID }, PATH, "Northwind Labs");
@@ -114,7 +114,7 @@ describe("the scoped agent settings shell (issue #2809 item 3)", () => {
   // The name read answers nothing on a refusal, so the fixed word stands in
   // (cinatra#4453): "never any part of the id".
   it("shows the scope's fixed word, with no part of the id, when no name was read", () => {
-    const teamPath = `/teams/${TEAM_ID}/agents/cinatra-ai/author-agent/settings`;
+    const teamPath = `/teams/${TEAM_ID}/agents/example/flow-author-agent/settings`;
     renderShell({ kind: "team", id: TEAM_ID }, teamPath, null);
     const labels = trailOn(teamPath).map((c) => c.label);
     expect(labels).toEqual(["Team", "Agents", "Settings"]);
@@ -122,7 +122,7 @@ describe("the scoped agent settings shell (issue #2809 item 3)", () => {
   });
 
   it("names the workspace and the personal scope by their own word", () => {
-    const workspacePath = "/workspace/agents/cinatra-ai/author-agent/settings";
+    const workspacePath = "/workspace/agents/example/flow-author-agent/settings";
     renderShell({ kind: "workspace" }, workspacePath, null);
     expect(trailOn(workspacePath).map((c) => c.label)).toEqual([
       "Workspace",

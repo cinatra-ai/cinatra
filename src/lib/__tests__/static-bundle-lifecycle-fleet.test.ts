@@ -79,9 +79,9 @@ vi.mock("@/lib/required-extension-materialize", () => ({
 const SERVER_ENTRY_CONNECTOR = "@cinatra-ai/bundled-connector";
 const REQUIRED_DEP = "@cinatra-ai/dep-connector";
 const FLEET_CONNECTOR = "@cinatra-ai/ui-only-connector";
-const FLEET_ARTIFACT = "@cinatra-ai/blog-idea-artifact";
+const FLEET_ARTIFACT = "@example/topic-idea-artifact";
 const FLEET_SKILL = "@cinatra-ai/context-selection-skill";
-const FLEET_AGENT = "@cinatra-ai/blog-idea-generator-agent";
+const FLEET_AGENT = "@example/topic-finder-agent";
 
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_RECORDS: [
@@ -124,7 +124,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/blog-idea-artifact",
+      packageName: "@example/topic-idea-artifact",
       kind: "artifact",
       version: "0.2.0",
       serverEntry: null,
@@ -142,7 +142,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
       dependencies: [],
     },
     {
-      packageName: "@cinatra-ai/blog-idea-generator-agent",
+      packageName: "@example/topic-finder-agent",
       kind: "agent",
       version: "0.4.0",
       serverEntry: null,

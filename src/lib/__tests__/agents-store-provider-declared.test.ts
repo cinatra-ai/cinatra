@@ -207,16 +207,16 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
   });
 
   it("surfaces a new-canonical (oas.json) provider agent", () => {
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
-      metadataPackageName: "@cinatra-ai/email-drafting-agent",
+      metadataPackageName: "@cinatra-ai/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "Drafts cold-outreach emails for a list of contacts.",
     });
 
     const result = readProviderDeclaredAgents();
     expect(result).toHaveLength(1);
-    expect(result[0].packageId).toBe("@cinatra-ai/email-drafting-agent");
+    expect(result[0].packageId).toBe("@cinatra-ai/letter-draft-agent");
     expect(result[0].humanReadableName).toBe("Email Drafting Agent");
     expect(result[0].description).toBe("Drafts cold-outreach emails for a list of contacts.");
   });
@@ -256,10 +256,10 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
       name: "Page Summarizer Agent",
       description: "User agent under the operator vendor dir.",
     });
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
       vendor: "cinatra-ai",
-      metadataPackageName: "@cinatra-ai/email-drafting-agent",
+      metadataPackageName: "@cinatra-ai/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "First-party agent under cinatra-ai.",
     });
@@ -268,7 +268,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
       .map((a) => a.packageId)
       .sort();
     expect(packageIds).toEqual([
-      "@cinatra-ai/email-drafting-agent",
+      "@cinatra-ai/letter-draft-agent",
       "@marcushorndt-local/page-summarizer-agent",
     ]);
   });
@@ -282,17 +282,17 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     readInstanceIdentityMock.mockReturnValue(
       makeInstanceIdentity("marcushorndt-local", "Marcus Local"),
     );
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
       vendor: "marcushorndt-local",
-      metadataPackageName: "@marcushorndt-local/email-drafting-agent",
+      metadataPackageName: "@marcushorndt-local/letter-draft-agent",
       name: "My Email Drafter",
       description: "Operator's same-slug agent.",
     });
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
       vendor: "cinatra-ai",
-      metadataPackageName: "@cinatra-ai/email-drafting-agent",
+      metadataPackageName: "@cinatra-ai/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "First-party same-slug agent.",
     });
@@ -301,18 +301,18 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
       .map((a) => a.packageId)
       .sort();
     expect(packageIds).toEqual([
-      "@cinatra-ai/email-drafting-agent",
-      "@marcushorndt-local/email-drafting-agent",
+      "@cinatra-ai/letter-draft-agent",
+      "@marcushorndt-local/letter-draft-agent",
     ]);
   });
 
   it("cinatra#538: with NO instance identity, still scans first-party cinatra-ai only", () => {
     // Default null identity → first-party segment retained; no operator dir.
     readInstanceIdentityMock.mockReturnValue(null);
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
       vendor: "cinatra-ai",
-      metadataPackageName: "@cinatra-ai/email-drafting-agent",
+      metadataPackageName: "@cinatra-ai/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "First-party agent.",
     });
@@ -326,7 +326,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     });
 
     const packageIds = readProviderDeclaredAgents().map((a) => a.packageId);
-    expect(packageIds).toEqual(["@cinatra-ai/email-drafting-agent"]);
+    expect(packageIds).toEqual(["@cinatra-ai/letter-draft-agent"]);
   });
 
   // Every agent source directory under the install root is READ (surfaced) or
@@ -443,9 +443,9 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
         status: "active",
       },
     ]);
-    makeProviderAgentDir(tmpRoot, "email-drafting-agent", {
+    makeProviderAgentDir(tmpRoot, "letter-draft-agent", {
       layout: "new-oas",
-      metadataPackageName: "@cinatra-ai/email-drafting-agent",
+      metadataPackageName: "@cinatra-ai/letter-draft-agent",
       name: "Email Drafting Agent",
       description: "Provider-only — not in agent_templates.",
     });
@@ -453,7 +453,7 @@ describe("readProviderDeclaredAgents + readAgentsForSkillMatching union", () => 
     const result = await readAgentsForSkillMatching();
     const ids = result.map((r) => r.packageId).sort();
     expect(ids).toEqual([
-      "@cinatra-ai/email-drafting-agent",
+      "@cinatra-ai/letter-draft-agent",
       "@example/page-scrape-agent",
     ]);
   });

@@ -10,7 +10,7 @@ import {
   type OwnershipGrantDeps,
 } from "@/lib/extension-capability-ownership-grants";
 
-const PKG = "@cinatra-ai/wordpress-mcp-connector";
+const PKG = "@example/site-connector";
 const OTHER = "@cinatra-ai/squatter-connector";
 const KEY = "wordpress_widget_auth";
 

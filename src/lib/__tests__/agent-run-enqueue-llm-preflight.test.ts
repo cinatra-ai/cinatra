@@ -42,7 +42,7 @@ vi.mock("@/lib/agent-llm-preflight", () => ({
 
 import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 
-const PKG = { name: "@cinatra-ai/media-transcript-agent", version: "0.1.3" };
+const PKG = { name: "@example/recording-notes-agent", version: "0.1.3" };
 
 beforeEach(() => {
   vi.clearAllMocks();

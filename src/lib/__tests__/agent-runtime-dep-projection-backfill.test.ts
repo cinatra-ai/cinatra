@@ -33,16 +33,16 @@ describe("projectCanonicalEdgesOntoRuntimeDeps — pure projection", () => {
   it("projects connector edges (with requirement) and REQUIRED agent edges (as a range)", () => {
     const { next, changed } = projectCanonicalEdgesOntoRuntimeDeps(
       [
-        connectorEdge("@cinatra-ai/wordpress-mcp-connector", "required"),
-        connectorEdge("@cinatra-ai/apollo-connector", "optional"),
+        connectorEdge("@example/site-connector", "required"),
+        connectorEdge("@example/contact-source-connector", "optional"),
         agentEdge("@cinatra-ai/blog-agent", "required"),
       ],
       {},
     );
     expect(changed).toBe(true);
     expect(next.connectorDependencies).toEqual({
-      "@cinatra-ai/wordpress-mcp-connector": { range: "^1.0.0", requirement: "required" },
-      "@cinatra-ai/apollo-connector": { range: "^1.0.0", requirement: "optional" },
+      "@example/site-connector": { range: "^1.0.0", requirement: "required" },
+      "@example/contact-source-connector": { range: "^1.0.0", requirement: "optional" },
     });
     // exact constraint flattens to the bare version (a REQUIRED agent edge).
     expect(next.agentDependencies).toEqual({ "@cinatra-ai/blog-agent": "2.3.4" });

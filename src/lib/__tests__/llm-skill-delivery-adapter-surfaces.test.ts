@@ -20,7 +20,7 @@ import {
 } from "@/lib/extension-capabilities-registry";
 import { getLlmSkillDeliveryAdapterSurface } from "@/lib/llm-provider-surfaces";
 
-const OPENAI_PKG = "@cinatra-ai/openai-connector";
+const OPENAI_PKG = "@example/text-model-connector";
 const CAP = "llm-skill-delivery-adapter";
 
 function validSurface(providerId: string) {
@@ -48,7 +48,7 @@ describe("getLlmSkillDeliveryAdapterSurface (llm-providers S4.x)", () => {
 
   it("does not return another provider's surface (provider isolation)", () => {
     registerCapabilityProvider(CAP, {
-      packageName: "@cinatra-ai/gemini-connector",
+      packageName: "@example/third-model-connector",
       impl: validSurface("gemini"),
     });
     expect(getLlmSkillDeliveryAdapterSurface("openai")).toBeNull();
@@ -104,7 +104,7 @@ describe("getLlmSkillDeliveryAdapterSurface (llm-providers S4.x)", () => {
 
   it("does NOT poison a healthy provider when a DIFFERENT provider's registration is malformed", () => {
     registerCapabilityProvider(CAP, {
-      packageName: "@cinatra-ai/anthropic-connector",
+      packageName: "@example/second-model-connector",
       impl: { ...validSurface("anthropic"), abiVersion: 999 },
     });
     expect(getLlmSkillDeliveryAdapterSurface("openai")).toBeNull();
