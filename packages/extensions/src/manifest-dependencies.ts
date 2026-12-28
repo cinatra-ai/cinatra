@@ -325,7 +325,8 @@ export type CanonicalEdgeTarget = {
  * One installation is targeted, never every row of the package: the row named by
  * `installedRowId` at `organizationId`, or else the default installation at
  * `organizationId` (`null` = workspace and platform). Of several there, the one of
- * `owner` counts, and without a clear one the read refuses. A bundled copy is not a
+ * `owner` counts, and without a clear one the read refuses. An organization without one of
+ * its own uses the one of the workspace, so an update that names no row writes there. A bundled copy is not a
  * target: its dependencies are those of the version in the image. ZERO rows is the
  * legitimate no-op (a direct agent install that never went through the dispatcher has
  * no canonical row).
@@ -338,11 +339,17 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
 }): Promise<CanonicalEdgeTarget[]> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const live = (await readInstalledExtensionsByPackageName(input.packageName)).filter(
-    (r) => (r.status === "active" || r.status === "locked") && (r.organizationId ?? null) === input.organizationId,
+    (r) => r.status === "active" || r.status === "locked",
   );
+  const ownScope = live.filter((r) => (r.organizationId ?? null) === input.organizationId);
+  const installations = (candidates: typeof live) =>
+    candidates.filter((r) => r.isDefault !== false && !isStaticBundleAnchorSource(r.source));
   let rows = input.installedRowId !== undefined
-    ? live.filter((r) => r.id === input.installedRowId)
-    : live.filter((r) => r.isDefault !== false && !isStaticBundleAnchorSource(r.source));
+    ? ownScope.filter((r) => r.id === input.installedRowId)
+    : installations(ownScope);
+  if (input.installedRowId === undefined && !rows.length) {
+    rows = installations(live.filter((r) => r.ownerLevel === "workspace"));
+  }
   if (rows.length > 1) {
     const { ownerLevel, ownerId = null } = input.owner ?? {};
     rows = rows.filter((r) => r.ownerLevel === ownerLevel && (r.ownerId ?? null) === ownerId);

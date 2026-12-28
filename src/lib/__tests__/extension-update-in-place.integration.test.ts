@@ -1548,6 +1548,19 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       else expect(await declaredBy(after.find((r) => r.organization_id === ORG_A)!.id)).toEqual([ofA]);
     });
 
+    it("the Update button of the registry page writes the dependencies of the workspace's installation", async () => {
+      const { installAgentPackageWithDependencies } = await import("@cinatra-ai/agents");
+      const { pkg, bundled, installed } = await twoRows("agent");
+      // The page names no row, only the organization of the person and the owner of the template.
+      await installAgentPackageWithDependencies(
+        { packageName: pkg, packageVersion: "2.0.0", orgId: ORG_A, status: "published", ownerLevel: "workspace", ownerId: "__platform__" },
+        { registryUrl, packageScope: SCOPE, token: "read-token", uiUrl: registryUrl },
+      );
+      expect(await templateOf(pkg)).toMatchObject([{ package_version: "2.0.0" }]);
+      expect(await declaredBy(installed)).toEqual(["@x7108/needed-by-two"]);
+      expect(await declaredBy(bundled)).toEqual(["@x7108/needed-by-the-image"]);
+    });
+
     it.each(["in a batch", "outside a batch"])("refuses an agent that does not accept the newer shared version, %s", async (road) => {
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       const [root, dep] = [nameOf("agent"), nameOf("agent")];

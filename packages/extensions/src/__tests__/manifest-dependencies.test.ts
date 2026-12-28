@@ -259,11 +259,16 @@ describe("the installation an agent install writes its dependencies to", () => {
 
   it("is the default installation at the scope when no row is named", async () => {
     readRows.mockResolvedValue([
-      row("workspace", "locked", null), row("image", "active", null, bundled), row("beside", "active", null, { isDefault: false }),
+      row("workspace", "locked", null, { ownerLevel: "workspace" }), row("image", "active", null, bundled), row("beside", "active", null, { isDefault: false }),
       row("other", "active", "org-1"), row("old", "archived", null),
     ]);
     expect(await targets()).toEqual(["workspace"]);
     expect(await targets({ organizationId: "org-1" })).toEqual(["other"]);
+    expect(await targets({ organizationId: "org-2" })).toEqual(["workspace"]);
+  });
+
+  it("is never the installation of another organization", async () => {
+    readRows.mockResolvedValue([row("other", "active", "org-1"), row("image", "active", null, bundled)]);
     expect(await targets({ organizationId: "org-2" })).toEqual([]);
   });
 
