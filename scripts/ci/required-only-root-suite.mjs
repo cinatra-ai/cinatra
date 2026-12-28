@@ -42,7 +42,8 @@
 // THE ROOT INTEGRATION LIST (required-only-root-integration-suite.list.json)
 // is a group list like the packages list below, keyed by root package script
 // instead of package folder: a tier joins by a list change, no file is added
-// against the base to a tier the base lists, and no tier the base lists leaves.
+// against the base to a tier the base lists, and no tier the base lists leaves
+// (a renamed one: see A RENAMED PACKAGE FOLDER OR SCRIPT).
 //
 // THE PACKAGES LIST (required-only-packages-suite.list.json) is DATA: it names
 // the packages (`packages/<name>`, each with a plain `vitest run` test script; a bare
@@ -50,7 +51,8 @@
 // and, per package, the files that cannot pass with only the required
 // extensions present. A package joins the run by a list change only. It only
 // shrinks the same way: no file is added against the base to a package the
-// base lists, and no package the base lists leaves it. A package that fails
+// base lists, and no package the base lists leaves it
+// (a renamed one: see A RENAMED PACKAGE FOLDER OR SCRIPT). A package that fails
 // with an empty list turns the run red and prints its failing files.
 //
 // EACH LIST (required-only-<suite>-suite.list.json, next to this file) holds the
@@ -79,7 +81,24 @@
 // leave the list in a change of their own. Limit, stated: only the list is
 // compared, not the cases inside the file, so a rename that cuts cases passes
 // here while git still pairs the files, as cutting them without a rename does.
-// Not followed (next stage, cinatra#8221): a renamed package folder or script.
+// Only names are carried over: a value, such as a variable in `env` or a field
+// of `fullTree`, is compared as it stands, also when it equals the old name.
+//
+// A RENAMED PACKAGE FOLDER OR SCRIPT (cinatra#8221). A member of the packages
+// list or of the root integration list may be renamed with its entries. It
+// counts as one member when everything the list says about it, and about each
+// file in the folder, stands unchanged under the new name, and
+//   - a package: the base has no package at the new folder, the old folder has
+//     no package.json any more, and git pairs at least half of its test files
+//     (`*.test.*`, `*.spec.*`), and each file the list names in it, with a file
+//     in the new folder. Manifests are not evidence: they are alike.
+//   - a script: the old name left package.json, the new one is new there, and
+//     the command is the same text.
+// Otherwise the member left the run. Limits, stated: a rename that also drops
+// or changes an entry, or a script renamed together with its command (its
+// config file, say), fails and goes in two changes; test files that the list
+// does not name may be cut with the rename, up to half of them, and nothing
+// here names them, as without a rename.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -826,27 +845,33 @@ export function newRows(base, head, group) {
   return [...new Set(out)].sort();
 }
 
-/** `value` with the name `from` written as `to`, as a key and as a text, at any depth. */
-function withName(value, from, to) {
-  if (Array.isArray(value)) return value.map((v) => withName(v, from, to));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k === from ? to : k, withName(v, from, to)]));
-  return value === from ? to : value;
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+/** The parts of a list whose entries hold file names one level down: the members (under `key`), and `skippedInBothTrees` of the packages list. */
+const holdsRows = (field, key) => field === key || field === "skippedInBothTrees";
+
+/** The list with each name that `names` (old: new) has written as the new one. Only names: a value stands as it is. */
+function withNames(doc, key, names) {
+  const to = (name) => names.get(name) ?? name;
+  const rows = (o, of = (v) => v) => Object.fromEntries(Object.entries(o).map(([k, v]) => [to(k), of(v)]));
+  const field = (k, v) => (Array.isArray(v) ? v.map(to) : isObject(v) ? rows(v, (r) => (holdsRows(k, key) && isObject(r) ? rows(r) : r)) : v);
+  return Object.fromEntries(Object.entries(doc).map(([k, v]) => [k, field(k, v)]));
 }
 
-/** Everything a list says about `name`, as sorted lines: each place it stands at, with what stands there. */
-function saidAbout(doc, name) {
-  const out = [];
-  const sorted = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
-  const walk = (value, path) => {
-    if (Array.isArray(value)) return void (value.includes(name) && out.push(JSON.stringify([...path, name])));
-    if (!value || typeof value !== "object") return;
-    for (const [k, v] of Object.entries(value)) {
-      if (k === name) out.push(JSON.stringify([...path, k, sorted(v)]));
-      else walk(v, [...path, k]);
-    }
-  };
-  walk(doc, []);
-  return out.sort();
+/** Each place of a list that holds a name (a file or a member): `{ at, name, says }`. */
+function placesOf(doc, key) {
+  const inRows = (at, o) => Object.entries(o).map(([name, says]) => ({ at, name, says }));
+  return Object.entries(doc).flatMap(([k, v]) => {
+    if (Array.isArray(v)) return v.map((name) => ({ at: [k], name, says: null }));
+    if (!isObject(v)) return [];
+    return [...inRows([k], v), ...(holdsRows(k, key) ? Object.entries(v).flatMap(([m, r]) => (isObject(r) ? inRows([k, m], r) : [])) : [])];
+  });
+}
+
+/** Everything a list says about `name`, and about each file in it when it is a folder, as one text that no order changes. */
+function saidAbout(doc, key, name) {
+  const sorted = (v) => (isObject(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const about = placesOf(doc, key).filter((p) => p.name === name || String(p.name).startsWith(`${name}/`));
+  return JSON.stringify(about.map((p) => JSON.stringify([p.at, p.name, sorted(p.says)])).sort());
 }
 
 /** The renames git reads from `ref` to the checkout, as `[old, new]`; throws when git cannot tell, so the comparison fails. */
@@ -859,23 +884,72 @@ function gitRenames(root, ref) {
   return out;
 }
 
-/** Those of `entries`, names in the base's list `base`, that stand renamed in `head` (see A RENAMED FILE), as `[old, new]`. */
-function renamedEntries({ root, ref, entries, base, head }) {
-  const same = (from, to) => JSON.stringify(saidAbout(withName(base, from, to), to)) === JSON.stringify(saidAbout(head, to));
-  return gitRenames(root, ref).filter(([from, to]) => entries.includes(from) && same(from, to));
+/** Whether the package folder `from` of the base is the folder `to` now (see A RENAMED PACKAGE FOLDER OR SCRIPT); `named`: the names in the base's list. */
+function folderMoved({ root, ref, pairs, named }, from, to) {
+  const there = readFileAtBase(root, ref, `${to}/package.json`);
+  if (!isNotOnBase(there) || existsSync(join(root, from, "package.json"))) return false;
+  const r = spawnSync("git", ["ls-tree", "-r", "--full-tree", "--name-only", "-z", ref, "--", `${from}/`], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git cannot read the files of ${from} on ${ref}: ${(r.stderr || r.error?.message || "").trim()}`);
+  const testFiles = r.stdout.split("\0").filter((f) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f));
+  const moved = new Set(pairs.filter(([, b]) => b.startsWith(`${to}/`)).map(([a]) => a));
+  const kept = testFiles.filter((f) => moved.has(f)).length;
+  return kept > 0 && kept * 2 >= testFiles.length && [...named].filter((n) => n.startsWith(`${from}/`)).every((f) => moved.has(f));
 }
 
-/** The text of the base's list with each of `entries` that this change renames under its new name, and those renames. */
-function withRenames(text, { root, ref, list, entries }) {
-  const base = JSON.parse(text);
-  const renamed = renamedEntries({ root, ref, entries, base, head: JSON.parse(readFileSync(join(root, list), "utf8")) });
-  return { renamed, text: JSON.stringify(renamed.reduce((doc, [from, to]) => withName(doc, from, to), base)) };
+/** Whether the root script `from` of the base is the script `to` now. */
+function scriptRenamed({ root, ref }, from, to) {
+  const read = readFileAtBase(root, ref, "package.json");
+  if (!read.ok) throw new Error(read.reason);
+  const before = JSON.parse(read.text).scripts ?? {};
+  const now = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts ?? {};
+  return Object.hasOwn(before, from) && !Object.hasOwn(before, to) && !Object.hasOwn(now, from) && before[from] === now[to];
 }
+
+/** The members that left the list and stand renamed among those that joined it, one new name for one old, as `[old, new]`. */
+function memberRenames(about, key, base, head) {
+  const isRename = { packages: folderMoved, scripts: scriptRenamed }[key];
+  if (!isRename) return []; // no group, or members that are files: git pairs those
+  const joined = new Set(Object.keys(head[key]).filter((m) => !Object.hasOwn(base[key], m)));
+  const out = [];
+  for (const from of Object.keys(base[key]).filter((m) => !Object.hasOwn(head[key], m))) {
+    const to = [...joined].find((m) => isRename(about, from, m));
+    if (to && joined.delete(to)) out.push([from, to]);
+  }
+  return out;
+}
+
+/**
+ * The text of the base's list with each file and member that this change
+ * renames under its new name, and those renames as `[old, new]`. All possible
+ * renames are written at once; each one about which the head says something
+ * else is taken back, until the rest stands (a member with a file that fails
+ * fails with it).
+ */
+function withRenames(text, { root, ref, suite }) {
+  const { list, key } = suite;
+  const base = JSON.parse(text);
+  const head = JSON.parse(readFileSync(join(root, list), "utf8"));
+  const pairs = gitRenames(root, ref);
+  const named = new Set(placesOf(base, key).map((p) => p.name));
+  let renamed = [...pairs.filter(([from]) => named.has(from)), ...memberRenames({ root, ref, pairs, named }, key, base, head)];
+  for (;;) {
+    const doc = withNames(base, key, new Map(renamed));
+    const stands = renamed.filter(([, to]) => saidAbout(doc, key, to) === saidAbout(head, key, to));
+    if (stands.length === renamed.length) return { renamed, text: JSON.stringify(doc) };
+    renamed = stands;
+  }
+}
+
+/** What a refusal says about a renamed member, by the kind of group. */
+const MEMBER_RULES = {
+  packages: "a renamed package folder passes only when the base has no package at the new folder, the old folder has no package.json any more, git pairs at least half of its test files, and each file the list names in it, with files in the new folder, and all its entries stand unchanged under the new name.",
+  scripts: "a renamed script passes only when the old name left package.json, the new one is new there, its command is the same text and all its entries stand unchanged under the new name.",
+};
 
 /** The lines on renames below a comparison: each one that passed, and the rule when the list grew. */
 const renameLines = (suite, renamed, grew) => [
   ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
-  ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`] : []),
+  ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`, ...(MEMBER_RULES[suite.key] ? [`${suite.tag} ${MEMBER_RULES[suite.key]}`] : [])] : []),
 ];
 
 /** Growth of the packages list. */
@@ -886,7 +960,7 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * copy of this script is absent or does not name the list, is the introducing
  * change; a base whose script names the list but lacks it fails closed.
  * Only `files` (with `fullySkipped`) is compared: `skippedInBothTrees` is not
- * (see A FILE SKIPPED IN BOTH TREES).
+ * (see A FILE SKIPPED IN BOTH TREES), except for what a rename carries over.
  */
 export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
   const parse = suite.group ? (text) => parseGroupList(text, suite.key) : parseList;
@@ -895,8 +969,8 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
   const parseBase = (text, { ref }) => {
     const floor = parse(text); // a base that is no list fails here
     const entries = suite.group ? Object.entries(floor).flatMap(([member, rows]) => [member, ...Object.keys(rows)]) : Object.keys(floor);
-    const carried = withRenames(text, { root, ref, list: suite.list, entries });
-    renamed = carried.renamed;
+    const carried = withRenames(text, { root, ref, suite });
+    renamed = carried.renamed.filter(([from]) => entries.includes(from));
     return parse(carried.text);
   };
   const compared = compareFloorWithBase({
@@ -967,8 +1041,8 @@ export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
   /** The tests the base records, those of a file that this change renames under its new name. */
   const parseBase = (text, { ref }) => {
     const entries = Object.keys(recorded(text));
-    const carried = withRenames(text, { root, ref, list: suite.list, entries });
-    renamed = carried.renamed;
+    const carried = withRenames(text, { root, ref, suite });
+    renamed = carried.renamed.filter(([from]) => entries.includes(from));
     // A renamed file with no test left under either name: nothing is new, so the growth does not show it.
     left = gitRenames(root, ref)
       .filter(([from, to]) => entries.includes(from) && !Object.hasOwn(rows, from) && !Object.hasOwn(rows, to))
