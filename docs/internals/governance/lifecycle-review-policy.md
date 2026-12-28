@@ -184,6 +184,16 @@ through. The repair submission expresses this contractually: it carries an
 explicit re-authorization verdict, and the store refuses a response whose verdict
 is false.
 
+**An allowed publication is no such point.** Before a run changes something
+outside Cinatra, a card asks a person of the run's organization. After "Allow",
+the decision belongs to the run: when that person leaves the organization before
+the call, the call still goes out (maintainer decision of 2026-12-28). This holds
+for a step that calls a tool itself, for a tool call of a model step and for a
+job that the run queued. Nothing else changes: the decision has to be released.
+A step or a model uses it once, in the attempt of the run that asked, and only
+while the person can read the items on the card. A person who has left can still
+read the items that are open to the organization.
+
 ## 5. Gate lifetime
 
 A review gate has no expiry: an automatically created gate, like a gate a flow

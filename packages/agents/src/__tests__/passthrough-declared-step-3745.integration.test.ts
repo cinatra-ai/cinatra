@@ -17,6 +17,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { z } from "zod";
 
+import { SEMANTIC_ARTIFACT_OBJECT_TYPE } from "@cinatra-ai/artifacts";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
 
@@ -120,6 +121,7 @@ let decisions: typeof import("../publish-decision-store");
 let gates: typeof import("../artifact-review-gate-store");
 let dbMod: typeof import("../db");
 let POST: (req: Request) => Promise<Response>;
+let realReadingRight: import("../artifact-review-gate-seam").ArtifactReviewGateSeam["releaserMayReadArtifacts"];
 
 type Run = { id: string; ctx: string; attempt: string };
 async function seedRun(flow = FLOW): Promise<Run> {
@@ -221,6 +223,7 @@ beforeAll(async () => {
   (await import("../artifact-review-gate-seam")).bindArtifactReviewGateSeam();
   type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
   const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
+  realReadingRight = seam.releaserMayReadArtifacts;
   seam.releaserMayReadArtifacts = async ({ orgId, userId }) => orgId === ORG && userId === "person-1";
   seam.readRevisionText = readRevisionText;
   ({ POST } = await import("@/app/api/agents/passthrough/route"));
@@ -476,5 +479,61 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     }
     expect(h.calls).toEqual([]);
     expect([...(await uses(run.id)), ...(await uses(other.id))]).toEqual([]);
+  });
+});
+
+describe.skipIf(!HAS_DB)("an allowed publication after its person has left the organization (cinatra#8174)", () => {
+  const PERSON = "person-1", MEMBER = "member-8174-person-1", TOOL = "example_page_write";
+  type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
+  const seam = () => (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
+  let role: () => Promise<string | null | undefined>;
+
+  // Here the person's sign-in rows, the actor builder and the reading right of the items are real.
+  beforeAll(async () => {
+    await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+      VALUES ($1, $1, $2, false, now(), now()) ON CONFLICT (id) DO NOTHING`, [PERSON, "person-1@example.test"]);
+    const real = await vi.importActual<typeof import("@/lib/authz/build-actor-context-from-run")>("@/lib/authz/build-actor-context-from-run");
+    vi.mocked((await import("@/lib/authz/build-actor-context-from-run")).buildActorContextFromRun).mockImplementation(real.buildActorContextFromRun);
+    role = () => real.resolveRunOwnerMembershipOrgRole({ orgId: ORG, runBy: PERSON });
+    seam().releaserMayReadArtifacts = realReadingRight;
+  });
+  afterAll(async () => {
+    await admin.query(`DELETE FROM public."member" WHERE id = $1`, [MEMBER]);
+    await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
+  });
+
+  /** A member allows the publication of an item that is open to the organization, and then leaves. */
+  async function allowedThenLeft() {
+    await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now())`, [MEMBER, ORG, PERSON]);
+    const run = await seedRun();
+    const snapshot = await seedItem(run.id);
+    await admin.query(`UPDATE ${S}."objects" SET type = $3, owner_level = 'organization', owner_id = $1, visibility = 'organization' WHERE id = $2`,
+      [ORG, snapshot[0]!.artifactId, SEMANTIC_ARTIFACT_OBJECT_TYPE]);
+    const decision = await card(run, "write_page", { surfaced: { snapshot } });
+    expect(await role()).toBe("member");
+    await admin.query(`DELETE FROM public."member" WHERE id = $1`, [MEMBER]);
+    expect(await role()).toBeUndefined();
+    return { run, decision };
+  }
+
+  it("the check before the call lets the step go on", async () => {
+    const { run } = await allowedThenLeft();
+    const { publishCallAllowed } = await import("../publish-decision-actions");
+    const held: Array<() => Promise<void> | void> = [];
+    expect(await publishCallAllowed({ id: run.id, templateId: "tpl-3745-step" }, "write_page", (release) => void held.push(release))).toBe(true);
+    for (const release of held) await release();
+  });
+
+  it("the call uses the decision and reaches the tool", async () => {
+    const { run, decision } = await allowedThenLeft();
+    expect((await call(run, { step: "write_page", tool: TOOL, decision })).status).toBe(200);
+    expect(h.calls).toEqual([{ tool: TOOL, input: REACHED }]);
+    expect(await uses(run.id)).toHaveLength(1);
+  });
+
+  it("a job that the run queued may call the outside system", async () => {
+    const { run, decision } = await allowedThenLeft();
+    const { assertJobCarriedDecision } = await import("@/lib/extension-host-context");
+    await expect(assertJobCarriedDecision({ runId: run.id, orgId: ORG, publishDecisionId: decision })).resolves.toBeUndefined();
   });
 });
