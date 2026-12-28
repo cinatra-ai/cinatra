@@ -1,4 +1,3 @@
-// red-first-expect: expected undefined to be
 /**
  * cinatra#3745 — the host reads a registration's `passthroughStep` once and totally: only the exact values "read" and
  * "publishing" open a tool to a flow step's call without a model; everything else declares nothing.
@@ -32,5 +31,28 @@ describe("a registration's passthroughStep", () => {
     const config = Object.defineProperty({}, "passthroughStep", { get: () => (reads++ === 0 ? "read" : "publishing") });
     expect(plan(config).declaredPassthroughStep).toBe("read");
     expect(reads).toBe(1);
+  });
+});
+
+describe("a registration's destinationArgument", () => {
+  it("reads the publishing tool's argument once", () => {
+    let reads = 0;
+    const config = { passthroughStep: "publishing", get destinationArgument() { return reads++ ? "other" : "harbor"; } };
+    // red-first-expect: expected undefined to be 'harbor'
+    expect(plan(config).declaredDestinationArgument).toBe("harbor");
+    expect(reads).toBe(1);
+    expect(plan({ ...primitiveProvenanceStamp({ ownerPackage: "@example/ferry", resolvedVersion: "1.0.0" }),
+      passthroughStep: "publishing", destinationArgument: "harbor" }).declaredDestinationArgument).toBe("harbor");
+  });
+
+  it("ignores unreadable declarations and tools that do not publish", () => {
+    for (const destinationArgument of [undefined, null, false, 1, "", " ", ["harbor"], {}, new String("harbor")]) {
+      expect(plan({ passthroughStep: "publishing", destinationArgument }).declaredDestinationArgument).toBeNull();
+    }
+    expect(plan({ passthroughStep: "publishing", get destinationArgument() { throw new Error("no"); } })
+      .declaredDestinationArgument).toBeNull();
+    for (const passthroughStep of ["read", undefined]) {
+      expect(plan({ passthroughStep, destinationArgument: "harbor" }).declaredDestinationArgument).toBeNull();
+    }
   });
 });

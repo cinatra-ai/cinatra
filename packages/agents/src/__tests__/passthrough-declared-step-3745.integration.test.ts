@@ -54,7 +54,7 @@ vi.mock("@/lib/mcp-server", () => ({
     const write = z.object({ site: z.string().min(1), page: z.string(), fieldsJson: z.string(), kind: z.string().optional() });
     register("example_page_read", { passthroughStep: "read", inputSchema: z.object({ site: z.string() }) });
     register("example_page_write", { passthroughStep: "publishing", inputSchema: write });
-    register("example_page_publish", { passthroughStep: "publishing", outward: {}, inputSchema: write });
+    register("example_page_publish", { passthroughStep: "publishing", destinationArgument: "site", outward: {}, inputSchema: write });
     register("example_page_bound", { passthroughStep: "publishing", inputSchema: write,
       outward: { subject: { artifactId: "site", representationRevisionId: "page" }, bind: { revisionText: "fieldsJson", fromRow: {} } } });
     register("example_page_silent", { inputSchema: write });
@@ -281,6 +281,32 @@ describe.skipIf(!HAS_DB)("a tool that opens no such road", () => {
 });
 
 describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
+  it("calls the stored connection and refuses a change after release", async () => {
+    const step = "publish_page";
+    const tool = "example_page_publish";
+    const doc = JSON.parse(FLOW);
+    doc.inputs = doc.$referenced_components.start.inputs = [{ title: "chosen", type: "string" }];
+    doc.data_flow_connections = doc.data_flow_connections.map((e: ReturnType<typeof edge>) =>
+      e.destination_node.$component_ref === step && e.destination_input === "site" ? edge("start", "chosen", step, "site") : e);
+    const flow = JSON.stringify(doc);
+    for (const changed of [false, true]) {
+      h.calls.length = 0;
+      const run = await seedRun(flow);
+      const choose = (chosen: string) => admin.query(`UPDATE ${S}."agent_runs" SET input_params = $2 WHERE id = $1`,
+        [run.id, JSON.stringify({ chosen })]);
+      await choose(SENT.site);
+      const decision = await card(run, step, { rows: ROWS.slice(1) });
+      if (changed) await choose("site-2");
+      const answer = await call(run, { step, tool, decision, flow });
+      if (changed) {
+        await expectRefused(run, answer, "passthrough_step_argument_not_shown");
+      } else {
+        expect(answer.status).toBe(200);
+        expect(h.calls).toEqual([{ tool, input: REACHED }]);
+      }
+    }
+  });
+
   it("is served once under the release of its own step, with the arguments the host built from the released values", async () => {
     for (const [id, tool] of [["write_page", "example_page_write"], ["publish_page", "example_page_publish"]] as const) {
       h.calls.length = 0;
@@ -371,7 +397,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const run = await seedRun();
     const decision = await card(run, step);
     const answer = await call(run, { step, tool: "example_page_write", decision });
-    // red-first-expect: a matching revision supplies the input regardless of its source
     expect(answer.status, "a matching revision supplies the input regardless of its source").toBe(200);
     expect(h.calls).toEqual([{ tool: "example_page_write", input: REACHED }]);
     expect(readRevisionText).toHaveBeenCalledTimes(1);
@@ -388,7 +413,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const extra = reason === "match off the card" ? await seedItem(run.id) : [];
     const decision = await card(run, "write_page", { surfaced: { snapshot, extra } });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
-    // red-first-expect: only the complete revision on the card can supply fields
     expect(answer.body.code, "only the complete revision on the card can supply fields").toBe("passthrough_step_argument_not_shown");
     await expectRefused(run, answer, "passthrough_step_argument_not_shown");
     expect(readRevisionText).toHaveBeenCalledExactlyOnceWith({ orgId: ORG, ...pin });
@@ -405,7 +429,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
     expect(answer.status).toBe(200);
-    // red-first-expect: each distinct shown revision is read once
     expect(readRevisionText, "each distinct shown revision is read once").toHaveBeenCalledTimes(2);
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...missing });
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...matching });

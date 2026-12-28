@@ -449,6 +449,7 @@ export type ReplayedExtensionRegistration = {
   outward?: HostMcpToolRegistration["outward"];
   /** The registration's `passthroughStep` as it wrote it (cinatra#3745); only the plan's reader gives it a meaning. */
   passthroughStep?: unknown;
+  destinationArgument?: unknown;
   /** The registration's five MCP tool markings (cinatra#6423), as the registration wrote them. */
   annotations?: HostMcpToolRegistration["annotations"];
   /** The loaded identity the registry keeps beside this registration's handler (cinatra#3745). */
@@ -488,6 +489,8 @@ export function buildReplayedExtensionToolConfig(
     dispatchTarget?: PrimitiveDispatchTarget;
   },
 ): Record<string, unknown> {
+  const passthroughStep = readField(registration, "passthroughStep");
+  const destinationArgument = readField(registration, "destinationArgument");
   return {
     title: name,
     description: registration.description ?? name,
@@ -501,7 +504,8 @@ export function buildReplayedExtensionToolConfig(
     // that declares outward.
     ...(registration.outward !== undefined ? { outward: registration.outward } : {}),
     // Its `passthroughStep` on the same terms (cinatra#3745).
-    ...(registration.passthroughStep !== undefined ? { passthroughStep: registration.passthroughStep } : {}),
+    ...(passthroughStep !== undefined ? { passthroughStep } : {}),
+    ...(destinationArgument !== undefined ? { destinationArgument } : {}),
     // Its five MCP tool markings (cinatra#6423), written only when the
     // registration declares them and copied as they stand, so `tools/list`
     // shows a `ctx.mcp.registerTool` tool's markings as it shows those of a

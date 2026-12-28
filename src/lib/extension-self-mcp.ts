@@ -481,7 +481,8 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
   const owner = (await resolveCallerBoundIdentity(captured.planned, ctx.runId))?.dispatchTarget ?? null;
   if (!owner) return refuse("action_owner_unresolved");
   const prepared = await mcpRequestContextStorage.run(ctx, () =>
-    prepareDeclaredRunToolArguments(primitiveName, input, { passthroughStep: step }));
+    prepareDeclaredRunToolArguments(primitiveName, input, { passthroughStep: step,
+      destinationArgument: captured.planned.declaredDestinationArgument }));
   const accepted = await acceptedBySchema(captured.inputSchema, prepared);
   if (!accepted) return refuse("passthrough_step_arguments_invalid");
 

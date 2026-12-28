@@ -596,6 +596,7 @@ export type PlannedPrimitive = {
    * Absent or `null`: no flow step may call the tool without a model.
    */
   readonly declaredPassthroughStep?: PlannedPassthroughStep | null;
+  readonly declaredDestinationArgument?: string | null;
   /**
    * What this registration declared with `chatStep` (cinatra#5102), read once
    * with `readDeclaredChatStep` when the registration happened. Absent or
@@ -911,6 +912,17 @@ export function readDeclaredPassthroughStep(config: unknown): PlannedPassthrough
   }
 }
 
+/** Only a publishing tool can name the top-level argument that selects its connection. */
+export function readDeclaredDestinationArgument(config: unknown): string | null {
+  if (typeof config !== "object" || config === null) return null;
+  try {
+    const name = (config as { destinationArgument?: unknown }).destinationArgument;
+    return typeof name === "string" && name.trim() !== "" ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Read a registration's `chatStep` (cinatra#5102), or null when it declares
  * nothing readable. `label` counts only as a non-empty string of at most
@@ -1051,6 +1063,8 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
   const declarationMalformed = readDeclarationIsMalformed(input.config);
   const { statement: outwardStatement, declaration: declaredOutward } = readOutwardStatement(input.config);
   const declaredPassthroughStep = readDeclaredPassthroughStep(input.config);
+  const declaredDestinationArgument = declaredPassthroughStep === "publishing"
+    ? readDeclaredDestinationArgument(input.config) : null;
   const declaredChatStep = readDeclaredChatStep(input.config);
   const provenance = readPrimitiveProvenance(input.config);
 
@@ -1064,6 +1078,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredOutward,
       outwardStatement,
       declaredPassthroughStep,
+      declaredDestinationArgument,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -1096,6 +1111,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
       declaredOutward,
       outwardStatement,
       declaredPassthroughStep,
+      declaredDestinationArgument,
       declaredChatStep,
       ownerPackage: null,
       resolvedVersion: null,
@@ -1151,6 +1167,7 @@ export function planPrimitiveRegistration(input: PlanPrimitiveInput): PlannedPri
     declaredOutward,
     outwardStatement,
     declaredPassthroughStep,
+    declaredDestinationArgument,
     declaredChatStep,
     ownerPackage,
     resolvedVersion,
