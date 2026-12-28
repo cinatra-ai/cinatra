@@ -310,6 +310,15 @@ test("the second record is read at the base by its own name", () => {
   expect(readBase("base", git, text, testOnlyRecord)).toMatchObject({ stage: 1, files: ["second"] });
 });
 
+// One file for each pattern that leaves tests out, each named so that only its own pattern fits.
+const testFiles = {
+  inTestFolder: "scripts/__tests__/helper.mjs",
+  inSpecFile: "scripts/helper.spec.mjs",
+  inTestsFolder: "scripts/tests/helper.mjs",
+  inTestSupport: "scripts/test-support/helper.mjs",
+  inTestConfig: "scripts/vitest.helper.config.mjs",
+};
+
 test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
@@ -323,6 +332,12 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
     "src/main.ts": 'import { used } from "./lib.ts";\nused();\n',
     "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\nexport function scripted() {}\n",
     "src/__tests__/lib.test.ts": 'import { lonely, reset, used } from "../lib.ts";\nused(); lonely(); reset();\n',
+    "scripts/run.mjs": 'import { started } from "../src/helped.ts";\nstarted();\n',
+    "src/helped.ts": ["started", ...Object.keys(testFiles)].map((name) => `export function ${name}() {}\n`).join(""),
+    ...Object.fromEntries(Object.entries(testFiles).map(([name, path]) => {
+      const up = "../".repeat(path.split("/").length - 1);
+      return [path, `import { ${name} } from "${up}src/helped.ts";\n${name}();\n`];
+    })),
   };
   try {
     for (const [name, text] of Object.entries(files)) {
@@ -332,8 +347,13 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
     const run = (...extra) => scan(() => spawnSync(
       join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
     ));
-    expect([...run()].filter((key) => key.includes("lonely"))).toEqual([]);
-    expect([...testOnly(run("--production"), run())].sort())
+    // The first run counts every test, so it reports nothing that a test calls.
+    expect([...run()].filter((key) => /lonely|helped/.test(key))).toEqual([]);
+    const production = [...run("--production")].map((key) => JSON.parse(key));
+    // A test file is no production use of what it calls, and is not reported itself; a script is a use.
+    expect(production.filter(([, path]) => path === "src/helped.ts").map(([, , name]) => name).sort()).toEqual(Object.keys(testFiles).sort());
+    expect(production.filter(([kind]) => kind === "files")).toEqual([]);
+    expect([...testOnly(run("--production"), run())].filter((key) => key.includes("src/lib.ts")).sort())
       .toEqual(["lonely", "scripted"].map((name) => JSON.stringify(["exports", "src/lib.ts", name])));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -344,7 +364,47 @@ test("knip itself tells apart what only tests use, with the patterns of knip.jso
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const tracked = (...patterns) => execFileSync("git", ["ls-files", "-z", "--", ...patterns], { cwd: repoRoot, encoding: "utf8" }).split("\0").filter(Boolean);
 const leaves = (value) => (typeof value === "string" ? [value] : Object.values(value ?? {}).flatMap(leaves));
-const { workspaces } = JSON.parse(readFileSync(join(repoRoot, "knip.json"), "utf8"));
+const { workspaces, ...wholeRun } = JSON.parse(readFileSync(join(repoRoot, "knip.json"), "utf8"));
+
+test("the app has these entries and no other, and every package reads all its code but the same test files", () => {
+  const { entry, project } = workspaces["."];
+  const leftOut = project.filter((pattern) => pattern.startsWith("!"));
+  // No place in the tree names these, so the list stands here: the two files Next.js starts, the three
+  // modules that register the plugins, the generated maps and the scripts.
+  expect(entry).toEqual([
+    "src/instrumentation.node.ts!", "src/proxy.ts!",
+    "src/app/plugins-registry.tsx!", "src/app/plugins-routes.tsx!", "src/app/field-renderer-init.tsx!",
+    "src/lib/generated/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...leftOut,
+  ]);
+  const packages = Object.keys(workspaces).filter((name) => name !== ".");
+  const all = ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", ...leftOut];
+  expect(packages.map((name) => [name, workspaces[name].project])).toEqual(packages.map((name) => [name, all]));
+});
+
+test("nothing else in knip.json takes a file out of the check", () => {
+  // `ignore`, `ignoreFiles` or the block of a plugin would hide a file as an entry does.
+  const others = Object.entries(workspaces).flatMap(([name, { entry, project, ...rest }]) => (Object.keys(rest).length ? [[name, rest]] : []));
+  expect(others).toEqual([["packages/agents", { vitest: false }]]);
+  const { $schema, ignoreDependencies, ignoreBinaries, ...hiding } = wholeRun; // these three hide no file and no export
+  expect(hiding).toEqual({
+    ignoreWorkspaces: ["extensions/**"],
+    ignore: [
+      "**/__fixtures__/**",
+      "**/__tests__/__stubs__/**",
+      "**/__tests__/fixtures/**",
+      "**/tests/__stubs__/**",
+      "**/tests/fixtures/**",
+      "**/vendor/**",
+      "src/lib/generated/**",
+      "src/lib/__tests__/fixtures/**",
+      "**/*.generated.{ts,tsx}",
+      "tests/e2e/**",
+      "**/vitest.integration.config.ts",
+      "src/components/ui/**",
+    ],
+    ignoreExportsUsedInFile: true,
+  });
+});
 
 test("in every package a file is an entry only as long as its package.json declares it", () => {
   const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
@@ -359,11 +419,11 @@ test("in every package a file is an entry only as long as its package.json decla
   });
   const declared = [...new Set(manifests.flatMap(({ files }) => files))].sort();
   const indexes = manifests.map(({ path }) => join(dirname(path), "src/index.ts"));
-  const unusedFiles = (withEntries) => {
+  const unusedFiles = (withEntries, ...mode) => {
     for (const { path, name, entries } of manifests) {
       write(path, JSON.stringify({ name, type: "module", ...(withEntries ? entries : {}) }));
     }
-    const run = spawnSync(join(repoRoot, "node_modules/.bin/knip"), ["--production", "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" });
+    const run = spawnSync(join(repoRoot, "node_modules/.bin/knip"), [...mode, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" });
     return new Set([...scan(() => run)].map((key) => JSON.parse(key)).filter(([kind]) => kind === "files").map(([, path]) => path));
   };
   try {
@@ -371,29 +431,46 @@ test("in every package a file is an entry only as long as its package.json decla
     write("knip.json", JSON.stringify({ workspaces }));
     for (const path of [...declared, ...indexes]) write(path, "export {};\n");
     expect(declared).not.toEqual([]);
-    const undeclared = unusedFiles(false);
-    expect([...declared, ...indexes].filter((path) => !undeclared.has(path))).toEqual([]);
-    const reported = unusedFiles(true);
-    expect(declared.filter((path) => reported.has(path))).toEqual([]);
+    // Both runs of the check: the production run leaves out an entry without the mark `!`, the first run does not.
+    for (const mode of [[], ["--production"]]) {
+      const undeclared = unusedFiles(false, ...mode);
+      expect([...declared, ...indexes].filter((path) => !undeclared.has(path)), mode.join()).toEqual([]);
+      const reported = unusedFiles(true, ...mode);
+      expect(declared.filter((path) => reported.has(path)), mode.join()).toEqual([]);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 120_000);
 
-test("an entry that no package.json declares is still named by what starts it", () => {
-  // An alias in tsconfig.json is no use of a file, so it gives no entry.
-  const places = tracked("Dockerfile", "docker/**/Dockerfile", "scripts/build-*.mjs");
-  const code = (path) => readFileSync(join(repoRoot, path), "utf8").split("\n").filter((line) => !/^\s*(#|\/\/|\*)/.test(line)).join("\n");
-  // Quotes and spaces end a path, so a path stands here whole: the file, or its folder when the image copies that.
-  const named = new Set(places.flatMap((path) => code(path).split(/[\s"',]+/)).map((word) => word.replace(/^(\.\/|\/app\/)/, "")));
-  const left = Object.entries(workspaces).filter(([name]) => name !== ".").flatMap(([name, { entry }]) =>
-    entry.filter((pattern) => pattern.endsWith("!") && !pattern.startsWith("!")).map((pattern) => [name, pattern.slice(0, -1)]));
-  expect(left).not.toEqual([]);
-  expect(left.filter(([name, path]) => {
-    const { scripts = {} } = JSON.parse(readFileSync(join(repoRoot, name, "package.json"), "utf8"));
-    return !named.has(`${name}/${path}`) && !named.has(dirname(`${name}/${path}`))
-      && !Object.values(scripts).some((script) => script.split(" ").includes(path));
-  })).toEqual([]);
+// What starts a file of a package, read from the places that do it and not from knip.json.
+function startedFiles() {
+  const files = tracked("packages").filter((path) => /\.[cm]?[jt]sx?$/.test(path));
+  const manifests = tracked("package.json", "packages/**/package.json");
+  const isPackage = new Set(manifests.map((path) => dirname(path)));
+  // A package script starts what it gives to `node`; what a test runner reads is no start.
+  const scripted = manifests.flatMap((path) => Object.values(JSON.parse(readFileSync(join(repoRoot, path), "utf8")).scripts ?? {})
+    .flatMap((script) => [...script.matchAll(/\bnode\s+(?:-\S+\s+)*(\S+)/g)].map(([, target]) => join(dirname(path), target))));
+  // A Dockerfile and a build script name a path: a file, or a folder that is copied and is no package of its own.
+  const named = tracked("Dockerfile", "docker/**/Dockerfile", "scripts/build-*.mjs").flatMap((path) =>
+    readFileSync(join(repoRoot, path), "utf8").split("\n").filter((line) => !/^\s*(#|\/\/|\*)/.test(line)).join("\n")
+      .split(/[\s"',]+/).map((word) => word.replace(/^(\.\/|\/app\/)/, "")).filter((word) => word.startsWith("packages/")));
+  const inFolder = (folder) => (isPackage.has(folder) ? [] : files.filter((path) => path.startsWith(`${folder}/`)));
+  return new Set([...scripted, ...named].flatMap((path) => (files.includes(path) ? [path] : inFolder(path))));
+}
+
+test("the entries written by hand are exactly the started files that no package.json declares", () => {
+  const declared = new Set(tracked("packages/**/package.json").flatMap((path) => {
+    const { main, module, exports, bin } = JSON.parse(readFileSync(join(repoRoot, path), "utf8"));
+    return leaves([main, module, exports, bin]).map((target) => join(dirname(path), target));
+  }));
+  const written = Object.entries(workspaces).flatMap(([name, { entry = [] }]) =>
+    entry.filter((pattern) => !pattern.startsWith("!")).map((pattern) => join(name, pattern)));
+  const ofPackages = written.filter((path) => !/^(src|scripts)\//.test(path));
+  const production = ofPackages.filter((path) => path.endsWith("!")).map((path) => path.slice(0, -1));
+  expect(production.sort()).toEqual([...startedFiles()].filter((path) => !declared.has(path)).sort());
+  // An entry without the mark counts in the first run only, and stands there for tests alone.
+  expect(ofPackages.filter((path) => !path.endsWith("!") && !/\/__tests__\/|\.test\.|\/vitest\.config\.ts$/.test(path))).toEqual([]);
 });
 
 // A file that only tests use as a whole, and `main` itself run on a made-up project.
