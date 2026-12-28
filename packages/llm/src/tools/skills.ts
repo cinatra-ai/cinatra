@@ -254,13 +254,15 @@ function pinnedFileText(pinned: PinnedSkillRevision, relativePath: string): stri
 // ---------------------------------------------------------------------------
 
 /**
- * State the platform role and the organization of a human frame only when the
- * same person is signed in on the request. What the frame omits comes from
- * their session. The organization is stated only while they are a member of it.
+ * State the platform role, the organization and the person of a human frame
+ * only when the same person is signed in on the request. What the frame omits
+ * comes from their session. The organization, and the person with it, is stated
+ * only while they are a member of it.
  */
 async function signedInFrameCaller(): Promise<{
   platformRole?: "platform_admin" | "member";
   orgId?: string;
+  userId?: string;
 }> {
   try {
     const frame = getActorContext();
@@ -278,7 +280,7 @@ async function signedInFrameCaller(): Promise<{
       }));
     return {
       platformRole: frame.platformRole ?? (isPlatformAdmin(session) ? "platform_admin" : "member"),
-      ...(isMember ? { orgId } : {}),
+      ...(isMember ? { orgId, userId: frame.principalId } : {}),
     };
   } catch {
     return {};

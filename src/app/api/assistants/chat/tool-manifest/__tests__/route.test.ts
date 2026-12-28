@@ -178,11 +178,14 @@ vi.mock("@/lib/assistant-assigned-skills-delivery", () => ({
   resolveAssistantAssignedSkillIds: (...a: unknown[]) => reads.resolveAssistantAssignedSkillIds(...a),
 }));
 
-vi.mock("@cinatra-ai/llm", () => {
+vi.mock("@cinatra-ai/llm", async () => {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const actors = new AsyncLocalStorage<ActorContext>();
   class BoundDefaultProviderUnavailableError extends Error {}
   return {
     BoundDefaultProviderUnavailableError,
-    withActorContext: (_actor: unknown, run: () => unknown) => run(),
+    withActorContext: (actor: ActorContext, run: () => unknown) => actors.run(actor, run),
+    getActorContext: () => actors.getStore(),
     resolveProviderAdapter: (...a: unknown[]) => reads.resolveProviderAdapter(...a),
     resolveBoundDefaultAdapter: () => reads.resolveBoundDefaultAdapter(),
     selectSkillDeliveryAdapter: (...a: unknown[]) => reads.selectSkillDeliveryAdapter(...a),
@@ -232,6 +235,8 @@ vi.mock("@cinatra-ai/a2a", () => ({
   expireRunStream: vi.fn(),
 }));
 
+import { getActorContext } from "@cinatra-ai/llm";
+import type { ActorContext } from "@/lib/authz/actor-context";
 import { GET } from "../route";
 
 const SURFACES = ["run-page", "step-by-step", "schedule", "armed-trigger", "review"] as const;
@@ -339,9 +344,9 @@ beforeEach(() => {
   state.keyError = null;
 
   reads.getAuthSession.mockImplementation(async () => state.session);
-  reads.requireActorContext.mockImplementation(async () => ({ userId: "u1", road: "composer" }));
+  reads.requireActorContext.mockImplementation(async () => ({ userId: "u1", organizationId: "o1", road: "composer" }));
   reads.resolveUserContextForUserId.mockImplementation(async (userId: string) => ({
-    actorContext: { userId, road: "window" },
+    actorContext: { userId, organizationId: state.windowContextOrgId, road: "window" },
     platformRole: state.windowUser.platformRole,
     sessionOrgId: state.windowContextOrgId,
   }));
@@ -792,7 +797,12 @@ describe("one snapshot", () => {
   it("a different organization on the window road reads the skills for each organization", async () => {
     state.windowContextOrgId = "o2";
     state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
+    const organizations: unknown[] = [];
+    reads.deliver.mockImplementation(async () => {
+      organizations.push(getActorContext()?.organizationId);
+      return { ...state.delivery };
+    });
     await get();
-    expect(reads.deliver).toHaveBeenCalledTimes(2);
+    expect(organizations).toEqual(["o1", "o2"]);
   });
 });

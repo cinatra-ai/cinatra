@@ -1,6 +1,6 @@
 /**
- * A model call states a platform role and an organization when its human caller
- * is signed in on the request, the organization only for a member of it.
+ * A model call states a platform role, an organization and its person when its
+ * human caller is signed in on the request, the last two only for a member.
  *
  * red-first-pin: an agent run without a session states no role, also for an administrator
  * red-first-pin: a caller that is not a person states no role beside a session
@@ -64,6 +64,7 @@ describe("the skills reader of a model call", () => {
       ...MODEL,
       platformRole: "platform_admin",
       orgId: "org-1",
+      userId: "user-admin",
     });
   });
 
@@ -74,6 +75,7 @@ describe("the skills reader of a model call", () => {
       ...MODEL,
       platformRole: "platform_admin",
       orgId: "org-session",
+      userId: "user-admin",
     });
   });
 

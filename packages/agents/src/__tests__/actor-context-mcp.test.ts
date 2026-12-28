@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { actorContextFromMcpRequest } from "../auth-policy";
 
 // ---------------------------------------------------------------------------
@@ -50,6 +51,21 @@ describe("actorContextFromMcpRequest", () => {
     expect(result.teamIds).toEqual(["team-1"]);
     // projectIds is derived from the returned grants' projectId.
     expect(result.projectIds).toEqual(["proj-1"]);
+  });
+
+  it("reads no teams and no projects of a person whose user id the caller only carries", async () => {
+    const { readTeamsForUser, readProjectGrantsForUser } = await import(
+      "@/lib/better-auth-db"
+    );
+    const actor = { userId: "user-1", orgId: "org-1", source: "ui" } as unknown as PrimitiveActorContext;
+    const result = await mcpRequestContextStorage.run(
+      { userId: "user-1", orgId: "org-1", userIsCaller: false },
+      () => actorContextFromMcpRequest(actor, "org-1"),
+    );
+    expect(result.teamIds).toBeUndefined();
+    expect(result.projectIds).toBeUndefined();
+    expect(readTeamsForUser).not.toHaveBeenCalled();
+    expect(readProjectGrantsForUser).not.toHaveBeenCalled();
   });
 
   it("does NOT call DB and leaves teamIds/projectIds undefined when userId is missing", async () => {

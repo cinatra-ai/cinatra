@@ -550,6 +550,8 @@ function skillResourceToCeilingFacets(
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
  * team:/project: visibility branch will deny legitimate members.
  * Callers supply the organization for the membership lookup.
+ * A caller that is not the person of its user id gets none of their teams and
+ * projects.
  *
  * NOTE: readTeamsForUser returns { id, name }[] — we map .id, NOT .teamId.
  */
@@ -560,7 +562,7 @@ export async function actorContextFromMcpRequest(
   let teamIds: string[] | undefined;
   let projectGrants: ProjectGrant[] | undefined;
 
-  if (actor.userId && orgId) {
+  if (actor.userId && orgId && mcpRequestContextStorage.getStore()?.userIsCaller !== false) {
     const teams = await readTeamsForUser(actor.userId, orgId);
     teamIds = teams.map((t) => t.id);
     // Route through the canonical resolver
