@@ -1324,12 +1324,15 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
   // red-first-pin: starts the tool and the next paid step of openai when nobody ends it
   // red-first-pin: starts the tool and the next paid step of anthropic when nobody ends it
   it(`starts the tool and the next paid step of ${provider} when nobody ends it`, async () => {
-    const answer = await ask();
+    // The turn alone, without the answer around it: this holds before the stop exists, too.
+    const said: unknown[] = [];
     goOn.open();
     toolEnds.open();
-    await answer.ended;
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs((event, data) => {
+      if (event === "text") said.push((data as { content?: unknown }).content);
+    }, surfaces()[0]));
     expect([lookUp.mock.calls.length, captured.length]).toEqual([1, 2]);
-    endedAs("done", "Halfok");
+    expect(said.join("")).toBe("Halfok");
   });
 
   it("starts no tool and no further paid step after \"Stop\" while it speaks", async () => {
