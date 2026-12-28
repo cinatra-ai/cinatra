@@ -4,7 +4,9 @@
 // case first asserts that the rule exists, so on a tree without it a case fails by assertion.
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -17,6 +19,7 @@ type Gate = {
   PRODUCT_ROOTS: string[];
   extensionPictureNames: (packs: Iterable<string>, manifests: Map<string, unknown>) => Names;
   scanExtensionPictureTables: (input: { file: string; text: string; names: Names }) => Finding[];
+  scanRepository: (input: Record<string, unknown>) => { findings: Finding[] };
   loadPackUniverse: (repoRoot: string, entries: Entry[]) => { packs: Set<string>; pinnedPacks: Set<string> };
   walkProductFiles: (dir: string, acc: string[], repoRoot: string) => string[];
   checkFloorAgainstBase: (input: { repoRoot: string; env: Record<string, string> }) => { ok: boolean; growth: string[] };
@@ -34,11 +37,16 @@ const floor = (await load("audit", "__tests__", "floor-base-fixture.mjs")) as un
 const RULE = "extension-picture-table-in-core";
 const SVG = '<svg viewBox="0 0 24 24"><path d="M1 1h22v22H1z" /></svg>';
 
-// Two made-up vendors' connectors, one whose name is a common word, and an agent.
-const PACKS = ["@example-org/quillpress-connector", "@example-org/inkwell-connector", "@example-org/email-connector", "@example-org/planner-agent"];
+// Three made-up vendors' connectors, one of them without the usual ending; one whose name is a common word; two agents.
+const PACKS = [
+  ...["@example-org/quillpress-connector", "@example-org/inkwell-connector", "@example-vendor/pennant", "@example-org/email-connector"],
+  ...["@example-org/planner-agent", "@example-vendor/writer"],
+];
 const MANIFESTS = new Map<string, unknown>([
   ["@example-org/quillpress-connector", { cinatra: { kind: "connector", displayName: "QuillPress", slug: "quill-site", pairedBrand: "Quill" } }],
   ["@example-org/inkwell-connector", { cinatra: { kind: "connector", displayName: "Inkwell Cloud", llmProvider: { provider: "inkcloud" } } }],
+  ["@example-vendor/pennant", { cinatra: { kind: "connector", displayName: "Pennant Cloud" } }],
+  ["@example-vendor/writer", { cinatra: { kind: "agent", displayName: "Writer" } }],
   ["@example-org/email-connector", { cinatra: { kind: "connector", displayName: "Email" } }],
   ["@example-org/planner-agent", { cinatra: { kind: "agent", displayName: "Planner" } }],
 ]);
@@ -58,7 +66,7 @@ describe("core/extension border — a table that gives an extension a picture", 
   });
 
   it("refuses an object keyed by the name, under each name a connector has", () => {
-    for (const name of ["@example-org/quillpress-connector", "quillpress-connector", "quillpress", "quill-site", "QuillPress", "Quill", "quill", "inkcloud"]) {
+    for (const name of ["@example-org/quillpress-connector", "quillpress-connector", "quillpress", "quill-site", "QuillPress", "Quill", "quill", "inkcloud", "@example-vendor/pennant", "pennant", "Pennant Cloud"]) {
       expect(scan(`const LOGOS: Record<string, string> = { "${name}": "/marks/one.svg" };`)).toEqual([`1 ${name} (object key)`]);
     }
   });
@@ -73,62 +81,42 @@ describe("core/extension border — a table that gives an extension a picture", 
   // One row per form: what the file holds before the table, the value beside the name, and whether it is a picture.
   const FORMS: [string, string, string, boolean][] = [
     ["JSX", "", "<svg />", true],
-    ["a function that returns JSX", "", "() => <svg />", true],
+    ["a function in the row that returns JSX", "", "() => <svg />", true],
+    ["a function in the row that returns text", "", '() => "Quill"', false],
     ["a method that returns JSX", "", "{ icon() { return <svg />; } }", true],
     ["a getter that returns JSX", "", "{ get icon() { return <svg />; } }", true],
     ["an image address in a nested object", "", "{ label: 'Site', logo: 'data:image/svg+xml;base64,AA==' }", true],
+    ["an address of a page in a nested object", "", "{ label: 'Site', href: '/connectors/svg' }", false],
     ["a condition", "", "dark ? <svg /> : null", true],
     ["a picture after &&", "", "enabled && <svg />", true],
     ["a picture after ||", "", "custom || <svg />", true],
     ["a picture after ??", "", "custom ?? <svg />", true],
     ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
-    ["an imported component this file draws", 'import { QuillMark } from "./marks";\nconst top = <QuillMark />;', "QuillMark", true],
-    ["an imported value with a capital that is not drawn here", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
-    ["a component of the file in memo", "const QuillMark = memo(() => <svg />);", "QuillMark", true],
-    ["a component of the file in forwardRef", "const QuillMark = React.forwardRef((p, ref) => <svg ref={ref} />);", "QuillMark", true],
-    ["a component of the file", "function QuillMark() { return <svg />; }", "QuillMark", true],
-    ["a function of the file that returns text", 'function QuillLabel() { return "Quill"; }', "QuillLabel", false],
-    ["a constant of the file", "const mark = <svg />;", "mark", true],
-    ["a constant that holds text", 'const mark = "Quill";', "mark", false],
+    ["a component from a file of icons", 'import { QuillMark } from "@/components/domain-icons";', "QuillMark", true],
+    ["a component from a logo's own file", 'import { QuillMark } from "./quill-logo";', "QuillMark", true],
+    ["a component from a file named like it", 'import QuillMark from "./QuillMark.tsx";', "QuillMark", true],
+    ["a component from a package of icons", 'import { FaQuill } from "react-icons/fa6";', "FaQuill", true],
+    ["an icon of lucide-react", 'import { Feather } from "lucide-react";', "Feather", true],
+    ["the type of a component", 'import type { QuillMark } from "./quill-logo";', "QuillMark", false],
+    ["a constant from a file of icons", 'import { ICON_SIZE } from "./icons";', "ICON_SIZE", false],
+    ["a function from a file of icons", 'import { iconLabel } from "./icons";', "iconLabel", false],
+    ["a schema from a file that only starts with the word", 'import { LogoSchema } from "./logo-schema";', "LogoSchema", false],
+    ["a schema from a file with the word inside another", 'import { StateSchema } from "./marketplace";', "StateSchema", false],
+    ["an imported schema", 'import { QuillPolicySchema } from "./policy";', "QuillPolicySchema", false],
+    [
+      "an imported schema in a file that draws a property of the same name",
+      'import { PolicySchema } from "./policy";\nconst list = rows.map((row) => <row.component />);',
+      "{ component: PolicySchema }",
+      false,
+    ],
+    ["a parameter named like an imported image", 'import mark from "./quill.svg";\nconst f = (mark: string) => mark;', "mark", false],
+    ["a constant of the file, which is not followed", "const mark = <svg />;", "mark", false],
   ];
   it.each(FORMS)("reads %s", (_form, before, value, picture) => {
     const at = before.split("\n").length + 1;
     expect(scan(`${before}\nconst T = { quillpress: ${value} };`)).toEqual(picture ? [`${at} quillpress (object key)`] : []);
     expect(scan(`${before}\nconst T = [{ name: "quillpress", value: ${value} }];`)).toEqual(picture ? [`${at} quillpress (record)`] : []);
     expect(scan(`${before}\nconst T = [["quillpress", ${value}]];`)).toEqual(picture ? [`${at} quillpress (pair)`] : []);
-  });
-
-  // The same name can stand for different things in one file: the one that is known where the row stands counts.
-  const SCOPES: [string, string, boolean][] = [
-    ["a constant inside a component", 'function List() { const mark = <svg />; const rows = [["quillpress", mark]]; return rows; }', true],
-    ["a constant of an outer function", 'function List() { const mark = <svg />; return () => [["quillpress", mark]]; }', true],
-    ["a parameter named like a constant of the file", 'const mark = <svg />; const row = (mark: string) => ["quillpress", mark];', false],
-    ["a destructured name like a constant of the file", 'const mark = <svg />; function List(p: P) { const { mark } = p; return ["quillpress", mark]; }', false],
-    ["a constant of another function", 'function A() { const mark = <svg />; return mark; } function B() { const mark = "Quill"; return ["quillpress", mark]; }', false],
-    ["a constant of another block", 'function A() { const mark = "Quill"; if (x) { const mark = <svg />; } return ["quillpress", mark]; }', false],
-    ["a constant after a catch of the same name", 'const mark = <svg />; function A() { try { b(); } catch (mark) { c(mark); } return ["quillpress", mark]; }', true],
-    ["a var of an inner block", 'function A() { if (x) { var mark = <svg />; } return ["quillpress", mark]; }', true],
-  ];
-  it.each(SCOPES)("resolves %s", (_name, text, picture) => {
-    expect(scan(text)).toEqual(picture ? ["1 quillpress (pair)"] : []);
-  });
-
-  // An imported mark is drawn out of the table, not by its own name: how a file writes an icon table most often.
-  const mark = 'import { QuillMark } from "./marks";\n';
-  const DRAWN: [string, string, string[]][] = [
-    ["a table read by its key", 'const T = { quillpress: QuillMark }; const L = ({ s }: P) => { const Icon = T[s]; return <Icon />; };', ["2 quillpress (object key)"]],
-    ["a table read by its key, with a fallback", 'const T = { quillpress: QuillMark }; const L = ({ s }: P) => { const Icon = T[s] ?? Globe; return <Icon />; };', ["2 quillpress (object key)"]],
-    ["a member of the table as the tag", "const T = { quillpress: QuillMark }; const top = <T.quillpress />;", ["2 quillpress (object key)"]],
-    ["a Map", 'const T = new Map([["quillpress", QuillMark]]); const L = ({ s }: P) => { const Icon = T.get(s); return <Icon />; };', ["2 quillpress (pair)"]],
-    ["the entries of a table", "const T = { quillpress: QuillMark }; const list = Object.entries(T).map(([s, Icon]) => <Icon key={s} />);", ["2 quillpress (object key)"]],
-    ["a property of a row as the tag", 'const T = [{ name: "quillpress", icon: QuillMark }]; const list = T.map((row) => <row.icon />);', ["2 quillpress (record)"]],
-    ["a renamed property of a row", 'const T = [{ name: "quillpress", icon: QuillMark }]; const list = T.map(({ icon: Icon }) => <Icon />);', ["2 quillpress (record)"]],
-    ["a property of a row that is found", 'const T = [{ name: "quillpress", icon: QuillMark }]; const Icon = T.find(f)?.icon; const top = <Icon />;', ["2 quillpress (record)"]],
-    ["another property of the row", 'const T = [{ name: "quillpress", schema: QuillMark, icon: Globe }]; const list = T.map((row) => <row.icon />);', []],
-    ["another table of the file", "const T = { quillpress: QuillMark }; const U = { site: Globe }; const L = ({ s }: P) => { const Icon = U[s]; return <Icon />; };", []],
-  ];
-  it.each(DRAWN)("knows an imported value that is drawn out of %s", (_name, text, rows) => {
-    expect(scan(mark + text)).toEqual(rows);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {
@@ -139,10 +127,11 @@ describe("core/extension border — a table that gives an extension a picture", 
   });
 
   it("passes a generic icon for a common word and for an agent's short name, not for their package names", () => {
-    expect(scan(`const KIND_ICONS = { email: ${SVG}, Email: ${SVG}, planner: ${SVG}, Planner: ${SVG} };`)).toEqual([]);
-    expect(scan(`const T = { "email-connector": ${SVG}, "planner-agent": ${SVG} };`)).toEqual([
+    expect(scan(`const KIND_ICONS = { email: ${SVG}, Email: ${SVG}, planner: ${SVG}, Planner: ${SVG}, writer: ${SVG} };`)).toEqual([]);
+    expect(scan(`const T = { "email-connector": ${SVG}, "planner-agent": ${SVG}, "@example-vendor/writer": ${SVG} };`)).toEqual([
       "1 email-connector (object key)",
       "1 planner-agent (object key)",
+      "1 @example-vendor/writer (object key)",
     ]);
   });
 
@@ -158,11 +147,11 @@ describe("core/extension border — the recorded picture tables", () => {
   const ledger = () => JSON.parse(readFileSync(path.join(REPO_ROOT, gate.FLOOR_FILE), "utf8")).entries as Entry[];
 
   it("records exactly the rows of the product's own tree, each with the issue that removes it", () => {
-    const { packs, pinnedPacks } = gate.loadPackUniverse(REPO_ROOT, ledger());
+    const { pinnedPacks } = gate.loadPackUniverse(REPO_ROOT, ledger());
     const manifests = new Map(
       [...pinnedPacks].map((p) => [p, JSON.parse(readFileSync(path.join(REPO_ROOT, "extensions", p.slice(1), "package.json"), "utf8")) as unknown]),
     );
-    const names = gate.extensionPictureNames(packs, manifests);
+    const names = gate.extensionPictureNames(pinnedPacks, manifests);
     const found = gate.PRODUCT_ROOTS.flatMap((root) => gate.walkProductFiles(path.join(REPO_ROOT, root), [], REPO_ROOT)).flatMap((abs) =>
       gate.scanExtensionPictureTables({ file: path.relative(REPO_ROOT, abs).split(path.sep).join("/"), text: readFileSync(abs, "utf8"), names }),
     );
@@ -170,6 +159,31 @@ describe("core/extension border — the recorded picture tables", () => {
     expect(found.map((f) => `${f.file}::${f.detail}`).sort()).toEqual(recorded.map((e) => e.key).sort());
     for (const e of recorded) expect(e.reason).toContain("cinatra#4517 removes it");
   }, 120_000);
+
+  it("reads the names of the pinned packages only, not of one that the list still names", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "border-picture-tables-"));
+    const put = (file: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
+    };
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: root });
+      const lock = JSON.stringify({ schemaVersion: 1, packages: [{ packageName: "@cinatra-ai/quillpress-connector" }] });
+      put("cinatra-required-extensions.lock.json", lock);
+      put("cinatra-dev-extensions.lock.json", lock);
+      put("packages/agents/src/kinds.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
+      put("src/tile.tsx", `const T = { "quillpress-connector": ${SVG}, "gone-connector": ${SVG} };\n`);
+      const old = { rule: "pack-slug-in-core", key: "src/old.ts::@cinatra-ai/gone-connector", reason: "a package that no lock pins" };
+      put("ledger.json", JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
+      const { findings } = gate.scanRepository({
+        ...{ repoRoot: root, baselinePath: path.join(root, "ledger.json"), ports: false },
+        ...{ coreToolRegistrations: [], declaredTypeIds: new Map(), singleFamilyKinds: new Map() },
+      });
+      expect(findings.filter((f) => f.rule === RULE).map((f) => f.detail)).toEqual(["quillpress-connector (object key)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("compares the list with the base branch: it may shrink and never grow", () => {
     const e = (name: string) => ({ rule: RULE, key: `src/components/tile.tsx::${name} (pair)`, reason: "a picture row in a fixture ledger" });

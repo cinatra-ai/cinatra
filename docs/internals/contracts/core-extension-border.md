@@ -1780,24 +1780,25 @@ three places, with a picture in the same row:
 - the first member of a pair, the row of a `Map`: `["linkedin", <Mark />]`
 - a property beside the picture: `{ name: "LinkedIn", logo: "/marks/x.svg" }`
 
-The names come from the pinned packages and are compared exactly, never by a part of a word. For every
-extension that is its package name, with and without the scope. For a connector it is also the short
-name, the names the manifest declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand
-(`cinatra.pairedBrand`, as written and in lower case).
+The names come from the packages the two locks pin and are compared exactly, never by a part of a word.
+For every extension that is its package name, with and without the scope (without it only when the name
+ends in the kind, `planner-agent`). For a connector it is also the short name, the names the manifest
+declares (`MANIFEST_NAME_FIELDS`), the display name and the paired brand (`cinatra.pairedBrand`, as
+written and in lower case). A connector is a package whose manifest says `kind: "connector"`, with any
+package name.
 
-A picture is one of these:
+Only what is written in the row itself is read. A picture is one of these:
 
-- JSX, or an image address (`data:image/…`, or a text that ends in an image file extension)
-- an imported image file, or an imported component that this file draws as JSX: by its own name
-  (`<LinkedInMark />`) or out of the table (`const Icon = ICONS[slug]` and `<Icon />`, `<row.icon />`,
-  `ICONS.get(slug)`, the parameter of `ROWS.map(…)`)
-- a function component, also inside `memo` or `forwardRef`, or a constant of the same file that holds a
-  picture, at the top or inside a function
+- JSX, an inline `<svg>` included
+- an image address: `data:image/…`, or a text that ends in an image file extension
+- a name imported from an image file (`import mark from "./quill.svg"`)
+- a component imported from a module of icons: `lucide-react`, or a path with a folder, file or package
+  whose name ends in the word icon, logo or mark (`react-icons/fa6`, `@/components/domain-icons`,
+  `./vendor-logo`)
 
-It is also read inside a nested object, an array, a function or method that returns it, and a condition
-(`a ? b : c`, `a && b`, `a || b`, `a ?? b`). The name of a picture is read as what it stands for at the
-place where it is used, so a parameter named like a constant of the file is not that constant. An imported name is
-never judged by its spelling: `{ name: "linkedin", schema: SomePolicySchema }` passes.
+It is also read inside a nested object, an array, a condition (`a ? b : c`, `a && b`, `a || b`,
+`a ?? b`), and a function, method or getter that is written in the row and returns it. A type import is
+no picture, and neither is an imported name that the file declares once more.
 
 What passes on purpose:
 
@@ -1815,18 +1816,18 @@ list only shrinks.
 Stated limits: a name or an image address put together at run time, an extension that no lock pins, and
 the name of an outside system that no pinned connector declares as one of the names above.
 
-Next stage:
+Not read (next stage):
 
+- Any other name in a row, because the file is not searched for what it stands for: a constant or a
+  component of the same file (`{ linkedin: LinkedInMark }` with `function LinkedInMark()` below), and a
+  component imported from a module that is not named after icons.
+- A picture that a call returns (`memo(…)`, `createElement(…)`) or that is reached through a property
+  (`marks.linkedin`).
 - A display name compared in a condition or a `switch` that returns a picture (the short names there are
   read by the vendor short-name rules).
-- An imported component beside a name in a file that does not draw it (`{ linkedin: LinkedInMark }` in a
-  file of data only). Nothing in that file tells it from another imported value. The same for a mark that
-  is drawn in the file, but reached through a function (`const Icon = iconFor(slug)`) or a `for` loop.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
-- A picture put into a `Map` with `.set("linkedin", …)`, spread into a row, given to a `let` later, or
-  held by a class component or the result of another call.
+- A picture put into a `Map` with `.set("linkedin", …)` or spread into a row.
 - A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
-- A picture made without JSX (`createElement`) or reached through a property (`marks.linkedin`).
 - An image file or a hand-drawn mark in core with no extension's name beside it.
 
 ### `vendor-provider-name-in-core` (cinatra#4517)

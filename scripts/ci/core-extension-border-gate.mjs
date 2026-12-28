@@ -4302,163 +4302,78 @@ export const GENERIC_CONNECTOR_NAMES = new Set([
   ...["mcp-client", "MCP Clients", "mcp-server", "MCP Servers", "a2a-server", "A2A Servers"],
 ]);
 
-/** The names a picture row is read for, as Map<name, packages (sorted)>: the package name and its leaf
- *  for every pack, and for a connector also its short name, the names its manifest declares
- *  (MANIFEST_NAME_FIELDS), its display name and the paired brand it declares (`cinatra.pairedBrand`, as
- *  written and in lower case), minus GENERIC_CONNECTOR_NAMES. */
+/** The names a picture row is read for, as Map<name, packages (sorted)>: the package name with and
+ *  without its scope for every pack, and for a connector also its short name, the names its manifest
+ *  declares (MANIFEST_NAME_FIELDS), its display name and the paired brand it declares
+ *  (`cinatra.pairedBrand`, as written and in lower case), minus GENERIC_CONNECTOR_NAMES. A connector is
+ *  known by the `cinatra.kind` of its manifest, never by the ending of its package name. Any other pack
+ *  whose name has no kind suffix is read with its scope only: without it, its name can be a common word. */
 export function extensionPictureNames(packs, manifests) {
   const names = new Map();
-  const add = (name, p) => names.set(name, [...new Set([...(names.get(name) ?? []), String(p)])].sort());
+  const add = (name, p) => {
+    if (!GENERIC_CONNECTOR_NAMES.has(name)) names.set(name, [...new Set([...(names.get(name) ?? []), String(p)])].sort());
+  };
+  const connectors = [...packs].filter((p) => manifests.get(p)?.cinatra?.kind === "connector");
   for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
     add(String(p), p);
-    add(String(p).replace(/^@[^/]+\//, ""), p);
+    if (KIND_SUFFIX_RE.test(leaf) || connectors.includes(p)) add(leaf, p);
   }
-  const connectors = [...packs].filter((p) => /-connector$/.test(String(p)));
-  const declared = new Map(connectors.filter((p) => manifests.has(p)).map((p) => [p, manifests.get(p)]));
+  const declared = new Map(connectors.map((p) => [p, manifests.get(p)]));
   const fields = [
     ...MANIFEST_NAME_FIELDS,
     ["cinatra.displayName", (c) => [c.displayName]],
     ["cinatra.pairedBrand", (c) => (typeof c.pairedBrand === "string" ? [c.pairedBrand.trim(), c.pairedBrand.trim().toLowerCase()] : [])],
   ];
-  for (const [name, owners] of packShortNames(connectors, manifestShortNames(declared, fields))) {
-    if (!GENERIC_CONNECTOR_NAMES.has(name)) for (const p of owners) add(name, p);
-  }
+  for (const [name, owners] of packShortNames(connectors, manifestShortNames(declared, fields))) for (const p of owners) add(name, p);
   return names;
 }
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** The node whose text a declared name is known in: for a `var` and a parameter the function, for any
- *  other name the nearest block, loop, `catch`, function or file. */
-function scopeOf(node, functionScoped) {
-  let n = node.parent;
-  while (n.parent) {
-    if (ts.isFunctionLike(n)) return n;
-    if (!functionScoped && (ts.isBlock(n) || ts.isCaseBlock(n) || ts.isModuleBlock(n) || ts.isCatchClause(n) || ts.isIterationStatement(n, false))) return n;
-    n = n.parent;
+/** Whether a module holds icons, by its path: a folder, file or package whose name ends in the word
+ *  icon, logo or mark (`./domain-icons`, `react-icons/fa6`, `../TailscaleLogo`), or lucide-react. */
+const isIconModule = (specifier) =>
+  specifier === "lucide-react" ||
+  specifier.split("/").some((part) => /(?:^|[-_.])(?:icon|logo|mark)s?$|[a-z0-9](?:Icon|Logo|Mark)s?$/.test(part.replace(/\.[cm]?[jt]sx?$/, "")));
+
+/** The names a file imports as a picture: from an image file, or a component (written with a capital, as
+ *  JSX needs it) from a module that holds icons (isIconModule). Type imports are left out, and so is a
+ *  name that the file declares once more, because it can stand for something else in the row. */
+function importedPictures(sf) {
+  const pictures = new Set();
+  for (const n of sf.statements) {
+    if (!ts.isImportDeclaration(n) || !n.importClause || n.importClause.isTypeOnly || !ts.isStringLiteral(n.moduleSpecifier)) continue;
+    const from = n.moduleSpecifier.text;
+    const image = IMAGE_ADDRESS_RE.test(from);
+    if (!image && !isIconModule(from)) continue;
+    const { name, namedBindings } = n.importClause;
+    const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
+    for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
+      if (image || /^[A-Z](?![A-Z0-9_]+$)/.test(text)) pictures.add(text);
+    }
   }
-  return n;
-}
-
-/** Reads what a name of the file stands for where it is used, as `{ value, image }`, or null for a name
- *  the file does not declare. `value` is the initializer of a variable or the function itself, and null
- *  for a parameter, a destructured name, a class and an import; `image` is true for an import that is a
- *  picture: a value import of an image file, or one this file draws as JSX, by its own name (`<Mark />`)
- *  or out of a table (`const Icon = ICONS[slug]` and `<Icon />`, or `<row.icon />`). The spelling of an
- *  imported name says nothing: a schema and a component are both written with a capital. */
-function nameReader(sf) {
-  const scopes = new Map();
-  const declare = (scope, name, entry) => {
-    if (!scopes.has(scope)) scopes.set(scope, new Map());
-    scopes.get(scope).set(name, entry);
-  };
-  const tags = [];
-  walk(sf, (n) => {
-    if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) {
-      if (!ts.isIdentifier(n.name)) return;
-      const root = ts.isBindingElement(n) ? ts.walkUpBindingElementsAndPatterns(n) : n;
-      const functionScoped = ts.isParameter(root) || ((ts.getCombinedNodeFlags(root) & ts.NodeFlags.BlockScoped) === 0 && !ts.isCatchClause(root.parent));
-      const entry = { value: ts.isVariableDeclaration(n) ? (n.initializer ?? null) : null, image: false };
-      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) entry.property = (n.propertyName ?? n.name).text;
-      else if (ts.isParameter(root)) entry.rows = callbackRows(root.parent);
-      declare(scopeOf(root, functionScoped), n.name.text, entry);
-    } else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) {
-      declare(scopeOf(n, false), n.name.text, { value: ts.isFunctionDeclaration(n) ? n : null, image: false });
-    } else if (ts.isImportDeclaration(n) && n.importClause && !n.importClause.isTypeOnly && ts.isStringLiteral(n.moduleSpecifier)) {
-      const image = IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text);
-      const { name, namedBindings } = n.importClause;
-      const named = namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements.filter((e) => !e.isTypeOnly) : [];
-      for (const { text } of [...(name ? [name] : []), ...named.map((e) => e.name)]) {
-        declare(sf, text, { value: null, image, imported: true });
-      }
-    } else if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
-      tags.push(n.tagName);
-    }
-  });
-  const read = (id) => {
-    for (let n = id.parent; n; n = n.parent) {
-      const entry = scopes.get(n)?.get(id.text);
-      if (entry) return entry;
-    }
-    return null;
-  };
-  markDrawnImports(sf, tags, read);
-  return read;
-}
-
-/** The list a callback runs over (`LIST` of `LIST.map((row) => ...)`), or null for any other function. */
-function callbackRows(fn) {
-  const call = fn.parent;
-  return call && ts.isCallExpression(call) && call.arguments.includes(fn) && ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : null;
-}
-
-/** Marks each import that a JSX tag of the file draws. It follows a tag back to what it stands for: a
- *  name, a condition, a property (`row.icon`, `{ icon: Icon }`: every import the file writes under that
- *  key), and a row of a table (`ICONS[slug]`, `MARKS.get(slug)`, the parameter of `LIST.map(...)`). */
-function markDrawnImports(sf, tags, read) {
-  const seen = new Set();
-  const properties = new Set();
-  const value = (x) => {
-    const n = unwrap(x);
-    if (ts.isIdentifier(n)) name(n);
-    else if (ts.isConditionalExpression(n)) [n.whenTrue, n.whenFalse].forEach(value);
-    else if (ts.isBinaryExpression(n)) [n.left, n.right].forEach(value);
-    else if (ts.isPropertyAccessExpression(n)) properties.add(n.name.text);
-    else if (ts.isElementAccessExpression(n)) rows(n.expression);
-    else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "get") rows(n.expression.expression);
-  };
-  const name = (id) => {
-    const entry = read(id);
-    if (!entry || seen.has(entry)) return;
-    seen.add(entry);
-    if (entry.imported) entry.image = true;
-    else if (entry.property) properties.add(entry.property);
-    else if (entry.rows) rows(entry.rows);
-    else if (entry.value) value(entry.value);
-  };
-  const rows = (x) => {
-    const n = unwrap(x);
-    if (seen.has(n)) return;
-    seen.add(n);
-    if (ts.isIdentifier(n)) {
-      const table = read(n)?.value;
-      if (table) rows(table);
-    } else if (ts.isNewExpression(n) || ts.isCallExpression(n)) {
-      if (n.arguments?.length) rows(n.arguments[0]);
-    } else if (ts.isObjectLiteralExpression(n)) {
-      n.properties.map(memberValue).forEach((v) => v && value(v));
-    } else if (ts.isArrayLiteralExpression(n)) {
-      n.elements.forEach((e) => (ts.isArrayLiteralExpression(unwrap(e)) ? unwrap(e).elements.forEach(value) : value(e)));
-    }
-  };
-  for (const tag of tags) if (!ts.isIdentifier(tag) || /^[A-Z_$]/.test(tag.text)) value(tag);
-  for (let size = -1; size !== properties.size; ) {
-    size = properties.size;
+  if (pictures.size) {
     walk(sf, (n) => {
-      if (!ts.isObjectLiteralElementLike(n) || !properties.has(memberKey(n))) return;
-      const v = memberValue(n);
-      if (v) value(v);
+      const declares = ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n);
+      if (declares && n.name && ts.isIdentifier(n.name)) pictures.delete(n.name.text);
     });
   }
+  return pictures;
 }
 
-/** Whether a value holds a picture: JSX, an image address, a name that stands for one (nameReader), a
- *  function that returns one, or an object, array or condition (`a ? b : c`, `a && b`, `a || b`,
- *  `a ?? b`) with one in it. */
-function isPicture(node, readName, seen = new Set()) {
+/** Whether a value written in a row holds a picture: JSX, an image address, an imported picture
+ *  (importedPictures), a function written there that returns one, or an object, array or condition
+ *  (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in it. Any other name is not followed. */
+function isPicture(node, pictures) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, readName, seen);
+  const holds = (x) => isPicture(x, pictures);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
-  if (ts.isIdentifier(n)) {
-    const entry = readName(n);
-    if (!entry || seen.has(entry)) return false;
-    seen.add(entry);
-    return entry.image || holds(entry.value);
-  }
-  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
+  if (ts.isIdentifier(n)) return pictures.has(n.text);
+  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     if (!n.body) return false;
     if (!ts.isBlock(n.body)) return holds(n.body);
     let found = false;
@@ -4472,7 +4387,6 @@ function isPicture(node, readName, seen = new Set()) {
   }
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
   if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
-  if (ts.isCallExpression(n) && /^(?:React\.)?(?:memo|forwardRef)$/.test(n.expression.getText())) return holds(n.arguments[0]);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;
@@ -4493,7 +4407,7 @@ function memberValue(m) {
 export function scanExtensionPictureTables({ file, text, names }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const readName = nameReader(sf);
+  const pictures = importedPictures(sf);
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
@@ -4509,14 +4423,14 @@ export function scanExtensionPictureTables({ file, text, names }) {
   walk(sf, (n) => {
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
-      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, readName))) report(n, name, "pair");
+      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, pictures))) report(n, name, "pair");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && isPicture(memberValue(m), readName)) report(m, key, "object key");
+      if (key !== null && names.has(key) && isPicture(memberValue(m), pictures)) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
-      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), readName))) report(m, value, "record");
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), pictures))) report(m, value, "record");
     }
   });
   return out;
@@ -6725,7 +6639,7 @@ export function scanRepository({
   // fixture tree that passes `declaredTypeIds` has none).
   const declaredNames = declaredTypeIds ? new Map() : loadManifestShortNames(repoRoot, pinnedPacks);
   // cinatra#7997: every name of a pinned extension that a table row in core may give a picture.
-  const pictureNames = extensionPictureNames(packs, declaredTypeIds ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
+  const pictureNames = extensionPictureNames(pinnedPacks, declaredTypeIds ? new Map() : readPinnedManifests(repoRoot, pinnedPacks));
   // cinatra#5512: the capability skill names, by the same reader.
   const skillNames = declaredTypeIds ? new Map() : loadManifestSkillNames(repoRoot, pinnedPacks);
   // `singleFamilyKinds` likewise (cinatra#5364); the real run reads the manifests.
