@@ -1008,6 +1008,15 @@ export function targetsLlmBridge(url: unknown): boolean {
   return url.endsWith(LLM_BRIDGE_PATH);
 }
 
+/** The words of an expression that never name a variable. */
+const EXPRESSION_WORDS: ReadonlySet<string> = new Set([
+  "and", "or", "not", "in", "is", "if", "else", "recursive", "true", "false", "none", "True", "False", "None",
+]);
+const WORD_AT = /\w+/y;
+const SINGLE_EQUALS_AT = /\s*=(?!=)/y;
+
+/** The variables a template reads: each word of each expression and statement that is no word of the language, no
+ * attribute, filter or test name, no keyword argument or target, and not part of a string. */
 function* filingInputNames(content: string): Generator<string> {
   // Remove complete comments first, since their removal can join parts of a name.
   const parts: string[] = [];
@@ -1023,24 +1032,65 @@ function* filingInputNames(content: string): Generator<string> {
   parts.push(content.slice(cursor));
   const template = parts.join("");
 
-  // Every part after the first follows one "{{". A pack writes this text, so it
-  // is read part by part, never searched again from the start.
-  let waiting: string | null = null; // a name whose "}}" has not come yet
-  for (const part of template.split("{{").slice(1)) {
-    if (waiting !== null) {
-      if (part.includes("}}")) {
-        yield waiting;
-        waiting = null;
-      }
+  // One pass over every "{{ }}" and "{% %}". A pack writes this text, so nothing is searched again.
+  let at = 0;
+  while (at < template.length) {
+    const tag = template[at + 1] === "%";
+    // In "{{{ name }}" the placeholder starts one brace later.
+    if (template[at] !== "{" || !(tag || (template[at + 1] === "{" && template[at + 2] !== "{"))) {
+      at += 1;
       continue;
     }
-    // In "{{{ name }}" the placeholder starts one brace later.
-    let body = part.startsWith("{") ? part.slice(1) : part;
-    if (body.startsWith("-")) body = body.slice(1);
-    const name = /^[A-Za-z_]\w*/.exec(body.trimStart())?.[0];
-    if (name === undefined) continue;
-    if (body.includes("}}")) yield name;
-    else waiting = name;
+    const names: string[] = [];
+    let depth = 0;
+    let before = ""; // the word or mark before this one
+    let test = false; // after "is": the next word names a test
+    let loop = false; // after "for": the words up to "in" are its targets
+    let target = false; // after "set": the next word is its target
+    let first = tag; // the first word of a "{% %}" names the tag
+    let closed = false;
+    for (at += 2; at < template.length && !closed; ) {
+      const char = template[at];
+      WORD_AT.lastIndex = at;
+      const word = WORD_AT.exec(template)?.[0];
+      if (word === undefined) {
+        if (depth <= 0 && char === (tag ? "%" : "}") && template[at + 1] === "}") {
+          closed = true;
+          at += 2;
+        } else if (char === '"' || char === "'") {
+          for (at += 1; at < template.length && template[at] !== char; at += 1) if (template[at] === "\\") at += 1;
+          at += 1;
+          before = char;
+        } else {
+          if (char === "(" || char === "[" || char === "{") depth += 1;
+          if (char === ")" || char === "]" || char === "}") depth -= 1;
+          if (!/\s/.test(char)) before = char;
+          at += 1;
+        }
+        continue;
+      }
+      at += word.length;
+      const previous = before;
+      before = word;
+      if (first) {
+        first = false;
+        loop = word === "for";
+        target = word === "set";
+      } else if (loop) {
+        loop = word !== "in";
+      } else if (target) {
+        target = false;
+      } else if (test) {
+        test = word === "not";
+      } else if (word === "is") {
+        test = true;
+      } else if (!/^\d/.test(word) && previous !== "." && previous !== "|" && !EXPRESSION_WORDS.has(word)) {
+        // "name=" is a keyword argument; "==" compares.
+        SINGLE_EQUALS_AT.lastIndex = at;
+        if (!SINGLE_EQUALS_AT.test(template)) names.push(word);
+      }
+    }
+    if (closed) yield* names;
   }
 }
 
@@ -1109,11 +1159,13 @@ export function checkRewriteSteps(
       if (node.component_type === "AgentNode" && node.agent != null && !agent) problem ??= "unresolved agent";
       // A step is named by its own id, as the runtime names it; edges name the reference.
       const id = typeof node.id === "string" ? node.id : key;
-      const metadata = [flags, flagsOf(agent)];
+      const leaf = flagsOf(agent);
       const step: Step = {
         id, node, flags, inputs: new Map(), boundary: [],
-        publishes: metadata.some((m) => m.publishes === true),
-        asks: metadata.some((m) => m.requiresApproval === true || m.hitlOwnedBy === "childAgent"),
+        publishes: flags.publishes === true || leaf.publishes === true,
+        // As the compile merges them (mergeParentLeafCinatra): the step's own value over its agent's.
+        asks: (flags.requiresApproval ?? leaf.requiresApproval) === true ||
+          (flags.hitlOwnedBy ?? leaf.hitlOwnedBy) === "childAgent",
       };
       local.set(key, step);
       byId.set(id, byId.has(id) ? null : step);

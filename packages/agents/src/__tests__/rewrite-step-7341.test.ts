@@ -156,6 +156,50 @@ describe("rewriteStep", () => {
     expect(checkRewriteSteps(flow([{ ...bridge, url }, file]))).toEqual({ ok: true });
   });
 
+  // Every variable a template reads is an input of the filing step, not only the first.
+  const written = (content: string) => ({ ...file, data: { ...file.data, input: { ...file.data.input, content } } });
+  const feeding = (content: string) => flow([draft, written(content)], [edge("draft", "file", "draft")]);
+  it.each([
+    "{{ heading ~ draft }}",
+    "{{ heading }} {{ items | join(draft) }}",
+    "{% if draft %}fixed{% endif %}",
+    "{% for line in draft %}{{ line }}{% endfor %}",
+    "{% set held = draft %}{{ held }}",
+    "{{ {\"a\": draft}[\"a\"] }}",
+  ])("reads every variable of %s", (content) => {
+    expect(checkRewriteSteps(feeding(content))).toEqual({ ok: true });
+  });
+  it.each([
+    "{{ body | draft }}",
+    "{{ body.draft }}",
+    "{{ body is draft }}",
+    "{{ body is not draft }}",
+    "{{ body ~ \"draft }}\" }}",
+    "{{ range(draft=1) }}{{ body }}",
+    "{% set draft = body %}{{ body }}",
+    "{% for draft in body %}{% endfor %}",
+  ])("takes no variable from a name, string or target in %s", (content) => {
+    expect(checkRewriteSteps(feeding(content))).toEqual(notFed);
+  });
+  it("follows a publishing path through a later name of an expression", () => {
+    const publish = node("send", "ApiNode", { publishes: true });
+    const doc = flow([draft, publish, written("{{ heading ~ body }}")],
+      [edge("draft", "file", "heading"), edge("draft", "send"), edge("send", "file")]);
+    expect(checkRewriteSteps(doc)).toEqual(invalid("a step between rewriteStep and filing publishes"));
+  });
+  // The compile's precedence: the step's own value over the backing agent's.
+  it.each([
+    [{ requiresApproval: false }, { requiresApproval: true }, true],
+    [{ requiresApproval: true }, { requiresApproval: false }, false],
+    [{}, { requiresApproval: true }, false],
+    [{ hitlOwnedBy: "self" }, { hitlOwnedBy: "childAgent" }, true],
+    [{}, { hitlOwnedBy: "childAgent" }, false],
+  ])("takes %j on the step over %j on its agent", (own, agent, ok) => {
+    const writer = { ...node("draft", "AgentNode", own), agent: ref("scribe") };
+    const result = checkRewriteSteps(flow([writer, file]), { scribe: node("scribe", "Agent", agent) });
+    expect(result).toEqual(ok ? { ok: true } : invalid("rewriteStep asks for human input"));
+  });
+
   // The other nodes that hold flows: a declaration inside them is read; how their ports map to the flow around them is
   // not known here, so no data path is followed through them.
   const holders = [
