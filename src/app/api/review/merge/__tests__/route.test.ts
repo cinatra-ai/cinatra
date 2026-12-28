@@ -136,7 +136,7 @@ describe("POST /api/review/merge — happy path", () => {
 
   // red-first-expect: expected [] to deeply equal [ { code: 'alpha_x', …(3) } ]
   it("partitions findings into blockers/warnings/suggestions buckets", async () => {
-    const lintFinding = finding("literal_secrets_in_oas", "blocker", "agent-lint-policy");
+    const lintFinding = finding("literal_secrets_in_oas", "blocker", "rule-check");
     const alphaWarning = finding("alpha_x", "warning", "agent-example-alpha");
     const betaSuggestion = finding("beta_x", "suggestion", "agent-example-beta");
 
@@ -171,7 +171,7 @@ describe("POST /api/review/merge — blocker-authority enforcement", () => {
   });
 
   it("preserves a `blocker` from the lint lane", async () => {
-    const lintBlocker = finding("lint_x", "blocker", "agent-lint-policy");
+    const lintBlocker = finding("lint_x", "blocker", "rule-check");
     const res = await POST(
       makeReq({
         lintFindings: JSON.stringify([lintBlocker]),
@@ -184,7 +184,7 @@ describe("POST /api/review/merge — blocker-authority enforcement", () => {
 
   // red-first-expect: expected [] to deeply equal [ { code: 'spoof_x', …(3) } ]
   it("re-stamps a spoofed lint source from a declared lane (cannot escape the downgrade)", async () => {
-    const spoofed = finding("spoof_x", "blocker", "agent-lint-policy");
+    const spoofed = finding("spoof_x", "blocker", "rule-check");
     const res = await POST(
       makeReq({
         advisoryFindings: [lane("example-alpha", JSON.stringify([spoofed]))],
@@ -210,7 +210,7 @@ describe("POST /api/review/merge — malformed input handling", () => {
     const merged = await mergedOf(res);
     expect(merged.warnings).toHaveLength(1);
     expect(merged.warnings[0].code).toBe("review_parse_error");
-    expect(merged.warnings[0].source).toBe("agent-lint-policy");
+    expect(merged.warnings[0].source).toBe("rule-check");
   });
 
   // red-first-expect: expected false to be true // Object.is equality
@@ -297,22 +297,22 @@ describe("POST /api/review/merge — malformed input handling", () => {
     expect(body.error).toContain("advisoryFindings");
   });
 
-  // red-first-expect: expected 200 to be 400 // Object.is equality
-  it("answers 400 when a declared lane would take a blocker-authorized source", async () => {
-    generated.reviewers = [
-      { lane: "lint-policy", packageName: "@example-org/policy-agent", skipOneStepFlow: false },
-    ];
-    const res = await POST(makeReq({}));
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string };
-    expect(body.error).toContain("reserved for the deterministic policy lane");
+  it("gives a declared lane named like the rule check no right to block", async () => {
+    const blocker = finding("made_up", "blocker", "rule-check");
+    for (const name of ["lint-policy", "rule-check"]) {
+      generated.reviewers = [{ lane: name, packageName: "@example-org/policy-agent", skipOneStepFlow: false }];
+      const res = await POST(makeReq({ advisoryFindings: [lane(name, JSON.stringify([blocker]))] }));
+      const merged = await mergedOf(res);
+      expect(merged.blockers).toEqual([]);
+      expect(merged.warnings).toEqual([{ ...blocker, source: `agent-${name}`, severity: "warning" }]);
+    }
   });
 });
 
 describe("POST /api/review/merge — ordering", () => {
   // red-first-expect: expected [ { code: 'a', …(3) } ] to deeply equal [ { code: 'a', …(3) }, …(3) ]
   it("merges the lanes in the declared order, whatever the order of the body", async () => {
-    const lint = finding("a", "suggestion", "agent-lint-policy");
+    const lint = finding("a", "suggestion", "rule-check");
     const alpha = finding("b", "suggestion", "agent-example-alpha");
     const beta = finding("c", "suggestion", "agent-example-beta");
     const gamma = finding("d", "suggestion", "agent-example-gamma");

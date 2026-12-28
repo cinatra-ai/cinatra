@@ -15,10 +15,10 @@ afterEach(cleanup);
 const storedReport = {
   ok: true,
   blockers: [],
-  warnings: [{ code: "W1", severity: "warning", message: "The system prompt is long.", source: "agent-lint-policy" }],
+  warnings: [{ code: "W1", severity: "warning", message: "The system prompt is long.", source: "rule-check" }],
   suggestions: [{ code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" }],
   findings: [
-    { code: "W1", severity: "warning", message: "The system prompt is long.", source: "agent-lint-policy" },
+    { code: "W1", severity: "warning", message: "The system prompt is long.", source: "rule-check" },
     { code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" },
   ],
   ranAdvisoryAgents: ["agent-code-reviewer"],

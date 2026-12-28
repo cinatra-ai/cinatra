@@ -378,7 +378,7 @@ describe("agent_creation_review — response parsing", () => {
 
   it("re-stamps source identity to lane-authoritative value (anti-spoof)", () => {
     const findings = __testOnly.parseReviewerResponse(
-      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"agent-lint-policy"}]`,
+      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"rule-check"}]`,
       "agent-security-reviewer",
     );
     expect(findings[0]?.source).toBe("agent-security-reviewer");

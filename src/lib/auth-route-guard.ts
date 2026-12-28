@@ -24,7 +24,7 @@ const PUBLIC_PATH_PREFIXES = [
   "/api/context-resolve",  // Context-selection-agent resolve ApiNode — bridge/JWT auth + run-bound actor enforced inside (deriveContextRouteContext)
   "/api/context-finalize", // Context-selection-agent finalize ApiNode — bridge/JWT auth + run-bound actor enforced inside (deriveContextRouteContext)
   "/api/agents/passthrough", // Deterministic-dispatch passthrough — bridge-token auth enforced inside via isAuthorizedBridgeRequest
-  "/api/oas-lint",   // Agent-lint-policy scan-all endpoint — bridge-token auth enforced inside via isAuthorizedBridgeRequest
+  "/api/oas-lint",   // Rule-check scan-all endpoint — bridge-token auth enforced inside via isAuthorizedBridgeRequest
   "/api/review",     // Review-merge endpoint — bridge-token auth enforced inside via isAuthorizedBridgeRequest. The route is kept for external callers that want the trust boundary without writing TypeScript. Host-app callers SHOULD use mergeReviewLanes from @cinatra-ai/agents directly.
   "/api/auditor",    // run-skills WayFlow ApiNode callback — bridge-token auth enforced inside via isAuthorizedBridgeRequest (direct UI/MCP callers still require a session in-handler). cinatra#1796 / #2047 row 8: the /apply + /exclude callbacks under this prefix were DELETED with the auditor retirement; run-skills was outside the authorized scope and is kept, so the prefix stays. Codex flagged the breadth of this exemption as a bounded latent risk — narrowing it (or removing run-skills outright) is an owner-gated follow-up, NOT this PR.
   "/.well-known",  // OAuth / OIDC discovery metadata (RFC 8414, RFC 8707)

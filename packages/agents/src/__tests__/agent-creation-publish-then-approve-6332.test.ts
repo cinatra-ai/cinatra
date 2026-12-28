@@ -491,7 +491,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   // cinatra#6341 — a blocker of the fixed rule check stops the filing itself.
   const ruleBlocker = {
-    source: "agent-lint-policy", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
+    source: "rule-check", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
@@ -546,7 +546,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
     reviewWith({
-      warnings: [{ source: "agent-lint-policy", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
+      warnings: [{ source: "rule-check", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
       blockers: [{ source: "agent-security-reviewer", severity: "blocker", code: "SEC-ADVICE", message: "consider a narrower tool list" }],
     });
 

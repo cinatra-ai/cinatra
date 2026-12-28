@@ -12,7 +12,7 @@ import { GENERATED_AGENT_ROLE_BINDINGS } from "@/lib/generated/agent-bindings";
 import * as agentBindings from "@/lib/generated/agent-bindings";
 import * as agentRoles from "../agent-roles";
 
-const REQUIRED_ROLES: KnownAgentRole[] = ["agent-author"];
+const REQUIRED_ROLES: KnownAgentRole[] = ["agent-author", "new-agent-rule-check"];
 
 describe("requireAgentRole — activation", () => {
   it.each(REQUIRED_ROLES)("%s resolves from the committed generated bindings", (role) => {

@@ -28,10 +28,10 @@ const SUGGESTION = "Give the second step a name that says what it does.";
 const REVIEW_REPORT = {
   ok: true,
   blockers: [],
-  warnings: [{ code: "W-PROMPT-LEN", severity: "warning", message: WARNING, source: "agent-lint-policy" }],
+  warnings: [{ code: "W-PROMPT-LEN", severity: "warning", message: WARNING, source: "rule-check" }],
   suggestions: [{ code: "S-STEP-NAME", severity: "suggestion", message: SUGGESTION, source: "agent-code-reviewer" }],
   findings: [
-    { code: "W-PROMPT-LEN", severity: "warning", message: WARNING, source: "agent-lint-policy" },
+    { code: "W-PROMPT-LEN", severity: "warning", message: WARNING, source: "rule-check" },
     { code: "S-STEP-NAME", severity: "suggestion", message: SUGGESTION, source: "agent-code-reviewer" },
   ],
   ranAdvisoryAgents: ["agent-code-reviewer"],
@@ -117,7 +117,7 @@ test("the review report shows a warning and a suggestion from two lanes by sever
 test("a pending proposal whose report holds a blocker of the fixed rule check cannot be approved, and the page says why", async ({
   page,
 }) => {
-  const blocker = { code: "B-UNDECLARED-TOOL", severity: "blocker", message: BLOCKER, source: "agent-lint-policy" };
+  const blocker = { code: "B-UNDECLARED-TOOL", severity: "blocker", message: BLOCKER, source: "rule-check" };
   await plantRequest(BLOCKED_ID, "proposed", {
     ok: false,
     blockers: [blocker],
