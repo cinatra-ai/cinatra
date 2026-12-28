@@ -27,6 +27,7 @@ import {
   ANSWER_RENEW_MS,
   type AnswerClaim,
   type AnswerOrder,
+  answerRuns,
   checkAnswer,
   claimAnswer,
   CONVERSATION_SLOT,
@@ -163,16 +164,16 @@ export function keepAnswer(
   };
 }
 
-/** Settles after the answer of another run is closed. A reader of its log that has
- *  no end by then waits for one that will not come. */
+/**
+ * Settles after the answer of another run is closed, or its server is gone. A reader
+ * of its log that has no end by then waits for one that will not come. It looks twice:
+ * the last event can still be on its way, and a server that stood still can renew.
+ */
 export async function answerClosed(runId: string, signal: AbortSignal): Promise<void> {
-  const wait = (ms: number) => delay(ms, undefined, { ref: false, signal }).catch(() => {});
-  let order: AnswerOrder = "go-on";
-  while (order !== "ended" && !signal.aborted) {
-    await wait(ANSWER_RENEW_MS);
-    if (!signal.aborted) order = await checkAnswer(runId, { renew: false }).catch(() => "go-on" as const);
+  for (let looks = 0; looks < 2 && !signal.aborted; ) {
+    await delay(ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
+    if (!signal.aborted) looks = (await answerRuns(runId).catch(() => true)) ? 0 : looks + 1;
   }
-  await wait(ORDER_MS);
 }
 
 /** Write the end of an answer, at last without its text: an answer that stays open
@@ -199,10 +200,14 @@ const inTime = <Result>(work: Promise<Result>): Promise<Result> =>
     }),
   ]);
 
+/** A page that joins an answer reads it from its first word, so the log keeps all of a
+ *  long one. It ends an hour after its last event, also when the server is gone. */
+const LOG = { maxEntries: 20_000, ttlSeconds: 3_600 };
+
 /** Publish one event to the log of the run. It fails loud: the log IS the wire, and
  *  a lost event would leave every reader without an end. */
 async function publish(runId: string, event: AgUiEvent): Promise<void> {
-  await xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
+  await xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) }, LOG);
 }
 
 /**

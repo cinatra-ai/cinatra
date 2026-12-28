@@ -1,0 +1,209 @@
+/**
+ * cinatra#7964: a page that opens while an answer runs, on a real Postgres and a real Redis.
+ *
+ * The answer goes the road of the chat endpoint. The page reads the conversation and
+ * the log of the run through the handlers behind their addresses. Only the assistant
+ * and the sign-in are stand-ins.
+ *
+ *   SUPABASE_DB_URL=<scratch DSN> REDIS_URL=<scratch Redis> pnpm test:server-owned-answer
+ */
+import { randomUUID } from "node:crypto";
+import Redis from "ioredis";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { buildAssistantThreadMirrorQueries } from "@/lib/project-inheritance";
+
+let reader = "u-1";
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth-session")>()),
+  getAuthSession: async () => ({ user: { id: reader }, session: {} }),
+  isPlatformAdmin: () => false,
+}));
+
+type Route = typeof import("@/lib/assistant-runtime/ag-ui-stream-route");
+type Producer = Parameters<Route["streamAgUiChatTurn"]>[0]["runProducer"];
+type Thread = { messages: Array<{ id: string; content: string }>; runningAnswers?: unknown[] };
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
+const SCHEMA = `t7964j_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+const TURNS = `"${SCHEMA}"."assistant_turns"`;
+
+let db: Client;
+let redis: Redis;
+let route: Route;
+let conversations: typeof import("@/lib/assistant-thread-http");
+let runs: typeof import("@/app/api/assistants/runs/[runId]/stream/route");
+
+/** A conversation with one stored question. */
+async function asked(): Promise<string> {
+  const threadId = `t-${randomUUID()}`;
+  const thread = {
+    id: threadId, title: "t", createdAt: "2026-12-28T00:00:00.000Z", ownerUserId: "u-1",
+    messages: [{ id: "q1", role: "user", content: "question q1" }],
+  };
+  for (const q of buildAssistantThreadMirrorQueries({ schemaName: SCHEMA, thread, explicitMirrorOrgId: null, actorUserId: "u-1" })) {
+    await db.query(q.text, q.values);
+  }
+  return threadId;
+}
+
+/** A page asks, sees the first piece of the answer, and goes away. */
+async function askAndLeave(threadId: string, runProducer: Producer, messageId = "a1"): Promise<void> {
+  const page = new AbortController();
+  const response = await route.streamAgUiChatTurn({
+    request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal: page.signal }),
+    threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+    container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
+    runProducer, answer: { messageId, promptMessageId: "q1" },
+  } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+  await response.body!.getReader().read();
+  page.abort();
+}
+
+/** An assistant that says something, and goes on when the test says so. */
+function held(first: string, then: string) {
+  let release = (): void => {};
+  const until = new Promise<void>((resolve) => { release = resolve; });
+  const producer: Producer = async (send) => {
+    send("text", { content: first });
+    await until;
+    send("text", { content: then });
+    send("done", {});
+  };
+  return { producer, release };
+}
+
+const open = async (threadId: string): Promise<Thread> => (await conversations.handleGetAssistantThreadById(threadId)).json();
+const running = async (threadId: string) => (await open(threadId)).runningAnswers ?? [];
+const runOf = async (threadId: string): Promise<string> =>
+  (await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND run_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`, [threadId])).rows[0].run_id;
+const join = (runId: string): Promise<Response> =>
+  runs.GET(new Request(`https://app.test/api/assistants/runs/${runId}/stream`), { params: Promise.resolve({ runId }) });
+const events = (body: string): Array<{ type: string; delta?: string }> =>
+  body.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+const text = (body: string): string => events(body).map((event) => event.delta ?? "").join("");
+
+describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
+  beforeAll(async () => {
+    process.env.SUPABASE_SCHEMA = SCHEMA;
+    db = new Client({ connectionString: DB_URL });
+    await db.connect();
+    redis = new Redis(process.env.REDIS_URL!);
+    await db.query(`CREATE SCHEMA "${SCHEMA}"`);
+    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    await db.query(`CREATE TABLE "${SCHEMA}"."metadata" (key text PRIMARY KEY, value text NOT NULL)`);
+    (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+    route = await import("@/lib/assistant-runtime/ag-ui-stream-route");
+    conversations = await import("@/lib/assistant-thread-http");
+    runs = await import("@/app/api/assistants/runs/[runId]/stream/route");
+  });
+  beforeEach(() => { reader = "u-1"; });
+  afterAll(async () => {
+    const { getPostgresAsyncPool } = await import("@/lib/postgres-async");
+    await getPostgresAsyncPool(DB_URL).end();
+    await redis.quit();
+    await db.query(`DROP SCHEMA "${SCHEMA}" CASCADE`);
+    await db.end();
+  });
+
+  it("finds the answer, reads it from its first word to its end, and then sees it stored", async () => {
+    const threadId = await asked();
+    const answer = held("The first ", "and the second.");
+    await askAndLeave(threadId, answer.producer);
+    const runId = await runOf(threadId);
+    expect(await running(threadId)).toEqual([{ runId, messageId: "a1", promptMessageId: "q1", authorUserId: null }]);
+
+    const joined = await join(runId);
+    expect(joined.status).toBe(200);
+    answer.release();
+    const seen = await joined.text();
+    expect(text(seen)).toBe("The first and the second.");
+    expect(events(seen).at(-1)?.type).toBe("RUN_FINISHED");
+    await expect.poll(() => running(threadId)).toEqual([]);
+    expect((await open(threadId)).messages.map((message) => message.content)).toEqual(["question q1", "The first and the second."]);
+  });
+
+  it("shows neither the answer nor its run to a person who may not read the conversation", async () => {
+    const threadId = await asked();
+    const answer = held("Not for everybody", "");
+    await askAndLeave(threadId, answer.producer);
+    const runId = await runOf(threadId);
+    reader = "u-2";
+    expect((await conversations.handleGetAssistantThreadById(threadId)).status).toBe(404);
+    expect((await join(runId)).status).toBe(404);
+    answer.release();
+  });
+
+  it("does not find an answer that was stopped, removed, or lost its server", async () => {
+    for (const change of [
+      "stop_requested_at = now()",
+      "superseded_at = now()",
+      "lease_expires_at = now() - interval '1 second'",
+      "status = 'completed', end_reason = 'done'",
+    ]) {
+      const threadId = await asked();
+      // Another server gives this answer.
+      await db.query(
+        `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
+         VALUES ($1, $2, $1, 'running', 'a1', 'q1', 'conversation', now() + interval '1 minute')`, [`r-${randomUUID()}`, threadId]);
+      expect(await running(threadId), change).toHaveLength(1);
+      await db.query(`UPDATE ${TURNS} SET ${change} WHERE thread_id = $1 AND run_id IS NOT NULL`, [threadId]);
+      expect(await running(threadId), change).toEqual([]);
+    }
+  });
+
+  it("finds only the newest answer to a message", async () => {
+    const threadId = await asked();
+    const older = held("The older answer", "");
+    const newer = held("The newer answer", "");
+    await askAndLeave(threadId, older.producer);
+    const first = await runOf(threadId);
+    await expect.poll(async () => (await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [first])).rows[0].end_reason).toBe("left");
+    await askAndLeave(threadId, newer.producer);
+    const second = await runOf(threadId);
+    expect(second).not.toBe(first);
+    expect(await running(threadId)).toMatchObject([{ runId: second, messageId: "a1" }]);
+    older.release();
+    newer.release();
+  });
+
+  it("reads a long answer from its first event, and its log has an end time while it runs", async () => {
+    const threadId = await asked();
+    let release = (): void => {};
+    const until = new Promise<void>((resolve) => { release = resolve; });
+    const pieces = Array.from({ length: 2_500 }, (_, at) => `${at} `);
+    await askAndLeave(threadId, async (send) => {
+      for (const content of pieces) send("text", { content });
+      await until;
+      send("done", {});
+    });
+    const runId = await runOf(threadId);
+    const [log] = await redis.keys(`*${runId}*`);
+    expect(log, "the log of the run").toBeTypeOf("string");
+    await expect.poll(() => redis.xlen(log!), { timeout: 20_000 }).toBeGreaterThan(2_500);
+    const left = await redis.ttl(log!);
+    expect(left).toBeGreaterThan(3_000);
+    expect(left).toBeLessThanOrEqual(3_600);
+    const joined = await join(runId);
+    release();
+    expect(text(await joined.text())).toBe(pieces.join(""));
+  });
+
+  it("stops to wait for an answer whose server is gone", async () => {
+    const threadId = await asked();
+    const runId = `r-${randomUUID()}`;
+    const { xaddRunEvent } = await import("@cinatra-ai/a2a");
+    await db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
+       VALUES ($1, $2, $1, 'running', 'a1', 'q1', 'conversation', now() + interval '1 second')`, [runId, threadId]);
+    await xaddRunEvent(runId, { channel: "ag-ui", type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "Half an answer" });
+    const from = Date.now();
+    const seen = await (await join(runId)).text();
+    expect(text(seen)).toBe("Half an answer");
+    expect(events(seen).map((event) => event.type)).toEqual(["TEXT_MESSAGE_CONTENT"]);
+    expect(Date.now() - from).toBeLessThan(12_000);
+  });
+});

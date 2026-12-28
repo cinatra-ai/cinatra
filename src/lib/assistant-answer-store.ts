@@ -245,6 +245,60 @@ export async function checkAnswer(
   return row.stopping === true ? "stop" : "go-on";
 }
 
+/** Whether an answer still runs, and a living server renews it. One without a lease is
+ *  from before this change: nobody knows, so it counts as running. */
+export async function answerRuns(runId: string): Promise<boolean> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = 'running'
+                  AND COALESCE(lease_expires_at >= clock_timestamp(), true)`,
+        values: [runId],
+      },
+    ],
+  });
+  return found?.rowCount === 1;
+}
+
+/** An answer that still runs, for a page that wants to join it. */
+export type JoinableAnswer = {
+  runId: string;
+  messageId: string;
+  promptMessageId: string | null;
+  authorUserId: string | null;
+};
+
+/**
+ * The answers that run in a conversation now. One that somebody stopped or removed is
+ * not here, and none that a newer answer to the same message has replaced.
+ */
+export async function joinableAnswers(threadId: string): Promise<JoinableAnswer[]> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT run_id, message_id, prompt_message_id, assistant_user_id FROM ${TURNS} answer
+                WHERE thread_id = $1 AND status = 'running' AND run_id IS NOT NULL AND message_id IS NOT NULL
+                  AND lease_expires_at >= clock_timestamp()
+                  AND stop_requested_at IS NULL AND superseded_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ${TURNS} newer
+                     WHERE newer.thread_id = $1 AND newer.message_id = answer.message_id AND newer.run_id IS NOT NULL
+                       AND (newer.created_at, newer.id) > (answer.created_at, answer.id))
+                ORDER BY created_at`,
+        values: [threadId],
+      },
+    ],
+  });
+  return (found?.rows ?? []).map((row) => ({
+    runId: String(row.run_id),
+    messageId: String(row.message_id),
+    promptMessageId: (row.prompt_message_id as string | null) ?? null,
+    authorUserId: (row.assistant_user_id as string | null) ?? null,
+  }));
+}
+
 /** Postgres stores no zero character and no half of a character pair. */
 const storable = (_key: string, value: unknown) =>
   typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;

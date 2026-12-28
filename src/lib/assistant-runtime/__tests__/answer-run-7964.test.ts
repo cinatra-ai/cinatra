@@ -2,7 +2,7 @@
 // `src/lib/__tests__/answer-run-7964.integration.test.ts` runs it on real ones.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn() }));
+const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(), answerRuns: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
 vi.mock("@cinatra-ai/a2a", () => log);
@@ -314,13 +314,15 @@ describe("the run of an answer", () => {
 
   it("tells a reader of another run when that answer is closed", async () => {
     expect(answerClosed, "a reader can wait for the end").toBeTypeOf("function");
-    store.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("ended");
+    // It stood still once, and renewed again. Then the database did not answer.
+    store.answerRuns.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error("database away")).mockResolvedValue(false);
     let closed = false;
     void answerClosed("r-other", new AbortController().signal).then(() => { closed = true; });
-    await vi.advanceTimersByTimeAsync(6_500);
+    await vi.advanceTimersByTimeAsync(17_500);
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(600);
     expect(closed).toBe(true);
-    expect(store.checkAnswer).toHaveBeenCalledWith("r-other", { renew: false });
+    expect(store.answerRuns).toHaveBeenCalledWith("r-other");
   });
 });
