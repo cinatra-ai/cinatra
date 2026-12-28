@@ -127,7 +127,10 @@ export async function decideExternalMcpServerUse(
 
   const c = row.connection;
   if (!c) {
-    return refuse("no_recorded_owner", "This server has no recorded owner. An administrator must save it again.");
+    return refuse(
+      "no_recorded_owner",
+      "This server has no recorded owner. An administrator must save it again, with its key if it has one.",
+    );
   }
   const identity: NangoConnectionIdentity = {
     id: c.id,

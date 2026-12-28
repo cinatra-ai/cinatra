@@ -123,6 +123,16 @@ describe("external MCP proxy — auth & authz", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  it("any failure of the key read fails closed with 403 and tells nothing", async () => {
+    allow(makeRow());
+    readKey.mockRejectedValue(new Error("unexpected"));
+    // red-first-expect: No "getExternalMcpServerById" export is defined
+    const res = await POST(rpcRequest(execToolCall) as never, ctx());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it("forwards an authorized, allowlisted execute_tool call with the bearer attached", async () => {
     const res = await POST(rpcRequest(execToolCall) as never, ctx());
     expect(res.status).toBe(200);
