@@ -68,7 +68,7 @@ const message = (id: string, text: string, attachments: File[] = []) =>
 const add = (threadId: string, id: string, over: { text?: string; files?: File[]; user?: string; org?: string | null } = {}) =>
   store.addWaitingMessage({
     threadId, place: PLACE, id, content: message(id, over.text ?? `text of ${id}`, over.files),
-    askedByUserId: over.user ?? "u-1", askedInOrgId: over.org === undefined ? "org-1" : over.org, assistant: null,
+    askedByUserId: over.user ?? "u-1", askedInOrgId: over.org === undefined ? "org-1" : over.org, assistant: null, behind: null,
   });
 type Change = Parameters<typeof store.changeWaitingMessage>[0]["change"];
 const change = (threadId: string, id: string, page: string, wanted: Change) =>
@@ -298,7 +298,7 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
       const adding = add(thread, "m-2", { files: [f] });
       await vi.waitFor(async () => {
         const { rows } = await db.query(
-          `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = '${NAME}' AND query LIKE '%assistant_waiting_messages%'`,
+          `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = '${NAME}' AND query LIKE '%UPDATE%assistant_waiting_lanes%'`,
         );
         expect(rows).toHaveLength(1);
       }, 1_000);

@@ -205,6 +205,16 @@ export async function answerClosed(runId: string, signal: AbortSignal): Promise<
   }
 }
 
+const ENDED = Symbol.for("cinatra.chat-answer-ended");
+/** On `globalThis`, because Next.js bundles a route and the start of the server apart. */
+const hearing = globalThis as { [ENDED]?: (runId: string) => void };
+
+/** Be told when an answer of this process has ended. The start of the server calls this,
+ *  once: messages can wait for the end (cinatra#7965). `hear` must not throw. */
+export function onAnswerEnded(hear: (runId: string) => void): void {
+  hearing[ENDED] = hear;
+}
+
 /** Write the end of an answer, at last without its text: an answer that stays open
  *  is worse. Never rejects: what cannot be written ends with its lease. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<void> {
@@ -213,6 +223,7 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
       if (!(await endAnswer({ ...input, content }))) {
         console.warn(`[answer-run] run ${input.runId} was already closed; its end (${input.reason}) is not written`);
       }
+      hearing[ENDED]?.(input.runId);
       return;
     } catch (err) {
       console.error(`[answer-run] the end of run ${input.runId} was not written:`, err instanceof Error ? err.message : err);
@@ -252,9 +263,12 @@ export async function startAnswer(
 ): Promise<RunningAnswer | Exclude<AnswerClaim, { kind: "started" }>> {
   const { produce, several, ...asked } = input;
   const claim = await claimAnswer({ ...asked, slot: several ? null : CONVERSATION_SLOT });
-  if (claim.kind !== "started") return claim;
-  const { runId, turnId } = claim;
+  return claim.kind === "started" ? runAnswer({ ...claim, threadId: input.threadId, produce }) : claim;
+}
 
+/** Give an answer that is already claimed. */
+export function runAnswer(input: { runId: string; turnId: string; threadId: string; produce: AnswerProducer }): RunningAnswer {
+  const { runId, turnId, produce } = input;
   const abort = new AbortController();
   let left = false;
   let stopped = false;

@@ -31,6 +31,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import { sentRowId } from "@/lib/assistant-sent-messages";
+import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 
 /** How long an answer counts as running after its last renewal. One call on the
  *  synchronous database road can stop the whole process for up to 30 s, which is
@@ -59,6 +61,40 @@ const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * int
  *  longer lease, but it is renewed as often as the others. */
 const RENEWED = `lease_expires_at >= clock_timestamp()
   + CASE WHEN end_reason = 'left' THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
+
+/** The row of a new answer. $1 to $8: the turn, the conversation, the run, the assistant,
+ *  the message, its question, the slot, and the length of the lease. `from` can bind it to
+ *  something else, and `asker` names the person of an answer without a page. */
+const newAnswer = (from = "", asker?: string) => `INSERT INTO ${TURNS}
+                   (id, thread_id, run_id, assistant_user_id, role, status,
+                    message_id, prompt_message_id, answer_slot, lease_expires_at${asker ? ", asked_by_user_id" : ""})
+                 SELECT $1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
+                     THEN NULL ELSE $7 END,
+                   ${inMs("$8")}${asker ? `, ${asker}` : ""} ${from}
+                 ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
+
+/** Close every answer whose server is gone. */
+const closeLost = (threadId: string) => ({
+  text: `UPDATE ${TURNS}
+            SET status = 'error', end_reason = 'lost', updated_at = now()
+          WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()`,
+  values: [threadId],
+});
+
+/** Ask the oldest answers that nobody sees to stop, when `turnId` is a new answer: it can
+ *  lose its page too, so it takes one of the places. The last line looks again when the row
+ *  had to be waited for: an answer that ended whole in that moment, or that a person
+ *  stopped, stays as it is. */
+const stopUnseen = (threadId: string, turnId: string) => ({
+  text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp(), stop_reason = 'unseen'
+          WHERE EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
+            AND id IN (SELECT id FROM ${TURNS}
+                        WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
+                        ORDER BY created_at DESC, id DESC OFFSET $3)
+            AND status = 'running' AND stop_requested_at IS NULL`,
+  values: [threadId, turnId, MAX_UNSEEN_ANSWERS - 1],
+});
 
 export type AnswerRequest = {
   threadId: string;
@@ -119,32 +155,19 @@ export function buildAnswerClaim(request: AnswerRequest): {
 } {
   const turnId = randomUUID();
   const runId = randomUUID();
-  const claim = `INSERT INTO ${TURNS}
-                   (id, thread_id, run_id, assistant_user_id, role, status,
-                    message_id, prompt_message_id, answer_slot, lease_expires_at)
-                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
-                   CASE WHEN (SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = $2) = 'true'
-                     THEN NULL ELSE $7 END,
-                   ${inMs("$8")})
-                 ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
   return {
     runId,
     turnId,
     queries: [
-      {
-        text: `UPDATE ${TURNS}
-                  SET status = 'error', end_reason = 'lost', updated_at = now()
-                WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()`,
-        values: [request.threadId],
-      },
+      closeLost(request.threadId),
       {
         // With the question it is one statement: a claim whose question cannot be
         // written must not leave a running answer behind.
         text: request.withQuestion
-          ? `WITH claimed AS (${claim})
+          ? `WITH claimed AS (${newAnswer()})
              INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
              SELECT $9, thread_id, 'user', 'completed', created_at - interval '1 millisecond' FROM claimed`
-          : claim,
+          : newAnswer(),
         values: [
           turnId, request.threadId, runId, request.assistantUserId,
           request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
@@ -163,18 +186,7 @@ export function buildAnswerClaim(request: AnswerRequest): {
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
       },
-      {
-        // The new answer can lose its page too, so it takes one of the places. The last
-        // line looks again when the row had to be waited for: an answer that ended whole
-        // in that moment, or that a person stopped, stays as it is.
-        text: `UPDATE ${TURNS} SET stop_requested_at = clock_timestamp(), stop_reason = 'unseen'
-                WHERE EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $2)
-                  AND id IN (SELECT id FROM ${TURNS}
-                              WHERE thread_id = $1 AND status = 'running' AND end_reason = 'left' AND stop_requested_at IS NULL
-                              ORDER BY created_at DESC, id DESC OFFSET $3)
-                  AND status = 'running' AND stop_requested_at IS NULL`,
-        values: [request.threadId, turnId, MAX_UNSEEN_ANSWERS - 1],
-      },
+      stopUnseen(request.threadId, turnId),
     ],
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
@@ -224,6 +236,73 @@ export async function claimAnswer(
     }
     await delay(RETRY_MS, undefined, { signal: request.signal });
   }
+}
+
+/** Close the answers of a conversation whose server is gone, without a new question. */
+export async function closeLostAnswers(threadId: string): Promise<void> {
+  await runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [closeLost(threadId)] });
+}
+
+/** Messages that waited, and the answer that they get (cinatra#7965). */
+export type SendRequest = Pick<AnswerRequest, "threadId" | "assistantUserId" | "leaseMs"> & {
+  messageId: string;
+  slot: string;
+  /** The version of the lane in which they were looked at. */
+  version: string;
+  /** In their order. One person wrote all of them, and the answer runs with those rights. */
+  messageIds: readonly string[];
+  /** The last question before them, or null when there is none. */
+  after: string | null;
+};
+
+/**
+ * Send messages that waited: they leave the waiting ones, stand in the conversation, and
+ * have an answer that is ours to run. IT IS ONE STATEMENT, so all of it happens or nothing,
+ * also when the server dies. Null: the place is taken, or somebody changed the lane since it
+ * was looked at. Then nothing has happened.
+ *
+ * It does not close a lost answer: that one has to hold the messages, so the look closes it
+ * and decides again. It locks the conversation first, as its delete does.
+ */
+export async function sendWaitingMessages(request: SendRequest): Promise<{ runId: string; turnId: string } | null> {
+  const [turnId, runId] = [randomUUID(), randomUUID()];
+  const lanes = `${SCHEMA}."assistant_waiting_lanes"`;
+  const run = (query: { text: string; values: unknown[] }) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: [query] });
+  const [sent] = await run({
+    text: `WITH conversation AS MATERIALIZED (SELECT id FROM ${SCHEMA}."assistant_threads" WHERE id = $2 FOR KEY SHARE),
+      lane AS MATERIALIZED (
+        SELECT l.thread_id FROM ${lanes} l
+         WHERE l.thread_id = (SELECT id FROM conversation) AND l.place = $7 AND l.version = $9::bigint FOR UPDATE),
+      claimed AS (${newAnswer("FROM lane", `(SELECT asked_by_user_id FROM ${SCHEMA}."assistant_waiting_messages" WHERE thread_id = $2 AND message_id = $6)`)}),
+      taken AS (
+        DELETE FROM ${SCHEMA}."assistant_waiting_messages" m USING claimed
+         WHERE m.thread_id = claimed.thread_id AND m.message_id = ANY($10::text[])
+        RETURNING array_position($10::text[], m.message_id) AS place, m.content, m.asked_by_user_id, claimed.created_at),
+      sent AS (
+        INSERT INTO ${TURNS} (id, thread_id, role, status, content, asked_by_user_id, after_message_id, created_at, updated_at)
+        SELECT ($11::text[])[place], $2, 'user', 'completed', content, asked_by_user_id,
+               CASE WHEN place = 1 THEN $12 ELSE ($10::text[])[place - 1] END,
+               created_at - (cardinality($10::text[]) - place + 1) * interval '1 microsecond', created_at
+          FROM taken)
+      UPDATE ${lanes} l
+         SET version = l.version + 1, hold = NULL, send_next = NULL, behind = NULL, look_after = NULL,
+             passed_turn_id = (SELECT id FROM ${TURNS} before WHERE before.thread_id = $2 AND before.run_id IS NOT NULL
+                                ORDER BY before.created_at DESC, before.id DESC LIMIT 1)
+        FROM claimed WHERE l.thread_id = claimed.thread_id AND l.place = $7`,
+    values: [
+      turnId, request.threadId, runId, request.assistantUserId,
+      request.messageId, request.messageIds.at(-1), request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
+      request.version, request.messageIds,
+      request.messageIds.map((id) => sentRowId(buildLegacyMirrorTurnId(request.threadId, id))),
+      request.after,
+    ],
+  });
+  if (sent?.rowCount !== 1) return null;
+  // The answer is ours now, whatever happens to this one.
+  await run(stopUnseen(request.threadId, turnId)).catch((err) =>
+    console.error("[answer-store] the answers that nobody sees were not asked to stop:", err instanceof Error ? err.message : err));
+  return { runId, turnId };
 }
 
 /** What a run finds out about its answer. */

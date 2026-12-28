@@ -357,6 +357,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "buildAnswerClaim", "claimAnswer", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "requestAnswerStop", "buildThreadWriteVersionQuery",
       // the messages that wait in a conversation (cinatra#7965), as above
       "addWaitingMessage", "changeWaitingMessage", "buildSentMessagesSaveQuery",
+      "closeLostAnswers", "sendWaitingMessages", "holdLane", "refuseWaitingMessages",
     ]) {
       expect(banned.has(w), `${w} must be import-banned`).toBe(true);
     }
@@ -384,10 +385,10 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
     // take-over of a dead send, banned to the sweep);
     // cinatra#7964 added 8 (the running answer of a conversation and the version
-    // of a save, enumerated above); cinatra#7965 added 3 (the messages
-    // that wait, and that were sent).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 8 + 3 = 59.
-    expect(banned.size).toBe(59);
+    // of a save, enumerated above); cinatra#7965 added 7 (the messages
+    // that wait, that are sent, and that were sent).
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 8 + 7 = 63.
+    expect(banned.size).toBe(63);
   });
 });
 

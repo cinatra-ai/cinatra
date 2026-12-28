@@ -73,12 +73,12 @@ it("hands the same to a chosen assistant with its own settings, and no bound car
 });
 
 it.each([
-  ["does not exist", () => fakes.resolveAssistantHandles.mockResolvedValueOnce(new Map())],
-  ["this person does not have", () => fakes.isSelectedAssistantVisible.mockResolvedValueOnce(false)],
-  ["has no usable settings", () => fakes.resolveConfig.mockResolvedValueOnce({ ok: false })],
-])("refuses an assistant that %s, and never answers as @cinatra", async (_why, given) => {
+  ["does not exist", "hidden", () => fakes.resolveAssistantHandles.mockResolvedValueOnce(new Map())],
+  ["this person does not have", "hidden", () => fakes.isSelectedAssistantVisible.mockResolvedValueOnce(false)],
+  ["has no usable settings", "broken", () => fakes.resolveConfig.mockResolvedValueOnce({ ok: false })],
+])("refuses an assistant that %s, and never answers as @cinatra", async (_what, why, given) => {
   given();
-  expect(await prepared("writer")).toEqual({ ok: false });
+  expect(await prepared("writer")).toEqual({ ok: false, why });
   expect(fakes.runChatTurn).not.toHaveBeenCalled();
   expect(fakes.runAssistantTurn).not.toHaveBeenCalled();
 });

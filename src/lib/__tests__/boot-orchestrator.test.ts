@@ -79,7 +79,10 @@ vi.mock("@/lib/boot/phases/system-services", () => ({
 }));
 vi.mock("@/lib/boot/phases/system-loops", () => ({
   systemLoopPhases: () => [{ name: "loops-x", policy: "retryable", run: async () => {} }],
+}));vi.mock("@/lib/boot/phases/waiting-messages", () => ({
+  waitingMessagesPhases: () => [{ name: "waiting-messages-x", policy: "retryable", run: async () => {} }],
 }));
+
 vi.mock("@/lib/boot/phases/required-env-note", () => ({
   requiredEnvNotePhases: () => [
     { name: "required-env-soft-check", policy: "retryable", run: async () => {} },
@@ -172,6 +175,7 @@ describe("runBoot orchestration", () => {
       "usage-event-subscriber",
       "anthropic-skill-sync-map",
       "loops-x",
+      "waiting-messages-x",
       "required-env-soft-check", // cinatra#789 item 3 — deploy-robustness readiness signals
       "boot-degrade-probe", // cinatra#789 item 1 — inert unless double-armed
       "execution-plane-health", // cinatra#1705 — exec-plane readiness, deploy-robustness signal (dev + prod)
@@ -215,6 +219,7 @@ describe("runBoot orchestration", () => {
       "usage-event-subscriber",
       "anthropic-skill-sync-map",
       "loops-x",
+      "waiting-messages-x",
       "required-env-soft-check", // cinatra#789 item 3
       "boot-degrade-probe", // cinatra#789 item 1
       "execution-plane-health", // cinatra#1705 — exec-plane readiness, deploy-robustness signal (runs in PROD)

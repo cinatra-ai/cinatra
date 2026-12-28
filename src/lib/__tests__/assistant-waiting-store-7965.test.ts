@@ -22,7 +22,7 @@ const versions = () =>
 const add = () => {
   expect(addWaitingMessage, "a message can wait").toBeTypeOf("function");
   return addWaitingMessage({
-    ...lane, id: "m-1", content: { id: "m-1", content: "Hi" }, askedByUserId: "u-1", askedInOrgId: "org-1", assistant: null,
+    ...lane, id: "m-1", content: { id: "m-1", content: "Hi" }, askedByUserId: "u-1", askedInOrgId: "org-1", assistant: null, behind: null,
   });
 };
 

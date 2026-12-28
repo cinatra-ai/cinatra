@@ -233,12 +233,14 @@ describe("newly registered stores — writer-set lockstep", () => {
       // cinatra#7964: close a lost answer, insert the new one and its question,
       // stop the oldest unseen ones, renew, note a tool, end, change an ended one,
       // ask to stop.
-      "src/lib/assistant-answer-store.ts": 9,
+      // 9 -> 12 (cinatra#7965): the ONE statement that sends what waited takes the
+      // messages, writes them into the conversation and raises the version of the lane.
+      "src/lib/assistant-answer-store.ts": 12,
       "src/lib/thread-write-version.ts": 1,
       // cinatra#7965: raise the version of a lane; make the lane, add a message and
       // its pins, take its page copy away; change a message, delete it, its pins and
-      // its page copy.
-      "src/lib/assistant-waiting-store.ts": 9,
+      // its page copy; refuse messages.
+      "src/lib/assistant-waiting-store.ts": 10,
       "src/lib/assistant-sent-messages.ts": 1,
     });
   });
@@ -357,17 +359,18 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "requestAnswerStop"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteAnswerTool", "requestAnswerStop", "sendWaitingMessages"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
-      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage"],
+      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage", "refuseWaitingMessages"],
       "src/lib/assistant-sent-messages.ts": ["buildSentMessagesSaveQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);
       const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
       expect(detected).toEqual(writers);
-      // `claimAnswer` runs the statements of `buildAnswerClaim`: registered, no SQL of its own.
-      expect(registryWriters(file).filter((name) => name !== "claimAnswer")).toEqual(detected);
+      // These are registered and have no SQL of their own: they run the statement of a helper.
+      const withoutSql = ["claimAnswer", "closeLostAnswers", "holdLane"];
+      expect(registryWriters(file).filter((name) => !withoutSql.includes(name))).toEqual(detected);
     }
   });
 

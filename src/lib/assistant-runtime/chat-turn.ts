@@ -47,8 +47,9 @@ export type ChatTurn =
        *  historical @cinatra binding, which names no assistant principal. */
       producerAssistantUserId: string | null;
     }
-  /** This person has no such assistant. One answer for every reason. */
-  | { ok: false };
+  /** `hidden`: this person has no such assistant. `broken`: the assistant is there, and its
+   *  settings cannot be used. A page gets one answer for both. */
+  | { ok: false; why: "hidden" | "broken" };
 
 /**
  * Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` keeps
@@ -106,7 +107,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
   const handle = input.assistant.trim().toLowerCase();
   const resolvedHandles = await resolveAssistantHandles([handle]);
   const assistantUserId = resolvedHandles.get(handle);
-  if (!assistantUserId) return { ok: false };
+  if (!assistantUserId) return { ok: false, why: "hidden" };
   // AC#3 audience closure (cinatra#1875 W2). The picker surfaces the caller's
   // audience-visible set (the W1 reader); the chosen handle is re-resolved
   // actor+audience-scoped HERE so a forged out-of-audience selection 404-hides
@@ -118,10 +119,10 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
       sessionSelectorCaller(userId, sessionOrgId, platformRole),
     ))
   ) {
-    return { ok: false };
+    return { ok: false, why: "hidden" };
   }
   const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle });
-  if (!resolved.ok) return { ok: false };
+  if (!resolved.ok) return { ok: false, why: "broken" };
   const runtimeConfig = resolved.runtimeConfig;
   return {
     ok: true,

@@ -1615,6 +1615,32 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
   },
 
   {
+    // cinatra#7965. An answer whose server is gone holds the messages that wait behind it.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "closeLostAnswers",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped UPDATE of the answers whose lease is over; the thread row carries the org axis, and the look checks the rights of the person who wrote the messages)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
+  },
+
+  {
+    // cinatra#7965. The messages that waited, with the answer that they get, in ONE statement.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "sendWaitingMessages",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT, DELETE and UPDATE; the thread row carries the org axis, and the look checks the rights of the person who wrote the messages)",
+    storageReferences: ["assistant_turns", "assistant_waiting_lanes", "assistant_waiting_messages"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
+  },
+
+  {
     // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
     // fail in the SAME transaction as the save that it refuses.
     module: "src/lib/thread-write-version.ts",
@@ -1652,6 +1678,32 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: [],
+  },
+
+  {
+    // Why nothing is sent by itself.
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "holdLane",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped UPDATE of one lane; the thread row carries the org axis, and the look checks the rights of the person who wrote the messages)",
+    storageReferences: ["assistant_waiting_lanes"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
+  },
+
+  {
+    // The person has no right any more.
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "refuseWaitingMessages",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped UPDATE; the thread row carries the org axis, and the look checks the rights of the person who wrote the messages)",
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: ["src/lib/assistant-runtime/waiting-messages.ts"],
   },
 
   {

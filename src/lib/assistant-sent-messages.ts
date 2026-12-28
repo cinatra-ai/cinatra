@@ -36,7 +36,7 @@ type Row = Record<string, unknown>;
 export const isSentMessage = (rowId: string): boolean => rowId.startsWith(PREFIX);
 
 /** The row of a sent message, by the id of its page copy. */
-const sentRowOf = (copyId: string): string => PREFIX + copyId.slice(copyId.indexOf(":") + 1);
+export const sentRowId = (copyId: string): string => PREFIX + copyId.slice(copyId.indexOf(":") + 1);
 
 const table = (schemaName: string, name: string): string => `"${schemaName.replaceAll('"', '""')}"."${name}"`;
 
@@ -111,10 +111,10 @@ export function buildSentMessagesSaveQuery(input: {
    AND (${removed} OR was.ordinal IS DISTINCT FROM saved.ordinal OR saved.content::jsonb <> was.content)`,
     values: [
       input.threadId,
-      input.saved.map((message) => sentRowOf(message.id)),
+      input.saved.map((message) => sentRowId(message.id)),
       input.saved.map((message) => message.content),
       input.saved.map((message) => message.ordinal),
-      input.removedIds.map(sentRowOf),
+      input.removedIds.map(sentRowId),
     ],
   };
 }

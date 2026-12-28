@@ -273,7 +273,7 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
     const lane = (threadId: string) => ({ threadId, place: "" });
     const wait = (threadId: string, message: Message) =>
       waiting.addWaitingMessage({
-        ...lane(threadId), id: String(message.id), content: message, askedByUserId: "u-1", askedInOrgId: "org-1", assistant: "cinatra",
+        ...lane(threadId), id: String(message.id), content: message, askedByUserId: "u-1", askedInOrgId: "org-1", assistant: "cinatra", behind: null,
       } as Parameters<typeof waiting.addWaitingMessage>[0]);
 
     /** A save read "nothing waits" and wrote its copy of `s1` a moment later. */

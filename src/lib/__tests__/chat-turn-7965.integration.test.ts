@@ -240,8 +240,8 @@ describe.skipIf(!RUN)("a turn that the server builds from stored data", () => {
   }, 120_000);
 
   it("refuses an assistant that this person does not have, like one that does not exist", async () => {
-    expect(await turnOf("u-2", "org-2", "writer")).toEqual({ ok: false });
-    expect(await turnOf("u-1", "org-1", "nobody")).toEqual({ ok: false });
+    expect(await turnOf("u-2", "org-2", "writer")).toEqual({ ok: false, why: "hidden" });
+    expect(await turnOf("u-1", "org-1", "nobody")).toEqual({ ok: false, why: "hidden" });
     expect(reads).toEqual([]);
   }, 120_000);
 

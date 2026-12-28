@@ -19,13 +19,19 @@ import "server-only";
  * A FILE STAYS as long as a message has it: each message has a pin of its own.
  *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person. Nothing
- * here sends a message either.
+ * here sends a message either: `assistant-runtime/waiting-messages.ts` decides that, on
+ * the state that `readLane` gives it.
+ *
+ * WHICH ANSWER HOLDS THEM. When a person stopped an answer, or one ended with an error, the
+ * messages wait for the person. `passed_turn_id` is the last answer that does not count any
+ * more: the person went on after it, or messages were sent after it.
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { extractAttachmentRefsFromThreadPayload } from "@/lib/artifacts/artifact-refs-store";
 import { storable } from "@/lib/assistant-answer-store";
+import { sentRowId } from "@/lib/assistant-sent-messages";
 import { buildLegacyMirrorTurnId } from "@/lib/project-inheritance";
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
@@ -36,6 +42,11 @@ export const MAX_WAITING_MESSAGES = 50;
 /** How long a page holds a message that it changes. It renews this while the person
  *  types; a page that was closed lets it run out, and the old text counts. */
 export const EDIT_LEASE_MS = 120_000;
+/** How long the messages wait for an answer that the page saw and that has no row yet. An
+ *  answer waits for its place for less than that. */
+export const BEHIND_MS = 25_000;
+/** So many conversations a server looks at in one round of its timer. */
+const LANES_IN_A_ROUND = 100;
 
 /** Each lost try means that another change went in, so many tries are a defect. */
 const MAX_TRIES = 200;
@@ -67,13 +78,32 @@ export type WaitingMessage = {
   refused: boolean;
 };
 
-type State = { version: string; messages: WaitingMessage[] };
+/** Why nothing is sent by itself (`assistant_waiting_lanes` in `assistant-thread-schema.ts`). */
+export type LaneHold = "stopped" | "error" | "card" | "unanswered";
+
+type State = {
+  version: string;
+  messages: WaitingMessage[];
+  hold: LaneHold | null;
+  /** The message of "Send now". It counts only while it waits and is not refused. */
+  sendNext: string | null;
+  /** The message that a change is about was sent already. */
+  sent: boolean;
+};
 
 const run = (queries: { text: string; values: unknown[] }[]) =>
   runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries });
 
-const readState = ({ threadId, place }: WaitingLane) => ({
-  text: `SELECT l.version::text AS version,
+/** The answers that count for a place: `turn` had it, or gave it up when its page went away. */
+const ofPlace = (turn: string) =>
+  `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')`;
+const after = (turn: string, other: string) => `(${turn}.created_at, ${turn}.id) > (${other}.created_at, ${other}.id)`;
+const behindBegan = (message: string) =>
+  `EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = ${message} AND seen.run_id IS NOT NULL)`;
+
+const readState = ({ threadId, place }: WaitingLane, messageId = "", more = "") => ({
+  text: `SELECT l.version::text AS version, l.hold, l.send_next AS "sendNext",
+                EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3) AS sent, ${more}
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                           'id', m.message_id, 'content', m.content, 'askedByUserId', m.asked_by_user_id,
                           'askedInOrgId', m.asked_in_org_id, 'assistant', m.assistant,
@@ -82,7 +112,7 @@ const readState = ({ threadId, place }: WaitingLane) => ({
                         ORDER BY m.position), '[]'::jsonb)
                    FROM ${MESSAGES} m WHERE m.thread_id = l.thread_id AND m.place = l.place) AS messages
            FROM ${LANES} l WHERE l.thread_id = $1 AND l.place = $2`,
-  values: [threadId, place],
+  values: [threadId, place, sentRowId(buildLegacyMirrorTurnId(threadId, messageId))],
 });
 
 /** The messages that wait, in their order. Empty also when the conversation is gone. */
@@ -92,32 +122,68 @@ export async function readWaitingMessages(lane: WaitingLane): Promise<WaitingMes
   return (found?.rows[0] as State | undefined)?.messages ?? [];
 }
 
+/** What the server looks at when it decides whether something is sent. */
+export type Lane = Omit<State, "sent"> & {
+  /** The answer that the page saw running. `awaited`: its row can still come. `missing`: it
+   *  should be there by now, so that question got no answer. */
+  behind: "none" | "began" | "awaited" | "missing";
+  /** `lost`: the answer that has the place has no server any more. */
+  place: "free" | "taken" | "lost";
+  /** A person stopped one of the answers that count. */
+  stopped: boolean;
+  /** One of the answers that count and that kept their place ended with an error. */
+  failed: boolean;
+  /** The question of the newest answer. */
+  lastQuestion: string | null;
+};
+
+/** The whole state of a lane in one look. Null: nothing has ever waited there, or the
+ *  conversation is gone. */
+export async function readLane(lane: WaitingLane): Promise<Lane | null> {
+  const counts = `${ofPlace("a")} AND a.status <> 'running'
+    AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after("a", "passed")})`;
+  const [found] = await run([
+    readState(lane, "", `
+      CASE WHEN l.behind IS NULL THEN 'none' WHEN ${behindBegan("l.behind")} THEN 'began'
+           WHEN l.look_after > clock_timestamp() THEN 'awaited' ELSE 'missing' END AS behind,
+      COALESCE((SELECT CASE WHEN a.lease_expires_at < clock_timestamp() THEN 'lost' ELSE 'taken' END FROM ${TURNS} a
+                 WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
+      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
+      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
+      (SELECT a.prompt_message_id FROM ${TURNS} a
+        WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL AND a.prompt_message_id IS NOT NULL AND a.superseded_at IS NULL
+        ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "lastQuestion",`),
+  ]);
+  return (found?.rows[0] as Lane | undefined) ?? null;
+}
+
 /** The head of every change: `lane` has a row only when the version is still $3. The
  *  parameters $1 to $3 are the lane's; the parts of a change begin with $4. */
-const CHANGED_LANE = `WITH conversation AS (SELECT id FROM ${THREADS} WHERE id = $1 FOR KEY SHARE),
-  lane AS (UPDATE ${LANES} l SET version = version + 1 FROM conversation
+const changedLane = (set = "") => `WITH conversation AS (SELECT id FROM ${THREADS} WHERE id = $1 FOR KEY SHARE),
+  lane AS (UPDATE ${LANES} l SET version = version + 1${set && `, ${set}`} FROM conversation
   WHERE l.thread_id = conversation.id AND l.place = $2 AND l.version = $3::bigint RETURNING l.thread_id, l.place)`;
 
 /** What a change does with the state that it finds: an answer without a write, or the
- *  parts of its statement and the answer after it. */
-type Decision<Answer> = { answer: Answer; write?: { parts: string; values: unknown[] } };
+ *  parts of its statement and the answer after it. `set` changes the lane, too. */
+type Decision<Answer> = { answer: Answer; write?: { set?: string; parts: string; values: unknown[] } };
 
 /** Decide and write until nobody was faster. Null: the lane, or its conversation, is gone. */
 async function change<Answer>(
   lane: WaitingLane,
   before: { text: string; values: unknown[] }[],
-  decide: (messages: WaitingMessage[]) => Decision<Answer>,
+  messageId: string,
+  decide: (state: State) => Decision<Answer>,
 ): Promise<Answer | null> {
   ensurePostgresSchema();
   for (let tries = 0; tries < MAX_TRIES; tries++) {
     if (tries > 0) await delay(Math.random() * 20);
-    const state = (await run([...before, readState(lane)])).at(-1)?.rows[0] as State | undefined;
+    const state = (await run([...before, readState(lane, messageId)])).at(-1)?.rows[0] as State | undefined;
     if (!state) return null;
-    const { answer, write } = decide(state.messages);
+    const { answer, write } = decide(state);
     if (!write) return answer;
     const [written] = await run([
       {
-        text: `${CHANGED_LANE}, ${write.parts} SELECT count(*)::int AS changed FROM lane`,
+        text: `${changedLane(write.set)}, ${write.parts} SELECT count(*)::int AS changed FROM lane`,
         values: [lane.threadId, lane.place, state.version, ...write.values],
       },
     ]);
@@ -132,26 +198,50 @@ export type AddedMessage =
   | "added"
   /** A page may send the same message twice: it is stored once, as it came first. */
   | "waits-already"
+  | "sent-already"
   | "too-many"
   /** The conversation was deleted, or was never stored. */
   | "gone";
 
-/** Store a message as the last one that waits, and pin its files. */
+/** What a new message changes in its lane; $12 is `behind`. The first message in an empty
+ *  lane starts everything again. A message without `behind` says that the person goes on, so
+ *  no answer that has ended holds anything any more. */
+const laneOf = (first: boolean, behind: string | null): string => {
+  const seen = `behind = $12::text, look_after = CASE WHEN $12::text IS NULL OR ${behindBegan("$12::text")} THEN NULL
+    ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END`;
+  if (!first && behind !== null) return seen;
+  return `${seen}, ${first ? "hold = NULL, send_next = NULL, known_cards = NULL" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
+    passed_turn_id = (SELECT a.id FROM ${TURNS} a
+      WHERE ${ofPlace("a")} AND (a.status <> 'running' OR $12::text IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = $12::text
+                           AND seen.run_id IS NOT NULL AND NOT ${after("seen", "a")})
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`;
+};
+
+/** Store a message as the last one that waits, and pin its files. It is always the
+ *  message of a person, whatever its content says. */
 export async function addWaitingMessage(
-  input: WaitingLane & Omit<WaitingMessage, "editingBy" | "beingEdited" | "refused">,
+  input: WaitingLane & Omit<WaitingMessage, "editingBy" | "beingEdited" | "refused"> & {
+    /** The message that shows the answer that the page saw running. The new message shares the
+     *  fate of that answer. Null: the page saw none, so the person goes on. */
+    behind: string | null;
+  },
 ): Promise<AddedMessage> {
-  const files = extractAttachmentRefsFromThreadPayload({ id: input.threadId, messages: [input.content] });
+  const content = { ...input.content, id: input.id, role: "user" };
+  const files = extractAttachmentRefsFromThreadPayload({ id: input.threadId, messages: [content] });
   const makeLane = {
     text: `INSERT INTO ${LANES} (thread_id, place) SELECT id, $2 FROM ${THREADS} WHERE id = $1 FOR KEY SHARE
            ON CONFLICT DO NOTHING`,
     values: [input.threadId, input.place],
   };
-  const added = await change<AddedMessage>(input, [makeLane], (messages) => {
+  const added = await change<AddedMessage>(input, [makeLane], input.id, ({ messages, sent }) => {
+    if (sent) return { answer: "sent-already" };
     if (messages.some((message) => message.id === input.id)) return { answer: "waits-already" };
     if (messages.length >= MAX_WAITING_MESSAGES) return { answer: "too-many" };
     return {
       answer: "added",
       write: {
+        set: laneOf(messages.length === 0, input.behind),
         // Files belong to an organization, so a message without one has none to pin. A
         // file that was deleted meanwhile gets no pin, as in the save of a page.
         parts: `added AS (
@@ -175,9 +265,9 @@ export async function addWaitingMessage(
                               AND rep.id = file."representationRevisionId")
             ON CONFLICT DO NOTHING)`,
         values: [
-          input.id, JSON.stringify(input.content, storable), input.askedByUserId, input.askedInOrgId, input.assistant,
+          input.id, JSON.stringify(content, storable), input.askedByUserId, input.askedInOrgId, input.assistant,
           pinOf(input, input.id), JSON.stringify(files.map((file) => ({ id: randomUUID(), ...file }))),
-          buildLegacyMirrorTurnId(input.threadId, input.id),
+          buildLegacyMirrorTurnId(input.threadId, input.id), input.behind,
         ],
       },
     };
@@ -193,16 +283,21 @@ export type WaitingChange =
   /** Only the text changes. The message is now the word of the person who saved it.
    *  Needs an `edit` of the same page, which no other page took over since. */
   | { kind: "save"; text: string; userId: string; orgId: string | null }
-  | { kind: "delete" };
+  | { kind: "delete" }
+  /** The person wants this one next, alone, whatever holds the others. The caller tells the
+   *  running answer to stop. */
+  | { kind: "send-now" };
 
 export type ChangedMessage =
   | "done"
-  /** Another page changes the message now. */
+  /** Another page changes the message now. For "send-now": any page. */
   | "being-edited"
+  /** It was sent, or it is the next one ("send-now") and only a delete is still possible. */
+  | "already-sent"
   /** The time of this page was over and another page changed the message since. Its
    *  text stays, and the page shows its own to the person. */
   | "edit-lost"
-  /** It does not wait: it was sent or deleted, or the conversation is gone. */
+  /** It does not wait: it was deleted, or the conversation is gone. */
   | "not-waiting";
 
 /** Change a message that waits. Its place in the order stays. */
@@ -211,11 +306,13 @@ export async function changeWaitingMessage(
 ): Promise<ChangedMessage> {
   const own = `m.thread_id = lane.thread_id AND m.place = lane.place AND m.message_id = $4`;
   const wanted = input.change;
-  const changed = await change<ChangedMessage>(input, [], (messages) => {
+  const changed = await change<ChangedMessage>(input, [], input.id, ({ messages, sendNext, sent }) => {
     const message = messages.find((one) => one.id === input.id);
-    if (!message) return { answer: "not-waiting" };
+    if (!message) return { answer: sent ? "already-sent" : "not-waiting" };
     const mine = message.editingBy === input.page;
-    if (message.beingEdited && !mine) return { answer: "being-edited" };
+    if (message.beingEdited && (!mine || wanted.kind === "send-now")) return { answer: "being-edited" };
+    const next = sendNext === message.id && !message.refused;
+    if (next && (wanted.kind === "edit" || wanted.kind === "save")) return { answer: "already-sent" };
     const update = (set: string, ...values: unknown[]) => ({
       answer: "done" as const,
       write: { parts: `changed AS (UPDATE ${MESSAGES} m SET ${set} FROM lane WHERE ${own})`, values: [input.id, ...values] },
@@ -236,6 +333,10 @@ export async function changeWaitingMessage(
            asked_in_org_id = CASE WHEN m.asked_by_user_id = $6 THEN m.asked_in_org_id ELSE $7 END, asked_by_user_id = $6`,
           JSON.stringify(wanted.text, storable), wanted.userId, wanted.orgId,
         );
+      case "send-now": {
+        const { answer, write } = update("refused_at = NULL, editing_by = NULL, editing_until = NULL");
+        return next ? { answer } : { answer, write: { ...write, set: "send_next = $4" } };
+      }
       case "delete":
         return {
           answer: "done",
@@ -249,4 +350,70 @@ export async function changeWaitingMessage(
     }
   });
   return changed ?? "not-waiting";
+}
+
+/** Say why nothing is sent by itself, or that nothing holds the messages any more. An error
+ *  also takes back "Send now": the person sees it and decides again. False: somebody changed
+ *  the lane since it was read. */
+export async function holdLane(lane: WaitingLane, version: string, hold: LaneHold | null): Promise<boolean> {
+  const [held] = await run([
+    {
+      text: `${changedLane("hold = $4, send_next = CASE WHEN $4 = 'error' THEN NULL ELSE send_next END")} SELECT count(*)::int AS changed FROM lane`,
+      values: [lane.threadId, lane.place, version, hold],
+    },
+  ]);
+  return held?.rows[0]?.changed === 1;
+}
+
+/** These messages cannot be sent, because the person who wrote them has no right any more.
+ *  The others go on. False: as in {@link holdLane}. */
+export async function refuseWaitingMessages(lane: WaitingLane, version: string, messageIds: readonly string[]): Promise<boolean> {
+  const [refused] = await run([
+    {
+      text: `${changedLane()},
+        refused AS (UPDATE ${MESSAGES} m SET refused_at = now() FROM lane
+                     WHERE m.thread_id = lane.thread_id AND m.place = lane.place AND m.message_id = ANY($4::text[]))
+        SELECT count(*)::int AS changed FROM lane`,
+      values: [lane.threadId, lane.place, version, messageIds],
+    },
+  ]);
+  return refused?.rows[0]?.changed === 1;
+}
+
+const waitsIn = (more = "") =>
+  `EXISTS (SELECT 1 FROM ${MESSAGES} m WHERE m.thread_id = l.thread_id AND m.place = l.place AND m.refused_at IS NULL${more})`;
+
+/** The lanes in which something may be sent now. The timer asks for them: a server can
+ *  die, a page can be closed in the middle of a change, a card can be answered. Nothing holds
+ *  them that only a person can end, and no answer that lives has the place. */
+export async function lanesToLookAt(): Promise<WaitingLane[]> {
+  ensurePostgresSchema();
+  const [found] = await run([
+    {
+      text: `SELECT l.thread_id AS "threadId", l.place
+               FROM (SELECT DISTINCT thread_id, place FROM ${MESSAGES} WHERE refused_at IS NULL) waits
+               JOIN ${LANES} l USING (thread_id, place)
+              WHERE (l.look_after IS NULL OR l.look_after <= clock_timestamp())
+                AND CASE WHEN l.hold = 'unanswered' AND ${behindBegan("l.behind")} THEN true
+                         WHEN COALESCE(l.hold, 'card') = 'card' OR ${waitsIn(" AND m.message_id = l.send_next")}
+                           THEN NOT EXISTS (SELECT 1 FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place
+                                               AND a.status = 'running' AND a.lease_expires_at >= clock_timestamp())
+                         ELSE false END
+              ORDER BY random() LIMIT ${LANES_IN_A_ROUND}`,
+      values: [],
+    },
+  ]);
+  return (found?.rows ?? []) as WaitingLane[];
+}
+
+/** The lanes in the conversation of an answer in which something waits. */
+export async function lanesOfAnswer(runId: string): Promise<WaitingLane[]> {
+  const [found] = await run([
+    {
+      text: `SELECT l.thread_id AS "threadId", l.place FROM ${TURNS} a JOIN ${LANES} l ON l.thread_id = a.thread_id
+              WHERE a.run_id = $1 AND ${waitsIn()}`,
+      values: [runId],
+    },
+  ]);
+  return (found?.rows ?? []) as WaitingLane[];
 }
