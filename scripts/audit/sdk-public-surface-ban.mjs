@@ -241,7 +241,8 @@ export function runGate(repoRoot) {
 }
 
 function main() {
-  const repoRoot = execSync("git rev-parse --show-toplevel", { encoding: "utf8" }).trim();
+  // A warning of git stays out of the output; when git fails, the error thrown carries its text.
+  const repoRoot = execSync("git rev-parse --show-toplevel", { encoding: "utf8", stdio: "pipe" }).trim();
   const { ok, fatal, errors, leaks } = runGate(repoRoot);
   if (fatal) {
     console.error("[sdk-public-surface-ban] fatal:");

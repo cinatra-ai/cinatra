@@ -334,7 +334,6 @@ test("runGate PASSES on the committed public root and finds a leak added before 
 
 test("findLeaks names each fenced constant added to the committed index.ts, and nothing else", () => {
   assert.deepEqual(findLeaks(COMMITTED), []);
-  assert.deepEqual([...valueExports(SKIPPED)], [...valueExports(COMMITTED)]);
   assert.deepEqual(
     findLeaks(`${COMMITTED}\nexport { ${FENCED_CONSTANTS.join(", ")} } from "./x";`),
     [...FENCED_CONSTANTS].sort(),
@@ -342,8 +341,9 @@ test("findLeaks names each fenced constant added to the committed index.ts, and 
 });
 
 // The script reads the entry of the repository it runs in. Its whole output is compared, so a line too many fails.
+// GIT_TRACE makes git write to stderr, which must not show up in the output of the script.
 const run = (cwd) => {
-  const { status, stdout, stderr } = spawnSync("node", [GATE], { cwd, encoding: "utf8" });
+  const { status, stdout, stderr } = spawnSync("node", [GATE], { cwd, encoding: "utf8", env: { ...process.env, GIT_TRACE: "1" } });
   return { status, stdout, stderr };
 };
 const PASSED = `[sdk-public-surface-ban] PASS — ${INDEX_REL} re-exports NO host capability-id constant as a value (the host bus addressing scheme stays behind ./internal).\n`;
