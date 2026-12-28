@@ -431,6 +431,12 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                     "The provider was not changed: an AI-setup run (or another provider change) is completing right now. Retry once it finishes.",
                   variant: "error" as const,
                 },
+                {
+                  param: "error",
+                  value: "provider-not-active",
+                  message: "The provider was not changed: its connector is not installed or active.",
+                  variant: "error" as const,
+                },
               ]}
             />
           </Suspense>
