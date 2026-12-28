@@ -623,6 +623,21 @@ describe("an answer that still runs when the page opens (cinatra#7964)", () => {
     expect(joined).toHaveLength(1);
   }, 15_000);
 
+  it("is not joined when the person has left the conversation by then", async () => {
+    BODIES[THREAD_A] = open;
+    let ready = (): void => {};
+    const { ensureAssistantChatWireNegotiated } = await import("../ag-ui-chat-client");
+    vi.mocked(ensureAssistantChatWireNegotiated).mockImplementationOnce(
+      () => new Promise((resolve) => { ready = () => resolve(true); }));
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    selectThread(THREAD_B);
+    await waitFor(() => expect(view.getByText("bravo question")).toBeTruthy());
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(joined).toEqual([]);
+  });
+
   it("leaves the page alone after a switch to another conversation", async () => {
     BODIES[THREAD_A] = open;
     let reading: AbortSignal | undefined;
