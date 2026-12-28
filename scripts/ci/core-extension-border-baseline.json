@@ -1671,18 +1671,8 @@
     },
     {
       "rule": "role-named-after-pack",
-      "key": "packages/agents/src/agent-creation-review.ts::agent-lint-policy (@cinatra-ai/lint-policy-agent)",
-      "reason": "Core finds the agent of the fixed rule check by this role. cinatra#8060 names it after its duty."
-    },
-    {
-      "rule": "role-named-after-pack",
       "key": "packages/agents/src/agent-roles.ts::agent-author (@cinatra-ai/author-agent)",
       "reason": "The list of agent roles holds the role of the drafting agent. cinatra#8060 names the role after its duty."
-    },
-    {
-      "rule": "role-named-after-pack",
-      "key": "packages/agents/src/agent-roles.ts::agent-lint-policy (@cinatra-ai/lint-policy-agent)",
-      "reason": "The list of agent roles holds the role of the fixed rule check. cinatra#8060 names it after its duty."
     },
     {
       "rule": "role-named-after-pack",
@@ -1693,16 +1683,6 @@
       "rule": "role-named-after-pack",
       "key": "packages/agents/src/creation-flow-packages.ts::agent-author (@cinatra-ai/author-agent)",
       "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
-    },
-    {
-      "rule": "role-named-after-pack",
-      "key": "packages/agents/src/review-merge.ts::agent-lint-policy (@cinatra-ai/lint-policy-agent)",
-      "reason": "The list of lane sources holds the source of the fixed rule check. cinatra#8060 names it after its duty."
-    },
-    {
-      "rule": "role-named-after-pack",
-      "key": "packages/agents/src/validate-agent-json.ts::agent-lint-policy (@cinatra-ai/lint-policy-agent)",
-      "reason": "The list of finding sources holds the source of the fixed rule check. cinatra#8060 names it after its duty."
     },
     {
       "rule": "role-named-after-pack",

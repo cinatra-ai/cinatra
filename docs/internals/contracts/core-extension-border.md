@@ -766,7 +766,7 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around the string or the function 
 | `maple-notes`, without the kind | `maple-notes-agent` | no |
 | `skill-maple-draft`: a word that the short name holds twice has to stand once | `skill-maple-draft-skill` | yes |
 
-Nine places stood on main when the rule landed. Each is recorded with the issue that removes it.
+Five places stood on main when the rule landed. Each is recorded with the issue that removes it.
 
 Next stage: `CORE_REPAIRABLE_PRODUCED_ROLES`, a list of values and no type; a finding source written as
 a value, such as `source: "…"`; a role without the kind; one of the functions under another name
