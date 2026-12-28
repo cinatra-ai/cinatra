@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -319,13 +320,17 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-28": [
     "manifest.agent-llm-requirements-malformed",
+    "manifest.connector-settings-owner-advisory",
+    "manifest.logo-not-shown",
+    "manifest.logo-too-large",
   ],
 });
 
 // ---------------------------------------------------------------------------
-// The fields a connector declares about its tools, its connection (cinatra#5317)
-// and its category (cinatra#7137), and the ONE rule that judges them. What each
-// field means is stated in ./connector-connection-fields.mjs, the module the generator, the
+// The fields a connector declares about its tools, its connection (cinatra#5317),
+// its category (cinatra#7137), the outside system it connects to and who owns its
+// settings (cinatra#7175), and the ONE rule that judges them. What each field means is
+// stated in scripts/extensions/lib/connector-connection-fields.mjs, the module the generator, the
 // install road and the runtime package store import; `checkManifest` (below)
 // judges them as rule manifest.connector-connection-fields, so the check in a
 // connector's own repository (../conformance-gate.mjs) and the install road
@@ -333,7 +338,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -403,6 +408,16 @@ export function connectorConnectionProblems(declaration, ownName) {
       Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
     ) {
       problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
+    }
+  }
+  if (has("settingsOwner")) {
+    const owner = declaration.settingsOwner;
+    const owners = ["person", "organization", "installation"];
+    const valid = Array.isArray(owner)
+      ? owner.length >= 2 && new Set(owner).size === owner.length && owner.every((value) => owners.includes(value))
+      : typeof owner === "string" && owners.includes(owner);
+    if (!valid) {
+      problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
     }
   }
   return problems;
@@ -3414,6 +3429,14 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
+    if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
+      findings.push({
+        rule: "manifest.connector-settings-owner-advisory",
+        file: "package.json",
+        severity: "advisory",
+        detail: 'A connector with a setup page should declare who owns its settings in cinatra.settingsOwner. Use "person", "organization" or "installation", or a list of at least two different values when each row states its owner.',
+      });
+    }
   } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
     appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
@@ -3452,13 +3475,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// It deliberately does NOT reproduce the CONTENT half: the SVG sanitizer verdict
-// and the inline size budget stay solely with `resolveDeclaredLogo`, which is
-// the only producer of the data URI anything renders. So this gate is a
-// NECESSARY, not sufficient, condition — a logo that passes here can still be
-// rejected at manifest generation on content grounds, which is the correct
-// direction for the asymmetry (the gate never green-lights something the
-// generator would then render unsafely).
+// Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
+// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
+// answer is a hint: that function reads by patterns, so it also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3541,6 +3560,22 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `cinatra.logo "${raw}" does not resolve to a readable file inside the package.`,
     });
     return findings;
+  }
+
+  // The size is asked first: a package is untrusted, so an oversize file is never read.
+  if (tree.size(rel) > MAX_LOGO_BYTES) {
+    findings.push({
+      rule: "manifest.logo-too-large",
+      file: rel,
+      detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
+    });
+  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+    findings.push({
+      rule: "manifest.logo-not-shown",
+      file: rel,
+      severity: "advisory",
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+    });
   }
 
   // SHIPMENT — proved against npm's OWN packlist, not a `files` heuristic

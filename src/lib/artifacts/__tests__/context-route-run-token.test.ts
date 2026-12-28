@@ -12,6 +12,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const readRunStepToolPolicy = vi.fn();
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readRunStepToolPolicy: (...args: unknown[]) => readRunStepToolPolicy(...args),
+  RunStepToolPolicyRefusal: class extends Error {},
+}));
+
 const readAgentRunByTokenHash = vi.fn();
 const readAgentRunById = vi.fn();
 const readAgentRunByContextId = vi.fn();
@@ -197,6 +203,19 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
     expect(res.servedBy).toBe("run_token");
     // The run was selected from the token — the id was NEVER read from the body.
     expect(readAgentRunById).toHaveBeenCalledWith("run-1");
+  });
+
+  it("propagates a database error reading the selected run's flow", async () => {
+    readAgentRunByTokenHash.mockResolvedValue(fullRun());
+    readAgentRunById.mockResolvedValue(fullRun());
+    const failure = new Error("database unavailable");
+    readRunStepToolPolicy.mockRejectedValueOnce(failure);
+    const error = await deriveContextRouteContext(
+      req({ "x-cinatra-run-token": "t" }),
+      leafBody({ parentPackageName: "@example/child" }),
+      "resolve",
+    ).catch((e: unknown) => e);
+    expect(error).toBe(failure);
   });
 
   // --- #1193 RETIREMENT: the legacy serving channels are DELETED -------------
