@@ -132,6 +132,8 @@ describe("a text that is not plain is not judged", () => {
     ["a footnote", MIT.replace("this software", "this software[^1]")],
     ["bytes of another encoding", MIT.replace("hereby", "here\uFFFDby")],
     ["a word split before a mark of a comment", MIT.replace("hereby", "here-\n# by")],
+    ["a word split by a dash", MIT.replace("NONINFRINGEMENT", "NON\u2013INFRINGEMENT")],
+    ["a word split by a page break", MIT.replace("hereby", "here-\fby")],
     ["the same with other line ends", MIT.replace("hereby", "here-\r# by")],
   ])("%s gives a hint and no refusal", (_, text) => {
     expect(text).not.toBe(MIT);
