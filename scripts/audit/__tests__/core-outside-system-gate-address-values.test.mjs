@@ -67,7 +67,7 @@ describe("connected address values", () => {
     const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 5, 5, []);
     const served = ["/agents", "/agents/executions"].includes(path);
     const expected = isAddress && !served;
-    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:2 open ${path}`);
+    if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:2 open ${path}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
   });
@@ -130,7 +130,7 @@ describe("connected address values", () => {
       'StringKey(siteUrl) + "/other"'],
   ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
     const r = check(`function open() { ${source}; ${accepted} }`, 5, 5, []);
-    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:1 ${expected}`);
+    if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:1 ${expected}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
   });

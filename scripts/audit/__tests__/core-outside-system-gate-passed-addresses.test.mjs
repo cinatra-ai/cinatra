@@ -31,7 +31,8 @@ function check(files, paths = [], endpoints = {}) {
 
 function expectFound(r, found) {
   const text = r.lines.join("\n");
-  for (const line of found) expect(text).toContain(line);
+  const reported = text.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+  expect(reported.sort()).toEqual(found.map((line) => `+ ${line}`).sort());
   expect(r.counts.pathFindings, text).toBe(found.length);
   expect(r.ok, text).toBe(found.length === 0);
 }
@@ -52,6 +53,7 @@ describe("addresses passed on in a file", () => {
     ["one of two calls", 'function open(base) { return base + "/kites/view"; } open(other); open(siteUrl);'],
     ["a value set later", 'function open() { let url: URL; try { url = new URL(siteUrl); } catch { return; } return url.origin + "/kites/view"; }'],
     ["a changed value", 'function open() { let base = other; base = siteUrl.trim(); return base + "/kites/view"; }'],
+    ["a value set to two names at once", 'function open() { let base, next; base = next = siteUrl; return base + "/kites/view"; }'],
     ["a value declared with var", 'function open() { if (x) { var base = siteUrl; } return base + "/kites/view"; }'],
     ["a cut value", 'const open = () => `${siteUrl.slice(0, -1)}/kites/view`;'],
     ["origin and path name in one text", 'function open() { const url = new URL(siteUrl); const base = `${url.origin}${url.pathname}`; return base + "/kites/view"; }'],
@@ -62,6 +64,16 @@ describe("addresses passed on in a file", () => {
     ["origin and path name in one text with a path added", 'function open() { const url = new URL(siteUrl); return `${url.origin}${url.pathname}` + "/kites/view"; }'],
     ["origin added to a text that starts with the path name", 'function open() { const url = new URL(siteUrl); return url.origin + `${url.pathname}/kites/view`; }'],
     ["a named part of a parsed URL", 'function open() { const { origin } = new URL(siteUrl); return origin + "/kites/view"; }'],
+    ["a part taken out later", 'function open() { let root; ({ root } = parseRoot(siteUrl)); return root + "/kites/view"; }'],
+    ["a renamed part taken out later", 'function open() { let base; ({ root: base } = parseRoot(siteUrl)); return base + "/kites/view"; }'],
+    ["a renamed part with a default taken out later", 'function open() { let base; ({ root: base = other } = parseRoot(siteUrl)); return base + "/kites/view"; }'],
+    ["a default of a renamed part taken out later", 'function open() { let base; ({ root: base = siteUrl } = row); return base + "/kites/view"; }'],
+    ["a default of a part taken out later", 'function open() { let root; ({ root = siteUrl } = row); return root + "/kites/view"; }'],
+    ["a default of a named part", 'function open() { const { root = siteUrl } = row; return root + "/kites/view"; }'],
+    ["a value set later to a part of a list", 'function open() { let [base] = row; base = siteUrl; return base + "/kites/view"; }'],
+    ["a function called where it stands", '(function open(base) { return base + "/kites/view"; })(siteUrl);', "(module)"],
+    ["an arrow function called where it stands", '((id, base) => base + "/kites/view")(1, siteUrl);', "(module)"],
+    ["a call of a function inside itself", '(function open(base) { if (base) return base + "/kites/view"; open(siteUrl); })();', "(module)"],
     ["a named part of a helper's result", 'function open() { const { root: base } = parseRoot(siteUrl); return base + "/kites/view"; }'],
   ])("refuses a path on %s", (_, source, name) => refuses(source, "/kites/view", name));
 
@@ -80,6 +92,9 @@ describe("addresses passed on in a file", () => {
     ["origin and path name without a path", 'function open() { const url = new URL(siteUrl); return `${url.origin}${url.pathname}`; }'],
     ["origin and path name before another value", 'function open() { const url = new URL(siteUrl); return `${url.origin}${url.pathname}${id}/kites/view`; }'],
     ["origin and path name of another URL", 'function open() { const url = new URL(other); return `${url.origin}${url.pathname}/kites/view`; }'],
+    ["a part of another value taken out later", 'let base; let id; ({ base } = { base: siteUrl }); ({ ...id } = parseRoot(siteUrl)); base + "/kites/view"; id + "/kites/view";'],
+    ["another argument of a function called where it stands", '(function open(base, id) { return id + "/kites/view"; })(siteUrl, other);'],
+    ["another value set to two names at once", 'let base, next = siteUrl; base = next = other; base + "/kites/view";'],
     ["a served path", 'function open(base) { return base + "/api/flight"; } open(siteUrl);'],
     ["values in a circle", 'let a = b; let b = a; a + "/kites/view";'],
   ])("accepts %s", (_, source) => accepts(source));

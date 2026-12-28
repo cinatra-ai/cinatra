@@ -174,10 +174,12 @@ The rule also follows these values in the same file.
   described above. Stage 5 reads these values: the initializer of a `const`, `let`
   or `var`, each value set later with `=`, the default of a parameter, and the
   argument at its place in each call of the function in the same file. The function
-  is a declaration or the value of a variable, and the call uses its plain name.
+  is a declaration or the value of a variable, and the call uses its plain name; or
+  the function is called where it stands, such as `(function open(base) { … })(siteUrl)`.
   Values that depend on each other in a circle stop the read.
 - A name taken out of an address counts, such as `const { origin } = new URL(siteUrl)`
-  or `const { root } = parseRoot(siteUrl)` (stage 5).
+  or `const { root } = parseRoot(siteUrl)`, also later with
+  `({ root } = parseRoot(siteUrl))`, with another name or with a default (stage 5).
 - A `+` chain or a template is an address only if it holds addresses and no text,
   such as origin and path name (stage 5). With added text it is none, because the
   path would be incomplete. The rule still checks the join where it stands.
@@ -195,6 +197,8 @@ The examples assume core serves only `/api/a2a`.
 | Parsed URL | `new URL(siteUrl).origin + "/kites/view"` | `new URL(other).origin + "/kites/view"` |
 | Parameter | `function open(base) { return base + "/kites/view" }`, called as `open(siteUrl)` | the same function, called as `open(other)` |
 | Value set later | `let base; base = siteUrl; base + "/kites/view"` | `let base; base = other; base + "/kites/view"` |
+| Named part set later | `let root; ({ root } = parseRoot(siteUrl)); root + "/kites/view"` | the same with `parseRoot(other)` |
+| Function called where it stands | `(function open(base) { return base + "/kites/view" })(siteUrl)` | the same, called with `(other)` |
 | Origin and path name | `const base = url.origin + url.pathname; base + "/kites/view"`, if `url` is an address | `const base = siteUrl + "/api/a2a"; base + "/kites/view"` |
 | Origin and path name in the join | `` `${url.origin}${url.pathname}/kites/view` ``, also with `+`, if `url` is an address | the same, if `url` is no address |
 
@@ -318,8 +322,18 @@ that core does not serve.
 - The columns of database tables.
 - Return values of functions other than the helpers above. The rule does not inspect
   a function's body to decide what its call returns.
-- Arguments of a method, of a function called from another file, and spread arguments;
-  parameters taken apart in place; assignments other than `=`.
+- A part of a helper result read with a dot, other than `origin` and `pathname`
+  (`parseRoot(siteUrl).root`), and text methods on an address other than `replace`,
+  `replaceAll`, `trim`, `trimEnd` and `slice`, such as `split` or `toLowerCase`.
+- Arguments of a method, of a constructor, of `call`, `apply` and `bind`, of a function
+  called from another file, of a function handed to another call (`rows.map((base) => …)`)
+  or set later with `=`, and spread arguments.
+- Names taken out of a list (`[base] = …`), out of an object inside another object, in
+  a parameter or in a loop; the variable of a loop.
+- Assignments other than `=`, and a value held in a property, such as `this.base = siteUrl`
+  or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
+- An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
+- A join made by a method, such as `concat` or `join`.
 - Declarations in other files, a path in an imported constant included.
 - Origin comparisons.
 - Address names outside the three listed above and the record types: a record without

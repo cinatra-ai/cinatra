@@ -735,7 +735,8 @@ describe("connected-address-path", () => {
     const r = scan(source, options);
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("connected-address-path");
-    expect(failText(r)).toContain(path);
+    const reported = failText(r).split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+    expect(reported.map((line) => line.split(" ").at(-1))).toEqual([path]);
     expect(r.counts.pathFindings).toBe(1);
   }
   function passes(source, options) {

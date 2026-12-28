@@ -102,19 +102,36 @@ function addressReader(sf, unwrap, names) {
   let seen = new Set();
   const symbolOf = (id) => checker.getSymbolAtLocation(id);
 
+  /** The names that `({ a, b: c, d = e } = value)` sets, each with a value. */
+  function* taken(pattern, value) {
+    for (const p of pattern.properties) {
+      if (ts.isShorthandPropertyAssignment(p)) {
+        const symbol = checker.getShorthandAssignmentValueSymbol(p);
+        yield [symbol, value];
+        yield [symbol, p.objectAssignmentInitializer];
+      } else if (ts.isPropertyAssignment(p)) {
+        // The walk visits the default in `b: c = e` as an assignment of its own.
+        const target = unwrap(p.initializer);
+        const name = ts.isBinaryExpression(target) ? unwrap(target.left) : target;
+        if (ts.isIdentifier(name)) yield [symbolOf(name), value];
+      }
+    }
+  }
+
   /** For each name of the file: the values assigned to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
     given = { assigned: new Map(), calls: new Map() };
-    const add = (map, id, value) => {
-      const symbol = symbolOf(id);
+    const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
     walk(sf, (n) => {
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && ts.isIdentifier(unwrap(n.left))) {
-        add(given.assigned, unwrap(n.left), n.right);
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
+        const left = unwrap(n.left);
+        if (ts.isIdentifier(left)) add(given.assigned, symbolOf(left), n.right);
+        if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
-        add(given.calls, unwrap(n.expression), n);
+        add(given.calls, symbolOf(unwrap(n.expression)), n);
       }
     });
   }
@@ -122,15 +139,19 @@ function addressReader(sf, unwrap, names) {
   /** The arguments that calls in this file pass to a parameter. */
   function passed(param) {
     const fn = param.parent;
-    let name = fn.name;
+    const calls = [];
+    const names = [fn.name];
     if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
       let outer = fn.parent;
       while (unwrap(outer) === fn) outer = outer.parent;
-      name = ts.isVariableDeclaration(outer) ? outer.name : undefined;
+      if (ts.isVariableDeclaration(outer)) names.push(outer.name);
+      // (function open(base) { ... })(address)
+      if (ts.isCallExpression(outer) && unwrap(outer.expression) === fn) calls.push(outer);
     } else if (!ts.isFunctionDeclaration(fn)) return [];
-    if (!name || !ts.isIdentifier(name) || param.dotDotDotToken) return [];
+    if (param.dotDotDotToken) return [];
+    for (const name of names) if (name && ts.isIdentifier(name)) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
     const at = fn.parameters.filter((p) => p.name.getText() !== "this").indexOf(param);
-    return (given.calls.get(symbolOf(name)) ?? []).map((call) => call.arguments[at]);
+    return calls.map((call) => call.arguments[at]);
   }
 
   /** Every value that this file gives to a name. */
@@ -141,9 +162,9 @@ function addressReader(sf, unwrap, names) {
     // const { base } = parseAddress(address)
     if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken &&
         ts.isVariableDeclaration(decl.parent.parent)) {
-      return [decl.parent.parent.initializer, ...assigned];
+      return [decl.parent.parent.initializer, decl.initializer, ...assigned];
     }
-    return [];
+    return assigned;
   }
 
   function followed(id) {
@@ -165,6 +186,7 @@ function addressReader(sf, unwrap, names) {
     if (ts.isIdentifier(e)) return names.has(e.text) || followed(e);
     if (ts.isBinaryExpression(e)) {
       if ([K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind)) return isAddress(e.left);
+      if (e.operatorToken.kind === K.EqualsToken) return isAddress(e.right); // a = b = address
       return addition(e) && isAddress(e.left) && isAddress(e.right);
     }
     if (valuesOnly(e)) return e.templateSpans.every((s) => isAddress(s.expression));
