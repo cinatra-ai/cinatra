@@ -193,6 +193,7 @@ describe("what the client package offers", () => {
     ["later", "Promise<Prices>"],
     ["later, or not at all", "Promise<Prices | null>"],
     ["or not at all", "Prices | undefined"],
+    ["or another object", "Prices | { error: string }"],
   ])("a function of an object that an export returns fails: %s", async (_, type) => {
     const more = `interface Prices { setPrice(input: { amount: number }): void }\nexport declare function openPrices(): ${type};`;
     expect(await findings({ [HTTP]: http({ more }) })).toEqual(["  + openPrices()", "  + setPrice(amount)"]);
@@ -319,6 +320,13 @@ describe("a new place that uses a function that has to leave", () => {
     ["const { approveAction } = require(...)", `const { approveAction } = require("@/app/review/actions");\nexport const go = () => approveAction("1");`],
     ["require(...) as { approveAction(...) }", `const mod = require("@/app/review/actions") as { approveAction(id: string): Promise<void> };\nexport const go = () => mod.approveAction("1");`],
     ["require(...) as typeof import(...)", `const mod = require("@/app/review/actions") as typeof import("@/app/review/actions");\nexport const go = () => mod.approveAction("1");`],
+    ["const mod = require(...)", `const mod = require("@/app/review/actions");\nexport const go = () => mod.approveAction("1");`],
+    ["let mod; mod = require(...)", `let mod;\ntry { mod = require("@/app/review/actions"); } catch { mod = null; }\nexport const go = () => mod?.approveAction("1");`],
+    ["const { approveAction } = mod", `const mod = require("@/app/review/actions");\nconst { approveAction: decide } = mod;\nexport const go = () => decide("1");`],
+    ["(require(...) as Actions).approveAction", `interface Actions { approveAction(id: string): Promise<void> }\nexport const go = () => (require("@/app/review/actions") as Actions).approveAction("1");`],
+    ["(await import(...)) as Actions | null", `interface Actions { approveAction(id: string): Promise<void> }\nexport async function go() { const mod = (await import("@/app/review/actions")) as unknown as Actions | null; await mod?.approveAction("1"); }`],
+    ["await (import(...) as Promise<Actions>)", `interface Actions { approveAction(id: string): Promise<void> }\nexport async function go() { const mod = await (import("@/app/review/actions") as Promise<Actions>); await mod.approveAction("1"); }`],
+    ["const mod: Actions = await import(...)", `interface Actions { approveAction(id: string): Promise<void> }\nexport async function go() { const mod: Actions = await import("@/app/review/actions"); await mod.approveAction("1"); }`],
     ["(await import(...)) as { approveAction: ... }", `export async function go() { const mod = (await import("@/app/review/actions")) as unknown as { approveAction: (id: string) => Promise<void> }; await mod.approveAction("1"); }`],
     ["(await import(...)).approveAction", `export async function go() { await (await import("@/app/review/actions")).approveAction("1"); }`],
     ["import(...).then((m) => m.approveAction)", `export const go = () => import("@/app/review/actions").then((m) => m.approveAction("1"));`],
@@ -405,8 +413,11 @@ describe("correct code passes", () => {
     await expectPass({ ...SENDER_APART, [`${PKG}/src/words.mjs`]: `export const words = (text) => text.split(" ");\n` });
   });
 
-  it("a module loaded with a cast that names another member", async () => {
-    await expectPass({ "src/lib/fine.ts": `const mod = require("@/app/review/actions") as { unrelatedAction(): Promise<number> };\nexport const go = () => mod.unrelatedAction();` });
+  it.each([
+    ["another member", `const mod = require("@/app/review/actions") as { unrelatedAction(): Promise<number> };\nexport const go = () => mod.unrelatedAction();`],
+    ["a variable of the same name in another function", `export function a() { const mod = require("@/app/review/actions"); return mod.unrelatedAction(); }\nexport function b(mod: { approveAction(): void }) { return mod.approveAction(); }`],
+  ])("a loaded module: %s", async (_, source) => {
+    await expectPass({ "src/lib/fine.ts": source });
   });
 
   it("the users of a list that holds such an action", async () => {

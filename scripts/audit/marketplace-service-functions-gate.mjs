@@ -202,7 +202,7 @@ export function readClient(root) {
       const type = there(checker.getTypeOfSymbol(target));
       offer(symbol.name, type);
       for (const holder of [type, ...[...type.getCallSignatures(), ...type.getConstructSignatures()].map((s) => there(s.getReturnType()))]) {
-        for (const p of checker.getPropertiesOfType(holder)) {
+        for (const p of (holder.isUnion() ? holder.types : [holder]).flatMap((t) => checker.getPropertiesOfType(t))) {
           const t = there(checker.getTypeOfSymbol(p));
           if (!(p.declarations ?? []).every(isBuiltIn) && t.getCallSignatures().length) offer(p.name, t);
         }
@@ -354,13 +354,27 @@ function clientMembers({ program, checker }, leaving) {
   };
 }
 
-/** The members that a cast of a loaded module writes out: `require("./x") as { a(): void }`, `(await import("./x")) as ...`. */
-function castMembers(node) {
-  const out = [];
-  for (let n = node.parent; ts.isParenthesizedExpression(n) || ts.isAwaitExpression(n) || ts.isAsExpression(n); n = n.parent) {
-    if (ts.isAsExpression(n) && ts.isTypeLiteralNode(n.type)) for (const m of n.type.members) if (m.name && ts.isIdentifier(m.name)) out.push({ name: m.name.text, node });
-  }
-  return out;
+/** An expression without the brackets, `await` and casts around it. */
+const isWrap = (n) => ts.isParenthesizedExpression(n) || ts.isAwaitExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n);
+function bare(e) {
+  while (e && isWrap(e)) e = e.expression;
+  return e;
+}
+
+/**
+ * The members read of a module that `node` loads (`require("./x")`, `import("./x")`): of the call itself, or of the
+ * variable that holds it, whatever type a cast or the variable gives it.
+ */
+function loadedReads(file, node, declares) {
+  let loaded = node;
+  while (isWrap(loaded.parent)) loaded = loaded.parent;
+  const { parent } = loaded;
+  const assigned = ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(parent.left);
+  const holders = assigned ? declares(parent.left) : ts.isVariableDeclaration(parent) ? [parent] : [];
+  return memberReads(file.sf).filter((m) => {
+    const of = bare(ts.isObjectBindingPattern(m.of) ? m.of.parent.initializer : m.of);
+    return of === node || (of && ts.isIdentifier(of) && declares(of).some((d) => holders.includes(d)));
+  });
 }
 
 /** The uses in `file` of the exports `wanted` of the module `target`, and the names it only passes on. */
@@ -402,9 +416,7 @@ function importUses({ program, checker }, file, target, wanted) {
       else if (names) members();
     } else {
       members();
-      // `require(...)` has no type here: its member is the one read of the call itself.
-      if (ts.isIdentifier(node.expression)) for (const m of memberReads(file.sf)) if (wanted.has(m.name) && (m.of === node || m.of.parent.initializer === node)) uses.push(m);
-      uses.push(...castMembers(node).filter((m) => wanted.has(m.name)));
+      uses.push(...loadedReads(file, node, declares).filter((m) => wanted.has(m.name)));
       // `lazy(() => import(...))` takes the default export.
       if (wanted.has("default") && (ts.isArrowFunction(node.parent) || ts.isReturnStatement(node.parent))) uses.push({ name: "default", node });
     }

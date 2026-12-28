@@ -52,7 +52,7 @@ It reads no words. A use in core is found by its module and its type.
 |---|---|
 | a new function in the client | yes |
 | an optional function, `setPrice?(…)` | yes |
-| a function of an object that an export returns, also later or not at all (a promise, `null`) | yes |
+| a function of an object that an export returns, also later, not at all, or one of several (a promise, `null`, a union) | yes |
 | a new exported function of the package | yes |
 | a function in an exported object | yes |
 | a new entry in `exports` of its `package.json` | yes |
@@ -78,7 +78,7 @@ It reads no words. A use in core is found by its module and its type.
 | a default import, `lazy(() => import(…))` | yes |
 | `await import(…)`, `import(…).then(…)` | yes |
 | `require(…).action`, `const { action } = require(…)` | yes |
-| a loaded module with a cast that writes its members out, or `as typeof import(…)` | yes |
+| a loaded module kept in a variable, with any cast or without one | yes |
 | `export { x } from`, also renamed, `export * from` | yes |
 | a component that uses the action, in another page | yes |
 | a function of the file, also through a helper or `memo(…)`, exported in its declaration or in a list | yes |
@@ -114,7 +114,8 @@ decides an approval is never added.
 - Other ways to the marketplace: an address written into a file of core is held
   by `core-outside-system-gate.mjs`; an address read from the environment is not
   read here.
-- A loaded module that a cast gives a named type, `require(…) as Actions`.
+- A loaded module with a cast that goes to another function or file before its member
+  is read.
 - A function deeper in the client than in what an export holds or returns; its call of
   a service is read all the same.
 - A client whose type is lost: `any`, or a type that a package outside core gives,
