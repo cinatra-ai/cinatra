@@ -385,10 +385,10 @@ describe("the run of an answer", () => {
       expect([await further, steps.length]).toEqual(["refused", 5]);
     });
 
-    it("does not count the time in which a tool of the application works, but ends after ten minutes", async () => {
+    it.each([4.9, 5.5])("does not count the %s minutes in which a tool of the application works, but ends after ten minutes", async (works) => {
       const answer = await run(async (send, _signal, _identity, beforeTool) => {
         const toolEnds = await beforeTool();
-        await new Promise((resolve) => setTimeout(resolve, 5.5 * MINUTE));
+        await new Promise((resolve) => setTimeout(resolve, works * MINUTE));
         toolEnds();
         await new Promise((resolve) => setTimeout(resolve, 3.9 * MINUTE));
         send("text", { content: "The tool is ready." });
