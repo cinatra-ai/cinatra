@@ -415,6 +415,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     ["after Allow, past the last listed step", [SETUP], "approved", "Running"],
     ["after Allow, with a listed step still to come", [SETUP, DRAFT], "approved", "Running"],
     ["after Allow, without listed steps", [], "approved", "Running"],
+    ["after Do not allow, at a listed step", [SETUP, DRAFT], "declined", "Draft"],
     ["at a listed step", [SETUP, { ...DRAFT, label: "Draft post" }], "none", "Draft post"],
     ["at a listed step without a name", [SETUP, { ...DRAFT, label: "" }], "none", "Running"],
     ["at a listed step whose name is only spaces", [SETUP, { ...DRAFT, label: "   " }], "none", "Running"],
@@ -422,10 +423,10 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     ["without listed steps", [], "none", "Running"],
   ])("the title of the box of a run %s", async (_case, stepperSteps, state, title) => {
     runs("running");
-    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
+    publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana", reason: null }));
     const { container } = await mountPanel({ initialStatus: "running", stepperSteps });
-    if (state === "approved") {
-      await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    if (state !== "none") {
+      await waitFor(() => expect(container.querySelector(`[data-conformance-id="publish-card-${state}"]`)).not.toBeNull());
     }
     expect(publishStateMock, "The decision was read").toHaveBeenCalled();
     // red-first-expect: The box names the running step

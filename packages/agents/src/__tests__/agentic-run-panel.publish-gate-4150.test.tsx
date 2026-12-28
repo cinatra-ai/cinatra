@@ -140,6 +140,8 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     const mounted = await mountPanel();
     const cards = mounted.container.querySelectorAll('[data-lifecycle-card="publish_decision"]');
     expect(cards).toHaveLength(1);
+    const plate = mounted.container.querySelector("[data-run-progress-panel]")!;
+    expect(plate.contains(cards[0]!), "The open card stands in the run's box").toBe(true);
     expect(cards[0]!.getAttribute("data-lifecycle-card-host")).toBe("run_card");
     expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
     expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).toBeNull();
@@ -387,7 +389,7 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
   });
 
   // cinatra#7954: the closed card stands above the box that says how the run ended, not inside it.
-  it.each([["approved", "completed"], ["declined", "stopped"]])("a decision that reads %s stands above the box of the ended run", async (state, status) => {
+  it.each([["approved", "completed"], ["declined", "stopped"], ["expired", "stopped"]])("a decision that reads %s stands above the box of the ended run", async (state, status) => {
     publishStateMock.mockImplementation(async () => ({ ...PENDING, state, deciderName: "Ana", reason: null }));
     const mounted = await mountPanel(undefined, undefined, status);
     expect(SETTLED_CARD(mounted.container, `publish-card-${state}`)).toEqual({ card: 1, marker: 1 });
