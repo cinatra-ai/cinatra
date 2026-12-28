@@ -607,7 +607,10 @@ export type ConnectionCall = {
   authSource?: ActorContext["authSource"];
 };
 
-/** One process records the same refusal at most once per minute. */
+/**
+ * One process records the same refusal again only after a minute. Refusals at
+ * the same moment can each leave a record.
+ */
 function refusalCooldown(...parts: Array<string | null>) {
   return { discriminator: JSON.stringify(parts) };
 }

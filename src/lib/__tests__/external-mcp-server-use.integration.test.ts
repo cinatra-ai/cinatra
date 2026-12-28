@@ -71,7 +71,7 @@ const OUTSIDER = randomUUID();
 const FORMER = randomUUID();
 let db: Client;
 
-type Sharing = "organization" | "owner" | "no organization" | "no record" | "never owned";
+type Sharing = "organization" | "owner" | "no organization" | "no record";
 type Registration = Parameters<typeof upsertExternalMcpServer>[0];
 
 /** A registration as the set-up forms save it: global and without an organization. */
@@ -80,8 +80,9 @@ async function register(keyed: boolean, sharing: Sharing, over: Partial<Registra
   const connectionId = keyed ? randomUUID() : externalMcpKeylessConnectionId(id);
   const identity = { ownerUserId: owner, organizationId: sharing === "no organization" ? null : OWN, seed: "workspace" as const };
   const key = randomUUID();
-  if (sharing === "no record") h.keys.set(connectionId, key);
-  else if (sharing !== "never owned") {
+  if (sharing === "no record") {
+    if (keyed) h.keys.set(connectionId, key);
+  } else {
     if (keyed) await importExternalMcpApiKeyConnection(connectionId, key, identity);
     else await registerExternalMcpKeylessConnectionIdentity(connectionId, identity);
   }
@@ -218,26 +219,31 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: refused }]);
   });
 
-  describe("a server without a key that never had an owner holds no saved connection", () => {
-    it.each([["a member", MEMBER, 200], ["a member of another organization", OUTSIDER, 200], ["a person without a membership", FORMER, 403]] as const)(
-      "%s", async (_name, who, status) => {
-        const { server } = await register(false, "never owned");
-        onTestFinished(() => deleteExternalMcpServer(server.id));
-        signIn(who);
-        expect(await callThroughProxy(server.id)).toMatchObject({
-          status, contacts: status === 200 ? [{ url: server.serverUrl, authorization: null }] : [],
-        });
-        expect(await records(server.id)).toEqual(status === 200 ? [] : [{ decision: "denied", reason: "not_a_member" }]);
-      });
-
-    it("is closed once it had an owner", async () => {
-      const { server, recordId } = await register(false, "organization");
+  it.each([["before its owner is recorded", false], ["after the record was removed", true]] as const)(
+    "a server without a key is used by nobody %s, and by its members once it is saved again", async (_name, removed) => {
+      const { server, connectionId, recordId } = await register(false, removed ? "organization" : "no record");
       onTestFinished(() => deleteExternalMcpServer(server.id));
-      await identities.softDeleteNangoConnection(recordId!);
-      signIn(OWNER);
+      if (removed) await identities.softDeleteNangoConnection(recordId!);
+      for (const [who, session] of [[MEMBER], [OUTSIDER], [OWNER, { platformRole: "platform_admin" }]] as const) {
+        signIn(who, session);
+        expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+      }
+      const refused = { decision: "denied", reason: "no_recorded_owner" };
+      expect(await records(server.id, recordId)).toEqual([refused, refused, refused]);
+      await registerExternalMcpKeylessConnectionIdentity(connectionId, { ownerUserId: OWNER, organizationId: OWN, seed: "workspace" });
+      signIn(MEMBER);
+      expect(await callThroughProxy(server.id)).toMatchObject({ status: 200, contacts: [{ url: server.serverUrl, authorization: null }] });
+      signIn(OUTSIDER);
       expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
-      expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: "no_recorded_owner" }]);
     });
+
+  it.each(["team", "Global", "", "everyone"])("a registration with the scope %j is open to nobody", async (scope) => {
+    const { server, recordId } = await register(true, "organization", { orgId: OWN });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    await db.query(`UPDATE "${SCHEMA}".external_mcp_servers SET scope = $2 WHERE id = $1`, [server.id, scope]);
+    signIn(OWNER);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 403, contacts: [] });
+    expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: "not_open_to_call" }]);
   });
 
   it.each(["deleted", "switched off", "moved", "replaced by a private one", "record retired"])(
