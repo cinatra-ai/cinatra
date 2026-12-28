@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync, execSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 
 import {
   valueExports,
@@ -113,7 +113,7 @@ const exportedIds = (text) => [...valueExports(text)].sort();
 const exportedModules = (text) => {
   const ids = valueExports(text);
   const statements = stripComments(text).matchAll(
-    /(?:export|import)\s*(\{[^}]*\})\s*from\s*["']\.\/([^"']+?)(?:\.[mc]?[jt]sx?)?["']/g,
+    /(?:export|import)\s*(\{[^}]*\})\s*from\s*["'](?:\.\/)?([^"']+?)(?:\.[mc]?[jt]sx?)?["']/g,
   );
   const giving = [...statements].filter((m) => [...valueExports(`export ${m[1]}`)].some((id) => ids.has(id)));
   return [...new Set(giving.map((m) => m[2]))].sort();
@@ -122,7 +122,7 @@ const exportedModules = (text) => {
 test("the host-only entry gives the same ids and modules with comments and in several statements", () => {
   const plain = 'export { A_CAPABILITY, B_CAPABILITY } from "./ids";';
   const written = '// export { A_CAPABILITY } from "./old"; export { OLD_CAPABILITY } from "./older";\nexport {\n  // the first id\n  A_CAPABILITY,\n} from "./ids";\nexport { B_CAPABILITY } from "./ids";';
-  assert.deepEqual(exportedIds(written), exportedIds(plain));
+  assert.deepEqual(exportedIds(plain), ["A_CAPABILITY", "B_CAPABILITY"]);
   assert.deepEqual(exportedIds(written), ["A_CAPABILITY", "B_CAPABILITY"]);
   assert.deepEqual(exportedModules(written), ["ids"]);
   for (const added of [
@@ -130,7 +130,7 @@ test("the host-only entry gives the same ids and modules with comments and in se
     'export { type U } from "./more";',
     'import type { V } from "./other";',
   ]) {
-    assert.deepEqual(exportedIds(`${written}\n${added}`), exportedIds(plain), added);
+    assert.deepEqual(exportedIds(`${written}\n${added}`), ["A_CAPABILITY", "B_CAPABILITY"], added);
     assert.deepEqual(exportedModules(`${written}\n${added}`), ["ids"], added);
   }
   // Each form as the only source of its id and module.
@@ -142,22 +142,23 @@ test("the host-only entry gives the same ids and modules with comments and in se
   const mixed = 'export { type U, C_CAPABILITY } from "./more-ids";';
   assert.deepEqual(exportedIds(mixed), ["C_CAPABILITY"]);
   assert.deepEqual(exportedModules(mixed), ["more-ids"]);
+  assert.deepEqual(exportedModules('export { A_CAPABILITY } from "../far/ids"; export { B_CAPABILITY } from "pkg";'), ["../far/ids", "pkg"]);
   assert.deepEqual(exportedModules('import { A_CAPABILITY } from "./ids"; export { A_CAPABILITY };'), ["ids"]);
 });
 
 test("FENCED_CONSTANTS lists each id of the host-only entry once, by name", () => {
   assert.deepEqual([...FENCED_CONSTANTS].sort(), exportedIds(INTERNAL));
+  assert.deepEqual(starReexports(INTERNAL), [], "a star export would bring ids that this test does not see");
 });
 
 test("each reader sees no export inside a comment and each export behind one", () => {
   const forms = [
-    [(t) => [...valueExports(t)], (n) => `export { ${n}_CAPABILITY } from "./x";`, 'export {\n  // why\n  LIVE_CAPABILITY, /* why */\n} from "./x";'],
-    [starReexports, (n) => `export * from "./${n}";`, 'export /* why */ * from "./LIVE"; // why'],
-    [wrapperAliasLeaks, (n) => `export const ${n} = ${n}_CAPABILITY;`, "export const LIVE = // why; really\n  LIVE_CAPABILITY;"],
+    [(t) => [...valueExports(t)], (n) => `export { ${n}_CAPABILITY } from "./x";`, 'export {\n  // why\n  LIVE_CAPABILITY, /* why */\n} from "./x";', ["LIVE_CAPABILITY"]],
+    [starReexports, (n) => `export * from "./${n}";`, 'export /* why */ * from "./LIVE"; // why', [{ alias: null, spec: "./LIVE" }]],
+    [wrapperAliasLeaks, (n) => `export const ${n} = ${n}_CAPABILITY;`, "export const LIVE = // why; really\n  LIVE_CAPABILITY;", [wrapped("LIVE", "LIVE_CAPABILITY")]],
   ];
-  for (const [read, write, commented] of forms) {
-    const live = read(write("LIVE"));
-    assert.equal(live.length, 1, write("LIVE"));
+  for (const [read, write, commented, live] of forms) {
+    assert.deepEqual(read(write("LIVE")), live, write("LIVE"));
     assert.deepEqual(read(commented), live, commented);
     for (const comment of [`// ${write("LINE")}`, `/* ${write("BLOCK")} */`, `/**\n * ${write("DOC")}\n */`]) {
       assert.deepEqual(read(`${comment}\n${write("LIVE")}`), live, comment);
@@ -312,7 +313,7 @@ export { type NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
 
 /** Runs `use` with the root of a new repository that holds only `entry` as the public entry, or nothing. */
 function withEntry(entry, use) {
-  const root = mkdtempSync(join(tmpdir(), "sdk-public-surface-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sdk-public-surface-")));
   try {
     execSync("git init -q", { cwd: root });
     mkdirSync(dirname(join(root, INDEX_REL)), { recursive: true });
@@ -331,28 +332,52 @@ test("runGate PASSES on the committed public root and finds a leak added before 
   }
 });
 
-test("the committed index.ts re-exports none of the fenced constants as values", () => {
-  const fenced = (text) => FENCED_CONSTANTS.filter((id) => valueExports(text).has(id));
-  assert.deepEqual(fenced(COMMITTED), []);
-  assert.deepEqual(fenced(SKIPPED), []);
-  assert.deepEqual(fenced(`${COMMITTED}\nexport { ${FENCED_CONSTANTS.join(", ")} } from "./x";`), [...FENCED_CONSTANTS]);
+test("findLeaks names each fenced constant added to the committed index.ts, and nothing else", () => {
+  assert.deepEqual(findLeaks(COMMITTED), []);
+  assert.deepEqual([...valueExports(SKIPPED)], [...valueExports(COMMITTED)]);
+  assert.deepEqual(
+    findLeaks(`${COMMITTED}\nexport { ${FENCED_CONSTANTS.join(", ")} } from "./x";`),
+    [...FENCED_CONSTANTS].sort(),
+  );
 });
 
-// The script reads the entry of the repository it runs in.
-const run = (cwd) => spawnSync("node", [GATE], { cwd, encoding: "utf8" });
+// The script reads the entry of the repository it runs in. Its whole output is compared, so a line too many fails.
+const run = (cwd) => {
+  const { status, stdout, stderr } = spawnSync("node", [GATE], { cwd, encoding: "utf8" });
+  return { status, stdout, stderr };
+};
+const PASSED = `[sdk-public-surface-ban] PASS — ${INDEX_REL} re-exports NO host capability-id constant as a value (the host bus addressing scheme stays behind ./internal).\n`;
+const failed = (leaks) => `[sdk-public-surface-ban] FAIL — host capability-id constant(s) leaked onto the public author root:
+${leaks.map((leak) => `  - ${leak}\n`).join("")}
+These are host service-bus addressing constants. The public root (${INDEX_REL})
+must stay types-first:
+  - a direct VALUE re-export of a capability id → move it to src/internal.ts
+    (host imports it via "@cinatra-ai/sdk-extensions/internal"); keep only the
+    corresponding \`export type { … }\` on the public root.
+  - a \`export *\` / \`export * as ns\` from a host-bus contract module → remove it;
+    the root uses explicit named \`export type { … }\` (no star) by convention.
+  - a wrapper alias (\`export const X = SOME_*_CAPABILITY\`) → delete it; do not
+    re-publish a fenced constant's value under another name.
 
-test("CLI exits 0 on the committed entry, and 1 with the id when a leak is added to it", () => {
+`;
+
+test("CLI exits 0 on the committed entry, and 1 with each leak that is added to it", () => {
   for (const clean of [run(REPO_ROOT), withEntry(SKIPPED, run)]) {
-    assert.equal(clean.status, 0, clean.stderr || clean.stdout);
-    assert.match(clean.stdout, /PASS/);
+    assert.deepEqual(clean, { status: 0, stdout: PASSED, stderr: "" });
   }
-  const leaking = withEntry(`${SKIPPED}\n${LEAK}`, run);
-  assert.equal(leaking.status, 1, leaking.stderr || leaking.stdout);
-  assert.deepEqual(leaking.stderr.match(/(?<=^  - )[A-Z_]+$/gm), LEAKED);
+  assert.deepEqual(withEntry(`${SKIPPED}\n${LEAK}`, run), { status: 1, stdout: "", stderr: failed(LEAKED) });
+  const more = "export * from './nango-system-contract';\nexport const mailId = EMAIL_SEND_CAPABILITY;";
+  assert.deepEqual(withEntry(`${SKIPPED}\n${LEAK}\n${more}`, run), {
+    status: 1,
+    stdout: "",
+    stderr: failed([...LEAKED, starred("./nango-system-contract"), wrapped("mailId", "EMAIL_SEND_CAPABILITY")]),
+  });
 });
 
-test("CLI exits 2 when the entry cannot be read, and names the file", () => {
-  const broken = withEntry(undefined, run);
-  assert.equal(broken.status, 2, broken.stderr || broken.stdout);
-  assert.ok(broken.stderr.includes(`cannot read ${INDEX_REL}`), broken.stderr);
+test("the gate and the CLI, with exit status 2, name the entry when it cannot be read", () => {
+  withEntry(undefined, (root) => {
+    const error = `cannot read ${INDEX_REL} — ENOENT: no such file or directory, open '${join(root, INDEX_REL)}'`;
+    assert.deepEqual(runGate(root), { ok: false, fatal: true, errors: [error] });
+    assert.deepEqual(run(root), { status: 2, stdout: "", stderr: `[sdk-public-surface-ban] fatal:\n  ${error}\n` });
+  });
 });
