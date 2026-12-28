@@ -1523,6 +1523,111 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
 
+  {
+    // cinatra#7964. The running answer of a conversation: its claim, its lease,
+    // its end and the request to stop it.
+    // Nothing calls these yet, so nobody may: each caller is named when it comes.
+    // The claim is a STATEMENT BUILDER, for a caller with more to write at once,
+    // and the road that waits for its turn.
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "buildAnswerClaim",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "claimAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "checkAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped renewal of the lease; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "endAnswer",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (run-scoped UPDATE; the caller is the run itself)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-answer-store.ts",
+    exportName: "requestAnswerStop",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread- and run-scoped UPDATE; the caller authorizes the thread)",
+    storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
+    // fail in the SAME transaction as the save that it refuses.
+    module: "src/lib/thread-write-version.ts",
+    exportName: "buildThreadWriteVersionQuery",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the builder boundary (thread-scoped UPDATE, composed into the transaction of the save that authorized the thread)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  // cinatra#7965. The messages that wait in a conversation. Nothing calls these yet,
+  // so nobody may: each caller is named when it comes.
+  {
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "addWaitingMessage",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread-scoped INSERT; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
+  {
+    module: "src/lib/assistant-waiting-store.ts",
+    exportName: "changeWaitingMessage",
+    capability: "content.write",
+    orgIdExtractor:
+      "none at the store boundary (thread- and message-scoped UPDATE or DELETE; the thread row carries the org axis, and the caller authorizes the thread)",
+    storageReferences: ["assistant_waiting_lanes", "assistant_waiting_messages", "artifact_refs"],
+    cascadeOwnership: "inert-history",
+    importBanned: true,
+    allowedImporters: [],
+  },
+
   // — chat thread persistence facade (same sweep, same chat family):
   //   src/lib/database.ts composes its OWN raw-SQL transactions for the chat
   //   thread lifecycle (builders live in project-inheritance.ts /
@@ -1559,7 +1664,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor:
       "none at the call boundary (delete keyed by thread id; the deleted rows carry their own org axis)",
-    storageReferences: ["artifact_refs", "assistant_threads", "assistant_turns", "chat_threads"],
+    storageReferences: [
+      "artifact_refs", "assistant_threads", "assistant_turns", "assistant_waiting_lanes",
+      "assistant_waiting_messages", "chat_threads",
+    ],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {
@@ -1578,7 +1686,10 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     exportName: "deleteAllChatThreadsFromDatabase",
     capability: "content.write",
     orgIdExtractor: "none (owner_user_id-scoped sweep across the user's orgs)",
-    storageReferences: ["artifact_refs", "assistant_threads", "assistant_turns", "chat_threads"],
+    storageReferences: [
+      "artifact_refs", "assistant_threads", "assistant_turns", "assistant_waiting_lanes",
+      "assistant_waiting_messages", "chat_threads",
+    ],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {

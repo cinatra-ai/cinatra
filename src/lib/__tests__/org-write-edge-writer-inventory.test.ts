@@ -181,6 +181,9 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-thread-store.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
+    "src/lib/assistant-answer-store.ts",
+    "src/lib/thread-write-version.ts",
+    "src/lib/assistant-waiting-store.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -226,6 +229,13 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
+      // cinatra#7964: close a lost answer, insert the new one, renew, end, ask to
+      // stop.
+      "src/lib/assistant-answer-store.ts": 5,
+      "src/lib/thread-write-version.ts": 1,
+      // cinatra#7965: raise the version of a lane; make the lane, add a message and
+      // its pins; change a message, delete it and its pins.
+      "src/lib/assistant-waiting-store.ts": 7,
     });
   });
 
@@ -339,6 +349,21 @@ describe("newly registered stores — writer-set lockstep", () => {
       .sort();
     expect(detected).toEqual(["buildSupersedeRunBoundTurnsQuery"]);
     expect(registryWriters("src/lib/assistant-turn-supersede.ts")).toEqual(detected);
+  });
+
+  it("the running answer, the version of a conversation and its waiting messages: every DML export stays registered (cinatra#7964, cinatra#7965)", () => {
+    const pinned: Record<string, string[]> = {
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "checkAnswer", "endAnswer", "requestAnswerStop"],
+      "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
+      "src/lib/assistant-waiting-store.ts": ["addWaitingMessage", "changeWaitingMessage"],
+    };
+    for (const [file, writers] of Object.entries(pinned)) {
+      expect(existsSync(file), file).toBe(true);
+      const detected = exportedSegments(file).filter((s) => RAW_VERBS.test(s.body)).map((s) => s.name).sort();
+      expect(detected).toEqual(writers);
+      // `claimAnswer` runs the statements of `buildAnswerClaim`: registered, no SQL of its own.
+      expect(registryWriters(file).filter((name) => name !== "claimAnswer")).toEqual(detected);
+    }
   });
 
   it("assistant-thread-dormant-content-purge: the migration purge is its module's only DML export and stays registered", () => {
