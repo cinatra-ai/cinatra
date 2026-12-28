@@ -17,7 +17,7 @@ vi.mock("node:timers/promises", () => {
 });
 
 // Loaded here, so a missing module is a failed test and not a file that does not load.
-const { startAnswer, answerClosed } = (await import("@/lib/assistant-runtime/answer-run")
+const { startAnswer, readAnswer, answerClosed } = (await import("@/lib/assistant-runtime/answer-run")
   .catch(() => ({}))) as typeof import("@/lib/assistant-runtime/answer-run");
 
 type Produce = Parameters<typeof startAnswer>[0]["produce"];
@@ -28,7 +28,24 @@ async function run(produce: Produce, several = false) {
     threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", several, produce,
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
-  return answer;
+  // One page reads it, as on the road of the chat.
+  const goes = readAnswer(answer.runId);
+  return { ...answer, pageGoes: () => goes(new Error("the page went away")) };
+}
+
+/** An assistant that does not listen: it says more only when the test says so. */
+function deaf() {
+  let more = (): void => {};
+  const until = new Promise<void>((resolve) => { more = resolve; });
+  const heard: { signal?: AbortSignal } = {};
+  const produce: Produce = async (send, signal) => {
+    heard.signal = signal;
+    send("text", { content: "Half an answer" });
+    await until;
+    send("text", { content: ", and the rest" });
+    send("done", {});
+  };
+  return { produce, more: () => more(), heard };
 }
 
 /** An assistant that says something and then never comes back. */
@@ -78,7 +95,10 @@ describe("the run of an answer", () => {
       asked.push(await look(), signal.aborted);
     });
     await answer.ended;
-    expect(asked).toEqual(["start", "no database", false, "assistant answer ended", true]);
+    // The provider reads this text. It says nothing about the database.
+    expect(asked).toEqual([
+      "start", "The tool did not start: the state of this answer is not known.", false, "assistant answer ended", true,
+    ]);
     expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: false });
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
@@ -101,65 +121,129 @@ describe("the run of an answer", () => {
     expect(log.xaddRunEvent).not.toHaveBeenCalled();
   });
 
-  it("closes an answer without an assistant that does not obey, and keeps its text", async () => {
-    let signal: AbortSignal | undefined;
-    const answer = await run(async (send, given, ...rest) => {
-      signal = given;
-      return hangs(send, given, ...rest);
-    });
-    answer.leave(new Error("the page went away"));
-    expect(signal?.aborted).toBe(true);
-    await vi.advanceTimersByTimeAsync(4_900);
+  it("goes on after its page went away, gives up its place at once, and stores all of its text", async () => {
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
+    answer.pageGoes();
+    expect(assistant.heard.signal?.aborted).toBe(true);
+    expect(store.checkAnswer).toHaveBeenCalledExactlyOnceWith("r-1", { renew: true, left: true });
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(store.endAnswer).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(200);
+    assistant.more();
     await answer.ended;
-    expect(types().at(-1)).toBe("RUN_ERROR");
+    expect(types().at(-1)).toBe("RUN_FINISHED");
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
-      runId: "r-1", reason: "left", content: expect.objectContaining({ content: "Half an answer" }),
+      runId: "r-1", reason: "done", left: true, content: expect.objectContaining({ content: "Half an answer, and the rest" }),
     });
   });
 
-  it("renews while it works, and not after its page went away", async () => {
-    const answer = await run(hangs);
+  it("gives up the place with its next renewal when the first try failed", async () => {
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
+    store.checkAnswer.mockRejectedValueOnce(new Error("database away"));
+    answer.pageGoes();
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(store.checkAnswer.mock.calls.filter(([, how]) => how.renew).map(([, how]) => how.left)).toEqual([true, true]);
+    assistant.more();
+    await answer.ended;
+  });
+
+  it("stays complete when its page went away after the last word", async () => {
+    let stored = (): void => {};
+    log.xaddRunEvent.mockImplementation(async (_run, event: { type: string }) => {
+      if (event.type === "RUN_FINISHED") await new Promise<void>((resolve) => { stored = resolve; });
+    });
+    const answer = await run(async (send) => {
+      send("text", { content: "All of it" });
+      send("done", {});
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    answer.pageGoes();
+    stored();
+    await answer.ended;
+    expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.left])).toEqual([["done", undefined]]);
+  });
+
+  it("goes on for the other page that reads it", async () => {
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
+    const second = readAnswer("r-1");
+    answer.pageGoes();
+    answer.pageGoes();
+    expect(assistant.heard.signal?.aborted).toBe(false);
+    second(new Error("the second page went away"));
+    expect(assistant.heard.signal?.aborted).toBe(true);
+    assistant.more();
+    await answer.ended;
+    // Nobody can leave an answer that has ended.
+    readAnswer("r-1")(new Error("too late"));
+    expect(store.checkAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it("renews while it works, and not after its end", async () => {
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
     await vi.advanceTimersByTimeAsync(6_100);
     expect(store.checkAnswer.mock.calls.map(([, how]) => how.renew)).toEqual([false, false, true, false, false, true]);
-    answer.leave(new Error("the page went away"));
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(store.checkAnswer).toHaveBeenCalledTimes(6);
-    await vi.advanceTimersByTimeAsync(2_000);
+    assistant.more();
     await answer.ended;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.checkAnswer).toHaveBeenCalledTimes(6);
   });
 
   it("goes on when one renewal fails", async () => {
     store.checkAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue("go-on");
-    let signal: AbortSignal | undefined;
-    const answer = await run(async (send, given, ...rest) => {
-      signal = given;
-      return hangs(send, given, ...rest);
-    });
+    const assistant = deaf();
+    const answer = await run(assistant.produce);
     await vi.advanceTimersByTimeAsync(3_100);
     expect(store.checkAnswer).toHaveBeenCalledTimes(3);
-    expect(signal?.aborted).toBe(false);
-    answer.leave(new Error("the test is over"));
-    await vi.advanceTimersByTimeAsync(5_100);
+    expect(assistant.heard.signal?.aborted).toBe(false);
+    assistant.more();
     await answer.ended;
   });
 
-  it("ends when the database says that its answer was closed", async () => {
+  it("ends at once when its answer was closed, whatever its assistant does or says", async () => {
     store.checkAnswer.mockResolvedValue("ended");
     store.endAnswer.mockResolvedValue(false);
     let signal: AbortSignal | undefined;
-    const answer = await run(async (_send, given) => {
-      signal = given;
-      await new Promise((resolve) => given.addEventListener("abort", resolve, { once: true }));
+    const answers: Produce[] = [
+      hangs,
+      // Ends without a word, or with the word for a complete answer.
+      async (_send, given) => void (await new Promise((resolve) => given.addEventListener("abort", resolve, { once: true }))),
+      async (send, given) => {
+        given.addEventListener("abort", () => send("done", {}), { once: true });
+        await new Promise(() => {});
+      },
+    ];
+    for (const produce of answers) {
+      vi.clearAllMocks();
+      const answer = await run(async (send, given, ...rest) => {
+        signal = given;
+        return produce(send, given, ...rest);
+      });
+      await vi.advanceTimersByTimeAsync(1_100);
+      await answer.ended;
+      expect(signal?.aborted).toBe(true);
+      expect(store.checkAnswer).toHaveBeenCalledTimes(1);
+      expect(types().at(-1)).toBe("RUN_ERROR");
+    }
+  });
+
+  it("does not wait for ever for a log that takes an event and never replies", async () => {
+    log.xaddRunEvent.mockReturnValue(new Promise(() => {}));
+    log.expireRunStream.mockReturnValue(new Promise(() => {}));
+    const answer = await run(async (send) => {
+      send("text", { content: "Only in the database" });
+      send("done", {});
     });
-    await vi.advanceTimersByTimeAsync(1_100);
-    await answer.ended;
-    expect(signal?.aborted).toBe(true);
-    expect(store.checkAnswer).toHaveBeenCalledTimes(1);
-    // The assistant returned without a word on its end. Its reader must not take
-    // the cut answer for a complete one.
-    expect(types().at(-1)).toBe("RUN_ERROR");
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(store.endAnswer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
+      runId: "r-1", reason: "error", content: expect.objectContaining({ content: "Only in the database" }),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(answer.ended).resolves.toEqual({ logComplete: false });
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {
