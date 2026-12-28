@@ -1517,3 +1517,17 @@ def test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_
     assert finalized["selectionMode"] == "interactive"
     assert _PICKED["artifactId"] in worked["user"]
     assert _OTHER["artifactId"] not in worked["user"]
+
+
+def test_stored_context_flow_matches_mount() -> None:
+    """The flow the host's route test reads is what the loader mounts, apart from
+    the screen of the select step: the fixture names a made-up one."""
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
+    )
+    mounted, _ = inject_context_subflows(fixture["installed"], "composite")
+    step = mounted["$referenced_components"]["left"]["$referenced_components"][
+        "context-detail-subflow"
+    ]["$referenced_components"]["ctx-detail-context_select_gate"]
+    step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
+    assert mounted == fixture["stored"]
