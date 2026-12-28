@@ -206,10 +206,19 @@ describe("what the client package offers", () => {
     ["a field inside another one", "; listing?: { title: string }", ["listing", "listing.title"]],
     ["a field of a list's entries", "; tiers?: Array<{ amount: number }>", ["tiers", "tiers.amount"]],
     ["a field of a mapped type", "; more?: Record<\"price\", number>", ["more", "more.price"]],
+    ["a date, without the members of a date", "; until?: Date", ["until"]],
     ["a place that takes any field", "; extra?: Record<string, unknown>", ["extra", "extra.*"]],
     ["a value of no stated type", "; extra?: unknown", ["extra", "extra.*"]],
   ])("a new input on the submission fails: %s", async (_, submitField, fields) => {
     expect(await findings({ [CLIENT]: client({ submitField }) })).toEqual(fields.map((f) => `  + submit takes the new field ${f}`));
+  });
+
+  it.each([
+    ["from a file of core", `import type { Price } from "../../../src/lib/price";`, "price"],
+    ["from a package that TypeScript cannot find", `import type { Price } from "@example/not-there";`, "*"],
+  ])("a field that the input takes over by \"extends\" fails: %s", async (_, line, field) => {
+    const files = { "src/lib/price.ts": "export interface Price { price: number }", [CLIENT]: line + client().replace("interface SubmitInput", "interface SubmitInput extends Price") };
+    expect(await findings(files)).toEqual([`  + submit takes the new field ${field === "*" ? "input.*" : field}`]);
   });
 
   it("a recorded function that calls another service fails", async () => {
@@ -235,8 +244,13 @@ describe("what the client package offers", () => {
     expect(r.findings).toEqual([expect.stringMatching(/http-client\.ts:\d+ sendAny$/)]);
   });
 
-  it("a call that goes round the one sending function fails", async () => {
-    const files = { [HTTP]: http({ more: `async function direct() { (await connect(resolveUrl())).callTool({ name: "price_set" }); }\nvoid direct;` }) };
+  it.each([
+    ["callTool", `(await connect(resolveUrl())).callTool({ name: "price_set" });`],
+    ["callTool taken out of the connection", `const { callTool } = await connect(resolveUrl()); await callTool({ name: "price_set" });`],
+    ["the sending function under another name", `const send = callMarketplaceTool; await send("price_set", {});`],
+    ["the sending function handed on", `await [callMarketplaceTool][0]("price_set", {});`],
+  ])("a call that goes round the one sending function fails: %s", async (_, source) => {
+    const files = { [HTTP]: http({ more: `async function direct() { ${source} }\nvoid direct;` }) };
     expect(await findings(files)).toEqual([expect.stringMatching(/http-client\.ts:\d+ direct$/)]);
   });
 });
@@ -282,6 +296,7 @@ describe("a new place that uses a function that has to leave", () => {
     const use = `+ ${FILE} :: src/app/other/panel.tsx#default`;
     expect(await uses(`import Any from "./panel";\nexport const P = () => <Any />;`, FILE, more)).toEqual([use, panel]);
     expect(await uses(`import { lazy } from "react";\nconst Late = lazy(() => import("./panel"));\nexport const P = () => <Late />;`, FILE, more)).toEqual([use, panel]);
+    expect(await uses(`import { lazy } from "react";\nconst Late = lazy(() => { return import("./panel"); });\nexport const P = () => <Late />;`, FILE, more)).toEqual([use, panel]);
   });
 
   it.each([
@@ -436,6 +451,20 @@ describe("against the base branch the list of what has to leave only shrinks", (
     const r = await against(RECORD, { ...RECORD, leaving: [{ ...approve, service: "price_set" }] }, files);
     expect(r.ok).toBe(false);
     expect(r.text).toContain("+ leaving approve calls price_set (was approve)");
+  });
+
+  it("a function that has to leave does not stay under another name", async () => {
+    const files = {
+      [CLIENT]: client().replace("approve(", "decide("),
+      [HTTP]: http().replace("approve: async", "decide: async"),
+      [ACTIONS]: null,
+      [BUTTON]: null,
+      [PAGE]: null,
+    };
+    const decide = { name: "decide", service: "approve", input: ["id"], reason: WHY };
+    const r = await against(RECORD, { ...RECORD, functions: [...RECORD.functions, decide], leaving: [], places: [] }, files);
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("+ functions decide calls approve (a service that has to leave)");
   });
 
   it("the files recorded for the address only get fewer", async () => {

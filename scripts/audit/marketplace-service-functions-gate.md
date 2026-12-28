@@ -32,6 +32,8 @@ record is compared with the one of the base branch.
    of each function, also inside other fields and lists.
 2. **Which service each function calls.** Every call goes through
    `callMarketplaceTool`; its first argument names the service.
+   Each offered function calls it itself: a helper of the package between the two
+   is reported.
 3. **Who uses a function that has to leave.** The code files under `src/` and
    `packages/*/src/`, without tests, stories and `.d.ts`. TypeScript resolves
    each import with the repository's `tsconfig.json`. A function or component
@@ -44,7 +46,7 @@ record is compared with the one of the base branch.
 4. **Who uses the address of the marketplace**: the exports with `onlyIn` in the
    record.
 
-It reads no words and compares no bare names.
+It reads no words. A use in core is found by its module and its type.
 
 | Written form | Read |
 |---|---|
@@ -53,22 +55,24 @@ It reads no words and compares no bare names.
 | a new entry in `exports` of its `package.json` | yes |
 | a new input field, inside another field, or of a list's entries | yes |
 | a field of a mapped type (`Record<"price", number>`) | yes |
-| an input field of any content (`Record<string, …>`, `unknown`) | yes |
+| a field taken over by `extends` from a type in another file | yes |
+| an input field of any content (`Record<string, …>`, `unknown`), and `extends` of a type that TypeScript cannot find | yes |
 | a recorded function that calls another service | yes |
 | `callMarketplaceTool("…")` in a function that is not offered | yes |
 | the service named by a constant | yes |
 | the service named by a parameter | yes, refused |
-| `callTool(…)` past `callMarketplaceTool` | yes, refused |
+| `callTool(…)` past `callMarketplaceTool`, also `const { callTool } = …` | yes, refused |
+| `callMarketplaceTool` as a value or under another name | yes, refused |
 | `client.approve(…)`, `client["approve"](…)` | yes |
 | `const { approve } = client`, also renamed | yes |
 | the client from another file, `Pick<Client, …>`, an optional client | yes |
 | a client typed by an interface of core that the client fits | yes |
-| another object with a function of the same name | no, it is not the client |
+| another object with a function of the same name | no, unless the client fits its type |
 | `import { action }`, also renamed, default or `import * as` | yes |
 | `await import(…)`, `import(…).then(…)`, `require(…)`, `lazy(() => import(…))` | yes |
 | `export { x } from`, also renamed, `export * from` | yes |
 | a component that uses the action, in another page | yes |
-| through a helper of the same file, `memo(…)`, an export list | yes |
+| a function of the file, also through a helper or `memo(…)`, exported in its declaration or in a list | yes |
 | a page in a folder named `test`; a package of core | yes |
 | the address of the marketplace in another file | yes |
 | a type (`import type`, `ReturnType<typeof …>`) | no, a type calls nothing |
@@ -86,8 +90,8 @@ It reads no words and compares no bare names.
 
 A finding is something that is not recorded, and an entry whose code is gone.
 Against the base branch `leaving`, `places` and `onlyIn` only shrink, a function
-in `leaving` calls the same service, and none moves from `leaving` to
-`functions`. A new function that stays is
+in `leaving` calls the same service, and neither it nor its service moves from
+`leaving` to `functions`. A new function that stays is
 added to `functions` with its reason; one that sets a price or a product or
 decides an approval is never added.
 
@@ -100,8 +104,12 @@ decides an approval is never added.
 - Other ways to the marketplace: an address written into a file of core is held
   by `core-outside-system-gate.mjs`; an address read from the environment is not
   read here.
-- A client whose type is lost: `any`, or a type that comes from a package outside
-  this repository.
+- A client whose type is lost: `any`, or a type that a package outside core gives,
+  as in `cache(() => createClient())` of React.
+- A client typed by a class or interface of core with a member the client does not
+  have, and a member chosen by a variable, `client[key]`.
+- What a file hands on as a chosen value, or as an imported name in its own export
+  list. That file is a place itself; the files that import from it are not followed.
 - A function that reaches a page as a value, through a list, a parameter or a
   field, and `import * as` that is passed on.
 - Another repository, and scripts and tests of this one.

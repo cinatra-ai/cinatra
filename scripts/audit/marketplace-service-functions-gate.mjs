@@ -101,23 +101,30 @@ function declarationsOf(st) {
 // ---------------------------------------------------------------------------
 // THE CLIENT PACKAGE: what it offers, and which service each function calls
 
+/** Is it declared in TypeScript's own files (a member of `Date` or `string`)? */
+const isBuiltIn = (d) => dirname(d.getSourceFile().fileName) === libDir;
+
+/** Does a type extend one that TypeScript cannot find? Its fields are then unknown. */
+const extendsUnknown = (checker, type) =>
+  (type.symbol?.declarations ?? []).some((d) => (d.heritageClauses ?? []).some((h) => h.types.some((t) => checker.getTypeAtLocation(t).flags & ts.TypeFlags.Any))) ||
+  (type.isClassOrInterface() && checker.getBaseTypes(type).some((t) => extendsUnknown(checker, t)));
+
 /** The input fields a type takes, as paths; `*` marks a place that takes any field. */
-function inputFields(checker, type, path, inPackage, out, seen = []) {
+function inputFields(checker, type, path, out, seen = []) {
   const under = (name) => (path ? `${path}.${name}` : name);
   if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
     out.add(under("*"));
   } else if (type.isUnion()) {
-    for (const t of type.types) if (!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) inputFields(checker, t, path, inPackage, out, seen);
+    for (const t of type.types) if (!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))) inputFields(checker, t, path, out, seen);
   } else if (checker.isArrayType(type) || checker.isTupleType(type)) {
-    for (const t of checker.getTypeArguments(type)) inputFields(checker, t, path, inPackage, out, seen);
+    for (const t of checker.getTypeArguments(type)) inputFields(checker, t, path, out, seen);
   } else if (type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection) && !type.getCallSignatures().length && !seen.includes(type)) {
-    if (checker.getIndexInfosOfType(type).length) out.add(under("*"));
+    if (checker.getIndexInfosOfType(type).length || extendsUnknown(checker, type)) out.add(under("*"));
     for (const p of checker.getPropertiesOfType(type)) {
-      // A field of a mapped type (`Record<"price", number>`) has no declaration of its own; one that is
-      // declared only outside the package is a member of a built-in type (`Date`), no field.
-      if (p.declarations?.length && !p.declarations.some(inPackage)) continue;
+      // A field of a mapped type (`Record<"price", number>`) has no declaration of its own.
+      if (p.declarations?.length && p.declarations.every(isBuiltIn)) continue;
       out.add(under(p.name));
-      inputFields(checker, checker.getTypeOfSymbol(p), under(p.name), inPackage, out, [...seen, type]);
+      inputFields(checker, checker.getTypeOfSymbol(p), under(p.name), out, [...seen, type]);
     }
   }
 }
@@ -169,14 +176,13 @@ export function readClient(root) {
   host.getSourceFile = (name, ...rest) => libFile(name) ?? getSourceFile(name, ...rest);
   const program = ts.createProgram([...new Set([...entries, ...files])], options, host);
   const checker = program.getTypeChecker();
-  const inPackage = (d) => files.includes(d.getSourceFile().fileName);
 
   const offered = new Map();
   const offer = (name, type) => {
     const input = offered.get(name) ?? new Set();
     for (const p of name === STAND_IN ? [] : type.getCallSignatures().flatMap((s) => s.getParameters())) {
       const fields = new Set();
-      inputFields(checker, checker.getTypeOfSymbol(p), "", inPackage, fields);
+      inputFields(checker, checker.getTypeOfSymbol(p), "", fields);
       for (const f of fields.size ? fields : [p.name]) input.add(f === "*" ? `${p.name}.*` : f);
     }
     offered.set(name, input);
@@ -193,7 +199,7 @@ export function readClient(root) {
       for (const holder of [type, ...[...type.getCallSignatures(), ...type.getConstructSignatures()].map((s) => s.getReturnType())]) {
         for (const p of checker.getPropertiesOfType(holder)) {
           const t = checker.getTypeOfSymbol(p);
-          if ((p.declarations ?? []).some(inPackage) && t.getCallSignatures().length) offer(p.name, t);
+          if (!(p.declarations ?? []).every(isBuiltIn) && t.getCallSignatures().length) offer(p.name, t);
         }
       }
     }
@@ -203,17 +209,19 @@ export function readClient(root) {
   let sends = 0;
   for (const file of files) {
     const sf = program.getSourceFile(file);
+    const add = (n, type) =>
+      services.push({ name: callerName(n), service: type?.isStringLiteral() ? type.value : null, at: `${relative(root, file)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}` });
+    for (const m of memberReads(sf)) {
+      if (m.name !== "callTool") continue;
+      if (callerName(m.node) === SENDER) sends += 1;
+      else add(m.node);
+    }
     each(sf, (n) => {
-      if (!ts.isCallExpression(n)) return;
-      const at = `${relative(root, file)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-      const name = callerName(n);
-      if (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "callTool") {
-        if (name === SENDER) sends += 1;
-        else services.push({ name, service: null, at });
-      } else if (ts.isIdentifier(n.expression) && n.expression.text === SENDER) {
-        const type = n.arguments[0] && checker.getTypeAtLocation(n.arguments[0]);
-        services.push({ name, service: type?.isStringLiteral() ? type.value : null, at });
-      }
+      if (!ts.isIdentifier(n) || n.text !== SENDER) return;
+      const { parent } = n;
+      if (ts.isCallExpression(parent) && parent.expression === n) add(parent, parent.arguments[0] && checker.getTypeAtLocation(parent.arguments[0]));
+      // The sender as a value, or under another name: the service it is called with cannot be read.
+      else if (!ts.isFunctionDeclaration(parent) && !((ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && !parent.propertyName)) add(n);
     });
   }
   if (!sends || !services.length) throw new ScannerError(`${CLIENT_DIR} has no function ${SENDER} that sends a call, so no service can be read`);
@@ -383,7 +391,7 @@ function importUses({ program, checker }, file, target, wanted) {
       // `require(...)` has no type here: its member is the one read of the call itself.
       if (ts.isIdentifier(node.expression)) for (const m of memberReads(file.sf)) if (wanted.has(m.name) && (m.of === node || m.of.parent.initializer === node)) uses.push(m);
       // `lazy(() => import(...))` takes the default export.
-      if (wanted.has("default") && ts.isArrowFunction(node.parent)) uses.push({ name: "default", node });
+      if (wanted.has("default") && (ts.isArrowFunction(node.parent) || ts.isReturnStatement(node.parent))) uses.push({ name: "default", node });
     }
   }
   return { uses, passed };
@@ -500,7 +508,9 @@ export function recordedGrowth(base, head) {
     if (e.service !== was.service) out.push(`leaving ${e.name} calls ${e.service} (was ${was.service})`);
     for (const f of e.input) if (!was.input.includes(f)) out.push(`leaving ${e.name} takes ${f} (new)`);
   }
+  const leavingServices = new Set([...leaving.values()].map((e) => e.service).filter(Boolean));
   for (const e of head.functions) {
+    if (leavingServices.has(e.service) && functions.get(e.name)?.service !== e.service) out.push(`functions ${e.name} calls ${e.service} (a service that has to leave)`);
     if (leaving.has(e.name)) out.push(`functions ${e.name} (moved from what has to leave)`);
     const was = functions.get(e.name)?.onlyIn;
     if (was && !e.onlyIn) out.push(`functions ${e.name} (its list of files is gone)`);
