@@ -369,6 +369,18 @@ describe("a publish card opens only after an approved review earlier in the same
     expect(parkedRows).toEqual([{ runGeneration: 1 }]);
   });
 
+  it.each([
+    ["the last step has no person's approval", () => [approved(5), { ...approved(6), reviewTaskId: "second", resolvedBy: null }]],
+    ["two steps have the same time", () => [approved(5), { ...approved(5), reviewTaskId: "second" }]],
+  ] as Array<[string, () => Review[]]>)("a person approved an earlier review, but %s: the run ends failed", async (_label, reviews) => {
+    listReviews.mockResolvedValue(reviews());
+    await reachPublishGate();
+    // red-first-expect: no items to show must fail the run
+    expect(transitions(), "no items to show must fail the run").toEqual([{ from: "running", to: "failed",
+      error: "publish_review_unread: the review before the publish could not be read" }]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
+  });
+
   it("an optional review its expiry settled 'approve' is no person's approval: the run ends stopped", async () => {
     // The expiry resolves an optional review 'approve' with a synthetic fingerprint and no person.
     const expired: Review = { ...approved(5), reviewTaskId: "optional", resolvedBy: null, fingerprint: "expiry:gate-optional" };
