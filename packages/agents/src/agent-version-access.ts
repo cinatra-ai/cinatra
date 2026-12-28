@@ -25,20 +25,24 @@ async function decide(
   if (!agentTemplateWithinOboCeiling(actor?.oboCeiling, agent)) return "denied";
   if (admin) return "allowed";
   if (agent.orgId !== orgId) return "denied";
+  // A user id that is not the caller's own does not make the caller a person.
+  const ownUserId = actor?.userId && !hasBorrowedUserId(actor) ? actor.userId : null;
+  if (ownUserId) {
+    // A person has to be a current member, with or without a setting.
+    // A membership can have a role outside the set recognized by the grants reader.
+    const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
+    if (!(await listAccessibleOrgIdsForUser(ownUserId, tx)).includes(orgId)) return "denied";
+  }
   if (!extension && agent.agentAuthPolicy === null) return "allowed";
-  // A setting names persons. A user id that is not the caller's own does not make it one.
-  if (!actor?.userId || hasBorrowedUserId(actor)) return "denied";
-
-  // A membership can have a role outside the set recognized by the grants reader.
-  const { listAccessibleOrgIdsForUser } = await import("@/lib/better-auth-db");
-  if (!(await listAccessibleOrgIdsForUser(actor.userId, tx)).includes(orgId)) return "denied";
+  // A setting names persons.
+  if (!actor || !ownUserId) return "denied";
   const policy = AgentAuthPolicySchema.safeParse(
     extension ? extension.policy : parseSetting(agent.agentAuthPolicy ?? ""),
   );
   if (!policy.success) return "unreadable";
 
   const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-  const standing = await resolveActorGrantsForUserInOrg(actor.userId, orgId, tx);
+  const standing = await resolveActorGrantsForUserInOrg(ownUserId, orgId, tx);
   const person = buildActorContextFromPrimitive(
     { ...actor, actorType: "human", platformRole: "member" }, orgId,
     { ...standing, actorOrganizationId: orgId, platformRole: "member" },

@@ -299,6 +299,46 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     for (const read of [mocks.transaction, mocks.outside, mocks.audit]) expect(read).not.toHaveBeenCalled();
   });
 
+  describe("for an agent without a setting", () => {
+    beforeEach(() => mocks.facts.mockResolvedValue({ ...facts, extension: undefined }));
+
+    it.each(["former", "outsider"])("refuses a person who is no current member: %s", async id => {
+      mocks.membership.mockImplementation((user: string) => user === "outsider" ? ["elsewhere"] : user === "former" ? [] : ["org"]);
+      await refused(call(tool, id));
+      expect(reads).not.toContain("answer");
+      expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        resourceId: "agent", operation: "read", decision: "denied", actorPrincipalId: id,
+      }));
+      expect(await call(tool, "member")).toMatchObject(found[tool]);
+    });
+
+    it("asks for no membership where no person calls", async () => {
+      expect(await call(tool, undefined)).toMatchObject(found[tool]);
+      expect(await call(tool, "former", { actorType: "a2a", source: "a2a" })).toMatchObject(found[tool]);
+      await mcpRequestContextStorage.run({ userId: "former", orgId: "org", userIsCaller: false }, async () => {
+        expect(await call(tool, "former")).toMatchObject(found[tool]);
+      });
+      expect(mocks.membership).not.toHaveBeenCalled();
+      await refused(call(tool, undefined, { orgId: "elsewhere" }));
+    });
+
+    it("allows a platform administrator who is no member", async () => {
+      mocks.membership.mockResolvedValue([]);
+      const run = { oboCeiling: [{ tier: "organization", id: "org" }] };
+      for (const extra of [{}, { platformRole: "platform_admin" }, { platformRole: "platform_admin", ...run }]) {
+        expect(await call(tool, "platform", extra)).toMatchObject(found[tool]);
+      }
+    });
+
+    it("reports a failed membership lookup without recording a refusal", async () => {
+      const error = new Error("membership unavailable");
+      mocks.membership.mockRejectedValue(error);
+      if (tool === "agent_get") expect(await call(tool, "member")).toEqual({ error: `Get failed: ${error.message}` });
+      else await expect(call(tool, "member")).rejects.toBe(error);
+      expect(mocks.audit).not.toHaveBeenCalled();
+    });
+  });
+
   it("allows a person whom the setting names through a project", async () => {
     const named = { ...policy, runListVisibility: ["project:plan"], runDataVisibility: ["project:plan"] };
     mocks.facts.mockResolvedValue({ ...facts, extension: { ...facts.extension, policy: named } });

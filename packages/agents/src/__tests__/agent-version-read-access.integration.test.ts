@@ -312,6 +312,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       const unset = await seedAgent("unset");
       await checkTool(tool, "member", unset, "found");
       await checkTool(tool, "stranger", unset, "not found");
+      // A person has to be a current member here too, a platform administrator not.
+      await checkTool(tool, "former", unset, "not found");
+      await checkTool(tool, "platformAdmin", unset, "found");
     });
 
     it(`${tool} gives an agent of one person to that person`, async () => {
