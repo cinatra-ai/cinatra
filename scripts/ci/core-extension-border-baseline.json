@@ -35,6 +35,7 @@
     "vendor-short-name-decision-in-core",
     "pack-flow-shape-in-core",
     "pack-named-core-tool-table",
+    "pack-named-value-in-core",
     "pack-identity-outside-product-roots",
     "pack-named-tool-name-set",
     "pack-slug-reversed-in-core",
@@ -693,6 +694,71 @@
       "rule": "pack-named-core-tool-table",
       "key": "src/lib/blog/mcp/registry.ts::blog_post_update",
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/agents/src/agent-creation-review.ts::lint_policy_agent_not_dispatched",
+      "reason": "A message code named after one of core's two fixed agent roles, which are named after two extensions. It stood in core when this rule landed (cinatra#4866). cinatra#8060 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_get",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_list",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/skills/src/skills-store.ts::skill-prefill-generation-${}",
+      "reason": "It stays: the job is core's own, core queues and runs it, and no extension brings it. It stood in core when this rule landed (cinatra#4866)."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
+      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/client/deterministic-client.ts::blog_post_update",
+      "reason": "Core's own blog tool, called by its client in core. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update",
+      "reason": "Core's own blog tool, a key of its handler map. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update_mixed_input",
+      "reason": "An error code of core's own blog tool. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
+      "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",
