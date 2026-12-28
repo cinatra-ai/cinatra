@@ -27,9 +27,10 @@ describe("§V — narrow column + §II detail header (nothing top-right)", () =>
     expect(VIEW).toContain("rounded-[15px]");
     expect(VIEW).toContain("extensionKindEmblem");
   });
-  it("binds the human displayName (never the package slug) in the italic display title", () => {
-    expect(VIEW).toContain("text-modal-title");
-    expect(VIEW).toContain("italic");
+  it("binds the human displayName (never the package slug) in the upright 24px title", () => {
+    expect(VIEW).toMatch(
+      /data-slot="extension-settings-name"\s+className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"/,
+    );
     expect(VIEW).toContain("{displayName}");
   });
   it("renders the '{Kind} by {Vendor}' byline", () => {

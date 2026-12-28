@@ -955,22 +955,21 @@ function DisconnectButton({
           size-3.5, so the glyph stays the same bare one the trigger draws). */}
       <AlertDialogContent className="data-[size=default]:max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] data-[size=default]:sm:max-w-[400px]">
         <div>
-          {/* The drawing's 15px title and 13px text (cinatra#4123) are the
-              named --text-confirm-title and --text-confirm-body roles. Each
-              stands on its own plain wrapper with a plain className, never
-              cn(): the app's tailwind-merge reads an unknown text-* token as a
-              colour, so inside the shared title's or description's cn() it
-              would drop the colour or lose to the primitive's text-lg/text-sm.
-              The title and the text take the wrapper's size through
-              text-[length:inherit] (the one bracket size the lint allows),
-              which tailwind-merge does read as a size, so the primitive's
-              text-lg/text-sm give way. It stands FIRST in each list: a size
+          {/* The title keeps the type of the shared title (18px, weight 500,
+              upright). The retro theme draws its own type on
+              data-title="connector-confirm" (retro.css). The 13px text
+              (cinatra#4123) is the named --text-confirm-body role. It stands on
+              its own plain wrapper with a plain className, never cn(): the
+              app's tailwind-merge reads an unknown text-* token as a colour, so
+              inside the shared description's cn() it would drop the colour or
+              lose to the primitive's text-sm. The text takes the wrapper's size
+              through text-[length:inherit] (the one bracket size the lint
+              allows), which tailwind-merge does read as a size, so the
+              primitive's text-sm gives way. It stands FIRST in the list: a size
               class displaces an EARLIER leading-* in tailwind-merge. */}
-          <div className="text-confirm-title">
-            <AlertDialogTitle className="text-[length:inherit] mb-[10px] border-b border-line-strong pb-[9px] font-display leading-normal font-extrabold text-foreground italic">
-              Disconnect connector?
-            </AlertDialogTitle>
-          </div>
+          <AlertDialogTitle data-title="connector-confirm" className="mb-[10px] border-b border-line-strong pb-[9px] text-foreground">
+            Disconnect connector?
+          </AlertDialogTitle>
           <div className="text-confirm-body">
             <AlertDialogDescription className="text-[length:inherit] leading-[1.55]">
               Disconnect this connector and remove its saved configuration? It will stop working
@@ -1463,7 +1462,7 @@ function HelpSection({ field, installId }: { field: AdvisoryField; installId: st
   const ready = useAdvisoryReady(installId, field.probeActionId);
   return (
     <section data-testid="help-section" className="flex flex-col gap-1">
-      <h3 className="m-0 font-display text-sm font-semibold leading-5 text-foreground">{field.label}</h3>
+      <h3 data-slot="connector-help-heading" className="m-0 font-sans text-sm font-medium leading-5 text-foreground">{field.label}</h3>
       <p className="m-0 font-sans text-sm leading-6 text-muted-foreground">
         {ready === null ? null : ready ? field.whenReady : field.whenNotReady}
       </p>

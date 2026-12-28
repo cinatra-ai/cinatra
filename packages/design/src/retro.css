@@ -2540,6 +2540,61 @@
   margin-top: -0.5rem;
 }
 
+/* The other titles of the application (cinatra#6724): the retro theme draws
+   them in the display face, italic 800. The components hold the type of the
+   default theme (sans, upright). */
+[data-theme="retro"] :is(
+  [data-slot="chat-greeting"],
+  [data-slot="extension-card-chip-name"],
+  [data-slot="extension-card-name"],
+  [data-slot="extension-settings-name"],
+  [data-slot="fixture-wordmark"],
+  [data-slot="marketplace-detail-title"],
+  [data-slot="marketplace-modal-name"],
+  [data-slot="marketplace-rating-average"],
+  [data-slot="marketplace-review-initials"],
+  [data-slot="scope-assignment-name"],
+  [data-title="connector-confirm"]
+) {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+}
+
+/* The heading of a Help section is upright in the retro theme too: the display
+   face at weight 600. */
+[data-theme="retro"] [data-slot="connector-help-heading"] {
+  font-family: var(--font-display);
+  font-weight: 600;
+}
+
+/* The sizes of the retro drawing, where the default theme has another size. */
+[data-theme="retro"] :is(
+  [data-slot="extension-settings-name"],
+  [data-slot="marketplace-modal-name"],
+  [data-slot="scope-assignment-name"]
+) {
+  font-size: var(--modal-title-size);
+}
+[data-theme="retro"] [data-slot="marketplace-detail-title"] {
+  letter-spacing: var(--title-tracking-tight);
+}
+[data-theme="retro"] [data-slot="marketplace-rating-average"] {
+  font-size: var(--rating-average-size);
+}
+[data-theme="retro"] [data-title="connector-confirm"] {
+  font-size: var(--text-confirm-title);
+  line-height: 1.5;
+}
+
+/* The drop-cap of the two-column prose: the display face, italic 800, 34px. */
+[data-theme="retro"] .liner-notes > p:first-of-type::first-letter {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 800;
+  font-size: 2.125rem;
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

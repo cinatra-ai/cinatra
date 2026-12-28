@@ -204,7 +204,7 @@ function ExtensionCardChip({
           />
         ) : null}
       </div>
-      <div className="font-display text-[20px] font-extrabold italic leading-tight tracking-tight">
+      <div data-slot="extension-card-chip-name" className="font-sans text-[20px] font-semibold leading-tight tracking-tight">
         {name}
       </div>
     </div>
@@ -215,7 +215,7 @@ function ExtensionCardChip({
  * Marketplace listing-card banner (design spec §IV). The coloured banner area
  * (category colour, min-h 96px) lays the 46×46 SQUARE icon tile and the
  * human-readable name out side by side — the name lives INSIDE the banner
- * (Archivo italic-800, 18px, line-clamp 3), not beneath the emblem (that is the
+ * (sans 600, 18px, line-clamp 3; retro.css draws the retro type), not beneath the emblem (that is the
  * §V running-agent chip). The icon tile resolves a fallback chain: a hosted
  * square icon URL → else the kind/vendor `emblem` (the caller resolves
  * icon → vendor-logo → kind-emblem before passing `iconUrl`/`emblem`).
@@ -273,11 +273,11 @@ export function ExtensionCardListingBanner({
       <div
         data-slot="extension-card-name"
         className={cn(
-          "line-clamp-3 min-w-0 font-display text-listing-title font-extrabold italic",
+          "line-clamp-3 min-w-0 font-sans text-listing-title font-semibold",
           // Reserve room for the top-right badge overlay so a long, line-clamped
           // name never runs underneath the badges. Without badges, the italic
           // overhang safe-area (cinatra#2409) keeps the final right-leaning
-          // glyph clear of `line-clamp`'s overflow clip; the badge reservation
+          // glyph of the retro theme clear of `line-clamp`'s overflow clip; the badge reservation
           // is a superset of that safe-area, so exactly one of the two applies.
           badges ? "pr-20" : "italic-overhang-safe",
         )}

@@ -137,7 +137,7 @@
 }
 
 /* Liner-notes utility.
-   Liner-notes prose uses 2-column flow, a burgundy italic-800 drop-cap,
+   Liner-notes prose uses 2-column flow, a drop-cap in the logo colour,
    and JetBrains Mono first-line small-caps. Use for run summaries and
    campaign retrospective prose; never for body chrome. Falls back gracefully
    when the container is too narrow for 2 columns. */
@@ -154,13 +154,12 @@
   margin: 0 0 0.85em 0;
 }
 .liner-notes > p:first-of-type::first-letter {
-  /* Burgundy italic-800 drop-cap, 34px */
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-style: italic;
+  /* Upright drop-cap: sans 600, 36px. The retro theme draws its own (retro.css). */
+  font-family: var(--font-sans);
+  font-weight: 600;
   color: var(--logo-color);
   float: left;
-  font-size: 2.125rem; /* 34px per spec */
+  font-size: 2.25rem;
   line-height: 0.85;
   padding: 0.05em 0.12em 0 0;
   margin: 0.02em 0.04em 0 0;

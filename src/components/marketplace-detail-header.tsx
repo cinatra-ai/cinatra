@@ -196,8 +196,9 @@ export function MarketplaceDetailHeader({
           </span>
         </div>
         <h1
+          data-slot="marketplace-detail-title"
           className={cn(
-            "relative font-display text-page-title-md font-extrabold italic text-balance",
+            "relative font-sans text-page-title-md font-semibold tracking-normal text-balance",
             // Over a banner image the name sits on the `foreground`-token scrim
             // — use the contrasting `background` token (no raw palette) so it
             // reads against the scrim in both themes.

@@ -454,15 +454,15 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     for (const token of ["border-b", "border-line-strong", "pb-[9px]", "mb-[10px]"]) {
       expect(tokens, `the title carries ${token}`).toContain(token);
     }
-    // cinatra#4123: the title and the text each stand in their own size
-    // wrapper, the two wrappers side by side in the one plain block.
-    const block = title.parentElement!.parentElement!;
+    // cinatra#4123: the text stands in its own size wrapper, directly after
+    // the title in the one plain block.
+    const block = title.parentElement!;
     expect(description.parentElement!.parentElement).toBe(block);
-    expect(title.parentElement!.nextElementSibling).toBe(description.parentElement);
+    expect(title.nextElementSibling).toBe(description.parentElement);
     // No other line: no etched rule after the text (above the buttons), none
     // on the text block, the description or the button row.
     expect(dialog.querySelectorAll('.divider-etched-after, .divider-etched, [data-slot="alert-dialog-header"]')).toHaveLength(0);
-    for (const element of [block, title.parentElement!, description.parentElement!, description, footer]) {
+    for (const element of [block, description.parentElement!, description, footer]) {
       expect(classesOf(element).filter((token) => /^border(-[trblxy])?$/.test(token))).toEqual([]);
     }
     expect(tokenIn(".cinatra", "--line-strong")).toBe("#15213a");
@@ -517,13 +517,15 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
     expect(tokenIn(".cinatra", "--destructive")).toBe("var(--cinatra-red)");
   });
 
-  it('"font-style: italic; font-weight: 800; color: var(--ink)" over "color: var(--muted); line-height: 1.55": the title in the display face, the text muted', async () => {
+  it('"font-style: italic; font-weight: 800" from retro.css on the title, "color: var(--ink)" over "color: var(--muted); line-height: 1.55": the title in ink, the text muted', async () => {
     const { title, description } = await openDisconnectConfirm();
+    // The component holds the type of the shared title: weight 500, upright.
+    // titles-from-the-theme-6724.test.ts reads the retro rule for this mark.
+    expect(title.getAttribute("data-title")).toBe("connector-confirm");
     const titleTokens = classesOf(title);
-    for (const token of ["font-display", "italic", "font-extrabold", "text-foreground", "leading-normal"]) {
+    for (const token of ["font-medium", "text-foreground"]) {
       expect(titleTokens, `the title carries ${token}`).toContain(token);
     }
-    expect(titleTokens).not.toContain("font-semibold");
     expect(classesOf(description)).toEqual(expect.arrayContaining(["text-muted-foreground", "leading-[1.55]"]));
     expect(tokenIn(".cinatra", "--foreground")).toBe("#15213a");
     expect(tokenIn(".cinatra", "--muted-foreground")).toBe("#5a6477");
@@ -548,19 +550,21 @@ describe("SchemaConfigConnectorSetup — the disconnect confirmation as §II dra
 //   the title   "font-size: 15px"
 //   the text    "font-size: 13px; color: var(--muted); line-height: 1.55"
 //
+// The title has that size under the retro theme only (cinatra#6724): the
+// default theme keeps the 18px of the shared title.
 // The sizes are the named roles --text-confirm-title and --text-confirm-body,
 // in BOTH token tables. The app lint bans a bracket size (text-[15px]) and the
 // app's plain tailwind-merge reads an unknown text-* token as a colour, so a
-// role token handed to the shared title's cn() would drop the title's colour
-// or lose to the primitive's text-lg. The role therefore stands on a plain
-// wrapper, and the title and the text take it through text-[length:inherit],
-// which tailwind-merge reads as a size: the primitive's text-lg and text-sm
-// are gone from the rendered class list.
+// role token handed to the shared text's cn() would drop the text's colour
+// or lose to the primitive's text-sm. The role therefore stands on a plain
+// wrapper, and the text takes it through text-[length:inherit], which
+// tailwind-merge reads as a size: the primitive's text-sm is gone from the
+// rendered class list.
 // ---------------------------------------------------------------------------
 
 const THEME = readFileSync(join(process.cwd(), "packages/design/src/theme.css"), "utf8");
 
-describe("SchemaConfigConnectorSetup — the confirmation's 15px title and 13px text (cinatra#4123)", () => {
+describe("SchemaConfigConnectorSetup — the confirmation's title and its 13px text (cinatra#4123, cinatra#6724)", () => {
   for (const [table, text] of [
     ["src/app/globals.css", GLOBALS],
     ["packages/design/src/theme.css", THEME],
@@ -571,16 +575,14 @@ describe("SchemaConfigConnectorSetup — the confirmation's 15px title and 13px 
     });
   }
 
-  it('"font-size: 15px": the title takes the --text-confirm-title role and the shared text-lg gives way', async () => {
+  it('the title keeps the text-lg of the shared title; "font-size: 15px" is a rule of retro.css with the --text-confirm-title role', async () => {
     const { title } = await openDisconnectConfirm();
-    expect(classesOf(title.parentElement!)).toEqual(["text-confirm-title"]);
     const tokens = classesOf(title);
-    expect(tokens).toContain("text-[length:inherit]");
-    expect(tokens.filter((token) => /^text-(xs|sm|base|lg|xl|\d?xl|\[)/.test(token))).toEqual(["text-[length:inherit]"]);
-    // The colour and the title's own line height survive the merge.
-    for (const token of ["text-foreground", "leading-normal", "italic", "font-extrabold"]) {
-      expect(tokens, `the title keeps ${token}`).toContain(token);
-    }
+    expect(tokens.filter((token) => /^text-(xs|sm|base|lg|xl|\d?xl|\[)/.test(token))).toEqual(["text-lg"]);
+    const retro = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8");
+    const rule = /\[data-theme="retro"\] \[data-title="connector-confirm"\] \{([^}]*)\}/.exec(retro)?.[1] ?? "";
+    expect(rule).toContain("font-size: var(--text-confirm-title);");
+    expect(rule).toContain("line-height: 1.5;");
   });
 
   it('"font-size: 13px; color: var(--muted); line-height: 1.55": the text takes the --text-confirm-body role and the shared text-sm gives way', async () => {

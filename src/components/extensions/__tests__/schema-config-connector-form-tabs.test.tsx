@@ -192,8 +192,10 @@ describe("SchemaConfigConnectorForm — tabbed surface", () => {
     for (const section of prose.querySelectorAll('[data-testid="help-section"]')) {
       expect(section.classList.contains("gap-1")).toBe(true); // heading-over-paragraph 4px.
       const heading = section.querySelector("h3")!;
-      expect(heading.className).toContain("font-display"); // Archivo: drawing --font-sans, app --font-display.
-      expect(heading.className).toContain("font-semibold");
+      // The default theme: sans, weight 500. retro.css draws the retro face on the slot.
+      expect(heading.getAttribute("data-slot")).toBe("connector-help-heading");
+      expect(heading.className).toContain("font-sans");
+      expect(heading.className).toContain("font-medium");
       expect(heading.className).toContain("leading-5");
       expect(section.querySelector("p")?.className).toContain("leading-6");
     }

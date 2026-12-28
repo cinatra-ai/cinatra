@@ -1065,7 +1065,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
               <div className="-translate-y-[30px]"><DancingRobot /></div>
               <div className="flex w-full flex-col items-center gap-8 -mt-[120px]">
               <div className="flex flex-col items-center gap-3">
-                <h1 className="text-center font-display italic font-extrabold text-balance text-hero-title text-foreground">
+                <h1 data-slot="chat-greeting" className="text-center font-sans font-semibold text-balance text-hero-title text-foreground">
                   {chatEmptyStateCaption(initialMode, greeting)}
                 </h1>
               </div>

@@ -473,8 +473,8 @@ function ModalHero({
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        {/* §V title: Archivo (display) italic 800 23px ink — the named
-            `text-modal-title` token (globals.css @theme). Prefer the
+        {/* The title of the detail header: sans 600, 24px, upright. The retro
+            theme draws its own title type on this slot (retro.css). Prefer the
             caller-supplied human-readable name (the Installed page hydrates it
             from the per-kind manifest displayName); the fetched storefront
             title is the fallback. Never the raw package slug (owner ruling:
@@ -483,7 +483,7 @@ function ModalHero({
             field binds the manifest displayName, never the package slug. */}
         <h2
           data-slot="marketplace-modal-name"
-          className="font-display text-modal-title font-extrabold italic text-foreground"
+          className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"
         >
           {card.displayName || detail.displayName}
         </h2>
@@ -722,14 +722,17 @@ function ReviewsTab({ detail }: { detail: MarketplaceDetailView }) {
           </ul>
         )}
       </div>
-      {/* §V rating summary: italic-800 average beside the star row, then the
+      {/* §V rating summary: the average beside the star row, then the
           5→1 histogram (amber fills on the muted track). */}
       <div className="w-full shrink-0 md:w-[210px]">
         <h3 className="mb-3.5 text-base font-bold text-foreground">Rating summary</h3>
         <div className="flex items-center gap-4">
-          {/* §V average numeral: Archivo italic 800 40px ink at line-height 1
-              — the named `text-rating-average` token (globals.css @theme). */}
-          <span className="font-display text-rating-average font-extrabold italic text-foreground">
+          {/* The average: sans 600, 36px at line-height 1, upright. The retro
+              theme draws its own numeral on this slot (retro.css). */}
+          <span
+            data-slot="marketplace-rating-average"
+            className="font-sans text-4xl leading-none font-semibold text-foreground"
+          >
             {ratingSummary.average.toFixed(1)}
           </span>
           <span>
@@ -768,7 +771,8 @@ function ReviewItem({ review, isLast }: { review: MarketplaceDetailReview; isLas
     <li className={cn("flex gap-3.25 py-3.75", !isLast && "border-b border-line")}>
       <span
         aria-hidden="true"
-        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-display text-sm font-extrabold italic"
+        data-slot="marketplace-review-initials"
+        className="flex size-9.5 shrink-0 items-center justify-center rounded-full font-sans text-sm font-normal"
         style={{ background: bg, color: fg }}
       >
         {reviewInitials(review.author)}

@@ -226,7 +226,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
           </div>
           <h1
             data-slot="scope-assignment-name"
-            className="mt-1.5 font-display text-modal-title font-extrabold italic text-foreground"
+            className="mt-1.5 font-sans text-page-title-md font-semibold tracking-normal text-foreground"
           >
             {model.displayName}
           </h1>
