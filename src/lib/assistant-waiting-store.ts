@@ -128,7 +128,8 @@ const readState = ({ threadId, place }: WaitingLane, messageId = "", more = "") 
   values: [threadId, place, sentRowId(buildLegacyMirrorTurnId(threadId, messageId))],
 });
 
-/** The messages that wait, in their order. Empty also when the conversation is gone. */
+/** The messages that wait, in their order. Empty also when the conversation is gone.
+ *  @internal Only tests call it yet: the addresses come with a later pull request of cinatra#7965. */
 export async function readWaitingMessages(lane: WaitingLane): Promise<WaitingMessage[]> {
   ensurePostgresSchema();
   const [found] = await run([readState(lane)]);
@@ -248,7 +249,8 @@ const laneOf = (first: boolean, alone: boolean): string => `
     ORDER BY a.created_at DESC, a.id DESC LIMIT 1), l.passed_turn_id)`;
 
 /** Store a message as the last one that waits, and pin its files. It is always the
- *  message of a person, whatever its content says. */
+ *  message of a person, whatever its content says.
+ *  @internal Only tests call it yet: the addresses come with a later pull request of cinatra#7965. */
 export async function addWaitingMessage(
   input: WaitingLane & Omit<WaitingMessage, "editingBy" | "beingEdited" | "refused"> & {
     /** The message that shows the answer that the page saw running. The new message shares the
@@ -331,7 +333,8 @@ export type ChangedMessage =
   /** It does not wait: it was deleted, or the conversation is gone. */
   | "not-waiting";
 
-/** Change a message that waits. Its place in the order stays. */
+/** Change a message that waits. Its place in the order stays.
+ *  @internal Only tests call it yet: the addresses come with a later pull request of cinatra#7965. */
 export async function changeWaitingMessage(
   input: WaitingLane & { id: string; page: string; change: WaitingChange },
 ): Promise<ChangedMessage> {
