@@ -731,7 +731,7 @@ async function driveTurn(args: {
       // skill-delivery record so an MCP-driven chat turn is as auditable as a
       // browser one.
       turnIdentity: { turnId, runId },
-      signal: abort.signal,
+      stopSignal: abort.signal,
       beforeTool: keeping.beforeTool,
       send: (event, data) => {
         if (order) return;
