@@ -34,6 +34,7 @@ import "server-only";
 import { AuthzError } from "@/lib/authz";
 import type { ActorContext } from "@/lib/authz";
 import {
+  hasLiveConnectionIdentity,
   listNangoConnectionsByConnector,
   type NangoConnectionIdentity,
 } from "@cinatra-ai/extensions/connection-identity-store";
@@ -76,6 +77,13 @@ function getSavedNangoConnectionRecord(
   return (
     listSavedNangoConnections(connectorKey).find((r) => r.connectionId === connectionId) ?? null
   );
+}
+
+/** Is there any connection under this key? A live identity without its saved record
+ * counts: that connection is broken, not missing. Says nothing about who may use it. */
+export async function hasConnection(connectorKey: string): Promise<boolean> {
+  if (listSavedNangoConnections(connectorKey as NangoConnectorKey).length > 0) return true;
+  return hasLiveConnectionIdentity(connectorKey);
 }
 
 /** Resolve the blob address for an AUTHORIZED identity row. A live identity

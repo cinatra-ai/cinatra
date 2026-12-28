@@ -9,8 +9,10 @@ import type { ActorContext } from "@/lib/authz";
 import type { NangoConnectionIdentity } from "@cinatra-ai/extensions/connection-identity-store";
 
 const listNangoConnectionsByConnector = vi.fn();
+const hasLiveConnectionIdentity = vi.fn();
 vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
   listNangoConnectionsByConnector: (...a: unknown[]) => listNangoConnectionsByConnector(...a),
+  hasLiveConnectionIdentity: (...a: unknown[]) => hasLiveConnectionIdentity(...a),
 }));
 
 // No connector declares a key here: every row stays with the package it names (cinatra#5317).
@@ -51,6 +53,7 @@ vi.mock("@/lib/authz/audit", () => ({
 }));
 
 import {
+  hasConnection,
   resolveConnectionForUse,
   AmbiguousSharedConnectionError,
   NoUsableConnectionError,
@@ -216,3 +219,23 @@ describe("blob address + caching contract", () => {
   });
 });
 
+// red-first-expect: hasConnection is not a function
+it("says whether there is any connection under a key", async () => {
+  listSavedNangoConnections.mockReturnValue([]);
+  hasLiveConnectionIdentity.mockResolvedValue(false);
+  expect(await hasConnection("github")).toBe(false);
+  // Registered without a saved record: broken, not missing.
+  hasLiveConnectionIdentity.mockResolvedValue(true);
+  expect(await hasConnection("github")).toBe(true);
+  expect(hasLiveConnectionIdentity).toHaveBeenLastCalledWith("github");
+  // Saved without an identity.
+  hasLiveConnectionIdentity.mockResolvedValue(false);
+  listSavedNangoConnections.mockReturnValue([{ connectionId: "c-1" }]);
+  expect(await hasConnection("github")).toBe(true);
+  // A store that cannot be read is no answer.
+  listSavedNangoConnections.mockImplementationOnce(() => { throw new Error("not wired"); });
+  await expect(hasConnection("github")).rejects.toThrow("not wired");
+  listSavedNangoConnections.mockReturnValue([]);
+  hasLiveConnectionIdentity.mockRejectedValue(new Error("unreadable"));
+  await expect(hasConnection("github")).rejects.toThrow("unreadable");
+});
