@@ -24,6 +24,10 @@ import { randomUUID } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
+import {
+  proposalConsumeKey,
+  verifyTriggerScheduleProposalTokenDetailed,
+} from "@/lib/trigger-schedule-proposal-token";
 // The PURE title-slug allocator core (cinatra#1878 W3, AC#2). Zero-dep leaf —
 // keeps this sync store sync (reaches no async-root import); the container-scoped
 // atomic mint below drives it against the `assistant_threads_container_slug_uniq`
@@ -1547,10 +1551,66 @@ export function findAssistantTurnForAgentRun(
   return row ? mapAssistantTurnRow(row) : null;
 }
 
+const SCHEDULE_CARD_VIEW_TYPE = "trigger_schedule_proposal";
+
+/**
+ * The chat that shows the schedule card a run was confirmed on. Confirm creates
+ * the run, so no turn names it; the record of Confirm names the person and the
+ * proposal.
+ *
+ * The query only picks the person's own chats that name a schedule card anywhere.
+ * Whether a chat SHOWS the card is answered by `reconstructThreadPayload`, the
+ * reading the chat itself is served from. Newest chat first, up to the first hit.
+ * A changed or expired card keeps its proposal, so both still count.
+ */
+function readConfirmedProposalThread(agentRunId: string): Record<string, unknown> | null {
+  const id = agentRunId.trim();
+  if (!id) return null;
+  try {
+    const schema = schemaIdent();
+    const [res] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      queries: [
+        {
+          text: `SELECT th.id AS thread_row_id, th.assistant_package, th.instance_id, th.title_slug,
+                        c.consume_key, c.consumed_by, c.org_id
+                 FROM "${schema}"."trigger_schedule_proposal_consumes" c
+                 JOIN "${schema}"."assistant_threads" th ON th.owner_user_id = c.consumed_by
+                 WHERE c.run_id = $1
+                   AND EXISTS (SELECT 1 FROM "${schema}"."assistant_turns" tt
+                               WHERE tt.thread_id = th.id
+                                 AND tt.content::text LIKE '%${SCHEDULE_CARD_VIEW_TYPE}%')
+                 ORDER BY th.updated_at DESC, th.id`,
+          values: [id],
+        },
+      ],
+    });
+    return res.rows.find((row) => showsConfirmedCard(row)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function showsConfirmedCard(row: Record<string, unknown>): boolean {
+  const messages = reconstructThreadPayload(String(row.thread_row_id))?.messages;
+  if (!Array.isArray(messages)) return false;
+  return messages.filter(isRecord).some((message) =>
+    [...allLifecycleViewRefsOf(message)].some((view) => {
+      if (!view.startsWith(`${SCHEDULE_CARD_VIEW_TYPE}|`)) return false;
+      const verified = verifyTriggerScheduleProposalTokenDetailed({
+        token: view.slice(SCHEDULE_CARD_VIEW_TYPE.length + 1),
+        expectedUserId: String(row.consumed_by),
+        expectedOrgId: String(row.org_id),
+      });
+      return verified.outcome !== "refused" && proposalConsumeKey(verified.proposal.nonce) === row.consume_key;
+    }),
+  );
+}
+
 export function findChatConversationPathForAgentRun(
   agentRunId: string,
 ): string | null {
-  const row = readAgentRunTurnRow(agentRunId);
+  const row = readAgentRunTurnRow(agentRunId) ?? readConfirmedProposalThread(agentRunId);
   if (!row) return null;
   return buildChatThreadPath({
     id: String(row.thread_row_id),
