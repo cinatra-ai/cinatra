@@ -70,8 +70,9 @@ describe("the allowed card names the step the run goes on with", () => {
     expect(state).not.toHaveProperty("runningStepName");
   });
 
-  it("tells no name once the run paused again and went on", async () => {
-    const state = await card("running", 7);
+  // 6: the next pause, stopped there and resumed, which raises nothing; 7: that pause answered.
+  it.each([6, 7])("tells no name once the run paused again and went on (pause generation %i)", async (generation) => {
+    const state = await card("running", generation);
     expect(state).toMatchObject({ state: "approved", deciderName: "Ana" });
     expect(state).not.toHaveProperty("runningStepName");
   });

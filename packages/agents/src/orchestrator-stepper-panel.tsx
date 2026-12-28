@@ -3320,11 +3320,14 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // the run's status moves, so a `running` status beside a `pending` read is the same pause).
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
   // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). After "Allow" it is the step the person allowed, which
-  // is no entry of the step list; a step without a name reads "Running", or "Paused" while the run is paused. A paused run
-  // never takes the allowed step's name: the last read may still hold it.
+  // is no entry of the step list; a step without a name reads "Running", or "Paused" while the run is paused. Only a running
+  // run takes the allowed step's name, and never from an answer that was already held when the run waited for a person:
+  // a failed read keeps the last answer, and that name belongs to the step before the wait.
+  const [answerBeforeWait, setAnswerBeforeWait] = useState<typeof publishRead.state>(null);
+  if (status === "pending_approval" && answerBeforeWait !== publishRead.state) setAnswerBeforeWait(publishRead.state);
   const spinnerLabel =
     (publishRead.state?.state === "approved"
-      ? status !== "stopped" && publishRead.state.runningStepName
+      ? status === "running" && publishRead.state !== answerBeforeWait && publishRead.state.runningStepName
       : stepperSteps.find((s) => s.index === spinnerStepIndex)?.label) || (status === "stopped" ? "Paused" : "Running");
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);

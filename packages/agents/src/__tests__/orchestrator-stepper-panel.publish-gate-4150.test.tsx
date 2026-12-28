@@ -445,6 +445,36 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     await waitFor(() => expect(container.textContent).toContain("Agent paused at current step."));
     await waitFor(() => expect(title(), "A paused run is not named as running").toBe(name));
   });
+
+  it("a run that asked something new does not take the allowed step's name again while the card's reads fail", async () => {
+    let readsFail = false;
+    const go = async (status: string) => {
+      streamState.status = status;
+      row.status = status;
+      await rerenderPanel();
+    };
+    row.status = "running";
+    streamState.status = "running";
+    publishStateMock.mockImplementation(async () => {
+      if (readsFail) throw new Error("the card could not be read");
+      return { ...PENDING, state: "approved", deciderName: "Ana", runningStepName: "Create the list" };
+    });
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running" });
+    const title = () => container.querySelector('[data-slot="card-title"]')?.textContent;
+    // red-first-expect: The running step is named by its name
+    await waitFor(() => expect(title(), "The running step is named by its name").toBe("Create the list"));
+    readsFail = true;
+    const before = publishStateMock.mock.calls.length;
+    await go("pending_approval");
+    await go("running");
+    expect(publishStateMock.mock.calls.length).toBeGreaterThan(before);
+    expect(title(), "The name of the step before the question came back").toBe("Running");
+    // The next read that lands is about the run as it is now.
+    readsFail = false;
+    await go("queued");
+    await go("running");
+    await waitFor(() => expect(title()).toBe("Create the list"));
+  });
 });
 
 // cinatra#4758: THE DECIDE DOOR on the stepper panel (a publishing flow run on the run page).
