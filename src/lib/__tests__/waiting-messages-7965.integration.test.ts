@@ -871,7 +871,8 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
     it.each<[string, { silent: RegExp; cut?: RegExp; assistant?: string; lanes?: number; most: number }]>([
       ["the person", { silent: /from "member"/i, most: 2 }],
       ["the projects of the person, one of two broken", { silent: /from public\."teamMember" tm\s+where tm\."userId" = /i, cut: /from public\.member m\s+where m\."userId" = /i, most: 4 }],
-      ["the chosen assistant", { silent: /select "handle".* from [^ ]*"assistant_handles"/i, assistant: "writer", most: 2 }],
+      // It keeps one. The rights before it are read with two at a time.
+      ["the chosen assistant", { silent: /select "handle".* from [^ ]*"assistant_handles"/i, assistant: "writer", most: 4 }],
       ["the assistants of the person, three at once", { silent: /from [^ ]*"assistant_(tag_alias|audience|pause)"/i, assistant: "writer", most: 6 }],
       ["these assistants for one message, one of three broken", { silent: /from [^ ]*"assistant_(tag_alias|audience)"/i, cut: /from [^ ]*"assistant_pause"/i, assistant: "writer", lanes: 1, most: 3 }],
     ])("leaves connections to the pages when Postgres is silent at the read of %s, and sends all when it is well", async (_what, { silent, cut, assistant, lanes = 12, most }) => {
