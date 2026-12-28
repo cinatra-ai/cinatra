@@ -468,9 +468,9 @@ export async function holdLane(
 /**
  * A person pressed "Stop" for an answer, named by its run or by the message that shows it.
  * What waits stays for the person, ALSO WHEN THE ANSWER HAD JUST ENDED: then its row learns of
- * the stop here, for a message that was written before and comes only now. Only the last
- * answer that had the place counts, and only when nothing was sent after it: an answer that
- * already runs has a "Stop" of its own.
+ * the stop here, for a message that was written before and comes only now. The hold also
+ * takes a "Send now" back. Only the last answer that had the place counts, and only when
+ * nothing was sent after it: an answer that already runs has a "Stop" of its own.
  */
 export async function holdAfterStop(input: { threadId: string; answer: string }): Promise<void> {
   for (let tries = 0; tries < MAX_TRIES; tries++) {

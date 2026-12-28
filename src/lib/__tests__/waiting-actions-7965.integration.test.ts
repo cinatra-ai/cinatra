@@ -264,6 +264,17 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     expect(shown(thread)).toEqual(["question 1", "[answer 1]", "text of m-1", "[re text of m-1]"]);
   });
 
+  it("stores a question whose answer was taken away, because the person asks it again", async () => {
+    const thread = await conversation();
+    const first = await question(thread);
+    await first.end();
+    await db.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+    const second = await question(thread, 2);
+    expect(await add(thread, "q-1", "a-2")).toBe("202 added");
+    expect(await call("one", "DELETE", thread, "q-1")).toBe("204");
+    await second.end();
+  });
+
   describe("a new message at the ordinary endpoint", () => {
     it.each([
       ["a stop", async (thread: string, first: Awaited<ReturnType<typeof question>>) => { await stop(thread, "a-1"); await first.end(); }, "stopped"],
@@ -390,6 +401,26 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       }
       expect(fake.asked).toMatchObject([{ card: true }, { card: true }]);
       expect(await waits(thread)).toBe("stopped m-1");
+    });
+
+    it("does not open the way for the others past a card that came before its own answer", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      const card = await agentAsks(0);
+      await showed(thread, card.runId);
+      // The server has not looked yet when the person writes at the card, and then once more.
+      runs.onAnswerEnded(() => {});
+      await first.end();
+      const second = await question(thread, 2);
+      await add(thread, "m-2", "a-2");
+      await serverLooks();
+      await second.end();
+      await soon(thread, "card m-1 m-2");
+      await card.decide();
+      await look(thread);
+      await soon(thread, "free");
+      await quiet(thread);
     });
 
     it("goes behind them with an old card on the screen when it is not the answer to that card", async () => {
@@ -674,7 +705,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await first.end();
     });
 
-    it("takes back a send now", async () => {
+    it.each(["message", "run"])("takes back a send now, by the %s of the answer that runs", async (by) => {
       const thread = await conversation();
       await question(thread);
       await add(thread, "m-1", "a-1");
@@ -682,7 +713,8 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       // The order is stored, and the answer has not ended yet.
       await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-2", page: "", change: { kind: "send-now" } });
       expect((await seen(thread)).messages.map(({ next }) => next)).toEqual([false, true]);
-      expect(await stop(thread, "a-1")).toBe("204");
+      const { rows: [running] } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread]);
+      expect(await stop(thread, by === "run" ? running.run_id : "a-1")).toBe("204");
       await quiet(thread);
       await soon(thread, "stopped m-1 m-2");
       expect((await seen(thread)).messages.map(({ next }) => next)).toEqual([false, false]);
@@ -746,6 +778,22 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       await first.end();
       await soon(thread, "free");
       await quiet(thread);
+    });
+
+    it("is over for a page that slept while another one sent the message now", async () => {
+      const thread = await conversation();
+      const first = await question(thread);
+      await add(thread, "m-1", "a-1");
+      await patch(thread, "m-1", { editing: "begin", page: "p-1" });
+      await db.query(`UPDATE cinatra."assistant_waiting_messages" SET editing_until = now() - interval '1 second' WHERE thread_id = $1`, [thread]);
+      // It names no answer, so it is sent when the one that runs ends.
+      expect(await sendNow(thread, "m-1", null)).toBe("204");
+      expect(await patch(thread, "m-1", { editing: "renew", page: "p-1" })).toBe("409 already-sent");
+      expect((await seen(thread)).messages).toMatchObject([{ next: true, beingEdited: false }]);
+      await first.end();
+      await soon(thread, "free");
+      await quiet(thread);
+      expect(answered(thread)).toEqual(["text of m-1"]);
     });
 
     it("by another person makes it the word of that person, who needs an organization for it", async () => {

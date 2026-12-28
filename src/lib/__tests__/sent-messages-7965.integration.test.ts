@@ -294,7 +294,8 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
       const { rows } = await db.query(`SELECT count(*)::int AS copies FROM ${TURNS} WHERE thread_id = $1`, [threadId]);
       expect(rows).toEqual([{ copies: 1 }]);
       await answer(threadId, "a1", "q1");
-      expect(await waiting.changeWaitingMessage({ ...lane(threadId), id: "s2", page: "p", change: { kind: "delete" } })).toBe("done");
+      // As the statement that sends it does.
+      await db.query(`DELETE FROM cinatra."assistant_waiting_messages" WHERE thread_id = $1`, [threadId]);
       await send(threadId, "q1", asked("s1"), asked("s2"));
       expect(order(threadId)).toBe("q1 a1 s1 s2");
     });
@@ -356,8 +357,8 @@ describe.skipIf(!RUN)("the messages that waited and were sent", () => {
       await waiting.changeWaitingMessage({ ...lane(threadId), id: "s1", page: "p", change: { kind: "delete" } });
       expect(read(threadId)).toBeNull();
       expect(listed()).toEqual([false, false]);
-      await send(threadId, null, asked("s1"));
-      expect(order(threadId)).toBe("s1");
+      await send(threadId, null, asked("s2"));
+      expect(order(threadId)).toBe("s2");
       expect(listed()).toEqual([true, true]);
     });
   });
