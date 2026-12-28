@@ -9444,12 +9444,14 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:sable-sync/v1";' }))
       .toEqual([`${file}::host service id sable-sync/v1 carries sable`]);
     expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:sable-sync`;" })).toEqual([`${file}::host service id sable-sync carries sable`]);
+    expect(scan(HOST, { [file]: 'const id = "@cinatra-ai/host:brisk-sync";' })).toEqual([`${file}::host service id brisk-sync carries brisk`]);
     expect(scan(HOST, { [file]: "const id = `@cinatra-ai/host:local`;" })).toEqual([]);
     expect(scan(HOST, { [file]: 'const ids = ["@cinatra-ai/host:local", "use @cinatra-ai/host:sable", "@cinatra-ai/host:sable here"];' })).toEqual([]);
   });
 
   it("reads direct package folders even without a source tree", () => {
     expect(scan(FOLDER, { "packages/quill-sync/README.md": "" })).toEqual(["packages/quill-sync::package folder quill-sync carries quill"]);
+    expect(scan(FOLDER, { "packages/brisk-sync/README.md": "" })).toEqual(["packages/brisk-sync::package folder brisk-sync carries brisk"]);
     expect(scan(FOLDER, { "packages/local/README.md": "" })).toEqual([]);
   });
 
@@ -9923,6 +9925,11 @@ describe("vendor names in stack files", () => {
       expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
       expect(scan(file, accepted)).toEqual([]);
     }
+  });
+
+  it("reads a declared connection key in a lock file under docker/", () => {
+    expect(scan(pins, '{"image":"brisk"}')).toEqual([["entry image carries brisk", 1]]);
+    expect(scan(pins, '{"image":"brisket"}')).toEqual([]);
   });
 
   it.each(["docker/build/settings.json", pins])("reports %s that does not parse", (file) => {
