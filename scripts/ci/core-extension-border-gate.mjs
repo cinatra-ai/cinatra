@@ -5817,6 +5817,28 @@ function listMembers(node) {
   return holder ? listMembers(n.arguments?.[0]) : [];
 }
 
+const SCHEMA_DATA = new Set(["examples", "default", "const", "enum"]);
+const SCHEMA_PLACES = new Set(["items", "anyOf", "oneOf", "allOf"]);
+const SCHEMA_MAPS = new Set(["properties", "$defs"]);
+
+/** Is this object a JSON schema? It has a `type`, or it stands directly at a keyword that takes
+ *  schemas. Example data, a default, `const` and the members of an `enum` are data, not schemas. */
+function isJsonSchema(object) {
+  const holder = (node) => {
+    let n = node.parent;
+    while (ts.isArrayLiteralExpression(n) || unwrap(n) !== n) n = n.parent;
+    return ts.isPropertyAssignment(n) ? n : null;
+  };
+  // Under `properties` and `$defs` a key is a free name, no keyword.
+  const named = (property) => SCHEMA_MAPS.has(holder(property.parent)?.name.text);
+  for (let n = object.parent; n && !ts.isFunctionLike(n); n = n.parent) {
+    if (ts.isPropertyAssignment(n) && SCHEMA_DATA.has(n.name.text) && !named(n)) return false;
+  }
+  if (object.properties.some((p) => p.name?.text === "type")) return true;
+  const place = holder(object);
+  return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
+}
+
 /** One finding per name in a string that a schema or a top-level constant list permits. A schema that
  *  takes its list by name is covered at the list. */
 function permittedValueFindings(file, sf, combined, baselineKeys) {
@@ -5845,7 +5867,7 @@ function permittedValueFindings(file, sf, combined, baselineKeys) {
         if (method === "literal" || method === "default") add("schema", n.arguments[0]);
         if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
       }
-    } else if (ts.isPropertyAssignment(n) && n.name.text === "enum") {
+    } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
       for (const member of listMembers(n.initializer)) add("schema", member);
     }
     ts.forEachChild(n, visit);

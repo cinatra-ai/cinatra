@@ -1917,7 +1917,8 @@ list stands. A `const` counts as in the rule above.
 | `z.literal("quill")` and `z.literal(["quill"])` | yes |
 | `z.enum(["quill"])` | yes |
 | `.default("quill")` on a schema that starts with `z.` | yes |
-| `enum: ["quill"]` in a JSON schema | yes |
+| `enum: ["quill"]` in a JSON schema: an object with a `type`, or one directly under `properties`, `$defs`, `items`, `anyOf`, `oneOf` or `allOf` | yes |
+| `enum` in the data under `examples`, `default`, `const` or `enum`, or in another object | no |
 | `const KINDS = ["quill"]` at the top level | yes |
 | `const KINDS = new Set(["quill"])` or `Object.freeze(["quill"])` at the top level | yes |
 | A list in a function or behind another call | no |
@@ -1926,6 +1927,8 @@ list stands. A `const` counts as in the rule above.
 | A template with a substitution, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | `.describe("…")` and other texts of a schema | no |
+| A schema in parentheses, as in `(z.string()).default("quill")` | no |
+| A schema in a `.json` file | no |
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
 list and file, and one per file for all its schemas, with the whole word and ledger rules above.

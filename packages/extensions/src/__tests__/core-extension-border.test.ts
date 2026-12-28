@@ -9581,7 +9581,23 @@ describe("core/extension border — more vendor name positions", () => {
       'const s = z.enum(["quill"] satisfies Kind[])',
     ]],
     ["a default of a schema", "schema", ['const s = z.string().default("quill")', 'const s = z.enum(KINDS).optional().default("quill")']],
-    ["enum in a JSON schema", "schema", ['const s = { type: "string", enum: ["quill"] }', 'run({ kind: { "enum": ["local", "quill"] as const } })']],
+    ["enum beside a type", "schema", [
+      'const s = { type: "string", enum: ["quill"] }', 'run({ kind: { "type": kind, "enum": ["local", "quill"] as const } })',
+      'const s = { type: "object", properties: { default: { type: "string", enum: ["quill"] } } }',
+    ]],
+    ...["properties", "$defs"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: { kind: { enum: ["quill"] } } }`, `const s = { ${key}: { examples: ({ enum: ["quill"] } as const) } }`,
+    ]]),
+    ["enum directly under items", "schema", ['const s = { items: { enum: ["quill"] } }']],
+    ...["anyOf", "oneOf", "allOf"].map((key): [string, string, string[]] => [`enum directly under ${key}`, "schema", [
+      `const s = { ${key}: [{ enum: ["local"] }, { enum: ["quill"] }] }`,
+    ]]),
+    ...["examples", "default", "const", "enum"].map((key): [string, null, string[]] => [`enum in the data under ${key}`, null, [
+      `const s = { type: "object", ${key}: [{ enum: ["quill"] }] }`, `const s = { type: "object", ${key}: { type: "string", enum: ["quill"] } }`,
+      `const s = { type: "object", ${key}: [{ properties: { kind: { enum: ["quill"] } } }] }`,
+    ]]),
+    ["enum in another object", null, ['const s = [{ enum: ["quill"] }]', 'run({ kind: { enum: ["quill"] } })', 'const s = { properties: { kind: { options: { enum: ["quill"] } } } }']],
+    ["a schema in parentheses", null, ['const s = (z.string()).default("quill")']],
     ["a constant list", "list KINDS", [
       'const KINDS = ["quill"]', 'export const KINDS = ["local", "quill"] as const', 'const KINDS: Kind[] = ["quill"]', 'const KINDS = (["quill"] satisfies Kind[])!',
     ]],
