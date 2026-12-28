@@ -51,31 +51,41 @@ It reads no words. A use in core is found by its module and its type.
 | Written form | Read |
 |---|---|
 | a new function in the client | yes |
-| a new exported function of the package, or one in an exported object | yes |
+| an optional function, `setPrice?(…)` | yes |
+| a function of an object that an export returns, also later or not at all (a promise, `null`) | yes |
+| a new exported function of the package | yes |
+| a function in an exported object | yes |
 | a new entry in `exports` of its `package.json` | yes |
+| a JavaScript file in the package | yes |
 | a new input field, inside another field, or of a list's entries | yes |
-| a field of a mapped type (`Record<"price", number>`) | yes |
+| a field of a mapped type, `Record<"price", number>` | yes |
 | a field taken over by `extends` from a type in another file | yes |
-| an input field of any content (`Record<string, …>`, `unknown`), and `extends` of a type that TypeScript cannot find | yes |
+| `extends` of a type that TypeScript cannot find | yes, as any field |
+| an input field of any content, `Record<string, …>` or `unknown` | yes |
 | a recorded function that calls another service | yes |
 | `callMarketplaceTool("…")` in a function that is not offered | yes |
 | the service named by a constant | yes |
 | the service named by a parameter | yes, refused |
 | `callTool(…)` past `callMarketplaceTool`, also `const { callTool } = …` | yes, refused |
 | `callMarketplaceTool` as a value or under another name | yes, refused |
+| `callMarketplaceTool` of a whole module, `own.callMarketplaceTool(…)` | yes, refused |
 | `client.approve(…)`, `client["approve"](…)` | yes |
 | `const { approve } = client`, also renamed | yes |
 | the client from another file, `Pick<Client, …>`, an optional client | yes |
 | a client typed by an interface of core that the client fits | yes |
 | another object with a function of the same name | no, unless the client fits its type |
-| `import { action }`, also renamed, default or `import * as` | yes |
-| `await import(…)`, `import(…).then(…)`, `require(…)`, `lazy(() => import(…))` | yes |
+| `import { action }`, also renamed, or `import * as` | yes |
+| a default import, `lazy(() => import(…))` | yes |
+| `await import(…)`, `import(…).then(…)` | yes |
+| `require(…).action`, `const { action } = require(…)` | yes |
+| a loaded module with a cast that writes its members out, or `as typeof import(…)` | yes |
 | `export { x } from`, also renamed, `export * from` | yes |
 | a component that uses the action, in another page | yes |
 | a function of the file, also through a helper or `memo(…)`, exported in its declaration or in a list | yes |
-| a page in a folder named `test`; a package of core | yes |
+| a page in a folder named `test` | yes |
+| a package of core | yes |
 | the address of the marketplace in another file | yes |
-| a type (`import type`, `ReturnType<typeof …>`) | no, a type calls nothing |
+| a type, `import type` or `ReturnType<typeof …>` | no, a type calls nothing |
 | a comment or a text with such a name | no |
 | the given answers of the client's stand-in for tests | no, it sends nothing |
 
@@ -104,6 +114,9 @@ decides an approval is never added.
 - Other ways to the marketplace: an address written into a file of core is held
   by `core-outside-system-gate.mjs`; an address read from the environment is not
   read here.
+- A loaded module that a cast gives a named type, `require(…) as Actions`.
+- A function deeper in the client than in what an export holds or returns; its call of
+  a service is read all the same.
 - A client whose type is lost: `any`, or a type that a package outside core gives,
   as in `cache(() => createClient())` of React.
 - A client typed by a class or interface of core with a member the client does not

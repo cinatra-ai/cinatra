@@ -169,6 +169,8 @@ export function readClient(root) {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
+    allowJs: true, // the walk reads JavaScript files too
+    jsx: ts.JsxEmit.Preserve,
     types: [],
   };
   const host = ts.createCompilerHost(options);
@@ -176,6 +178,9 @@ export function readClient(root) {
   host.getSourceFile = (name, ...rest) => libFile(name) ?? getSourceFile(name, ...rest);
   const program = ts.createProgram([...new Set([...entries, ...files])], options, host);
   const checker = program.getTypeChecker();
+
+  // An optional member (`setPrice?(...)`) and a client that may be missing or comes later (`Promise<Client | null>`).
+  const there = (type) => checker.getNonNullableType(checker.getAwaitedType(type) ?? type);
 
   const offered = new Map();
   const offer = (name, type) => {
@@ -194,11 +199,11 @@ export function readClient(root) {
     for (const symbol of checker.getExportsOfModule(offered)) {
       const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
       if (!(target.flags & ts.SymbolFlags.Value)) continue;
-      const type = checker.getTypeOfSymbol(target);
+      const type = there(checker.getTypeOfSymbol(target));
       offer(symbol.name, type);
-      for (const holder of [type, ...[...type.getCallSignatures(), ...type.getConstructSignatures()].map((s) => s.getReturnType())]) {
+      for (const holder of [type, ...[...type.getCallSignatures(), ...type.getConstructSignatures()].map((s) => there(s.getReturnType()))]) {
         for (const p of checker.getPropertiesOfType(holder)) {
-          const t = checker.getTypeOfSymbol(p);
+          const t = there(checker.getTypeOfSymbol(p));
           if (!(p.declarations ?? []).every(isBuiltIn) && t.getCallSignatures().length) offer(p.name, t);
         }
       }
@@ -349,6 +354,15 @@ function clientMembers({ program, checker }, leaving) {
   };
 }
 
+/** The members that a cast of a loaded module writes out: `require("./x") as { a(): void }`, `(await import("./x")) as ...`. */
+function castMembers(node) {
+  const out = [];
+  for (let n = node.parent; ts.isParenthesizedExpression(n) || ts.isAwaitExpression(n) || ts.isAsExpression(n); n = n.parent) {
+    if (ts.isAsExpression(n) && ts.isTypeLiteralNode(n.type)) for (const m of n.type.members) if (m.name && ts.isIdentifier(m.name)) out.push({ name: m.name.text, node });
+  }
+  return out;
+}
+
 /** The uses in `file` of the exports `wanted` of the module `target`, and the names it only passes on. */
 function importUses({ program, checker }, file, target, wanted) {
   const uses = [];
@@ -390,6 +404,7 @@ function importUses({ program, checker }, file, target, wanted) {
       members();
       // `require(...)` has no type here: its member is the one read of the call itself.
       if (ts.isIdentifier(node.expression)) for (const m of memberReads(file.sf)) if (wanted.has(m.name) && (m.of === node || m.of.parent.initializer === node)) uses.push(m);
+      uses.push(...castMembers(node).filter((m) => wanted.has(m.name)));
       // `lazy(() => import(...))` takes the default export.
       if (wanted.has("default") && (ts.isArrowFunction(node.parent) || ts.isReturnStatement(node.parent))) uses.push({ name: "default", node });
     }

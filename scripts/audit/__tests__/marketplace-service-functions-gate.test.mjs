@@ -59,6 +59,13 @@ ${methods}
 ${more}
 `;
 
+// The same client with the sending function in a file of its own, which exports it.
+const SENDING = /async function callMarketplaceTool[^]*?\n}\ndeclare function connect.*\n/;
+const SENDER_APART = {
+  [`${PKG}/src/send.ts`]: `import { resolveUrl } from "./http-client";\nexport ${SENDING.exec(http())[0]}`,
+  [HTTP]: `import { callMarketplaceTool } from "./send";\n${http().replace(SENDING, "")}`,
+};
+
 const ACTIONS = "src/app/review/actions.ts";
 const BUTTON = "src/app/review/approve-button.tsx";
 const PAGE = "src/app/review/page.tsx";
@@ -177,6 +184,25 @@ describe("what the client package offers", () => {
     ]);
   });
 
+  it("a new optional function of the client fails", async () => {
+    const files = { [CLIENT]: client({ members: "  setPrice?(input: { amount: number }): Promise<void>;" }), [HTTP]: http({ methods: `    setPrice: async (input) => { await fetch(resolveUrl(), { method: "POST", body: String(input.amount) }); },` }) };
+    expect(await findings(files)).toEqual(["  + setPrice(amount)"]);
+  });
+
+  it.each([
+    ["later", "Promise<Prices>"],
+    ["later, or not at all", "Promise<Prices | null>"],
+    ["or not at all", "Prices | undefined"],
+  ])("a function of an object that an export returns fails: %s", async (_, type) => {
+    const more = `interface Prices { setPrice(input: { amount: number }): void }\nexport declare function openPrices(): ${type};`;
+    expect(await findings({ [HTTP]: http({ more }) })).toEqual(["  + openPrices()", "  + setPrice(amount)"]);
+  });
+
+  it("a JavaScript file of the package is read", async () => {
+    const files = { [`${PKG}/src/price.mjs`]: `import { callMarketplaceTool } from "./send";\nexport const sendPrice = (input) => callMarketplaceTool("price_set", input);`, ...SENDER_APART };
+    expect(await findings(files)).toEqual([expect.stringMatching(/^ {2}\+ sendPrice calls the service price_set \(packages\/marketplace-mcp-client\/src\/price\.mjs:2\)$/)]);
+  });
+
   it("a new function passes once it is recorded with a reason, and not without one", async () => {
     const files = { ...NEW_PRICE, [HTTP]: http({ methods: `    setPrice: (input) => callMarketplaceTool("price_set", input, opts.token),` }) };
     const entry = { name: "setPrice", service: "price_set", input: ["amount", "id"] };
@@ -249,11 +275,19 @@ describe("what the client package offers", () => {
     ["callTool taken out of the connection", `const { callTool } = await connect(resolveUrl()); await callTool({ name: "price_set" });`],
     ["the sending function under another name", `const send = callMarketplaceTool; await send("price_set", {});`],
     ["the sending function as a short member", `const tools = { callMarketplaceTool }; void tools;`],
-    ["the sending function of the whole module", `const own = await import("./http-client"); await own.callMarketplaceTool("price_set", {});`],
     ["the sending function handed on", `await [callMarketplaceTool][0]("price_set", {});`],
   ])("a call that goes round the one sending function fails: %s", async (_, source) => {
     const files = { [HTTP]: http({ more: `async function direct() { ${source} }\nvoid direct;` }) };
     expect(await findings(files)).toEqual([expect.stringMatching(/http-client\.ts:\d+ direct$/)]);
+  });
+
+  it.each([
+    ["of the whole module", `import * as own from "./send";\nasync function direct() { await own.callMarketplaceTool("price_set", {}); }`, "direct"],
+    ["of a module loaded late", `async function direct() { const own = await import("./send"); await own.callMarketplaceTool("price_set", {}); }`, "direct"],
+    ["imported under another name", `import { callMarketplaceTool as send } from "./send";\nasync function direct() { await send("price_set", {}); }`, "\\(module\\)"],
+  ])("the sending function that another file exports, used round its name, fails: %s", async (_, source, name) => {
+    const files = { ...SENDER_APART, [`${PKG}/src/direct.ts`]: `${source}\nvoid direct;` };
+    expect(await findings(files)).toEqual([expect.stringMatching(new RegExp(`direct\\.ts:\\d+ ${name}$`))]);
   });
 });
 
@@ -282,6 +316,10 @@ describe("a new place that uses a function that has to leave", () => {
     ["import * as actions", `import * as actions from "@/app/review/actions";\nexport default () => <button onClick={() => actions.approveAction("1")} />;`],
     ["const { approveAction } = await import(...)", `export async function go() { const { approveAction } = await import("@/app/review/actions"); await approveAction("1"); }`],
     ["require(...).approveAction", `export const go = () => require("@/app/review/actions").approveAction("1");`],
+    ["const { approveAction } = require(...)", `const { approveAction } = require("@/app/review/actions");\nexport const go = () => approveAction("1");`],
+    ["require(...) as { approveAction(...) }", `const mod = require("@/app/review/actions") as { approveAction(id: string): Promise<void> };\nexport const go = () => mod.approveAction("1");`],
+    ["require(...) as typeof import(...)", `const mod = require("@/app/review/actions") as typeof import("@/app/review/actions");\nexport const go = () => mod.approveAction("1");`],
+    ["(await import(...)) as { approveAction: ... }", `export async function go() { const mod = (await import("@/app/review/actions")) as unknown as { approveAction: (id: string) => Promise<void> }; await mod.approveAction("1"); }`],
     ["(await import(...)).approveAction", `export async function go() { await (await import("@/app/review/actions")).approveAction("1"); }`],
     ["import(...).then((m) => m.approveAction)", `export const go = () => import("@/app/review/actions").then((m) => m.approveAction("1"));`],
   ])("an action that uses it: %s", async (_, source) => {
@@ -361,6 +399,14 @@ describe("correct code passes", () => {
     ["a name that stands only in a text", `export const label = "approve";\n// client.approve({ id })`],
   ])("%s", async (_, source) => {
     await expectPass({ "src/lib/fine.tsx": source });
+  });
+
+  it("the sending function in a file of its own, and a JavaScript file in the package", async () => {
+    await expectPass({ ...SENDER_APART, [`${PKG}/src/words.mjs`]: `export const words = (text) => text.split(" ");\n` });
+  });
+
+  it("a module loaded with a cast that names another member", async () => {
+    await expectPass({ "src/lib/fine.ts": `const mod = require("@/app/review/actions") as { unrelatedAction(): Promise<number> };\nexport const go = () => mod.unrelatedAction();` });
   });
 
   it("the users of a list that holds such an action", async () => {
