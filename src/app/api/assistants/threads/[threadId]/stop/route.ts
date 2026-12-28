@@ -14,9 +14,9 @@ import { WIDGET_THREAD_WRITE_GRANT } from "@/lib/widget-conversation-grants";
 //   204  it was told to stop, or it had already ended;
 //   400  a body of another shape;
 //   401  nobody is signed in;
-//   404  the person cannot write in this conversation, or it has no such answer, or
-//        not yet: one reply for all, so it tells nobody what exists. Nothing is kept
-//        for later. A page that has just asked its question tries again.
+//   404  the person cannot write in this conversation, or it has no such answer: one
+//        reply for both. Who may not write gets it at once, whatever exists. Who may
+//        write gets it after a wait, because the answer can still be on its way.
 //
 // WHO MAY STOP AN ANSWER: whoever may ask for one here (`authorizeThreadForTurn`).
 // The window on a public site proves itself with its own token, and never falls back
