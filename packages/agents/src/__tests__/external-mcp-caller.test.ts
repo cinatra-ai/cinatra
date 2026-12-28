@@ -344,7 +344,8 @@ describe("per-server timeout budget", () => {
       Promise.race([fetchExternalMcpToolNames(), waiting]),
       "Expected the walk to end after the timeout",
     ).resolves.toEqual([]);
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/skipping all external servers: .*per-server budget/));
+    expect(log, "Expected the walk to end after the timeout")
+      .toHaveBeenCalledWith(expect.stringMatching(/skipping all external servers: .*per-server budget/));
     expect(decide).not.toHaveBeenCalled();
     expect(contacts).toEqual([]);
   }, 15_000);
