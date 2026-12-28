@@ -257,6 +257,30 @@ async function resolveCronParser(): Promise<CronParser | null> {
   return null;
 }
 
+/** The parsed days and months in the form's order, so the spelling of a text does not count. */
+function listedCron(fields: ParsedCronExpression["fields"]): string {
+  const days = fields.dayOfWeek.nthDay
+    ? `${fields.dayOfWeek.values[0]}#${fields.dayOfWeek.nthDay}`
+    : fields.dayOfWeek.isWildcard && fields.dayOfWeek.values.length >= 7
+      ? "*"
+      : [...new Set(fields.dayOfWeek.values.map((day) => (day === 7 ? 0 : day)))].join(",");
+  // A single value stays one, a step from the first value on is a step, the rest is a list.
+  const listed = (values: readonly (number | string)[], last: number): string => {
+    const step = values.length > 1 ? Number(values[1]) - 1 : 0;
+    const stepped = step > 0 && values.length === Math.ceil(last / step) && values.every((v, i) => v === 1 + i * step);
+    if (!stepped || (last === 12 && step === 3)) return values.join(",");
+    return step === 1 ? "*" : `*/${step}`;
+  };
+  return [
+    fields.minute.values.join(","),
+    fields.hour.values.join(","),
+    listed(fields.dayOfMonth.values, 31),
+    listed(fields.month.values, 12),
+    days,
+  ].join(" ");
+}
+
+/** The form's own spelling of a cron text, or null when the form cannot show it. */
 function formCron(
   cron: string,
   parser: CronParser,
@@ -264,13 +288,25 @@ function formCron(
 ): string | null {
   // H can land on a different value each time it is parsed.
   if (/\bH\b/.test(cron)) return null;
-  const rows = parseCronToRecurring(cron);
+  try {
+    const original = fields ?? parser.parse(cron).fields;
+    return rebuiltCron(cron, original, parser) ?? rebuiltCron(listedCron(original), original, parser);
+  } catch {
+    return null;
+  }
+}
+
+function rebuiltCron(
+  text: string,
+  original: ParsedCronExpression["fields"],
+  parser: CronParser,
+): string | null {
+  const rows = parseCronToRecurring(text);
   if (!rows) return null;
   const selection = { ...DEFAULT_RECURRING_CONFIG, ...rows };
   if (recurringRefusal(selection, "UTC")) return null;
   const rebuilt = buildCron(selection);
   try {
-    const original = fields ?? parser.parse(cron).fields;
     const candidate = parser.parse(rebuilt).fields;
     if (original.dayOfWeek.nthDay !== candidate.dayOfWeek.nthDay) return null;
     if (original.dayOfMonth.hasLastChar !== candidate.dayOfMonth.hasLastChar) return null;

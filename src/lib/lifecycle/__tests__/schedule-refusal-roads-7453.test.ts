@@ -47,6 +47,7 @@ const once = (runAt: string) => ({ kind: "scheduled" as const, runAt, timezone: 
 const refused: [string, unknown, string][] = [
   ["a date no year has", yearly(30, 2), "The schedule never starts: no year has this date."],
   ["a one-off on a day that does not exist", once("2130-02-30T09:00"), "The schedule has no valid date."],
+  ["a one-off at 24:00", once("2130-04-30T24:00"), "The schedule has no valid hour."],
   ["an unknown time zone", yearly(1, 3, "Unknown/Zone"), "The schedule has no valid time zone."],
 ];
 const outsideTheForm = {

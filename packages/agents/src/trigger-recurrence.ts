@@ -116,13 +116,19 @@ export function nthWeekRefusal(week: number): string | null {
   return NTH_LABELS[week - 1] ? null : "The schedule has no valid week of the month.";
 }
 
-/** A one-off time names a real day: `Date` turns the 30th of February into the 2nd of March. */
+/**
+ * A one-off time names a real day and a real time: `Date` turns the 30th of
+ * February into the 2nd of March, and 24:00 into the next day.
+ */
 export function oneOffDateRefusal(at: string): string | null {
   const day = /^\d{4}-\d{2}-\d{2}(?=T)/.exec(at)?.[0];
   const read = new Date(`${day}T00:00:00Z`);
-  return day && !Number.isNaN(read.getTime()) && read.toISOString().startsWith(day)
-    ? null
-    : "The schedule has no valid date.";
+  if (!day || Number.isNaN(read.getTime()) || !read.toISOString().startsWith(day)) {
+    return "The schedule has no valid date.";
+  }
+  const [, hour, minute, second = "0"] = /T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(at) ?? [];
+  if (!(Number(hour) <= 23)) return "The schedule has no valid hour.";
+  return Number(minute) <= 59 && Number(second) <= 59 ? null : "The schedule has no valid minute.";
 }
 
 export function timezoneRefusal(timezone: string): string | null {

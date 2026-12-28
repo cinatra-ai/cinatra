@@ -83,6 +83,8 @@ const invalid: [string, Partial<RecurringConfig>, string, string, string?][] = [
 ];
 const noWeek = "The schedule has no valid week of the month.";
 const noDate = "The schedule has no valid date.";
+const noHour = "The schedule has no valid hour.";
+const noMinute = "The schedule has no valid minute.";
 const noSuchDays = ["2130-02-30", "2130-04-31", "2131-02-29"];
 
 beforeEach(() => { vi.clearAllMocks(); });
@@ -126,6 +128,13 @@ describe.each(roads)("%s 7453", (road) => {
     expectRefused(await submit({ kind: "scheduled", runAt: `${day}T09:00`, timezone: "Europe/Berlin" }), noDate);
   });
 
+  it.each([
+    ["2130-04-30T24:00", noHour], ["2130-04-30T24:00:00", noHour],
+    ["2130-04-30T25:00", noHour], ["2130-04-30T09:60", noMinute],
+  ])("a one-off at %s 7453", async (runAt, error) => {
+    expectRefused(await submit({ kind: "scheduled", runAt, timezone: "Europe/Berlin" }), error);
+  });
+
   it("a one-off in an unknown zone 7453", async () => {
     expectRefused(await submit({ kind: "scheduled", runAt: "2130-02-28T09:00", timezone: "Unknown/Zone" }), zone);
   });
@@ -159,6 +168,18 @@ describe("one-off time 7453", () => {
       }), noDate);
     },
   );
+
+  it.each(["2130-04-30T24:00", "2130-04-30T24:00:00.000Z"])("refuses the hour of %s 7453", async (scheduledAt) => {
+    expectRefused(await setRunTriggerForActor(actor, {
+      runId: "run", triggerType: "scheduled", scheduledAt, timezone: "UTC",
+    }), noHour);
+  });
+
+  it("takes the first and the last minute of a day 7453", () => {
+    for (const at of ["2130-04-30T00:00", "2130-04-30T23:59", "2130-04-30T23:59:59"]) {
+      expect(scheduleRefusal({ kind: "scheduled", runAt: at, timezone: "UTC" })).toBeNull();
+    }
+  });
 
   it("is refused in an unknown zone 7453", async () => {
     expectRefused(await setRunTriggerForActor(actor, {
