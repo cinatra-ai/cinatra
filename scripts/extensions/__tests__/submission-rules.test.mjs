@@ -53,12 +53,25 @@ it.each(["package.json", "package-lock.json"])("reads the npm address form in %s
 });
 
 // Private keys are read in a later change; until then nothing is said of one,
-// neither of a block on its own lines nor of one inside a document.
+// neither of a block on its own lines nor of one inside a document. The made-up
+// block is one the detector's own rule reports: that is asked first.
 it.each(["data", "account.json", "key.pem"])("reads no private key yet, in %s", async (path) => {
+  const { lintSource } = await import("@secretlint/core");
+  const { recommendedRules } = await import("@secretlint/core/builtin");
+  const rules = recommendedRules
+    .filter((rule) => rule.meta.id.endsWith("-privatekey"))
+    .map((rule) => ({ id: rule.meta.id, rule }));
   const line = (word) => `${"-".repeat(5)}${word} ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}`;
-  const block = [line("BEGIN"), Buffer.from("made-up bytes of no key, long enough to look like one").toString("base64"), line("END")].join("\n");
-  expect(await scan(path, block)).toEqual([]);
-  expect(await scan(path, JSON.stringify({ private_key_id: "made-up", private_key: block }))).toEqual([]);
+  const counted = Buffer.from([0x30, 0x82, ...Array.from({ length: 94 }, (_, i) => i)]).toString("base64");
+  const block = [line("BEGIN"), ...counted.match(/.{1,64}/g), line("END")].join("\n");
+  for (const content of [block, JSON.stringify({ private_key_id: "made-up", private_key: block })]) {
+    const { messages } = await lintSource({
+      source: { content, filePath: path, contentType: "text", ext: "" },
+      options: { config: { rules }, maskSecrets: true, noPhysicFilePath: true },
+    });
+    expect(messages).toHaveLength(1);
+    expect(await scan(path, content)).toEqual([]);
+  }
 });
 
 it.each(["README.md", "docs/readme", "__tests__/data", "src/__tests__/account.json", "a.test.ts", "b.spec.js"])(
