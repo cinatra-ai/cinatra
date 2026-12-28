@@ -143,7 +143,7 @@ import { HOST_PORT_NAMES } from "@cinatra-ai/sdk-extensions/host-context";
 import {
   LLM_CAPABILITIES,
   LLM_PROVIDER_ABI_VERSION,
-  LLM_PROVIDERS,
+  LLM_PROVIDER_ID_PATTERN,
   LLM_SKILL_DELIVERY_TRANSPORTS,
   MCP_APPROVAL_MODES,
   NATIVE_MCP_STATUSES,
@@ -175,7 +175,7 @@ export function manifestRuleValues() {
     hostDashboardCompositionModule: HOST_DASHBOARD_COMPOSITION_MODULE,
     chatViewsAbiVersion: CHAT_VIEWS_ABI_VERSION,
     llmProviderAbiVersion: LLM_PROVIDER_ABI_VERSION as number,
-    llmProviders: new Set<string>(LLM_PROVIDERS),
+    llmProviderIdPattern: LLM_PROVIDER_ID_PATTERN as string,
     llmCapabilities: [...LLM_CAPABILITIES] as string[],
     nativeMcpStatuses: new Set<string>(NATIVE_MCP_STATUSES),
     mcpApprovalModes: new Set<string>(MCP_APPROVAL_MODES),
@@ -344,10 +344,6 @@ function manifestFindings(storeDir: string, judged: Record<string, unknown>, fil
  *   and `only`. The product reads a declaration without a scope as
  *   `default: "admin"` (packages/sdk-extensions/src/access-config.ts), and its
  *   own access gate at install refuses a declaration with both.
- * - whether an LLM provider block names one of the three providers the SDK
- *   lists. The product admits a provider an extension names (cinatra#5057, the
- *   same proof: its made-up connector declares its own provider). Next stage:
- *   the check reads the product's rule.
  */
 const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
   "manifest.logo-out-of-scope",
@@ -358,7 +354,6 @@ const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
   "manifest.artifact-ui-exports-invalid",
   "manifest.artifact-ui-exports-missing",
   "manifest.artifact-ui-entry-not-exported",
-  "manifest.llm-provider-provider",
   "manifest.connector-access-config-scope-xor",
 ]);
 

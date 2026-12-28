@@ -52,7 +52,7 @@ const RUN_ID = "3062a0b1-c2d3-4e5f-8a9b-0c1d2e3f4a5b";
 const PKG = "@example/draft-writer-agent";
 const HOLD_ID = "hold-3062-queued";
 const HOLD_REF = "hold-ref-3062-queued";
-const BLOG = "@cinatra-ai/blog-writing-skill:blog-writing";
+const BLOG = "@example/article-writing-skill:blog-writing";
 const RESEARCH = "@cinatra-ai/chat:company-research";
 
 type DecisionResult = { ok: true; dispatched: boolean } | { ok: false; error: string };

@@ -405,12 +405,12 @@
     {
       "packageName": "@cinatra-ai/tailscale-connector",
       "repo": "cinatra-ai/tailscale-connector",
-      "resolvedSha": "744b6d9d31694bf6784b5278c3a0472fadb1642d"
+      "resolvedSha": "c84f5d049485bec8bb7be7b4dcbaf111f05ed13d"
     },
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "852e24db07118b0557ffe4c3fe17d5d5d8ad73ca"
+      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
@@ -445,7 +445,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "4424a5107c939e9cd8a41415f8fbeaac13c95e38"
+      "resolvedSha": "93dbf335f79f0dba566bfd573cf0610415d5d235"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",

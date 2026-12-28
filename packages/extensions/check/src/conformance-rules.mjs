@@ -310,12 +310,12 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-23": [
     "border.connector-writes-object",
   ],
-  "2026-12-25": [
-    "manifest.llm-provider-list-not-given",
-  ],
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
+  ],
+  "2026-12-27": [
+    "manifest.sdk-copy-in-package",
   ],
 });
 
@@ -2313,6 +2313,11 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
 //     its object type claims included. `cinatra.artifact.ui` has its own rules.
 //   - imports.host-peer-value-import: no file the server entry loads at run time
 //     imports a host peer as a value; a type-only import is erased and passes.
+//   - manifest.sdk-copy-in-package: the package brings no copy of a host peer.
+//     `dependencies` names none (the package store refuses that,
+//     `validateBundledDependencies` in src/lib/extension-package-store-core.ts),
+//     and no shipped file lies in a `node_modules` folder of one. The install
+//     check does not call this rule: the store has its own refusal.
 // Stated limits: a `cinatra/project-template.json` is read by the install only;
 // a specifier put together at run time is not seen.
 // ---------------------------------------------------------------------------
@@ -2325,6 +2330,7 @@ export const MANIFEST_SHAPE_RULES = Object.freeze({
   configSchema: "manifest.config-schema-invalid",
   artifactDescriptor: "manifest.artifact-descriptor-invalid",
   hostPeerValueImport: "imports.host-peer-value-import",
+  sdkCopy: "manifest.sdk-copy-in-package",
 });
 
 const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
@@ -2525,6 +2531,27 @@ export function checkManifestShape(pkg, files, { hostPortNames, hostDesignPrimit
 
 /** The packages the host keeps to itself: a loaded extension cannot resolve them (`HOST_PEERS` in scripts/audit/host-peer-value-import-ban.mjs). */
 export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra-ai/mcp-client"]);
+
+/** A file of a copy of one of them, at any depth: the folder of the copy. */
+const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
+
+/** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
+export function sdkCopyFindings(pkg, shipped) {
+  const found = (file, detail, item) => finding(MANIFEST_SHAPE_RULES.sdkCopy, file, detail, item);
+  const declared = HOST_PEER_PACKAGES.filter((name) => isPlainObject(pkg.dependencies) && hasOwn(pkg.dependencies, name));
+  // The first file of each copy, by its folder.
+  const copies = new Map();
+  for (const rel of [...shipped].sort()) {
+    for (const match of rel.matchAll(HOST_PEER_COPY_RE)) {
+      const folder = rel.slice(0, match.index + match[0].length);
+      if (!copies.has(folder)) copies.set(folder, rel);
+    }
+  }
+  return [
+    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
+  ];
+}
 
 /**
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
@@ -4298,19 +4325,8 @@ function checkChatViews(tree, pkg, rules) {
   return findings;
 }
 
-// cinatra.llmProvider LLM-provider declaration (cinatra#1712, epic #1711 S1
-// AC1): the top-level provider field an LLM connector (openai/anthropic/gemini)
-// ships to declare its OWN capability matrix + model catalog. FAIL-CLOSED at the
-// publish/conformance gate (the host path degrades an unsupported block to
-// core's build-known catalog on the SAME shape). OPTIONAL: no connector declares
-// it yet (the cross-repo connector-block wave is AC6, a later slice), so an
-// ABSENT block yields ZERO findings; a PRESENT block must validate against the
-// leaf. Rules mirror the leaf `llm-provider-contract.ts` schema (the EXACT
-// public mirror of the host `llm-provider-policy.ts` declaration model); every
-// DATA literal (abiVersion + the four vocabularies) is DERIVED (loadLiveRules),
-// never re-listed — the #979 addendum principle, exactly as checkArtifactUi /
-// checkChatViews do. Run cross-kind (returns [] when absent) so it is never
-// LOOSER than the leaf/host verdict.
+// Check an optional cinatra.llmProvider block on any kind of extension.
+// The SDK contract supplies the ABI version, provider id pattern and vocabularies.
 function checkLlmProvider(pkg, rules) {
   const findings = [];
   const file = "package.json";
@@ -4379,23 +4395,11 @@ function checkLlmProvider(pkg, rules) {
       detail: `cinatra.llmProvider.skillDeliveryTransport, when present, must be one of ${[...rules.llmSkillDeliveryTransports].join(", ")} (got ${JSON.stringify(decl.skillDeliveryTransport)}).`,
     });
   }
-  // The known providers are handed in by the caller. Without a list the name is
-  // not compared, and a finding of its own says so.
-  const knownProviders = rules.llmProviders?.size ? rules.llmProviders : null;
-  if (typeof decl.provider !== "string" || (knownProviders !== null && !knownProviders.has(decl.provider))) {
-    const expected = knownProviders === null ? "the name of a provider" : `one of ${[...knownProviders].join(", ")}`;
+  if (typeof decl.provider !== "string" || !new RegExp(rules.llmProviderIdPattern).test(decl.provider)) {
     findings.push({
       rule: "manifest.llm-provider-provider",
       file,
-      detail: `cinatra.llmProvider.provider must be ${expected} (got ${JSON.stringify(decl.provider)}).`,
-    });
-  }
-  if (knownProviders === null) {
-    findings.push({
-      rule: "manifest.llm-provider-list-not-given",
-      file,
-      severity: "advisory",
-      detail: `the list of known providers was not given, so cinatra.llmProvider.provider (${JSON.stringify(decl.provider)}) was not checked against it.`,
+      detail: `cinatra.llmProvider.provider must be 1–64 characters in lowercase kebab case (a-z, 0-9 and single hyphens between groups) (got ${JSON.stringify(decl.provider)}).`,
     });
   }
 
