@@ -1,3 +1,4 @@
+// red-first-expect: previewRepositorySuppliedPackage) is not a function
 /**
  * THE REPOSITORY ROAD REACHES LEG 1's ENTRY (cinatra#3204 leg 2 — criteria 7,
  * 18, 19, 20 for the GitHub road).
@@ -22,7 +23,7 @@ import * as tar from "tar";
 
 import { computeContentDigest } from "@cinatra-ai/extension-types";
 import { installRepositorySuppliedPackage } from "@/lib/repository-supplied-install";
-import { previewGitHubSuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
+import { previewRepositorySuppliedPackage } from "@cinatra-ai/skills/repository-package-intake";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
 import type { SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
@@ -87,7 +88,7 @@ function makeClient(files: StubFile[], over: { echoSha?: string } = {}) {
         },
       },
     },
-  } as unknown as Parameters<typeof previewGitHubSuppliedPackage>[0]["client"];
+  } as unknown as Parameters<typeof previewRepositorySuppliedPackage>[0]["client"];
 }
 
 /** Extract the tarball with node-tar and recompute the digest over what landed. */
@@ -148,7 +149,7 @@ function realDigestDeps(over: Partial<SuppliedInstallPipelineDeps> = {}) {
 
 async function previewOf(kind: string, over: { echoSha?: string } = {}) {
   const client = makeClient(fixtureFor(kind), over);
-  const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
+  const preview = await previewRepositorySuppliedPackage({ client, owner: "acme", repo: "pkg", ref: "main" });
   return { client, preview };
 }
 
@@ -444,7 +445,7 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
       },
     };
     const client = makeClient(files);
-    const preview = await previewGitHubSuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
+    const preview = await previewRepositorySuppliedPackage({ client, owner: "acme", repo: "made-up-agent", ref: "main" });
     let message = "";
     try {
       await installRepositorySuppliedPackage(
@@ -492,11 +493,11 @@ describe("the program file rule on a whole repository tree (cinatra#5421)", () =
     ["the main file", { main: "lib/index" }, { "lib/index.js": "1;\n" }, "lib/index.js"],
     ["a file an export names", { exports: { "./x": { import: "./lib/x.mjs" } } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
     ["a file an export pattern names", { exports: { "./*": "./lib/*.mjs" } }, { "lib/x.mjs": "1;\n" }, "lib/x.mjs"],
-    ["a module a declared tool imports", TOOL, { "tools/tally.mjs": 'import "../lib/a.mjs";\n', "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
-    ["a module two imports away, without its extension", TOOL, { "tools/tally.mjs": 'import "../data.json";\nimport "../lib/a";\n', "lib/a.ts": 'export * from "./b.js";\n', "lib/b.ts": "1;\n" }, "lib/a.ts lib/b.ts"],
-    ["a module a template names", TOOL, { "tools/tally.mjs": "export const load = (n) => import(`../lib/${n}.mjs`);\n", "lib/a.mjs": "1;\n" }, "lib/a.mjs"],
-    ["a script a declared tool starts by its name", TOOL, { "tools/tally.mjs": 'run(join(root, "scripts", "go.sh"));\n', "scripts/go.sh": "echo 1\n" }, "scripts/go.sh"],
-    ["a package a declared tool imports from a committed node_modules", TOOL, { "tools/tally.mjs": 'import "helper";\n', "node_modules/helper/index.js": "1;\n" }, "node_modules/helper/index.js"],
+    ["a module a declared tool imports", TOOL, { "tools/tally.mjs": 'import "../lib/a.mjs";\n', "lib/a.mjs": "1;\n" }, "lib/a.mjs tools/tally.mjs"],
+    ["a module two imports away, without its extension", TOOL, { "tools/tally.mjs": 'import "../data.json";\nimport "../lib/a";\n', "lib/a.ts": 'export * from "./b.js";\n', "lib/b.ts": "1;\n" }, "lib/a.ts lib/b.ts tools/tally.mjs"],
+    ["a module a template names", TOOL, { "tools/tally.mjs": "export const load = (n) => import(`../lib/${n}.mjs`);\n", "lib/a.mjs": "1;\n" }, "lib/a.mjs tools/tally.mjs"],
+    ["a script a declared tool starts by its name", TOOL, { "tools/tally.mjs": 'run(join(root, "scripts", "go.sh"));\n', "scripts/go.sh": "echo 1\n" }, "scripts/go.sh tools/tally.mjs"],
+    ["a package a declared tool imports from a committed node_modules", TOOL, { "tools/tally.mjs": 'import "helper";\n', "node_modules/helper/index.js": "1;\n" }, "node_modules/helper/index.js tools/tally.mjs"],
   ])("program code the product could reach is refused beside the tooling: %s", async (_what, manifest, tree, files) => {
     const r = await installTree(manifest, manifest.files === undefined && "files" in manifest ? tree : { ...TOOLING, ...tree });
     expect(r.refused.filter((f) => !(f in TOOLING)).join(" ")).toBe(files);

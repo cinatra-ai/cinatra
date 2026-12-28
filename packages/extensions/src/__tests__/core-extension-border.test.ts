@@ -4898,6 +4898,187 @@ describe("core/extension border — pack-flow-shape-in-core", () => {
       ].join("\n"))).toEqual(refused ? [`${submitFile}:3 ink`] : []);
     });
 
+    // One row per position a string is read in: refused, then accepted.
+    const strings = (refused: string, accepted: string) =>
+      read([
+        'interface Note { ink: number } type Part = "ink" | "lid"; type Kind = { part: "ink" } | { part: "lid" };',
+        "declare const x: any, raw: unknown, bag: Record<string, unknown>, note: Note, maybe: Note | null, either: Note | { lid: number }, name: string, part: Part | null, kind: Kind, flag: boolean;",
+        "declare function own(key: string): unknown; declare function pick(part: Part): unknown; declare function free<K extends string>(key: K): unknown; declare function keyed<K extends keyof Note>(key: K): unknown; declare function take<T, K extends keyof T>(value: T, key: K): unknown;",
+        refused,
+        accepted,
+      ].join("\n"));
+    it.each([
+      ["element access", 'bag["ink"];', 'note["ink"];'],
+      ["optional element access", 'x?.["ink"];', 'maybe?.["ink"];'],
+      ["compound assignment to an element", 'x["ink"] += 1;', 'note["ink"] += 1;'],
+      ["plain write to an element", "", 'bag["ink"] = 1;'],
+      ["delete of an element", "", 'delete bag["ink"];'],
+      ["inline type under an element access", '(x as { ink: number })["ink"];', '(x as Note)["ink"];'],
+      ["in", '"ink" in bag;', '"ink" in note;'],
+      ["in on a union", '"ink" in (x as { ink: number } | { lid: number });', '"ink" in either;'],
+      ["quoted key of a binding", '{ const { "ink": n } = x; }', '{ const { "ink": n } = note; }'],
+      ["call argument", 'own("ink");', 'pick("ink");'],
+      ["argument of a generic call", 'free("ink");', 'keyed("ink");'],
+      ["list element", '["ink", "lid"];', '["ink", "lid"] satisfies Part[];'],
+      ["list element of a set", 'new Set(["ink"]);', 'new Set<Part>(["ink"]);'],
+      ["list under a const assertion", '["ink"] as const;', '["ink"] as const satisfies readonly Part[];'],
+      ["initializer", '{ const field = "ink"; }', '{ const field: Part = "ink"; }'],
+      ["parameter default", 'function f(field = "ink") {}', 'function g(field: Part = "ink") {}'],
+      ["binding default", '{ const { field = "ink" } = x; }', '{ const { field = "ink" } = x as { field?: Part }; }'],
+      ["comparison", 'name === "ink";', 'part === "ink";'],
+      ["comparison with the string on the left", '"ink" !== name;', '"ink" !== part;'],
+      ["loose comparison", 'name == "ink";', 'part != "ink";'],
+      ["comparison with the tag of a union", 'x.part === "ink";', 'kind.part === "ink";'],
+      ["case", 'switch (name) { case "ink": }', 'switch (part) { case "ink": }'],
+      ["fallback", 'own(name || "ink");', 'pick(part ?? "ink");'],
+      ["logical and", 'own((flag && "ink") || name);', 'pick((flag && "ink") || "lid");'],
+      ["conditional", '{ const field = flag ? "ink" : name; }', '{ const field: Part = flag ? "ink" : "lid"; }'],
+      ["parentheses and a type wrapper", 'own(("ink" as string));', 'own(("ink" as Part));'],
+      ["template without a placeholder", "own(`ink`);", "pick(`ink`);"],
+      ["comparison with a value of the type any", 'x === "ink";', ""],
+      ["comparison with a value of the type unknown", 'raw === "ink";', ""],
+      ["in on a value of the type any", '"ink" in x;', ""],
+      ["key of a generic call, written as a key of its value", "", 'take(note, "ink");'],
+      ["in on a type parameter", "", 'function a<T extends Note | { lid: number }>(v: T) { return "ink" in v; }'],
+      ["in on a type parameter with another type", "", 'function b<T extends object>(v: T & { lid: number }) { return "ink" in v; }'],
+      ["element access on a type parameter", "", 'function c<T extends Record<string, unknown>>(v: T) { return v["ink"]; }'],
+      ["element access on an indexed type", "", 'function d<T extends Record<string, Record<string, unknown>>>(v: T[keyof T]) { return v["ink"]; }'],
+      ["quoted key of a binding of a type parameter", "", 'function e<T extends Record<string, unknown>>(v: T) { const { "ink": n } = v; return n; }'],
+      ["comparison with a type parameter", "", 'function h<K extends string>(key: K) { return key === "ink"; }'],
+      ["comparison with a key of a type parameter", "", 'function i<T extends Note>(v: T, key: keyof T) { return key === "ink"; }'],
+      ["argument typed by a type parameter in scope", "", 'function j<T extends Note>(v: T, get: (key: keyof T) => unknown) { return get("ink"); }'],
+      ["element access on a type parameter with a union as its constraint", 'function p<T extends Record<string, unknown> | undefined>(v: T) { return v?.["ink"]; }', ""],
+      ["quoted key of a binding of a type parameter with a union as its constraint", 'function q<T extends Record<string, unknown> | Record<string, number>>(v: T) { const { "ink": n } = v; return n; }', ""],
+      ["element access on an indexed type with a union as its constraint", 'function r<T extends Record<string, Record<string, unknown> | Record<string, number>>>(v: T[keyof T]) { return v["ink"]; }', ""],
+      ["in on a type parameter with a union of dictionaries as its constraint", "", 'function u<T extends Record<string, unknown> | Record<string, number>>(v: T) { return "ink" in v; }'],
+      ["quoted key of a parameter typed by a type parameter with a union as its constraint", "", 'function w<T extends Record<string, unknown> | Record<string, number>>({ "ink": n }: T) { return n; }'],
+      ["comparison with a type parameter with a union as its constraint", "", 'function y<K extends string | undefined>(v: K) { return v === "ink"; }'],
+      ["property value", "", '({ code: "ink" });'],
+      ["return value", "", 'function h() { return "ink"; }'],
+      ["constructor argument", "", 'new Error("ink");'],
+      ["assignment", "", 'x.name = "ink";'],
+      ["quoted key of an object", "", '({ "ink": 1 });'],
+      ["bracketed key of an object", "", '({ ["ink"]: 1 });'],
+      ["key of a type", "", 'type Drawn = { "ink": number };'],
+      ["part of a longer string", "", 'own("ink pot");'],
+      ["template with a placeholder", "", "own(`ink${name}`);"],
+    ])("a string in the position: %s", (_, refused, accepted) => {
+      expect(strings(refused, accepted)).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    // One row per form of type that core writes at these positions: the form, the type of `v`, and
+    // whether the string is refused. `T` and `K` are type parameters around the string.
+    const typed = (type: string, use: string) =>
+      read([
+        'interface Note { ink: number } interface Lid { lid: number } type Part = "ink" | "lid"; type Names = "ink"[]; interface Tool { get<Q>(value: Q): Q } interface Row<A> { value: A }',
+        "type Props<A> = { value: A }; type Chain = { next: Chain | null }; type Json = string | Json[] | { [key: string]: Json };",
+        `function around<T, K extends string>(first: T, kind: K) { interface Inner { value: T } type Local = { value: T }; class Held { value!: T }`,
+        `const use = (v: ${type}) => ${use}; return use; }`,
+      ].join("\n"));
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["object", "object", true],
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary written as an index signature", "{ [key: string]: unknown }", true],
+      ["a dictionary of dictionaries", "Record<string, Record<string, unknown>>", true],
+      ["an interface that names it", "Note", false],
+      ["an interface that does not name it", "Lid", true],
+      ["an object type of its own", "{ lid: number }", true],
+      ["a union with one member that names it", "Note | Lid", false],
+      ["a union with a dictionary", "Lid | Record<string, unknown>", true],
+      ["an intersection that names it", "Lid & Note", false],
+      ["an intersection that does not name it", "Lid & Record<string, unknown>", true],
+      ["a mapped type over an interface that names it", "Partial<Note>", false],
+      ["a mapped type over an interface that does not name it", "Partial<Lid>", true],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a mapped type over other names", 'Record<"lid", number>', true],
+      ["a list", "Lid[]", true],
+      ["a list with members by name", 'Lid[] & Record<"lid", unknown>', true],
+      ["a generic interface with a known type", "Row<any>", true],
+      ["an object with a generic method", "{ get<Q>(value: Q): Q }", true],
+      ["an interface with a generic method", "Tool", true],
+      ["a type that holds itself", "Chain", true],
+      ["a function", "(value: number) => void", true],
+      ["a type parameter in an intersection", "T & Lid", false],
+      ["a type parameter in a union", "(T & object) | Lid", false],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary by a type parameter", "Record<K, unknown>", false],
+      ["an index signature of a type parameter", "{ [key: string]: T }", false],
+      ["a mapped type over a type parameter", "{ [P in K]: 1 }", false],
+      ["a list of a type parameter", "T[]", false],
+      ["a tuple with a type parameter", "[T, number]", false],
+      ["a generic interface of a type parameter", "Row<T>", false],
+      ["a generic alias of a type parameter", "Props<T>", false],
+      ["a property typed by a type parameter", "{ lid: { value: T } }", false],
+      ["a function that takes a type parameter", "(value: T) => void", false],
+      ["a generic method that returns a type parameter from outside", "{ get<Q>(value: Q): T }", false],
+      ["an interface of a generic function", "Inner", false],
+      ["an alias of a generic function", "Local", false],
+      ["a class of a generic function", "Held", false],
+    ])("judges `in` on %s", (_, type, refused) => {
+      expect(typed(type, '"ink" in v')).toEqual(refused ? [`${submitFile}:4 ink`] : []);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["a dictionary", "Record<string, unknown>", true],
+      ["a dictionary or nothing", "Record<string, unknown> | null | undefined", true],
+      ["an interface that names it", "Note", false],
+      ["a mapped type over names that hold it", "Record<Part, number>", true],
+      ["a dictionary of a type parameter", "Record<string, T>", false],
+      ["a dictionary of a type parameter or nothing", "Record<string, T> | undefined", false],
+      ["an indexed type over dictionaries", "Record<K, Record<string, unknown>>[K]", false],
+    ])("judges an element access and a quoted binding key on %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v?.["ink"]')).toEqual(found);
+      expect(typed(type, '{ const { "ink": n } = v!; return n; }')).toEqual(found);
+    });
+
+    it.each<[string, string, boolean]>([
+      ["any", "any", true],
+      ["unknown", "unknown", true],
+      ["string", "string", true],
+      ["string or nothing", "string | null | undefined", true],
+      ["string and other kinds of key", "string | number | symbol", true],
+      ["string and an object", "string | Lid", true],
+      ["string and a list", "string | string[] | undefined", true],
+      ["a type that holds itself", "Json", true],
+      ["an open list of names that holds it", '"ink" | (string & {})', false],
+      ["an open list of names that does not hold it", '"lid" | (string & {})', true],
+      ["names that hold it", "Part", false],
+      ["names that hold it, or nothing", "Part | null | undefined", false],
+      ["names that hold it, or a number", "Part | number", false],
+      ["names that hold it, or a function", "Part | ((before: Part) => Part)", false],
+      ["an element of a list of names", "Names[number]", false],
+      ["a template type", "`${string}k`", true],
+      ["a template type with a number", "`in${number}` | `${string}k`", true],
+      ["a template type beside names that do not hold it", '`${string}k` | "lid"', true],
+      ["a template type beside names that hold it", '`${string}_run` | "ink"', false],
+      ["a changed spelling of any string", "Lowercase<string>", true],
+      ["a type parameter", "K", false],
+      ["a type parameter or nothing", "K | null", false],
+      ["a key of a type parameter", "keyof T", false],
+      ["a template type with a type parameter", "`${K}k`", false],
+      ["a changed spelling of a type parameter", "Lowercase<K>", false],
+      ["a conditional type", 'T extends string ? "lid" : string', false],
+      ["a member by a type parameter", "Record<Part, string>[K & Part]", false],
+    ])("judges a comparison and an argument by %s", (_, type, refused) => {
+      const found = refused ? [`${submitFile}:4 ink`] : [];
+      expect(typed(type, 'v === "ink"')).toEqual(found);
+      expect(typed(`(key: ${type}) => void`, 'v("ink")')).toEqual(found);
+    });
+
+    it("does not judge a string by the type of `this`", () => {
+      expect(read('class Held { lid = 1; has() { return "ink" in this; } }')).toEqual([]);
+    });
+
+    it("accepts a string that no flow declares as a field", () => {
+      expect(strings('own("lid");', "")).toEqual([]);
+    });
+
+    it("counts a string and a property read of one name together", () => {
+      expect(strings('bag["ink"];', "bag.ink;")).toEqual([`${submitFile}:4 ink`, `${submitFile}:5 ink (occurrence 2)`]);
+    });
+
     it("accepts a quoted key in a named interface", () => {
       expect(read('interface Note { "ink": number } declare const note: Note; note.ink;')).toEqual([]);
     });
@@ -6818,6 +6999,110 @@ describe("core/extension border — vendor-short-name-key-in-core", () => {
     for (const file of ["src/lib/x.ts", "src/app/x/page.tsx", "src/lib/x.mts", "src/lib/x.cts", "src/lib/x.js", "src/lib/x.mjs", "src/lib/x.cjs", "src/app/x/page.jsx"]) {
       expect([file, ...read(text, file)]).toEqual([file, ...lines]);
     }
+  });
+
+  it("reads a plain literal one level deep, by dot or quoted name, and exempts port keys", () => {
+    expect(read([
+      'const registry = { senders: { "quill": 1, relay: 2 }, icons: { quill: 3 }, "mail-icons": { quill: 4 } };',
+      'registry.senders[id]; registry.icons?.[id]; registry["mail-icons"][id];',
+    ].join("\n"))).toEqual([
+      `${RULE} 1 quill vs registry.senders (object key)`,
+      `${RULE} 1 quill vs registry.icons (object key)`,
+      `${RULE} 1 quill vs registry.mail-icons (object key)`,
+    ]);
+  });
+
+  it("skips unread members and keys written as one literal beside a computed lookup", () => {
+    expect(read([
+      "const registry = { unused: { quill: 1 }, labels: { quill: 2 }, slots: { quill: 3 }, icons: { quill: 4 } };",
+      'registry.labels["local"]; registry.slots[0]; registry.icons[id];',
+    ].join("\n"))).toEqual([`${RULE} 1 quill vs registry.icons (object key)`]);
+  });
+
+  it("resolves a member on its own object across parameter and local shadows", () => {
+    expect(read([
+      "const other = { inner: { quill: 1 } };",
+      "function f(other) { return other.inner[id]; }",
+      "function g() { const other = load(); return other.inner[id]; }",
+      "const registry = { inner: { quill: 2 } }; registry.inner[id];",
+    ].join("\n"))).toEqual([`${RULE} 4 quill vs registry.inner (object key)`]);
+  });
+
+  it.each([
+    ["a string literal", 'const r = { inner: { quill: 1 } }; r.inner["local"];'],
+    ["a number literal", "const r = { inner: { 0: 1, quill: 2 } }; r.inner[0];"],
+    ["a template without a substitution", "const r = { inner: { quill: 1 } }; r.inner[`local`];"],
+  ])("takes %s written at the place as a fixed key", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
+  it.each([
+    ["a union of literal keys", "const r = { inner: { quill: 1, relay: 2 } }; function f(k: keyof typeof r.inner) { return r.inner[k]; }"],
+    ["a calculation", "const r = { inner: { quill: 1 } }; r.inner[Math.floor(n)];"],
+    ["a name of type number", "const r = { inner: { quill: 1 } }; function f(n: number) { return r.inner[n]; }"],
+    ["a const holding a literal", 'const r = { inner: { quill: 1 } }; const k = "local"; r.inner[k];'],
+    ["a tag operand", "const r = { inner: { quill: 1 } }; r.inner[source.type];"],
+    ["an asserted literal", 'const r = { inner: { quill: 1, relay: 2 } }; r.inner["quill" as keyof typeof r.inner];'],
+    ["a compound write", "const r = { inner: { quill: 1 } }; r.inner[id] += 1;"],
+    ["an increment", "const r = { inner: { quill: 1 } }; r.inner[id]++;"],
+    ["an element access behind an asserted receiver", "const r = { inner: { quill: 1 } }; (r.inner as Table)[id];"],
+    ["an element access behind a non-null receiver", "const r = { inner: { quill: 1 } }; r!.inner![id];"],
+    ["a negative number", "const r = { inner: { quill: 1 } }; r.inner[-1];"],
+    ["a called member", "const r = { inner: { quill: 1 } }; r.inner[id]();"],
+  ])("reports a read by %s", (_label, text) => {
+    expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
+  });
+
+  it.each([
+    ["a plain write", "const r = { inner: { quill: 1 } }; r.inner[id] = 2;"],
+    ["a destructuring target", "const r = { inner: { quill: 1 } }; [r.inner[id]] = next;"],
+    ["a delete", "const r = { inner: { quill: 1 } }; delete r.inner[id];"],
+  ])("does not take %s for a read", (_label, text) => {
+    expect(read(text)).toEqual([]);
+  });
+
+  it.each([
+    ["before the literal", "var r; var r = { inner: { quill: 1 } }; r.inner[id];"],
+    ["after the literal", "var r = { inner: { quill: 1 } }; var r; r.inner[id];"],
+  ])("reads every declaration of the name, one without a value %s", (_label, text) => {
+    expect(read(text)).toEqual([`${RULE} 1 quill vs r.inner (object key)`]);
+  });
+
+  it("reads each declaration that writes a literal", () => {
+    expect(read([
+      "var r = { inner: { quill: 1 } };",
+      "var r = { inner: { quill: 2 } };",
+      "r.inner[id];",
+    ].join("\n"))).toEqual([
+      `${RULE} 1 quill vs r.inner (object key)`,
+      `${RULE} 2 quill vs r.inner (object key) (occurrence 2)`,
+    ]);
+  });
+
+  it.each([
+    ["number", "r[0]"],
+    ["quoted number", 'r["0"]'],
+  ])("reads a member with a number name, selected by %s", (_label, member) => {
+    expect(read(`const r = { 0: { quill: 1 } }; ${member}[id];`)).toEqual([`${RULE} 1 quill vs r.0 (object key)`]);
+  });
+
+  // Next stage (cinatra#7325): none of these is read yet.
+  it.each([
+    ["a declared type on the outer object", "const r: { inner: { quill: number } } = { inner: { quill: 1 } }; r.inner[id];"],
+    ["a wrapper on the outer object", "const r = { inner: { quill: 1 } } as const; r.inner[id];"],
+    ["a wrapper on the inner object", "const r = { inner: { quill: 1 } as const }; r.inner[id];"],
+    ["a second level", "const r = { a: { b: { quill: 1 } } }; r.a.b[id];"],
+    ["a spread object", "const base = { inner: { quill: 1 } }; const r = { ...base }; r.inner[id];"],
+    ["an imported object", 'import { r } from "./r"; r.inner[id];'],
+    ["an alias", "const r = { inner: { quill: 1 } }; const a = r.inner; a[id];"],
+    ["a get or find call", "const r = { inner: { quill: 1 } }; r.inner.get(id); r.inner.find(id);"],
+    ["an assignment after the declaration", "let r; r = { inner: { quill: 1 } }; r.inner[id];"],
+    ["computed destructuring", "const r = { inner: { quill: 1 } }; const { [id]: value } = r.inner;"],
+    ["a computed member name", 'const r = { ["inner"]: { quill: 1 } }; r.inner[id];'],
+    ["a computed number name", "const r = { [0]: { quill: 1 } }; r[0][id];"],
+    ["a negative member name", "const r = { [-1]: { quill: 1 } }; r[-1][id];"],
+  ])("does not yet read through %s", (_label, text) => {
+    expect(read(text)).toEqual([]);
   });
 
   it("passes the neighbours: core's own key types, values in place, objects not looked up, literal and tag lookups, port tables, closed sets", () => {
@@ -9016,6 +9301,12 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
     expect(scan(files("local"))).toEqual([]);
   });
 
+  it("reports a connection key in a property read by computed key", () => {
+    expect(scan(code('const registry = { senders: { "quill": 1 } }; registry.senders[id];'))).toMatchObject([
+      { rule: RULE, detail: "quill vs registry.senders (object key) [vendor-short-name-key-in-core]" },
+    ]);
+  });
+
   it("reports only the key in a mixed identity union and ignores an open vocabulary", () => {
     for (const [providers, vendors] of [[names("plume"), names()], [names(), names("plume")]]) {
       const read = (extra: string) => scan(code(`type ConnectorKey = "quill" | "plume"${extra};`), providers, vendors);
@@ -9102,7 +9393,9 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
   });
 
   it("records each word place once across all three groups in the real ledger", () => {
-    const stackRules = new Set(["vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file"]);
+    const stackRules = new Set([
+      "vendor-name-in-stack-file", "vendor-name-in-docker-and-config-file", "vendor-name-in-docker-lock-file",
+    ]);
     const readings = new Set([
       "vendor-short-name-in-core-name", "vendor-short-name-in-core-table", "vendor-short-name-in-core-job", EXPORT,
       "core-page-imports-vendor-named-module", "core-page-imports-vendor-named-package-export",
@@ -9176,13 +9469,14 @@ function inspectVendorPositions(
   });
 }
 
-describe("core/extension border — five more vendor name positions", () => {
+describe("core/extension border — more vendor name positions", () => {
   const MEMBER = "vendor-name-in-sdk-member";
   const HOST = "vendor-name-in-host-service-id";
   const FOLDER = "vendor-name-in-package-folder";
   const IMPORT = "vendor-named-module-import";
   const CONSTANT = "vendor-name-in-module-constant";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT];
+  const FUNCTION = "vendor-name-in-local-function";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -9431,6 +9725,8 @@ describe("core/extension border — five more vendor name positions", () => {
     ["src/lib/run.ts", 'import x from "@example-org/local"', "import"],
     ["src/lib/run.ts", 'import("@example-org/local")', "import"],
     ["src/lib/run.ts", 'import type X = require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require("@example-org/local")', "require"],
+    ["src/lib/run.ts", 'require.resolve("@example-org/local")', "require"],
     ["src/lib/run.ts", 'import type { X } from "@example-org/local" with { "resolution-mode": "require" }', "require"],
     ["src/lib/run.cts", 'import x from "@example-org/local"', "require"],
     ["src/lib/run.mts", 'import x from "@example-org/local"', "import"],
@@ -9446,10 +9742,62 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(found(other, branch)).toEqual([]);
   });
 
+  // One entry per row of the border document's table: the texts, and what the rule makes of them.
+  const LOADER_ROWS: Record<string, [texts: string[], result: string]> = {
+    '`require("…")`': [
+      ['require("./quill-sync")', "require(`./quill-sync`)", 'require("@/lib/quill-sync")', '(require as Loader)("./quill-sync" as const)', '(<Loader>require)!("./quill-sync")', '(require satisfies Loader)(("./quill-sync"))', 'const { a } = require("./quill-sync") as Quill'],
+      "judged",
+    ],
+    '`module.require("…")`': [['module.require("./quill-sync")', '(module!).require("./quill-sync")', '(module.require as Loader)("./quill-sync")'], "judged"],
+    '`require.resolve("…")`': [['require.resolve("./quill-sync")', '(require as Loader).resolve("./quill-sync")'], "judged"],
+    '`module.require.resolve("…")`': [['module.require.resolve("./quill-sync")', '(module.require!).resolve("./quill-sync")'], "judged"],
+    "One of these four in a file that declares `require` or `module`": [
+      ['declare const require: Loader; require("./quill-sync")', 'declare function require(id: string): unknown; require.resolve("./quill-sync")', 'declare const module: Host; module.require("./quill-sync")', 'type module = Host; declare const module: module; module.require.resolve("./quill-sync")', 'const require = local; require("./quill-sync")', 'function run(module: Host) { module.require("./quill-sync") }'],
+      "judged",
+    ],
+    "The name `createRequire` in any place of the code": [
+      ['import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")', 'import { createRequire as make } from "module"; make(base)("./local")', 'import * as mod from "node:module"; const load = mod.createRequire(base); load("./quill-sync")', 'import mod from "module"; type Load = Loader; const Load: Load = mod.createRequire(base); Load("./quill-sync")', 'const { createRequire } = module; createRequire(base)("./quill-sync")', "function createRequire() {}"],
+      "refused",
+    ],
+    "`require` or `module` under another name": [['const load = require; load("./quill-sync")', 'const m = module; m.require("./quill-sync")'], "not read"],
+    "`require` as a member of anything but `module`": [['host.require("./quill-sync")', 'this.require("./quill-sync")', 'globalThis.require("./quill-sync")', 'host.module.require("./quill-sync")'], "not read"],
+    "A member in square brackets": [['module["require"]("./quill-sync")', 'require["resolve"]("./quill-sync")'], "not read"],
+    "A computed address": [['const at = "./quill-sync"; require(at)', "require(`./quill-${at}`)", 'require("./quill" + "-sync")', "require()"], "not read"],
+  };
+
+  it("has one entry here for each row of the border document's loader table", () => {
+    const doc = readFileSync(path.join(REPO_ROOT, "docs/internals/contracts/core-extension-border.md"), "utf8");
+    const section = doc.split("### `vendor-named-module-import`")[1].split("\n### ")[0];
+    const rows = section.split("\n").filter((line) => line.startsWith("| ")).slice(2).map((row) => row.split(" | "));
+    expect(rows.map(([form, result]) => [form.slice(2), result.replace(" |", "")])).toEqual(
+      Object.entries(LOADER_ROWS).map(([form, [, result]]) => [form, result]),
+    );
+  });
+
+  it("reads no loader call in a file the walk skips", () => {
+    const page = 'const page = require("../../../lib/quill-sync"); export default page';
+    expect(imports({ ...modules, "src/app/build/_fixtures/page.tsx": page })).toEqual([]);
+    expect(imports({ ...modules, "src/app/shop/_fixtures/page.tsx": page })).toHaveLength(1);
+  });
+
+  it.each(Object.entries(LOADER_ROWS))("loader call: %s", (_form, [texts, result]) => {
+    const scanLoader = (text: string) => imports({ ...modules, [run]: text }, {}, { "@/*": ["./src/*"] });
+    const expected = {
+      judged: [`${run}::imports src/lib/quill-sync.ts (file quill-sync carries quill)`],
+      refused: [`${run}::writes the name createRequire`],
+      "not read": [],
+    }[result];
+    for (const text of texts) {
+      expect(scanLoader(text), text).toEqual(expected);
+      if (result === "judged") expect(scanLoader(text.replace("quill-sync", "local")), text).toEqual([]);
+    }
+  });
+
   it.each([
     'import "./quill-gone"', 'import "quill"', 'declare module "./quill-sync" {}', 'const at = "./quill-sync"; import(at)',
-    'import(("./quill-sync"))', 'require("./quill-sync")', 'require.resolve("./quill-sync")',
-    'import { createRequire } from "node:module"; createRequire(import.meta.url)("./quill-sync")',
+    'import(("./quill-sync"))',
+    '// require("./quill-sync")',
+    'const text = `require("./quill-sync")`',
   ])("does not read %s", (source) => {
     expect(imports({ ...modules, [run]: source })).toEqual([]);
   });
@@ -9553,6 +9901,84 @@ describe("core/extension border — five more vendor name positions", () => {
     expect(inspect(files, [{ rule: CONSTANT, key }]).violations.filter((f) => f.rule === CONSTANT)).toEqual([]);
   });
 
+  const functions = (text: string, path = "src/lib/functions.tsx") =>
+    scan(FUNCTION, { [path]: text }).map((found) => found.slice(`${path}::function `.length));
+
+  // The faults cinatra#7326 was filed for, as core wrote them, with a made-up vendor.
+  it.each([
+    ["src/lib/indexing.ts", "readStoredQuillKey", 'function readStoredQuillKey(): string | null {\n  return readRow("provider")?.apiKey ?? null;\n}\nexport const readKey = () => readStoredQuillKey();'],
+    ["src/lib/setup.ts", "readQuillUploadOptIn", "async function readQuillUploadOptIn(): Promise<boolean> {\n  return (await readConsent()).granted;\n}"],
+    ["src/components/icons.tsx", "QuillIcon", 'function QuillIcon(props: { className?: string }) {\n  return <svg className={props.className} />;\n}'],
+    ["src/app/settings/form.tsx", "pickQuill", "export function Form({ url }: { url: string }) {\n  function pickQuill() {\n    setUrl(url);\n  }\n  return <button onClick={pickQuill} />;\n}"],
+    ["src/app/settings/panel.tsx", "connectQuill", "export function Panel() {\n  const connectQuill = useCallback(async () => {\n    await connect();\n  }, []);\n  return <button onClick={connectQuill} />;\n}"],
+    ["packages/sample/src/run.ts", "readQuill", "export function run(deps: Deps) {\n  const readQuill = deps.read ?? (() => null);\n  return readQuill();\n}"],
+  ])("refuses the function of %s: %s", (path, name, text) => {
+    expect(functions(text, path)).toEqual([`${name} carries quill`]);
+    expect(functions(text.replaceAll("Quill", "Local"), path)).toEqual([]);
+  });
+
+  // The table of the border document, row by row.
+  it.each<[string, boolean, string[]]>([
+    ["a declared function", true, [
+      "function quillRun() {}", "async function quillRun() {}", "function* quillRun() {}", "function run() { function quillRun() {} }",
+      "{ function quillRun() {} }", "function quillRun(a: string): void; function quillRun(a: unknown) {}",
+    ]],
+    ["a variable that holds a function", true, [
+      "const quillRun = () => 1", "const quillRun = async () => 1", "const quillRun = function () {}", "let quillRun = () => 1", "var quillRun = () => 1",
+      "function run() { const quillRun = () => 1 }", "const quillRun = ((() => 1) as Run)!", "const quillRun = (() => 1) satisfies Run",
+    ]],
+    ["a function inside useCallback", true, [
+      "function View() { const quillRun = useCallback(() => 1, []) }", "function View() { const quillRun = React.useCallback(async () => 1, []) }",
+      "function View() { const quillRun = useCallback<Run>(() => 1, []) }",
+    ]],
+    ["a function that stands in", true, [
+      "function run(d) { const quillRun = d.run ?? (() => 1) }", "function run(d) { const quillRun = d.run || (() => 1) }",
+      "function run(d) { const quillRun = d.on ? () => 1 : null }", "function run(d) { const quillRun = d.on ? d.run : () => 1 }",
+    ]],
+    ["a default export", true, ["export default function quillRun() {}"]],
+    ["a function exported under another name", true, [
+      "function quillRun() {} export { quillRun as run }", "function quillRun() {} export { quillRun as default }", "function quillRun() {} export default quillRun",
+      "export function run() { function quillRun() {} }",
+    ]],
+    ["a function exported under its own name", false, [
+      "export function quillRun() {}", "export const quillRun = () => 1", "function quillRun() {} export { quillRun }", "const quillRun = () => 1; export { quillRun }",
+    ]],
+    ["a variable that holds something else", false, [
+      "const quillRun = 1", "const quillRuns = runs.filter((run) => run.on)", "function View() { const quillRuns = useMemo(() => [], []) }",
+      "const quillRun = given && other", "const quillRun = run()", "let quillRun: Run",
+    ]],
+    ["a method or property", false, [
+      "const x = { quillRun() {} }", "const x = { quillRun: () => 1 }", "class C { quillRun() {} }", "class C { quillRun = () => 1 }",
+    ]],
+    ["a parameter or destructured default", false, ["function run(quillRun = () => 1) {}", "const { quillRun = () => 1 } = deps"]],
+    ["a later assignment", false, ["let quillRun; quillRun = () => 1"]],
+    ["a name that only starts with a vendor", false, ["function quillingRun() {}", "const tranquillRun = () => 1"]],
+  ])("reads %s: %s", (_form, read, texts) => {
+    for (const text of texts) {
+      expect(functions(text), text).toEqual(read ? ["quillRun carries quill"] : []);
+      expect(functions(text.replaceAll("quill", "local")), text).toEqual([]);
+    }
+  });
+
+  it("names each function of a file once and still reads an inner one that shares an exported name", () => {
+    expect(functions("function a() { const quillRun = () => 1 } function b() { const quillRun = () => 2 } function sableRun() {}"))
+      .toEqual(["quillRun carries quill", "sableRun carries sable"]);
+    expect(functions("export function quillRun() { const quillRun = () => 1 }")).toEqual(["quillRun carries quill"]);
+  });
+
+  it("leaves an exported function to the export rule", () => {
+    const found = inspect({ [file]: "export const quillRun = () => 1; function quillStop() {}" }).violations;
+    expect(found.filter((f) => f.rule === FUNCTION).map((f) => f.detail)).toEqual(["function quillStop carries quill"]);
+    expect(found.filter((f) => f.rule === "vendor-short-name-in-core-export").map((f) => f.detail)).toEqual(["export quillRun carries quill"]);
+  });
+
+  it.each([
+    ["src/lib/quill.ts", 1], ["src/app/run/page.tsx", 1], ["packages/sample/src/run.mjs", 1], ["src/lib/run.js", 1],
+    ["src/lib/run.test.ts", 0], ["src/lib/generated/run.ts", 0], ["src/lib/run.d.ts", 0], ["packages/sample/run.ts", 0],
+  ])("reads the functions of %s: %i", (path, count) => {
+    expect(functions("function quillRun() {}", path)).toEqual(count ? ["quillRun carries quill"] : []);
+  });
+
   // The host of public package archives, whose download stays in core.
   const archiveHosts = [
     "packages/cli/src/extension-source-hosts.mjs::value of constant DEFAULT_ARCHIVE_HOST carries github",
@@ -9561,7 +9987,7 @@ describe("core/extension border — five more vendor name positions", () => {
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
 
-  it("matches all five ledgers to one scan and records an issue for each row", () => {
+  it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string; reason: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
     for (const rule of rules) {
@@ -9669,10 +10095,12 @@ describe("client packages kept out of the app bundle", () => {
 describe("vendor names in stack files", () => {
   const rule = "vendor-name-in-stack-file";
   const dockerAndConfig = "vendor-name-in-docker-and-config-file";
+  const dockerLock = "vendor-name-in-docker-lock-file";
+  const pins = "docker/build/pins.lock";
   const compose = "docker-compose.dev.yaml";
   const matrix = "config/upgrade/upgrade-matrix.json";
   const scan = (file: string, text: string) => {
-    const expected = !file.includes("/") ? rule : dockerAndConfig;
+    const expected = !file.includes("/") ? rule : file === pins ? dockerLock : dockerAndConfig;
     return inspectVendorPositions({ [file]: text }).violations.filter((f) => f.rule === expected).map((f) => [f.detail, f.line]);
   };
 
@@ -9705,6 +10133,8 @@ describe("vendor names in stack files", () => {
     ["config/nested/tests/fixtures.json", '{"image":"quill"}', '{"notes":"Use quill here."}'],
     ["config/services.json", '{"use quill":true}', '{"use quills":true}'],
     ["docker/build/Dockerfile.dev", "RUN quill", "RUN quills"],
+    ["docker/build/api.Dockerfile", "RUN quill", "RUN quills"],
+    ["docker/build/Dockerfile.dev.Dockerfile", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile.template", "RUN quill", "RUN quills"],
     ["docker/build/Dockerfile", "FROM quill", "  # FROM quill"],
     ["docker/build/service.yml", "command: run quill", "command: run quills"],
@@ -9728,8 +10158,8 @@ describe("vendor names in stack files", () => {
   });
 
   it.each([
-    "Dockerfile.dev.Dockerfile",
-    "api.Dockerfile",
+    ".Dockerfile",
+    "api.Dockerfile.bak",
     "Dockerfile.",
     "Dockerfile.dockerignore",
     "Dockerfile.dev.bak",
@@ -9749,17 +10179,21 @@ describe("vendor names in stack files", () => {
     ["a string value without whitespace", '{"note":"quill"}', '{"note":"use quill"}', "entry note"],
     ["a value in a deeper list", '{"steps":{"all":["quill"]}}', '{"steps":{"all":["quills"]}}', "entry steps.all"],
   ])("reads %s of a JSON file under docker/", (_, refused, accepted, place) => {
-    const file = "docker/build/settings.json";
-    expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
-    expect(scan(file, accepted)).toEqual([]);
+    for (const file of ["docker/build/settings.json", pins]) {
+      expect(scan(file, refused)).toEqual([[`${place} carries quill`, 1]]);
+      expect(scan(file, accepted)).toEqual([]);
+    }
   });
 
-  it("reports a JSON file under docker/ that does not parse", () => {
-    expect(scan("docker/build/settings.json", "{")).toHaveLength(1);
+  it.each(["docker/build/settings.json", pins])("reports %s that does not parse", (file) => {
+    expect(scan(file, "{")).toEqual([[expect.stringContaining("does not parse as JSON"), 1]]);
   });
 
-  it.each(["tests/nested/settings.json", "pins.lock", "seed.php", "loader.py.txt"])("reads nothing from docker/build/%s", (name) => {
-    expect(scan(`docker/build/${name}`, '{"note":"quill"}')).toEqual([]);
+  it.each([
+    "tests/nested/settings.json", "tests/nested/pins.lock", "other.lock", "seed.php", "loader.py.txt",
+  ])("reads nothing from docker/build/%s", (name) => {
+    const file = `docker/build/${name}`;
+    expect(inspectVendorPositions({ [file]: '{"note":"quill"}' }).violations.filter((f) => f.file === file)).toEqual([]);
   });
 
   it("gives the same name in a second Dockerfile its own recorded key", () => {
@@ -9876,7 +10310,7 @@ describe("vendor names in stack files", () => {
   it("matches the recorded places to the repository findings", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc: { rules: string[]; entries: { rule: string; key: string }[] } = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    for (const id of [rule, dockerAndConfig]) {
+    for (const id of [rule, dockerAndConfig, dockerLock]) {
       expect(doc.rules).toContain(id);
       expect(doc.entries.filter((e) => e.rule === id).map((e) => e.key).sort())
         .toEqual(findings.filter((f) => f.rule === id).map((f) => `${f.file}::${f.detail}`).sort());
