@@ -33,8 +33,6 @@ vi.mock("../generation", () => ({
   stopBlogPostDraftGeneration: vi.fn(),
   startBlogPostImageRegeneration: vi.fn(),
   stopBlogPostImageRegeneration: vi.fn(),
-  startWordPressDraftCreation: vi.fn(),
-  stopWordPressDraftCreation: vi.fn(),
   deleteWordPressDraft: vi.fn(),
   refreshWordPressDraftStatus: vi.fn(),
   startLinkedInDraftCreation: vi.fn(),

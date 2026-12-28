@@ -2217,32 +2217,12 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/background-jobs-names.ts::job blog-post-wordpress-draft-creation carries wordpress [vendor-short-name-in-core-job]",
-      "reason": "The draft job of one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export runWordPressDraftCreationJob carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export startWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export stopWordPressDraftCreation carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
     },
     {
@@ -2439,11 +2419,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connector-instance-tool-policy-surface.ts::export WordPressInstanceToolPolicySurface carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/dashboards/portlet-actions.ts::export loadWordpressInstanceOptions carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "A dashboard picker written for the instances of one site connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
@@ -2959,11 +2934,6 @@
       "rule": "vendor-named-module-import",
       "key": "src/lib/a2a-dev-auto-connect.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
-      "key": "src/lib/blog/generation.ts::imports src/lib/blog/wordpress.ts (file wordpress carries wordpress)",
-      "reason": "Core's blog domain imports the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -4209,16 +4179,6 @@
       "rule": "vendor-name-in-permitted-value",
       "key": "packages/notifications/src/recipient-policy.ts::list SYSTEM_JOBS value anthropic-skill-upload-reconcile-sweep carries anthropic",
       "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-permitted-value",
-      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-linkedin-draft-publish carries linkedin",
-      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-name-in-permitted-value",
-      "key": "packages/notifications/src/recipient-policy.ts::list USER_INITIATED_JOBS value blog-post-wordpress-draft-creation carries wordpress",
-      "reason": "A job of core's blog domain for one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-name-in-permitted-value",
@@ -6122,11 +6082,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export runLinkedInDraftPublishJob carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/generation.ts::export startLinkedInDraftCreation carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
@@ -6634,11 +6589,6 @@
       "rule": "vendor-short-name-in-core-job",
       "key": "src/lib/background-jobs-names.ts::job anthropic-skill-upload-reconcile-sweep carries anthropic",
       "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the skill upload reconcile of one LLM vendor. cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-job",
-      "key": "src/lib/background-jobs-names.ts::job blog-post-linkedin-draft-publish carries linkedin",
-      "reason": "A standing core job name that carries the short name of an extension calling an outside vendor host: the LinkedIn draft publish of the host-side blog domain (src/lib/blog). cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-job",

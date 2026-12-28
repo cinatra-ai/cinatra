@@ -53,12 +53,6 @@ export type BlogDraftGenerationPort = {
 
 /** Manages WordPress and LinkedIn publishing. */
 export type BlogPublishingPort = {
-  startWordPressDraftCreation(input: {
-    projectId: string;
-    postId: string;
-    wordpressInstanceId: string;
-  }): Promise<BlogPostWordPressDraftState>;
-  stopWordPressDraftCreation(projectId: string): Promise<BlogPostWordPressDraftState>;
   deleteWordPressDraft(input: {
     projectId: string;
     postId: string;
@@ -99,7 +93,6 @@ export type BlogPublishingPort = {
     contentArtifactId: string;
     contentRepresentationRevisionId: string;
   }): Promise<void>;
-  stopLinkedInDraftPublish(projectId: string): Promise<BlogPostLinkedInDraftState>;
 };
 
 /** Manages media library. */
