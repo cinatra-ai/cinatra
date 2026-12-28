@@ -345,14 +345,14 @@ describe.skipIf(!RUN)("the statement that sends messages that waited", () => {
 
     await db.query(`UPDATE ${t("assistant_turns")} SET status = 'completed', stop_reason = NULL, stop_requested_at = NULL WHERE thread_id = $1`, [thread]);
     const { version, newestAnswer, answers: seen } = await lane(thread);
-    await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN stop_reason TO gone`);
+    await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN end_reason TO gone`);
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(await answers.sendWaitingMessages(request(thread, version, ["m-2"], { newestAnswer, answers: seen }))).not.toBeNull();
       expect(said).toHaveBeenCalledOnce();
     } finally {
       said.mockRestore();
-      await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN gone TO stop_reason`);
+      await db.query(`ALTER TABLE ${t("assistant_turns")} RENAME COLUMN gone TO end_reason`);
     }
     expect(await waits(thread)).toEqual([]);
   });
