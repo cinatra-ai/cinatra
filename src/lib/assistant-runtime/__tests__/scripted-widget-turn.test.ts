@@ -544,6 +544,36 @@ describe("runAssistantTurn scripted-provider short-circuit (/chat agent-start br
     chatDispatchScript.report = true;
   });
 
+  it("writes a slow answer first, one step each second, and starts the agent after it (cinatra#7964)", async () => {
+    process.env.CINATRA_TEST_LLM_PROVIDER = "scripted";
+    process.env.CINATRA_RUNTIME_MODE = "development";
+    vi.useFakeTimers();
+    try {
+      const said: string[] = [];
+      const ask = (text: string) =>
+        runAssistantTurn(
+          buildCinatraAssistantRuntimeConfig(),
+          argsWith((event, data) => said.push(event === "text" ? (data as { content: string }).content : event), null, text),
+        );
+      const plain = ask("Answer slowly in 2 steps.");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(said.join("")).toMatch(/ Step 1 of 2\.$/);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await plain;
+      expect(said.join("")).toMatch(/ Step 1 of 2\. Step 2 of 2\.$/);
+      expect(chatDispatchScript.calls).toEqual([]);
+
+      const both = ask(`Answer slowly in 2 steps. Then ${HELD_TURN_MESSAGE}`);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(chatDispatchScript.calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await both;
+      expect(chatDispatchScript.calls.map((call) => call.name)).toEqual([AGENT_RUN_TOOL]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("REAL SEAM: the flow's own sentence calls the REAL `agent_run` once, with the package and the inputs the sentence states", async () => {
     process.env.CINATRA_TEST_LLM_PROVIDER = "scripted";
     process.env.CINATRA_RUNTIME_MODE = "development";
