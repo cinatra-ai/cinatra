@@ -158,6 +158,45 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     }
   });
 
+  it.each([
+    ["the page that asked", "closes its connection", false, false],
+    ["the page that asked", "is dropped without a signal", false, true],
+    ["a page that joined", "closes its connection", true, false],
+    ["a page that joined", "is dropped without a signal", true, true],
+  ])("gives back the connection of %s when it %s, and the answer goes on", async (_page, _how, joins, dropped) => {
+    // Each reader of a log has one connection to Redis, and waits there for the next event.
+    const readers = async () => {
+      const [channel] = (await redis.pubsub("CHANNELS", `*${runId}*`)) as string[];
+      return channel ? Number((await redis.pubsub("NUMSUB", channel))[1]) : 0;
+    };
+    const threadId = await asked();
+    const answer = held("The first ", "and the second.");
+    const page = new AbortController();
+    const request = (url: string, method = "GET") => new Request(url, { method, signal: page.signal });
+    let response = await route.streamAgUiChatTurn({
+      request: joins ? new Request("https://app.test/api/assistants/chat", { method: "POST" }) : request("https://app.test/api/assistants/chat", "POST"),
+      threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+      container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
+      runProducer: answer.producer, answer: { messageId: "a1", promptMessageId: "q1" },
+    } as Parameters<Route["streamAgUiChatTurn"]>[0]);
+    const runId = await runOf(threadId);
+    if (joins) {
+      await response.body!.cancel();
+      response = await runs.GET(request(`https://app.test/api/assistants/runs/${runId}/stream`), { params: Promise.resolve({ runId }) });
+    }
+    const reader = response.body!.getReader();
+    // Everything that was said is read, so no further event can wake this reader up.
+    for (let seen = ""; !seen.includes("The first "); ) seen += new TextDecoder().decode((await reader.read()).value);
+    await delay(100);
+    await expect.poll(readers).toBe(1);
+    if (dropped) await reader.cancel();
+    else page.abort();
+    await expect.poll(readers, { timeout: 3_000 }).toBe(0);
+    expect(await running(threadId)).toHaveLength(1);
+    answer.release();
+    await expect.poll(() => running(threadId)).toEqual([]);
+  });
+
   it("finds only the newest answer to a message", async () => {
     const threadId = await asked();
     // The first answer to this message was left on an older server, and still runs.

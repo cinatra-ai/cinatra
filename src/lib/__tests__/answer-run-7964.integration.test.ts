@@ -269,7 +269,8 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     release();
     expect(await two.text()).toContain("RUN_FINISHED");
     expect(again.asked()).toBe(0);
-    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "One answer" }]);
+    // The second page only reads the log, and its last word comes before the row is closed.
+    await expect.poll(() => turns(threadId)).toMatchObject([{ status: "completed", end_reason: "done", text: "One answer" }]);
   });
 
   it("tells a second reader that the answer was closed when its log has no end", async () => {
