@@ -11,6 +11,7 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
+import { joinableAnswers } from "@/lib/assistant-answer-store";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
 import {
   getAuthSession,
@@ -603,5 +604,12 @@ async function readAssistantThreadForActor(input: {
   if (payload === null) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }
-  return Response.json(payload);
+  // The answers that still run (cinatra#7964), so that a page can join them. Read
+  // AFTER the messages: an answer that ends in between is in neither for one read,
+  // and never in both. Without them the conversation still opens.
+  const running = await joinableAnswers(input.threadId).catch((err) => {
+    console.error("[assistants/threads] the running answers could not be read:", err instanceof Error ? err.message : err);
+    return [];
+  });
+  return Response.json(running.length > 0 ? { ...payload, runningAnswers: running } : payload);
 }

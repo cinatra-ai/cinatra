@@ -4,6 +4,7 @@ import "server-only";
 // map; a `@/lib/...` specifier added here does not resolve there and takes that
 // whole suite down at load, and the same bare alias breaks the image build.
 // A sibling relative path resolves everywhere this module is loaded from.
+import { buildSentMessagesSaveQuery, keptByTheServerSql } from "./assistant-sent-messages";
 import { buildSupersedeRunBoundTurnsQuery } from "./assistant-turn-supersede";
 // The run-creation derivation of the frozen assignment scopes (cinatra#2815 S3,
 // epic #2812). A workspace package specifier, so it resolves from this file's
@@ -695,6 +696,7 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
             removedIds: assertedRemovedIds,
             removedRunIds: assertedRemovedRunIds,
             mirrorPrefix: LEGACY_MIRROR_TURN_ID_PREFIX,
+            threadMirrorPrefix: buildLegacyMirrorTurnId(args.threadId, ""),
             actorUserId: args.actorUserId ?? null,
           }),
         ]
@@ -713,6 +715,7 @@ WHERE thread_id = $1
 SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
+WHERE NOT ${keptByTheServerSql(args.schemaName, "t.id")}
 ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
@@ -821,6 +824,7 @@ export function buildAssistantThreadMirrorQueries(args: {
   // content. The dormant-backfill `stripTurnContent` identity-only shadow path
   // was retired with the boot backfill it existed for.
   const turns = extractAssistantTurnMirrorRowsFromThread(thread);
+  const removedMessageIds = extractRemovedMessageIdsFromThread(thread);
   return [
     buildAssistantThreadMirrorUpsertQuery({
       schemaName,
@@ -852,13 +856,20 @@ export function buildAssistantThreadMirrorQueries(args: {
       turns,
       // The save's EXPLICIT truncation intent. Null on every ordinary save, and
       // null is what makes it tombstone nothing.
-      removedMessageIds: extractRemovedMessageIdsFromThread(thread),
+      removedMessageIds,
       // ...and its STREAMING half: the runs whose turns never reached a saved
       // transcript, so no mirror row of theirs could ever carry the link.
       removedRunIds: extractRemovedRunIdsFromThread(thread),
       // ...and WHO is asserting it, so the tombstone can refuse itself on a
       // thread with other legitimate writers (self-harm only).
       actorUserId: args.actorUserId ?? null,
+    }),
+    // The messages that the server sent have rows of their own (cinatra#7965).
+    buildSentMessagesSaveQuery({
+      schemaName,
+      threadId: thread.id,
+      saved: turns,
+      removedIds: (removedMessageIds ?? []).map((messageId) => buildLegacyMirrorTurnId(thread.id, messageId)),
     }),
     // Structured pause/resume write-through — only when the payload carried the
     // field (a partial write must not clear pause state it never saw).

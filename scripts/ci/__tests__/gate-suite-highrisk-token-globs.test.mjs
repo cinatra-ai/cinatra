@@ -85,6 +85,8 @@ const KNOWN_TOKEN_HIGH_RISK = [
   "src/lib/widget-token-broker.ts",
   "src/lib/widget-chat-resume-token.ts",
   "src/app/api/assistants/chat/route.ts",
+  // The choice of the assistant, which the route handed over (cinatra#7965).
+  "src/lib/assistant-runtime/chat-turn.ts",
   "src/app/api/assistants/chat/capabilities/route.ts",
   "src/app/api/assistants/runs/[runId]/stream/route.ts",
 ];

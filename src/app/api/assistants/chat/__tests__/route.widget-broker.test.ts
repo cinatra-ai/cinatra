@@ -238,9 +238,14 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     // The producer is captured; invoke it to inspect the runAssistantTurn args.
     const producer = streamAgUiChatTurn.mock.calls[0][0].runProducer;
     const send = vi.fn();
-    await producer(send, undefined);
+    const beforeTool = async () => () => {};
+    const stop = new AbortController().signal;
+    await producer(send, stop, undefined, beforeTool);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     const [cfg, args] = runAssistantTurn.mock.calls[0];
+    // Its tools ask first whether the answer still has its place (cinatra#7964).
+    expect(args.beforeTool).toBe(beforeTool);
+    expect(args.stopSignal).toBe(stop);
     expect(cfg).toEqual({ systemSkillId: "@cinatra-ai/chat:wordpress-authoring-core" });
     expect(args.platformRole).toBe("member");
     expect(args.userId).toBe("user-7");
@@ -332,6 +337,16 @@ describe("broker-auth happy path — builds the WidgetPrincipal and drives the s
     expect(consumeUserWidgetToken).toHaveBeenCalledWith(
       expect.objectContaining({ requestOrigin: ORIGIN }),
     );
+  });
+
+  it("says that the window cannot join a running answer, and the signed-in page does not (cinatra#7964)", async () => {
+    await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz" }));
+    await POST(new Request("https://app.test/api/assistants/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ threadId: "th-1", messages: [{ role: "user", content: "hi" }] }),
+    }));
+    expect(streamAgUiChatTurn.mock.calls.map(([asked]) => asked.cannotJoin)).toEqual([true, undefined]);
   });
 
   it("supplies a mintResumeToken callback that mints a RUN-BOUND resume token from the server-verified principal (S5 #1221)", async () => {

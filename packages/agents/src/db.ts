@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import { poolTimeLimits } from "@/lib/db/pooled";
 import * as schema from "./schema";
 
 declare global {
@@ -24,7 +25,7 @@ function getAgentBuilderPool(): Pool {
   if (!connectionString) {
     throw new Error("SUPABASE_DB_URL is required for @cinatra/agent-builder");
   }
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({ connectionString, ...poolTimeLimits() });
   if (!pool.listenerCount("error")) {
     pool.on("error", (err) => {
       console.error("[agent-builder] pg pool idle client error:", err.message);

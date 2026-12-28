@@ -397,6 +397,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       ["legacy:2:t1:m9"],
       null,
       [], // no streaming half asserted here
+      "legacy:2:t1:", // an answer that names its message is found by that name (cinatra#7964)
     ]);
   });
 

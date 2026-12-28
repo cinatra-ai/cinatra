@@ -125,7 +125,9 @@ export function verifyLiveWidgetMcpActor(input: {
  *   · the two seals are DROPPED. They are verification inputs, not capabilities:
  *     they were spent deciding whether this call may proceed, the frame carries
  *     the identity and the pin, and putting them on it would only invite a
- *     downstream reader to treat a name as an authorization.
+ *     downstream reader to treat a name as an authorization. The run of the turn
+ *     goes on under another name, `answerRunId`, for one use that grants nothing:
+ *     the answer shows the agent that this call starts (cinatra#7964).
  */
 export function resolveWidgetDelegatedActorForTransport(input: {
   authHeader: string | null;
@@ -134,12 +136,14 @@ export function resolveWidgetDelegatedActorForTransport(input: {
   expectedIssuer: string;
 }): (Omit<WidgetMcpActor, "parentJti" | "turnRunId"> & {
   connectorInstancePin: { connectorKey: string; instanceId: string };
+  answerRunId: string;
 }) | null {
   const widgetActor = verifyLiveWidgetMcpActor(input);
   if (!widgetActor) return null;
-  const { parentJti: _parentJti, turnRunId: _turnRunId, ...transportActor } = widgetActor;
+  const { parentJti: _parentJti, turnRunId: answerRunId, ...transportActor } = widgetActor;
   return {
     ...transportActor,
+    answerRunId,
     connectorInstancePin: {
       connectorKey: transportActor.kind,
       instanceId: transportActor.instanceId,

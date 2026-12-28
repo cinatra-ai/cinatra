@@ -493,7 +493,10 @@ export async function readAssistantRegistryForActor(
   //    the pause is enforced across every W2 surface through this ONE audience
   //    truth. The builtin Cinatra principal is NEVER dropped for pause (defense in
   //    depth; the writer + UI also refuse to pause it).
-  const [aliasRows, audienceRows, pausedRows] = await Promise.all([
+  //
+  //    An error goes on only when all three have ended: until then each one holds a
+  //    connection, and who asks again would take three more (cinatra#7965).
+  const [aliasRead, audienceRead, pausedRead] = await Promise.allSettled([
     db
       .select({ packageName: assistantTagAlias.packageName, alias: assistantTagAlias.alias })
       .from(assistantTagAlias)
@@ -513,16 +516,19 @@ export async function readAssistantRegistryForActor(
           .from(assistantPause)
           .where(inArray(assistantPause.assistantUserId, candidatePrincipalIds)),
   ]);
-  const pausedIds = new Set(pausedRows.map((r) => r.id));
+  if (aliasRead.status === "rejected") throw aliasRead.reason;
+  if (audienceRead.status === "rejected") throw audienceRead.reason;
+  if (pausedRead.status === "rejected") throw pausedRead.reason;
+  const pausedIds = new Set(pausedRead.value.map((r) => r.id));
 
   const aliasesByPkg = new Map<string, string[]>();
-  for (const r of aliasRows) {
+  for (const r of aliasRead.value) {
     const list = aliasesByPkg.get(r.packageName) ?? [];
     list.push(r.alias);
     aliasesByPkg.set(r.packageName, list);
   }
   const grantsByPkg = new Map<string, AssistantAudienceGrant[]>();
-  for (const r of audienceRows) {
+  for (const r of audienceRead.value) {
     const list = grantsByPkg.get(r.packageName) ?? [];
     list.push({ subjectKind: r.subjectKind, subjectId: r.subjectId });
     grantsByPkg.set(r.packageName, list);
