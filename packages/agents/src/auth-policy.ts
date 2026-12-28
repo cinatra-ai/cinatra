@@ -497,17 +497,18 @@ function matchSkillAccessToken(
  *   - system                 → no tenant/owner/project ⇒ outside EVERY org-floored
  *                              ceiling (a platform-global skill is never within an
  *                              agent's org/user/team/project anchor → denied).
- *   - organization | team | project
- *                            → a share counts for the actor's organization when the
- *                              access policy names that organization, or a team or a
- *                              project which the ceiling names or which the actor has
- *                              there (`teamIds` and `projectIds` are read for the
- *                              organization of the call). Then orgId = that
- *                              organization, else none. teamId and projectId are the
- *                              ones that count, the ceiling's first. Without a policy
+ *   - orgId                  → the actor's organization when the skill counts there,
+ *                              else none. It counts when the access policy names that
+ *                              organization, or a team or a project which the ceiling
+ *                              names or which the actor has there (`teamIds` and
+ *                              `projectIds` are read for the organization of the call),
+ *                              when it names the workspace, or when it names nobody
+ *                              but the owner or the administrators. Without a policy
  *                              the label (level, ownerId) is the share.
- *   - workspace              → owner {workspace, ownerId}, orgId = the actor's.
- *   - personal | agent | ⊥   → owner {user, ownerId}, orgId = the actor's.
+ *   - projectId              → the project that counts, the ceiling's first.
+ *   - owner                  → {team, id} when the ceiling names a team of the skill;
+ *                              else by the label: workspace → {workspace, ownerId},
+ *                              personal | agent | ⊥ → {user, ownerId}, others none.
  */
 function skillResourceToCeilingFacets(
   resource: SkillResourceRef,
@@ -521,12 +522,15 @@ function skillResourceToCeilingFacets(
     (resource.policy ?? [])
       .filter((token) => token.startsWith(`${kind}:`))
       .map((token) => token.slice(kind.length + 1));
-  // Without a policy the label is the share.
-  const labelled = resource.policy?.length ? undefined : level;
+  // The policy decides; the label is the share only without one.
+  const policy = resource.policy?.length ? resource.policy : undefined;
+  const labelled = policy ? undefined : level;
+  const limitedTo = (tier: "team" | "project", id: string | null) =>
+    actor.oboCeiling?.some((limit) => limit.tier === tier && limit.id === id) ?? false;
   const counted = (tier: "team" | "project", held: readonly string[] | undefined) => {
     const ids = labelled === tier && ownerId ? [ownerId] : named(tier);
     return (
-      ids.find((id) => actor.oboCeiling?.some((limit) => limit.tier === tier && limit.id === id)) ??
+      ids.find((id) => limitedTo(tier, id)) ??
       ids.find((id) => held?.includes(id)) ??
       null
     );
@@ -538,9 +542,11 @@ function skillResourceToCeilingFacets(
     projectId !== null ||
     teamId !== null ||
     organizations.some((id) => id && id === actor.organizationId) ||
-    !(level === "project" || level === "team" || level === "organization");
+    (policy
+      ? policy.includes("workspace") || policy.every((token) => token === "owner" || token === "admin")
+      : !(level === "project" || level === "team" || level === "organization"));
   const orgId = sharedThere ? actor.organizationId ?? null : null;
-  if (teamId) return { orgId, owner: { tier: "team", id: teamId }, projectId };
+  if (teamId && limitedTo("team", teamId)) return { orgId, owner: { tier: "team", id: teamId }, projectId };
   if (level === "project" || level === "team" || level === "organization" || !ownerId) {
     return { orgId, owner: null, projectId };
   }
@@ -556,7 +562,7 @@ function skillResourceToCeilingFacets(
  * A person's own call takes them from the one place the pages use
  * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
  * with a bounded token gets the memberships without team roles. Both have the
- * project grants of `orgId` only. A failed read of the memberships is never read
+ * project grants of `orgId`, and of projects that belong to no organization. A failed read of the memberships is never read
  * as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries

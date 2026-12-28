@@ -19,10 +19,10 @@ const projects = ["studio", "office"].flatMap((organization) => kinds.map((kind)
 const skill = (project: string, more: object = {}) => ({
   id: project, name: project, slug: project, description: "", packageId: "pkg", level: "project", scope: project, content: `text of ${project}`, ...more,
 });
-const catalog = vi.hoisted(() => ({ skills: [] as object[] }));
+const catalog = vi.hoisted(() => ({ skills: [] as object[], ofPackage: {} as object }));
 vi.mock("../../../packages/skills/src/skill-packages", async (original) => ({
   ...(await original<object>()),
-  readSkillsCatalogSnapshot: async () => ({ skills: catalog.skills, skillPackages: [{ packageId: "pkg", name: "pkg", slug: "pkg" }] }),
+  readSkillsCatalogSnapshot: async () => ({ skills: catalog.skills, skillPackages: [{ packageId: "pkg", name: "pkg", slug: "pkg", ...catalog.ofPackage }] }),
 }));
 
 const base = process.env.SUPABASE_DB_URL ?? "";
@@ -47,7 +47,7 @@ const seed = `
     SELECT o || '-' || kind, 'P', 'p', level, CASE kind WHEN 'of-organization' THEN o WHEN 'of-team' THEN o || '-team' WHEN 'own' THEN 'bea' ELSE 'cy' END, o
     FROM unnest(ARRAY['studio', 'office']) o,
       (VALUES ('of-organization', 'organization'), ('of-team', 'team'), ('own', 'user'), ('co-owned', 'user')) k(kind, level);
-  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id) VALUES ('a-of-cy', 'P', 'p', 'user', 'cy', 'studio');
+  INSERT INTO cinatra.projects (id, name, slug, owner_level, owner_id, organization_id) VALUES ('a-of-cy', 'P', 'p', 'user', 'cy', 'studio'), ('of-no-organization', 'P', 'p', 'user', 'bea', NULL);
   INSERT INTO cinatra.project_co_owners VALUES ('studio-co-owned', 'bea'), ('office-co-owned', 'bea');
 `;
 type Tool = (input: unknown) => Promise<{ structuredContent: { skills: { id: string; content?: string }[] } }>;
@@ -207,6 +207,54 @@ describe.skipIf(!enabled)("the project skills of a call", () => {
         expect(await skillsIn(within("bea", "studio"), await shared(policy, { ownerUserId: "bea" }))).toEqual([]);
         expect(await skillsIn(within("bea", "office"), skills)).toEqual(["shared"]);
       });
+  });
+
+  describe("a skill that takes the access policy of its package", () => {
+    const from = async (frame: McpRequestContext, runListVisibility: string[], more: object) => {
+      catalog.ofPackage = { accessPolicy: { runListVisibility, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false } };
+      try {
+        return await skillsIn(frame, [skill("packaged", { scope: undefined, ...more })]);
+      } finally {
+        catalog.ofPackage = {};
+      }
+    };
+    const labels = [{ level: "workspace" }, { level: "agent" }, { level: "team" }, { level: "organization", scope: "org" }];
+
+    it.each(labels)("counts where the policy says, labelled $level", async (label) => {
+      for (const policy of [["team:office-team"], ["org:office"], ["project:office-of-team"]]) {
+        expect(await from(run("ada", "studio", organization("studio")), policy, label)).toEqual([]);
+        expect(await from(run("ada", "office", organization("office")), policy, label)).toEqual(["packaged"]);
+      }
+    });
+
+    it.each(labels)("counts everywhere when the policy names the workspace, labelled $level", async (label) => {
+      expect(await from(run("cy", "studio", organization("studio")), ["workspace"], label)).toEqual(["packaged"]);
+    });
+
+    it("stays with its person in a run limited to that person", async () => {
+      const limit: Ceiling = [{ tier: "user", id: "bea" }, ...organization("studio")];
+      expect(await from(run("bea", "studio", limit), ["team:studio-team"], { level: "personal", scope: "bea" })).toEqual(["packaged"]);
+    });
+  });
+
+  it("a team without a policy counts in its own organization only", async () => {
+    const ofTeam = [skill("labelled", { level: "team", scope: "office-team" })];
+    for (const person of ["ada", "bea"]) {
+      expect(await skillsIn(run(person, "studio", organization("studio")), ofTeam)).toEqual([]);
+      expect(await skillsIn(run(person, "office", organization("office")), ofTeam)).toEqual(["labelled"]);
+    }
+  });
+
+  it("a platform administrator sees every skill in an own call and in a chat", async () => {
+    const frame: McpRequestContext = { ...own("ada", "studio"), platformRole: "platform_admin" };
+    const inChat: McpRequestContext = { ...frame, delegatedActor: { userId: "ada", orgId: "studio", platformRole: "platform_admin", delegation: "chat" } };
+    for (const each of [frame, inChat]) expect(await skillsIn(each)).toEqual(projects);
+  });
+
+  it("a project that belongs to no organization counts in each", async () => {
+    for (const id of ["studio", "office"]) for (const [, frame] of frames) {
+      expect(await skillsIn(frame(id), [skill("of-no-organization")])).toEqual(["of-no-organization"]);
+    }
   });
 
   it("a run of a platform administrator keeps to the project skills of its organization", async () => {
