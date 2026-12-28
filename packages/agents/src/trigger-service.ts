@@ -1375,9 +1375,9 @@ export type RunScheduleState = "active" | "paused" | "ended";
 
 /**
  * The state of a schedule and the next time it starts a run (cinatra#7957). A cancelled schedule
- * has ended, and so has a one-time start whose time came or whose run ended before it. A repeated
+ * has ended, and so has a one-time start that was made or whose run ended before it. A repeated
  * schedule starts copies, so the status of the run that holds it does not end it. Only an active
- * schedule has a next time; a one-time start that was missed has none.
+ * schedule has a next time; an overdue one-time start, not made yet, stays active and has none.
  */
 export async function readRunScheduleState(
   trigger: TriggerRecord,
