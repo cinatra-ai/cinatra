@@ -11,8 +11,8 @@
  * The other producers start at `launchAgentRun` with the frame, the presence and the dispatch
  * that their road hands over.
  *
- * A person who is let in holds the least standing that suffices; a person who is refused holds
- * the most that does not.
+ * Every person holds the standing that the name says, and nothing else. A start counts when it made
+ * one new launch and one new row of that person; a refusal counts when it left the rows as they were.
  *
  * Stand-ins: the session of the browser, the job queue, and the other system an external agent
  * runs on. All people are made up.
@@ -85,17 +85,36 @@ const TEAM = "team-start-access-7007";
 const OTHER_TEAM = "other-team-start-access-7007";
 const PROJECT = "project-start-access-7007";
 const OTHER_PROJECT = "other-project-start-access-7007";
-/** A plain member of the organization and of the team. */
+// Every person is a plain member of the organization; the name says what else, and nothing is left unsaid.
+const MEMBER = "member-7007";
 const TEAMMATE = "teammate-7007";
-/** Created the agent; a plain member of the organization. */
+const OTHER_TEAM_ADMIN = "other-team-admin-7007";
 const CREATOR = "creator-7007";
-/** A plain member of the organization, and the administrator of another team. */
-const COLLEAGUE = "colleague-7007";
+const PROJECT_WRITER = "project-writer-7007";
+const PROJECT_READER = "project-reader-7007";
+const OTHER_PROJECT_ADMIN = "other-project-admin-7007";
+/** Reads in the project of the agent and administers the other one. */
+const READER_AND_OTHER_ADMIN = "reader-and-other-admin-7007";
+/** Owns the two projects; starts nothing here. */
+const PROJECT_OWNER = "project-owner-7007";
+const PLATFORM_ADMIN = "platform-admin-7007";
+/** These two have that role in the organization instead of the plain one. */
 const ORG_ADMIN = "org-admin-7007";
 const ORG_OWNER = "org-owner-7007";
-/** Administers the platform; a plain member of the organization. */
-const ADMINISTRATOR = "administrator-7007";
-const PEOPLE = [TEAMMATE, CREATOR, COLLEAGUE, ORG_ADMIN, ORG_OWNER, ADMINISTRATOR];
+const PEOPLE = [
+  MEMBER,
+  TEAMMATE,
+  OTHER_TEAM_ADMIN,
+  CREATOR,
+  PROJECT_WRITER,
+  PROJECT_READER,
+  OTHER_PROJECT_ADMIN,
+  READER_AND_OTHER_ADMIN,
+  PROJECT_OWNER,
+  PLATFORM_ADMIN,
+  ORG_ADMIN,
+  ORG_OWNER,
+];
 const EVERYBODY_IN_THE_ORG = [`org:${ORG}`];
 
 const REFUSED = { code: "AGENT_TEMPLATE_SCOPE_DENIED", reason: "not_in_access_setting" };
@@ -142,7 +161,7 @@ type Start = (person: string) => Promise<unknown>;
 /** A start through the action of its page or message, with this person signed in. */
 const action = (press: () => Promise<{ ok: boolean }>): Start => async (person) => {
   standIn.session = {
-    user: { id: person, role: person === ADMINISTRATOR ? "admin" : "user" },
+    user: { id: person, role: person === PLATFORM_ADMIN ? "admin" : "user" },
     session: { activeOrganizationId: ORG },
   };
   return press();
@@ -189,22 +208,33 @@ const WAITS = ["run_page_pending", "schedule_confirm"];
 /** They go on with something already let in; the inventory gives the reason of each. */
 const NOT_ASKED = ["lifecycle_repair", "recurring_trigger_tick"];
 
-async function expectRefused(producer: string, person: string): Promise<void> {
-  const start = STARTS[producer]!(person);
-  if (producer in ACTIONS) expect(await start).toMatchObject(REFUSED_ANSWER);
-  else await expect(start).rejects.toMatchObject(REFUSED);
-}
-
-/** The start goes on, and it is this producer that launched it. */
-async function expectStarted(producer: string, person: string): Promise<void> {
-  const answer = await STARTS[producer]!(person);
-  if (producer in ACTIONS) expect(answer).toMatchObject({ ok: true });
-  else expect(answer).toMatchObject({ carrier: { kind: "run" } });
-  expect(vi.mocked(launchAgentRun).mock.lastCall![0].producer).toBe(producer);
-}
-
 const runsOfTheAgent = async () =>
-  (await db.query(`SELECT run_by, org_id, status FROM "${SCHEMA}"."agent_runs" WHERE template_id = $1`, [agentId])).rows;
+  (await db.query(`SELECT id, run_by, org_id, status FROM "${SCHEMA}"."agent_runs" WHERE template_id = $1 ORDER BY id`, [agentId])).rows;
+
+/** This start is refused, and it leaves the runs of the agent as they were. */
+async function expectNoRun(start: () => Promise<unknown>, answers: boolean): Promise<void> {
+  const before = await runsOfTheAgent();
+  if (answers) expect(await start()).toMatchObject(REFUSED_ANSWER);
+  else await expect(start()).rejects.toMatchObject(REFUSED);
+  expect(await runsOfTheAgent()).toEqual(before);
+}
+const expectRefused = (producer: string, person: string) => expectNoRun(() => STARTS[producer]!(person), producer in ACTIONS);
+
+/** This start makes one launch, by this producer, and one new run: the one it answers with, of this person. */
+async function expectNewRun(producer: string, person: string | null, start: () => Promise<unknown>): Promise<void> {
+  const before = await runsOfTheAgent();
+  vi.mocked(launchAgentRun).mockClear();
+  const answer = (await start()) as { ok?: boolean; runId?: string; carrier?: { run?: { id: string } } };
+  const id = answer.ok === true ? answer.runId : answer.carrier?.run?.id;
+  expect(id).toBeTruthy();
+  expect(vi.mocked(launchAgentRun).mock.calls.map(([input]) => input.producer)).toEqual([producer]);
+  const known = new Set(before.map((run) => run.id));
+  const after = await runsOfTheAgent();
+  const status = WAITS.includes(producer) ? "pending_input" : "queued";
+  expect(after.filter((run) => !known.has(run.id))).toEqual([{ id, run_by: person, org_id: ORG, status }]);
+  expect(after.filter((run) => known.has(run.id))).toEqual(before);
+}
+const expectStarted = (producer: string, person: string) => expectNewRun(producer, person, () => STARTS[producer]!(person));
 
 /** Who starts the agent. Who sees its runs, and who sees their data, are two other selections each time. */
 async function setAccess(start: string[], see: { list: string[]; data: string[] } = { list: ["workspace"], data: EVERYBODY_IN_THE_ORG }) {
@@ -220,33 +250,36 @@ async function setAccess(start: string[], see: { list: string[]; data: string[] 
   ]);
 }
 
-/** Two projects of the creator; the agent is bound to the first one only. */
+/** Two projects; the agent is bound to the first one only. */
 async function seedProjects(): Promise<void> {
   for (const id of [PROJECT, OTHER_PROJECT]) {
     await db.query(
       `INSERT INTO "${SCHEMA}"."projects" (id, name, slug, organization_id, owner_level, owner_id) VALUES ($1, $1, $1, $2, 'user', $3)`,
-      [id, ORG, CREATOR],
+      [id, ORG, PROJECT_OWNER],
     );
   }
   await db.query(
     `INSERT INTO "${SCHEMA}"."project_agent_template_bindings" (project_id, agent_template_id, created_by) VALUES ($1, $2, $3)`,
-    [PROJECT, agentId, CREATOR],
+    [PROJECT, agentId, PROJECT_OWNER],
   );
 }
 
-/** The one role this person has in this project. */
+/** This person has this role in this project. */
 async function setProjectRole(project: string, person: string, role: "read" | "write" | "admin"): Promise<void> {
   await db.query(
-    `INSERT INTO "${SCHEMA}"."project_access" (project_id, principal_level, principal_id, role, granted_by) VALUES ($1, 'user', $2, $3, $4)
-     ON CONFLICT (project_id, principal_level, principal_id) DO UPDATE SET role = $3`,
-    [project, person, role, CREATOR],
+    `INSERT INTO "${SCHEMA}"."project_access" (project_id, principal_level, principal_id, role, granted_by) VALUES ($1, 'user', $2, $3, $4)`,
+    [project, person, role, PROJECT_OWNER],
   );
+}
+
+async function removeProjects(): Promise<void> {
+  await db.query(`DELETE FROM "${SCHEMA}"."project_agent_template_bindings" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
+  await db.query(`DELETE FROM "${SCHEMA}"."projects" WHERE id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
 }
 
 async function removeSeed(): Promise<void> {
   await db.query(`DELETE FROM "${SCHEMA}"."agent_runs" WHERE org_id = $1`, [ORG]);
-  await db.query(`DELETE FROM "${SCHEMA}"."project_agent_template_bindings" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
-  await db.query(`DELETE FROM "${SCHEMA}"."projects" WHERE id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
+  await removeProjects();
   await db.query(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = $1`, [ORG]);
   await db.query(`DELETE FROM public."teamMember" WHERE "teamId" = ANY($1)`, [[TEAM, OTHER_TEAM]]);
   await db.query(`DELETE FROM public."team" WHERE id = ANY($1)`, [[TEAM, OTHER_TEAM]]);
@@ -267,7 +300,7 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     for (const id of PEOPLE) {
       await db.query(
         `INSERT INTO public."user" (id, name, email, "emailVerified", role) VALUES ($1, $1, $1 || '@example.test', false, $2)`,
-        [id, id === ADMINISTRATOR ? "admin" : "user"],
+        [id, id === PLATFORM_ADMIN ? "admin" : "user"],
       );
       await db.query(
         `INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role) VALUES ($1, $2, $1, now(), $3)`,
@@ -276,7 +309,7 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     }
     for (const [person, team, role] of [
       [TEAMMATE, TEAM, "member"],
-      [COLLEAGUE, OTHER_TEAM, "admin"],
+      [OTHER_TEAM_ADMIN, OTHER_TEAM, "admin"],
     ]) {
       await db.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt", role) VALUES ($1, $2, $1, now(), $3)`, [person, team, role]);
     }
@@ -288,9 +321,9 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
   });
 
   beforeEach(async () => {
+    await removeProjects();
     standIn.session = null;
     standIn.onMessage.mockReset();
-    vi.mocked(launchAgentRun).mockClear();
     agentId = `t_${randomUUID()}`;
     packageName = `@test-7007/agent-${agentId.slice(2, 10)}`;
     await createAgentTemplate({
@@ -322,21 +355,13 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
 
   it.each(Object.keys(STARTS))("%s", async (producer) => {
     // They may see the runs of this agent and their data; none of them may start it.
-    for (const person of [COLLEAGUE, ORG_ADMIN, ORG_OWNER]) await expectRefused(producer, person);
-    expect(await runsOfTheAgent()).toEqual([]);
+    for (const person of [MEMBER, OTHER_TEAM_ADMIN, ORG_ADMIN, ORG_OWNER]) await expectRefused(producer, person);
     expect(standIn.onMessage).not.toHaveBeenCalled();
-
     for (const person of [TEAMMATE, CREATOR]) await expectStarted(producer, person);
-    const status = WAITS.includes(producer) ? "pending_input" : "queued";
-    const started = await runsOfTheAgent();
-    expect(started).toHaveLength(2);
-    for (const person of [TEAMMATE, CREATOR]) {
-      expect(started).toContainEqual({ run_by: person, org_id: ORG, status });
-    }
 
-    // The other way round: a colleague who sees no run of this agent may start it.
+    // The other way round: a member who sees no run of this agent may start it.
     await setAccess(EVERYBODY_IN_THE_ORG, { list: ["owner"], data: [`team:${TEAM}`] });
-    await expectStarted(producer, COLLEAGUE);
+    await expectStarted(producer, MEMBER);
   });
 
   it.each(["external_agent_message", "agent_builder_in_process"])(
@@ -344,7 +369,7 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     async (producer) => {
       // Taken while the agent is open to everybody; the setting names the team only afterwards.
       await db.query(`UPDATE "${SCHEMA}"."agent_templates" SET agent_auth_policy = NULL WHERE id = $1`, [agentId]);
-      const start = { templateId: agentId, orgId: ORG, userId: COLLEAGUE };
+      const start = { templateId: agentId, orgId: ORG, userId: MEMBER };
       const own = await assertAgentStartAllowed(start);
       const ofAnotherStart = [
         await assertAgentStartAllowed({ ...start, userId: TEAMMATE }),
@@ -354,22 +379,16 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
       ];
       await setAccess([`team:${TEAM}`]);
 
-      for (const startPermit of ofAnotherStart) {
-        await expect(launch(producer, COLLEAGUE, { startPermit })).rejects.toMatchObject(REFUSED);
-      }
-      expect(await runsOfTheAgent()).toEqual([]);
-
-      await launch(producer, COLLEAGUE, { startPermit: own });
-      await expect(launch(producer, COLLEAGUE, { startPermit: own })).rejects.toMatchObject(REFUSED);
-      expect((await runsOfTheAgent()).map((run) => run.run_by)).toEqual([COLLEAGUE]);
+      const launchWith = (startPermit: object) => () => launch(producer, MEMBER, { startPermit });
+      for (const permit of ofAnotherStart) await expectNoRun(launchWith(permit), false);
+      await expectNewRun(producer, MEMBER, launchWith(own));
+      await expectNoRun(launchWith(own), false);
     },
   );
 
   it("the same call without a present person is asked too", async () => {
-    await expect(chat(COLLEAGUE, {})).rejects.toMatchObject(REFUSED);
-    expect(await runsOfTheAgent()).toEqual([]);
-    await chat(TEAMMATE, {});
-    expect(await runsOfTheAgent()).toEqual([{ run_by: TEAMMATE, org_id: ORG, status: "queued" }]);
+    await expectNoRun(() => chat(OTHER_TEAM_ADMIN, {}), false);
+    await expectNewRun("chat_or_widget_dispatch", TEAMMATE, () => chat(TEAMMATE, {}));
   });
 
   // A service account comes with an empty permission list; the list does not decide here.
@@ -377,7 +396,7 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     { permissions: "no permission", tokenScopes: [] },
     { permissions: "a permission to execute", tokenScopes: ["agent.execute"] },
   ])("a call from another system with $permissions starts an agent open to its organization, and no other", async ({ tokenScopes }) => {
-    const call = (organizationId: string) =>
+    const call = (organizationId: string) => () =>
       launch("external_a2a_invocation", null, {
         create: {
           scopeActor: {
@@ -390,14 +409,12 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
           },
         },
       });
-    await expect(call(ORG)).rejects.toMatchObject(REFUSED);
+    await expectNoRun(call(ORG), false);
     // The widest setting there is does not open the agent to a system of another organization.
     await setAccess(["workspace"], { list: ["owner"], data: [`team:${TEAM}`] });
-    await expect(call("org-another-7007")).rejects.toMatchObject(REFUSED);
-    expect(await runsOfTheAgent()).toEqual([]);
+    await expectNoRun(call("org-another-7007"), false);
     await setAccess(EVERYBODY_IN_THE_ORG, { list: ["owner"], data: [`team:${TEAM}`] });
-    await call(ORG);
-    expect(await runsOfTheAgent()).toEqual([{ run_by: null, org_id: ORG, status: "queued" }]);
+    await expectNewRun("external_a2a_invocation", null, call(ORG));
   });
 
   it("the setting is read at each start", async () => {
@@ -405,27 +422,26 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     await setAccess(["owner"]);
     await expectRefused("run_page_create_and_trigger", TEAMMATE);
     await setAccess(EVERYBODY_IN_THE_ORG, { list: ["owner"], data: [`team:${TEAM}`] });
-    await expectStarted("run_page_create_and_trigger", COLLEAGUE);
-    expect((await runsOfTheAgent()).map((run) => run.run_by).sort()).toEqual([COLLEAGUE, TEAMMATE]);
+    await expectStarted("run_page_create_and_trigger", MEMBER);
   });
 
   it("a platform administrator starts an agent that only its creator may start, an owner of the organization does not", async () => {
     await setAccess(["owner"]);
     await expectRefused("run_page_create_and_trigger", ORG_OWNER);
-    await expectStarted("run_page_create_and_trigger", ADMINISTRATOR);
-    expect((await runsOfTheAgent()).map((run) => run.run_by)).toEqual([ADMINISTRATOR]);
+    await expectStarted("run_page_create_and_trigger", PLATFORM_ADMIN);
   });
 
   it("a role to write in a project of the agent is enough to start it, a role to read is not", async () => {
     await setAccess(["owner"]);
     await seedProjects();
-    // The most that is not enough: to read in the project of the agent, to administer another project.
-    await setProjectRole(PROJECT, COLLEAGUE, "read");
-    await setProjectRole(OTHER_PROJECT, COLLEAGUE, "admin");
-    await expectRefused("run_page_create_and_trigger", COLLEAGUE);
-    expect(await runsOfTheAgent()).toEqual([]);
-    await setProjectRole(PROJECT, COLLEAGUE, "write");
-    await expectStarted("run_page_create_and_trigger", COLLEAGUE);
-    expect((await runsOfTheAgent()).map((run) => run.run_by)).toEqual([COLLEAGUE]);
+    await setProjectRole(PROJECT, PROJECT_WRITER, "write");
+    await setProjectRole(PROJECT, PROJECT_READER, "read");
+    await setProjectRole(OTHER_PROJECT, OTHER_PROJECT_ADMIN, "admin");
+    await setProjectRole(PROJECT, READER_AND_OTHER_ADMIN, "read");
+    await setProjectRole(OTHER_PROJECT, READER_AND_OTHER_ADMIN, "admin");
+    for (const person of [MEMBER, PROJECT_READER, OTHER_PROJECT_ADMIN, READER_AND_OTHER_ADMIN]) {
+      await expectRefused("run_page_create_and_trigger", person);
+    }
+    await expectStarted("run_page_create_and_trigger", PROJECT_WRITER);
   });
 });
