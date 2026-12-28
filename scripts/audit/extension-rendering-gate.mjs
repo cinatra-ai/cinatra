@@ -96,6 +96,7 @@ import {
   readDashboardMime,
   readGeneratedRendererEntries,
   readMimeAllowlist,
+  readTransportClasses,
   representationMatchSpecificity,
   typeNamespace,
 } from "./artifact-review-floor-gate.mjs";
@@ -252,7 +253,7 @@ function isContractShaped(accepts) {
  * (2); never by a catch-all (1), an optional entry or another slot. `by` is the
  * package of the most specific such entry, ties broken by package name.
  */
-function contentTypeForms(accepts, { generatedEntries, mimeAllowlist, dashboardMime }) {
+function contentTypeForms(accepts, { generatedEntries, mimeAllowlist, transportClasses, dashboardMime }) {
   if (!isPlainObject(accepts)) return null;
   if (Object.keys(accepts).some((key) => !CONTRACT_FORM_KEYS.has(key))) return null;
   if (!isContractShaped(accepts)) return null;
@@ -263,7 +264,7 @@ function contentTypeForms(accepts, { generatedEntries, mimeAllowlist, dashboardM
   for (const form of mimes) {
     let best = null;
     for (const entry of providers) {
-      if (!inlineFormsOf(generatedEntries, mimeAllowlist, entry.packageName).has(form)) continue;
+      if (!inlineFormsOf(generatedEntries, mimeAllowlist, entry.packageName, transportClasses).has(form)) continue;
       for (const pattern of entry.representations) {
         const specificity = representationMatchSpecificity(pattern, form);
         if (specificity < 2) continue;
@@ -288,12 +289,12 @@ function contentTypeForms(accepts, { generatedEntries, mimeAllowlist, dashboardM
  * each sorted. A claiming extension is drawn by its OWN display when the build
  * map holds `<package>::detail`, else by a CONTENT-TYPE display when every form
  * it declares is served by a required detail display (contentTypeForms);
- * otherwise it is a finding in the deficit. `mimeAllowlist` (a Set) and
- * `dashboardMime` are required: without them the call is an InfraError.
+ * otherwise it is a finding in the deficit. `mimeAllowlist` and
+ * `transportClasses` (Sets) and `dashboardMime` are required: without them the call is an InfraError.
  */
-export function classifyRendering({ extensions, generatedEntries, mimeAllowlist, dashboardMime }) {
-  if (!(mimeAllowlist instanceof Set) || typeof dashboardMime !== "string") {
-    throw new InfraError("the classifier needs the preview-inline MIME allowlist and the dashboard MIME");
+export function classifyRendering({ extensions, generatedEntries, mimeAllowlist, transportClasses, dashboardMime }) {
+  if (!(mimeAllowlist instanceof Set) || !(transportClasses instanceof Set) || typeof dashboardMime !== "string") {
+    throw new InfraError("the classifier needs the preview-inline MIME allowlist, the served transport classes and the dashboard MIME");
   }
   const keys = new Set(generatedEntries.map((e) => e.key));
   const deficit = [];
@@ -311,7 +312,7 @@ export function classifyRendering({ extensions, generatedEntries, mimeAllowlist,
       ownDisplay.push(ext.package);
       continue;
     }
-    const forms = contentTypeForms(ext.accepts, { generatedEntries, mimeAllowlist, dashboardMime });
+    const forms = contentTypeForms(ext.accepts, { generatedEntries, mimeAllowlist, transportClasses, dashboardMime });
     if (forms !== null) drawnByContentType.push({ package: ext.package, forms });
     else deficit.push({ package: ext.package, types: [...ext.writableTypes] });
   }
@@ -466,6 +467,7 @@ function readCanonicalSource(repoRoot, rel) {
 function scan({ repoRoot, extensionsRoot, allowPartialFleet }) {
   const generatedEntries = readGeneratedRendererEntries(readCanonicalSource(repoRoot, CANONICAL_SOURCES.generatedRenderers));
   const mimeAllowlist = readMimeAllowlist(readCanonicalSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
+  const transportClasses = readTransportClasses(readCanonicalSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
   const dashboardMime = readDashboardMime(readCanonicalSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
   const extensions = readClaimingExtensions(extensionsRoot);
   if (extensions.length === 0) {
@@ -483,7 +485,7 @@ function scan({ repoRoot, extensionsRoot, allowPartialFleet }) {
       );
     }
   }
-  return { extensions, result: classifyRendering({ extensions, generatedEntries, mimeAllowlist, dashboardMime }) };
+  return { extensions, result: classifyRendering({ extensions, generatedEntries, mimeAllowlist, transportClasses, dashboardMime }) };
 }
 
 const claimingCount = (result) => result.deficit.length + result.ownDisplay.length + result.drawnByContentType.length;

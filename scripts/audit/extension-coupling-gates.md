@@ -1332,7 +1332,7 @@ declared form is served — a build-map entry of `resolution: "required"` in the
 wildcard, and the form is one that entry's package may serve inline: it is in
 the application's preview-inline MIME allowlist
 (`src/lib/artifacts/artifact-read.ts`) or the package's own `preview` display
-names it exactly (cinatra#4847). A form that can run script is never served.
+names it exactly, in a transport class the preview route serves (cinatra#4847). A form that can run script is never served.
 That is what the runtime binds as a system representation provider for every
 organization. The report prints each
 such extension on a `drawn by a content-type display` line with every form and

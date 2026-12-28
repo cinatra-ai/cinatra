@@ -558,9 +558,10 @@ LIMIT 1`,
 // (`system-artifact-renderer-registrar.ts`) expands each base's declared
 // `image/*`/`audio/*`/`video/*` to exactly these concrete MIMEs, so a raw wildcard
 // can never claim a row the byte transport cannot safely render (e.g. `image/bmp`,
-// `audio/midi`, `video/quicktime`). Concrete `preview` declarations (a system
-// base's or a moderated marketplace provider's) are trusted as declared +
-// admitted; the wildcard bound applies only to the system bases.
+// `audio/midi`, `video/quicktime`). An exact form a system base declares on its
+// own `preview` renderer binds without this set, unless it can run script or the
+// preview route does not serve its transport class. A moderated marketplace
+// provider's exact forms are trusted as declared + admitted.
 //
 // The download route NEVER consults this set — it always serves
 // `Content-Disposition: attachment`. `downloadDispositionFor` + `previewDispositionFor`
@@ -609,6 +610,43 @@ const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
  * system-base wildcard bound (see the constant's doc) — NOT the preview route's
  * eligibility gate, which resolves through the representation-provider capability. */
 export const PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS = PREVIEW_INLINE_MIME_ALLOWLIST;
+
+// Byte caps by TRANSPORT CLASS (the MIME's top-level type) — host safe-transport
+// policy applied WITHOUT naming concrete MIMEs (cinatra#1630 AC-2). These values
+// reproduce the prior per-MIME caps exactly (every image was 25MB, every audio
+// 100MB, every video 500MB, text 10MB, pdf/application 100MB) — a same-class
+// format now deliberately inherits the class cap. The preview path is for inline
+// rendering, not unbounded transport; the download route is uncapped (and always
+// `attachment`) so a user can still grab large artifacts wholesale. Media
+// (audio/video) is range-served (never buffered wholesale), so the cap bounds
+// which artifacts are previewable — not per-request transfer size.
+//
+// THE ONE LIST of the classes the preview route serves (cinatra#4847): the route
+// reads it for the cap, the system registrar binds no declared form outside it,
+// and the two display audits under scripts/audit/ read this constant's text.
+const ONE_MB = 1024 * 1024;
+const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {
+  text: 10 * ONE_MB,
+  image: 25 * ONE_MB,
+  application: 100 * ONE_MB,
+  audio: 100 * ONE_MB,
+  video: 500 * ONE_MB,
+};
+
+/** The transport class (top-level MIME type) a byte cap is keyed by. */
+function transportClassOf(mime: string): string {
+  const slash = mime.indexOf("/");
+  return slash > 0 ? mime.slice(0, slash) : mime;
+}
+
+/** The preview route's byte cap for `mime`, or undefined when its transport
+ * class is not served (the route then answers 415). */
+export function previewByteCapFor(mime: string): number | undefined {
+  const transportClass = transportClassOf(mime);
+  return Object.hasOwn(PREVIEW_TRANSPORT_CLASS_BYTE_CAPS, transportClass)
+    ? PREVIEW_TRANSPORT_CLASS_BYTE_CAPS[transportClass]
+    : undefined;
+}
 
 function sanitizeFilename(filename: string): string {
   return filename.replace(/[^\w.\- ]+/g, "_").slice(0, 120) || "artifact";

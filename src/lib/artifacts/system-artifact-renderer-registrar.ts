@@ -53,7 +53,7 @@ import {
   GENERATED_ARTIFACT_RENDERERS,
   type GeneratedArtifactRendererEntry,
 } from "@/lib/generated/artifact-renderers";
-import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifact-read";
+import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, previewByteCapFor } from "@/lib/artifacts/artifact-read";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 
 /**
@@ -116,7 +116,8 @@ export function isSystemArtifactRendererPackage(packageName: string): boolean {
  * The forms each system base DECLARES it serves inline (cinatra#4847): the exact
  * MIMEs of its own `preview` renderer, the inline capability. A wildcard names no
  * form and a `detail` renderer alone promises no inline bytes (a download shell
- * ships one too), so neither declares anything here.
+ * ships one too), so neither declares anything here. A form of a transport class
+ * the preview route does not serve is left out: the route answers 415 for it.
  */
 function declaredInlineForms(): ReadonlyMap<string, ReadonlySet<string>> {
   const byPackage = new Map<string, Set<string>>();
@@ -124,7 +125,7 @@ function declaredInlineForms(): ReadonlyMap<string, ReadonlySet<string>> {
     if (entry.slot !== "preview") continue;
     const forms = byPackage.get(entry.packageName) ?? new Set<string>();
     for (const pattern of entry.representations ?? []) {
-      if (isExactMimePattern(pattern)) forms.add(pattern);
+      if (isExactMimePattern(pattern) && previewByteCapFor(pattern) !== undefined) forms.add(pattern);
     }
     byPackage.set(entry.packageName, forms);
   }

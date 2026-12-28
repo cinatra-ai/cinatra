@@ -159,6 +159,23 @@ export function readMimeAllowlist(text) {
   return new Set(mimes);
 }
 
+/** The transport classes the preview route serves: the keys of its byte caps.
+ * FAIL CLOSED on a line that is not one plain cap. */
+export function readTransportClasses(text) {
+  const m = stripComments(text).match(
+    /const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = \{([\s\S]*?)\n\};/,
+  );
+  if (!m) throw new InfraError("could not read PREVIEW_TRANSPORT_CLASS_BYTE_CAPS");
+  const lines = m[1].split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+  const classes = lines.map((line) => {
+    const entry = line.match(/^([a-z]+): \d+ \* ONE_MB,$/);
+    if (!entry) throw new InfraError(`PREVIEW_TRANSPORT_CLASS_BYTE_CAPS carries unparsed syntax (${line.slice(0, 40)})`);
+    return entry[1];
+  });
+  if (classes.length === 0) throw new InfraError("PREVIEW_TRANSPORT_CLASS_BYTE_CAPS parsed empty");
+  return new Set(classes);
+}
+
 /** The dashboard representation form's MIME (the form declares none in a manifest). */
 export function readDashboardMime(text) {
   const m = stripComments(text).match(/const DASHBOARD_RESOURCE_MIME = "([^"]+)"/);
@@ -250,14 +267,16 @@ function isExactMimePattern(pattern) {
 
 /**
  * The forms the system base `packageName` may be bound to: the safe-transport
- * MIMEs plus the exact forms its own `preview` renderer declares, never a form
- * that can run script (cinatra#4847).
+ * MIMEs plus the exact forms its own `preview` renderer declares in a transport
+ * class the preview route serves, never a form that can run script (cinatra#4847).
  */
-export function inlineFormsOf(entries, mimeAllowlist, packageName) {
+export function inlineFormsOf(entries, mimeAllowlist, packageName, transportClasses) {
   const forms = new Set(mimeAllowlist);
   for (const entry of entries) {
     if (entry.resolution !== "required" || entry.slot !== "preview" || entry.packageName !== packageName) continue;
-    for (const pattern of entry.representations) if (isExactMimePattern(pattern)) forms.add(pattern);
+    for (const pattern of entry.representations) {
+      if (isExactMimePattern(pattern) && transportClasses.has(pattern.slice(0, pattern.indexOf("/")))) forms.add(pattern);
+    }
   }
   return new Set([...forms].filter((form) => !isScriptCapableForm(form)));
 }
@@ -271,12 +290,13 @@ export function inlineFormsOf(entries, mimeAllowlist, packageName) {
  * `guardedOptional` provider binds per ORG from its install rows and is not
  * assumed here.
  */
-export function boundRepresentationProviders(entries, mimeAllowlist, slot = "detail") {
+export function boundRepresentationProviders(entries, mimeAllowlist, slot, transportClasses) {
+  if (!(transportClasses instanceof Set)) throw new InfraError("the served transport classes are required");
   const byMime = new Map();
   for (const entry of entries) {
     if (entry.resolution !== "required") continue;
     if (entry.slot !== slot) continue;
-    const inlineForms = inlineFormsOf(entries, mimeAllowlist, entry.packageName);
+    const inlineForms = inlineFormsOf(entries, mimeAllowlist, entry.packageName, transportClasses);
     for (const pattern of entry.representations) {
       for (const mime of inlineForms) {
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
@@ -435,11 +455,11 @@ export function reachableWinners(type, packs) {
 }
 
 export function classifyDeclaredTypes(input) {
-  const { packs, mimeAllowlist, generatedEntries, dashboardMime } = input;
+  const { packs, mimeAllowlist, transportClasses, generatedEntries, dashboardMime } = input;
 
   const packsByName = new Map(packs.map((p) => [p.packageName, p]));
   const loadable = new Set(generatedEntries.map((e) => e.key));
-  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, "detail");
+  const providers = boundRepresentationProviders(generatedEntries, mimeAllowlist, "detail", transportClasses);
 
   /** The semantic rung for ONE (type, winner): the registry is keyed
    * (objectTypeId, packageName, slot), so the winner must CLAIM this exact type
@@ -669,6 +689,7 @@ export function main(argv = process.argv.slice(2)) {
   let grew = [];
   try {
     const mimeAllowlist = readMimeAllowlist(readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
+    const transportClasses = readTransportClasses(readSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
     const dashboardMime = readDashboardMime(readSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
     const generatedEntries = readGeneratedRendererEntries(
       readSource(repoRoot, CANONICAL_SOURCES.generatedRenderers),
@@ -697,6 +718,7 @@ export function main(argv = process.argv.slice(2)) {
     result = classifyDeclaredTypes({
       packs,
       mimeAllowlist,
+      transportClasses,
       generatedEntries,
       dashboardMime,
     });

@@ -17,6 +17,7 @@ import {
   readGeneratedRendererEntries,
   readMimeAllowlist,
 } from "../artifact-review-floor-gate.mjs";
+import * as floorGate from "../artifact-review-floor-gate.mjs";
 import {
   FLOOR_BASE_VAR,
   FLOOR_FILE,
@@ -102,6 +103,10 @@ function allowlistSource(mimes) {
     "const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([",
     ...mimes.map((m) => `  "${m}",`),
     "]);",
+    "const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {",
+    "  text: 10 * ONE_MB,",
+    "  application: 100 * ONE_MB,",
+    "};",
     "",
   ].join("\n");
 }
@@ -167,6 +172,9 @@ function classifyFixture(root) {
     extensions: readClaimingExtensions(join(root, "extensions")),
     generatedEntries: readGeneratedRendererEntries(readFileSync(join(root, MAP_FILE), "utf8")),
     mimeAllowlist: readMimeAllowlist(readFileSync(join(root, ALLOWLIST_FILE), "utf8")),
+    // Optional call: without the reader only the tests that pin it fail; the
+    // classifier itself refuses a missing set.
+    transportClasses: floorGate.readTransportClasses?.(readFileSync(join(root, ALLOWLIST_FILE), "utf8")),
     dashboardMime: readDashboardMime(readFileSync(join(root, DASHBOARD_FILE), "utf8")),
   });
 }
@@ -613,6 +621,10 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
       { package: ETA, forms: [{ form, by: PREVIEW }] },
     ]);
     expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+    // A transport class the preview route does not serve is no inline form.
+    const font = "font/x-declared";
+    const fontMap = [mapLine(PREVIEW, "detail", "required", [font]), mapLine(PREVIEW, "preview", "required", [font])];
+    expectDeficit(classifyEta({ file: { mimeTypes: [font] } }, fontMap));
   });
 
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {

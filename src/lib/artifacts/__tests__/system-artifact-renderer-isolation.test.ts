@@ -30,7 +30,8 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       load: async () => ({}),
     },
     // Made-up system bases for the inline-form rule (cinatra#4847): a new form,
-    // a form that can run script, and a download shell (detail only).
+    // a form that can run script, a download shell (detail only), and a form of
+    // a transport class the preview route does not serve.
     "@example/report-artifact::preview": {
       resolution: "required",
       packageName: "@example/report-artifact",
@@ -43,7 +44,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/page-artifact",
       slot: "preview",
-      representations: ["text/html"],
+      representations: ["text/html", "application/xhtml+xml"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -51,7 +52,7 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/page-artifact",
       slot: "detail",
-      representations: ["text/html"],
+      representations: ["text/html", "application/xhtml+xml"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -59,7 +60,24 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
       resolution: "required",
       packageName: "@example/archive-artifact",
       slot: "detail",
-      representations: ["application/x-example-archive"],
+      // The second form is another package's declaration, so it binds nothing here.
+      representations: ["application/x-example-archive", "application/x-example-report"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/font-artifact::preview": {
+      resolution: "required",
+      packageName: "@example/font-artifact",
+      slot: "preview",
+      representations: ["font/woff2"],
+      propsApiVersion: 1,
+      load: async () => ({}),
+    },
+    "@example/font-artifact::detail": {
+      resolution: "required",
+      packageName: "@example/font-artifact",
+      slot: "detail",
+      representations: ["font/woff2"],
       propsApiVersion: 1,
       load: async () => ({}),
     },
@@ -74,6 +92,30 @@ vi.mock("@/lib/generated/artifact-renderers", () => ({
   },
 }));
 
+// The real preview route over the real registrar and registry: only the session,
+// the stored row and the blob are made up.
+const stored = vi.hoisted(() => ({ mime: "" }));
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({ user: { id: "u" }, session: { activeOrganizationId: "org_route_4847" } }),
+  requireActorContext: async () => ({ principalType: "User", principalId: "u" }),
+}));
+vi.mock("@/lib/artifacts/artifact-service", () => ({ getArtifact: () => ({ artifactId: "a1" }) }));
+vi.mock("@/lib/artifacts/artifact-refs-store", () => ({ isRepresentationPinned: () => false }));
+vi.mock("@/lib/artifacts/local-disk-blob-store", () => ({
+  createLocalDiskBlobStore: () => ({
+    openByStorageKey: async () => ({ stream: new Response("bytes").body, sizeBytes: 5 }),
+  }),
+}));
+vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/artifacts/artifact-read")>()),
+  resolveArtifactVersionForServe: () => ({ storageKey: "k", mime: stored.mime, sizeBytes: 5, originKind: "upload" }),
+}));
+vi.mock("@/lib/artifacts/system-artifact-renderer-registrar", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/artifacts/system-artifact-renderer-registrar")>()),
+  ensureActivatedRepresentationProviders: async () => {},
+}));
+
+import { GET } from "@/app/api/artifacts/[artifactId]/versions/[versionId]/preview/route";
 import {
   systemArtifactRendererPackages,
   isSystemArtifactRendererPackage,
@@ -120,6 +162,32 @@ describe("a system base is bound to the forms it declares inline (cinatra#4847)"
   it("refuses a form that can run script although a base declares it", () => {
     expect(systemRepresentationProviderSpecs().some((s) => s.packageName === "@example/page-artifact")).toBe(false);
     expect(isInlineTransportEligible(ORG, "text/html")).toBe(false);
+  });
+
+  it("binds no form the preview route does not serve, although a base declares it", () => {
+    expect(systemRepresentationProviderSpecs().some((s) => s.packageName === "@example/font-artifact")).toBe(false);
+    expect(isInlineTransportEligible(ORG, "font/woff2")).toBe(false);
+  });
+
+  it("counts a declaration for its own package only", () => {
+    const report = systemRepresentationProviderSpecs().filter((s) => s.pattern === "application/x-example-report");
+    expect([...new Set(report.map((s) => s.packageName))]).toEqual(["@example/report-artifact"]);
+  });
+
+  it("answers through the real preview route: every bound form inline, every other one 415", async () => {
+    const answer = async (mime: string) => {
+      stored.mime = mime;
+      const res = await GET(new Request("http://localhost/preview"), {
+        params: Promise.resolve({ artifactId: "a1", versionId: "v1" }),
+      });
+      return `${res.status} ${res.headers.get("Content-Disposition")?.split(";")[0] ?? "none"}`;
+    };
+    const bound = new Set(systemRepresentationProviderSpecs().map((s) => s.pattern));
+    expect(bound).toContain("application/x-example-report");
+    for (const mime of bound) expect(await answer(mime), mime).toBe("200 inline");
+    for (const mime of ["font/woff2", "text/html", "application/xhtml+xml", "application/x-example-archive"]) {
+      expect(await answer(mime), mime).toBe("415 none");
+    }
   });
 
   it("opens no bytes for a base that only ships a detail renderer for the form", () => {
