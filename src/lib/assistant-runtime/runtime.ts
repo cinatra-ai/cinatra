@@ -1732,7 +1732,9 @@ export async function runAssistantTurn(
       // composer is pure, so the byte-stability property is unit-asserted
       // rather than inferred (see `chat-system-prefix.ts`).
       system: composeChatSystemPrompt(chatSystemFragments),
-      messages: messages.map((m) => ({
+      // An answer can have no word: an error or a stop came first, or it is only what a
+      // tool did. A provider can refuse an empty message, and with it each later question.
+      messages: messages.filter((m) => m.role !== "assistant" || m.content.trim() !== "").map((m) => ({
         role: m.role,
         content: m.content,
         // Forward per-message attachments; omit when absent so every text-only
