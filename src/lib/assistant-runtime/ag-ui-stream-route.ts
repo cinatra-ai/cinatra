@@ -325,9 +325,9 @@ export async function streamAgUiChatTurn(params: {
     }
   }
 
-  // Aborted when the client disconnects (stream cancel / request abort) so the
-  // in-flight run stops consuming work (#503 — legacy-parity lifecycle), and
-  // when the durable wire breaks (publish failure).
+  // Aborted when the durable wire breaks (publish failure). A client that goes
+  // away (reload, closed tab) ends only its own reading below: the answer goes
+  // on and is stored with its turn (cinatra#7836).
   const runAbort = new AbortController();
   // Aborts the log-tail subscription when the wire breaks — without this a
   // mid-run publish failure would leave the tail waiting on a terminal frame
@@ -403,9 +403,7 @@ export async function streamAgUiChatTurn(params: {
       };
 
       const onAbort = (): void => {
-        // The request went away without the stream's cancel() firing — stop
-        // the run too (never rely on cancel() alone; #503 parity).
-        runAbort.abort(new Error("assistant chat request aborted"));
+        // The request went away without the stream's cancel() firing.
         finish();
       };
       if (request.signal.aborted) onAbort();
@@ -426,7 +424,7 @@ export async function streamAgUiChatTurn(params: {
           try {
             controller.enqueue(encoder.encode(frame));
           } catch {
-            break; // consumer went away; cancel()/onAbort abort the run
+            break; // consumer went away; the run goes on
           }
           // subscribeToAgUiEventsWithId returns after a terminal event.
         }
@@ -477,11 +475,8 @@ export async function streamAgUiChatTurn(params: {
         finish();
       }
     },
-    cancel(reason) {
-      // Client went away (refresh / navigation / stop). Abort the run so it
-      // stops promptly instead of burning metered work unheard — byte-parity
-      // with the legacy POST /api/chat lifecycle (#503).
-      runAbort.abort(reason instanceof Error ? reason : new Error("assistant chat stream cancelled"));
+    cancel() {
+      // Client went away (reload / navigation). Only the reading ends.
       tailAbort.abort();
     },
   });
