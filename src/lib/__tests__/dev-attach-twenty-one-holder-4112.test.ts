@@ -245,6 +245,7 @@ describe("the dev owner holder is one per process (cinatra#4112)", () => {
     expect(importNangoConnection).toHaveBeenCalledTimes(1);
     expect(table.row?.nango_connection_id).toEqual(NEW_ID);
     const saved = String(table.row?.nango_connection_id);
+    expect(result.connectionId).toBe(saved);
     expect(identities.get(saved)).toEqual({
       id: `ident-${saved}`,
       ownerUserId: OWNER.userId,

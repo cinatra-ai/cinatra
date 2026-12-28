@@ -88,13 +88,14 @@ const SECOND: Owner = { userId: "person-2", organizationId: "org-2" };
 const save = (owner: Owner | undefined, apiKey: string, instanceUrl = INSTANCE) =>
   saveTwentyConnection({ instanceUrl, apiKey, owner });
 
-/** Every live connection record with the key the store holds under its id. */
+/** Every live connection record, by person and organization, with the key the store holds under its id. */
 const keysByOwner = () =>
-  db.connections.filter((c) => c.live).map((c) => [c.organizationId, db.keys.get(c.connectionId)]);
+  db.connections.filter((c) => c.live).map((c) => [c.ownerUserId, c.organizationId, db.keys.get(c.connectionId)]);
 /** What a call reads: the registration, its live record and the key. */
 const inUse = () => {
   const connectionId = String(db.row?.nango_connection_id);
-  return [liveAt(connectionId)?.organizationId, db.keys.get(connectionId)];
+  const held = liveAt(connectionId);
+  return [held?.ownerUserId, held?.organizationId, db.keys.get(connectionId)];
 };
 
 beforeEach(() => {
@@ -121,8 +122,8 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     };
     await Promise.all([save(FIRST, "key-1").finally(firstSaved.resolve), save(SECOND, "key-2")]);
 
-    expect(keysByOwner().sort()).toEqual([["org-1", "key-1"], ["org-2", "key-2"]]);
-    expect(inUse()).toEqual(["org-2", "key-2"]);
+    expect(keysByOwner().sort()).toEqual([["person-1", "org-1", "key-1"], ["person-2", "org-2", "key-2"]]);
+    expect(inUse()).toEqual(["person-2", "org-2", "key-2"]);
   });
 
   it("when a disconnect and the connection of another organization fall into a save", async () => {
@@ -134,8 +135,8 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     };
     await save(FIRST, "key-1-changed");
 
-    expect(keysByOwner().sort()).toEqual([["org-1", "key-1-changed"], ["org-2", "key-2"]]);
-    expect(inUse()).toEqual(["org-1", "key-1-changed"]);
+    expect(keysByOwner().sort()).toEqual([["person-1", "org-1", "key-1-changed"], ["person-2", "org-2", "key-2"]]);
+    expect(inUse()).toEqual(["person-1", "org-1", "key-1-changed"]);
   });
 
   it("when its connection becomes current again while a save to another address replaces it", async () => {
@@ -159,7 +160,7 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     await firstAsked.promise;
     await Promise.all([first, save(SECOND, "key-2", "https://other.example.com")]);
 
-    expect(inUse()).toEqual(["org-1", "key-1-changed"]);
+    expect(inUse()).toEqual(["person-1", "org-1", "key-1-changed"]);
   });
 
   it("changing the own key keeps the connection and its sharing settings", async () => {
@@ -171,7 +172,7 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     expect(db.row?.nango_connection_id).toBe(before);
     expect(db.connections).toHaveLength(1);
     expect([...db.shared.values()]).toEqual(["chosen by its owner"]);
-    expect(inUse()).toEqual(["org-1", "key-1-changed"]);
+    expect(inUse()).toEqual(["person-1", "org-1", "key-1-changed"]);
   });
 
   const WITHOUT: Owner = { ...FIRST, organizationId: null };
@@ -199,6 +200,6 @@ describe("a key stays with the owner who saved it (cinatra#7169)", () => {
     await save(WITHOUT, "key-1-changed");
 
     expect(db.row?.nango_connection_id).toBe(before);
-    expect(inUse()).toEqual([null, "key-1-changed"]);
+    expect(inUse()).toEqual(["person-1", null, "key-1-changed"]);
   });
 });
