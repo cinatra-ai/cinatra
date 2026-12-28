@@ -266,6 +266,11 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     // red-first-expect: one field answered by a person
     expect(await answer({ site: "7" }, "site", "person"), "one field answered by a person").toEqual(['{"site":"7"}']);
     expect(await answer({ site: "7", page: "8", approved: true }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
+    // A grouped form sends back what the run already holds without drawing it: that is no answer, changed or not.
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: { site: "7" } });
+    expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
+    expect(await answer({ site: "9", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
+    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: {} });
     // The agent's own default is no answer, and neither is a confirmation without a value.
     expect(await answer({}, "count", "person")).toBeUndefined();
     // Every other door: the resume tool, the lent Continue, the resume route of another service.

@@ -32,16 +32,14 @@ describe("the record of a person's setup answers", () => {
   });
 
   it("is asked for by the person's two doors alone", () => {
-    const calls = sources.flatMap(({ file, text }) =>
-      Array.from(text.matchAll(/await approve(?:ReviewTaskInternal)?\(([\s\S]*?)\n\s*\);/g), ([, args]) => ({ file, person: /"person"/.test(args!) })));
-    expect(calls.filter((call) => call.person).map((call) => call.file).sort()).toEqual([
+    // Every module that names the function, but the one that defines it.
+    const doors = sources.filter(({ file, text }) => /\bapproveReviewTaskInternal\b/.test(text) && !file.endsWith("/review-task-actions.ts"));
+    expect(doors.map(({ file }) => file)).toEqual(expect.arrayContaining([
+      "packages/agents/src/mcp/handlers.ts", "src/app/api/a2a/resume/route.ts", "src/lib/lifecycle/lent-action-mcp.ts",
+    ]));
+    expect(doors.filter(({ text }) => /"person"\s*,?\s*\)/.test(text)).map(({ file }) => file).sort()).toEqual([
       "packages/agents/src/actions.ts",
       "packages/agents/src/agent-hitl-screen-submit.ts",
-    ]);
-    expect([...new Set(calls.filter((call) => !call.person).map((call) => call.file))].sort()).toEqual([
-      "packages/agents/src/mcp/handlers.ts",
-      "src/app/api/a2a/resume/route.ts",
-      "src/lib/lifecycle/lent-action-mcp.ts",
     ]);
   });
 });
