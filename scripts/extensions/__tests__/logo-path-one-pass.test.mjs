@@ -7,10 +7,15 @@ import { checkDeclaredLogo } from "../../../packages/extensions/check/src/confor
 import { packageTree, plainPath } from "../../../packages/extensions/check/src/package-files.mjs";
 import { folderTree } from "../lib/conformance-rules.mjs";
 
+/** What the path library is asked: `[function, its last argument]` of each call. */
 const asked = vi.hoisted(() => []);
 vi.mock("node:path", async (original) => {
   const path = await original();
-  return { ...path, resolve: (...parts) => (asked.push(parts), path.resolve(...parts)) };
+  const recorded = (from) => Object.fromEntries(["normalize", "join", "resolve"].map((name) => [name, (...parts) => {
+    asked.push([name, parts.at(-1)]);
+    return from[name](...parts);
+  }]));
+  return { ...path, ...recorded(path), posix: { ...path.posix, ...recorded(path.posix) } };
 });
 
 const svg = { path: "assets/logo.svg", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') };
@@ -69,14 +74,13 @@ describe("the place of a path", () => {
       expect(steps).toEqual({ push: put, pop: taken });
     });
 
-  it("is asked of the path library only for the plain path", () => {
-    const normalize = vi.spyOn(posix, "normalize");
-    list.locate("a/../assets/./logo.svg");
-    expect(normalize).not.toHaveBeenCalled();
-    normalize.mockRestore();
+  it("is found without the path as written being given to the path library", () => {
+    const written = "a/../assets/./logo.svg";
     asked.length = 0;
-    folderTree(FOLDER).locate("a/../assets/./logo.svg");
-    expect(asked.map((parts) => parts.at(-1))).toEqual([FOLDER, "assets/logo.svg"]);
+    expect(list.locate(written).rel).toBe("assets/logo.svg");
+    expect(asked).toEqual([]);
+    expect(folderTree(FOLDER).locate(written).rel).toBe("assets/logo.svg");
+    expect(asked).toEqual([["resolve", FOLDER], ["resolve", "assets/logo.svg"]]);
   });
 });
 
