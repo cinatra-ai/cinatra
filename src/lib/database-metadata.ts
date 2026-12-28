@@ -147,7 +147,8 @@ export function buildPairedMetadataChangeQuery(
 /**
  * Makes the change in ONE statement, so both rows change or neither does, also
  * when the process or the connection ends. A second change of the same record
- * waits for the row and then finds other bytes. Returns true when it landed.
+ * waits for the row. It finds other bytes when the first one committed, and
+ * goes on when that one was rolled back. Returns true when it landed.
  */
 export function changeMetadataPairInternal(change: PairedMetadataChange): boolean {
   ensurePostgresSchema();

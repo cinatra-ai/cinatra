@@ -40,10 +40,11 @@ import "server-only";
  * CHOICE stays locked.
  *
  * THE RECORD AND THE DEFAULT CHANGE TOGETHER (cinatra#5115). The commitment and
- * the stored default are two rows. Every change writes both in one statement,
- * compared against the exact record it was derived from, and so does the
- * compensation. So no reader sees one without the other, a change that fails
- * leaves nothing to undo, and a change that overlaps another one is refused.
+ * the stored default are two rows. Every change of the default writes both in
+ * one statement, compared against the exact record it was derived from, and so
+ * does the compensation. So the database never holds one without the other, a
+ * change that fails leaves nothing to undo, and a change that finds another one
+ * landed before it is refused.
  * The audit row is written before; a refused change can leave one behind.
  */
 
@@ -379,7 +380,7 @@ export type CommitSetupProviderClaimResult =
  * The ONE setup-side sink for the audited `llm_default_provider` write: the
  * nonce guard, the claim→committed CAS, and the audited default write are a
  * single fenced step — the audited mutation is never invoked unfenced from
- * setup. See the module header for the ordering rationale.
+ * setup. The audit row comes first, then both rows in one statement.
  */
 export async function commitSetupProviderClaim(input: {
   nonce: string;
