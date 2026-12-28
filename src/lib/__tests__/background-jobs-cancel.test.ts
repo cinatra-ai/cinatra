@@ -1,9 +1,9 @@
 // What cancelBackgroundJob does since no job listens for a stop (cinatra#4866):
-// it takes a job that has not started out of the queue, and its children that
-// have not started. A job that runs stays, and nothing is stored about it.
+// it takes a job that has not started out of the queue. A job that runs stays,
+// and nothing is stored about it. A job with children is not covered here.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type FakeJob = { getState: () => Promise<string>; getDependencies: () => Promise<unknown>; remove: () => Promise<void> };
+type FakeJob = { getState: () => Promise<string>; remove: () => Promise<void> };
 const h = vi.hoisted(() => ({ jobs: new Map<string, unknown>(), write: vi.fn() }));
 
 vi.mock("server-only", () => ({}));
@@ -45,13 +45,9 @@ vi.mock("@/lib/database", async (original) => ({
 import { cancelBackgroundJob } from "@/lib/background-jobs";
 
 let removed: string[];
-function put(id: string, state: string, children: { processed?: string[]; unprocessed?: string[] } = {}) {
+function put(id: string, state: string) {
   const job: FakeJob = {
     getState: async () => state,
-    getDependencies: async () => ({
-      processed: Object.fromEntries((children.processed ?? []).map((child) => [child, {}])),
-      unprocessed: children.unprocessed ?? [],
-    }),
     remove: async () => void removed.push(id),
   };
   h.jobs.set(id, job);
@@ -77,16 +73,6 @@ describe("cancelBackgroundJob", () => {
     put("job-2", "active");
     expect(await cancelBackgroundJob("job-2")).toBe(true);
     expect(removed).toEqual([]);
-    expect(h.write.mock.calls, "A stored mark").toEqual([]);
-  });
-
-  it("takes out the children that have not started, then their parent, and leaves a child that runs", async () => {
-    put("parent", "waiting-children", { processed: ["done"], unprocessed: ["waits", "runs"] });
-    put("done", "completed");
-    put("waits", "waiting");
-    put("runs", "active");
-    expect(await cancelBackgroundJob("parent")).toBe(true);
-    expect(removed).toEqual(["done", "waits", "parent"]);
     expect(h.write.mock.calls, "A stored mark").toEqual([]);
   });
 

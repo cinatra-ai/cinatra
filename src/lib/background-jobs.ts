@@ -708,8 +708,8 @@ export async function cancelBackgroundJob(jobId: string) {
 
   const state = await queuedJob.getState();
   if (state === "waiting-children") {
-    // Parent is parked waiting for children. BullMQ's job.remove() only cascades
-    // to waiting/delayed children, so remove each child that has not started.
+    // Parent is parked waiting for children. BullMQ's job.remove() takes the
+    // children that have not started with it, and removes nothing while one runs.
     // A child that is already running goes on: no job can be stopped mid-run.
     // getDependencies() with no opts returns all processed+unprocessed children in one call.
     let processed: Record<string, unknown> = {};
