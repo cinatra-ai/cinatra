@@ -716,6 +716,8 @@ function isPersonsStartInput(flow: Json, stepId: string, name: string, value: un
     output = edge.source_output;
   }
   if (!output) return false;
+  // The start names the output itself, and no list that is there leaves it out.
+  if (node.inputs === undefined && node.outputs === undefined) return false;
   for (const ports of [flow.inputs, node.inputs, node.outputs]) {
     if (ports !== undefined && (!Array.isArray(ports) || !ports.some((port) => isRecord(port) && port.title === output))) return false;
   }

@@ -276,8 +276,8 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
-  /** "person" only from a door where the signed-in person pressed Continue: the run records those setup answers as the
-   *  person's own (cinatra#7458). Every other door leaves it out. */
+  /** "person" only from a door where the signed-in person pressed Continue: the run records the answers to the fields its
+   *  setup form asked for as the person's own (cinatra#7458). Every other door leaves it out. */
   answeredBy?: "person",
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
@@ -705,11 +705,7 @@ export async function approveReviewTaskInternal(
             assertSetupValuesSatisfyDeclaredMinLength(groupedProperties, fieldValues);
           }
           inputParamsMerge = sql`COALESCE(${agentRuns.inputParams}::jsonb, '{}'::jsonb) || ${serialized}::jsonb`;
-          // The form asks only for inputs the run lacks or holds blank, and sends the others back undrawn (cinatra#7458).
-          submittedAnswers = Object.fromEntries(
-            Object.entries(fieldValues).filter(([key]) =>
-              !Object.hasOwn(run.inputParams ?? {}, key) || isBlankSetupValue(run.inputParams[key])),
-          );
+          submittedAnswers = fieldValues;
         }
       }
     }

@@ -4,15 +4,14 @@
  * A made-up connector registers one tool declared `passthroughStep: "read"` and one declared "publishing"; a made-up
  * agent's flow calls them from its own steps. The whole road is real: the passthrough route, the run and its bound
  * flow, the signed step proof, the publish check and its claim, the released decision, the argument check, the MCP
- * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder (it reads the sign-in
- * tables), the revision reader, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
+ * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder and the person's role (they read
+ * the sign-in tables), the job queue, the revision reader, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
  * by the host's own recording server.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   CINATRA_TEST_DB_URL=postgres://user:pass@localhost:5432/db \
  *     pnpm --filter @cinatra-ai/agents test:integration passthrough-declared-step-3745
  */
-import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
@@ -35,6 +34,8 @@ const AUTHORITY = { orgId: ORG, can: () => true } as never;
 const h = vi.hoisted(() => ({ calls: [] as Array<{ tool: string; input: unknown }>, fail: false }));
 
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
+vi.mock("@/lib/background-jobs", async (orig) => ({ ...(await orig<object>()), enqueueBackgroundJob: vi.fn(async () => undefined) }));
+vi.mock("@/lib/auth-session", async (orig) => ({ ...(await orig<object>()), resolveOrgRoleForUser: vi.fn(async () => "member") }));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: vi.fn(async () => undefined) }));
 vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
   buildActorContextFromRun: vi.fn(async (run: { orgId: string }) => ({ principalType: "HumanUser",
@@ -213,8 +214,8 @@ beforeAll(async () => {
   for (const org of [ORG, OTHER_ORG]) {
     await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [org]);
   }
-  await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id, publishing_steps)
-    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2)`, [ORG, JSON.stringify(Object.keys(WRITING))]);
+  await admin.query(`INSERT INTO ${S}."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, output_schema, approval_policy, org_id, publishing_steps, owner_level, owner_id)
+    VALUES ('tpl-3745-step', 'Example page agent', '@example/page-agent', '', '[]', '{}', '{}', '{}', $1, $2, 'organization', $1)`, [ORG, JSON.stringify(Object.keys(WRITING))]);
   serde = await import("../agent-run-serde");
   decisions = await import("../publish-decision-store");
   gates = await import("../artifact-review-gate-store");
@@ -290,26 +291,40 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     doc.data_flow_connections = doc.data_flow_connections.map((e: ReturnType<typeof edge>) =>
       e.destination_node.$component_ref === step && e.destination_input === "site" ? edge("start", "chosen", step, "site") : e);
     const flow = JSON.stringify(doc);
-    const { resumeRunFromSetupApproval } = await import("../resume-run-from-setup-approval");
+    const { approveReviewTaskInternal } = await import("../review-task-actions");
+    const { writeDurableHitlGateArtifact } = await import("../store");
     const site = SENT.site;
-    // `start`: what the run was started with. `answers`: what came in at its setup form, and whether a person gave it.
-    for (const [name, start, answers, later, served] of [
-      ["a person's answer", {}, [[site, true]], null, true],
-      ["a person's answer over the start value", { chosen: "site-2" }, [[site, true]], null, true],
-      ["a start that brings the value", { chosen: site }, [], null, false],
-      ["an answer that no person gave", {}, [[site, false]], null, false],
-      ["a person's other answer", { chosen: site }, [["site-2", true]], null, false],
-      ["a later answer that no person gave", {}, [["site-2", true], [site, false]], null, false],
-      ["a change after the release", {}, [[site, true]], "site-2", false],
-    ] as const) {
+    const one = { chosen: site }, other = { chosen: "site-2" };
+    // `forms`: each setup form the run was parked on (one field, or a grouped form's fields), what came in, under which
+    // field name, and whether a person gave it.
+    type Form = [asked: string | string[] | null, submitted: object, fieldName: string | undefined, person: boolean];
+    const cases: Array<[name: string, start: object, forms: Form[], later: string | null, served: boolean]> = [
+      ["a person's answer", {}, [["chosen", one, "chosen", true]], null, true],
+      ["a person's answer over a blank start value", { chosen: "" }, [["chosen", one, "chosen", true]], null, true],
+      ["a person's answer in a grouped form", {}, [[["words", "chosen"], { words: "w", ...one }, undefined, true]], null, true],
+      ["a person's answer and then another field", {}, [["chosen", one, "chosen", true], ["words", { words: "w" }, "words", true]], null, true],
+      ["a start that brings the value", one, [], null, false],
+      ["a start value sent as the answer to another field", one, [["words", one, "chosen", true]], null, false],
+      ["a start value that a grouped form sends back", one, [[["words"], { words: "w", ...one }, undefined, true]], null, false],
+      ["an input that no form asked for", {}, [[["words"], { words: "w", ...one }, undefined, true]], null, false],
+      ["an answer without a stored form", {}, [[null, one, "chosen", true]], null, false],
+      ["an answer that no person gave", {}, [["chosen", one, "chosen", false]], null, false],
+      ["a person's other answer", one, [["chosen", other, "chosen", true]], null, false],
+      ["a later answer that no person gave", {}, [["chosen", other, "chosen", true], ["chosen", one, "chosen", false]], null, false],
+      ["a change after the release", {}, [["chosen", one, "chosen", true]], "site-2", false],
+    ];
+    for (const [name, start, forms, later, served] of cases) {
       h.calls.length = 0;
       const run = await seedRun(flow);
       const set = (columns: string, ...values: unknown[]) => admin.query(`UPDATE ${S}."agent_runs" SET ${columns} WHERE id = $1`, [run.id, ...values]);
       await set("input_params = $2", JSON.stringify(start));
-      for (const [chosen, person] of answers) {
+      for (const [asked, submitted, fieldName, person] of forms) {
+        const grouped = Array.isArray(asked);
+        if (asked) await writeDurableHitlGateArtifact({ runId: run.id, reviewTaskId: `setup-${run.id}`, values: {},
+          xRenderer: grouped ? "@cinatra-ai/agent-builder:grouped-setup-form" : "text", ...(grouped ? {} : { fieldName: asked }),
+          inputSchema: grouped ? { type: "object", properties: Object.fromEntries(asked.map((key) => [key, { type: "string" }])) } : { type: "string" } });
         await set("status = 'pending_approval'");
-        await resumeRunFromSetupApproval(run.id, sql`input_params::jsonb || ${JSON.stringify({ chosen })}::jsonb`, AUTHORITY,
-          { personAnswers: person ? { chosen } : null });
+        await approveReviewTaskInternal(`setup-${run.id}`, USER, submitted, fieldName, null, undefined, undefined, person ? "person" : undefined);
       }
       await set("status = 'running'");
       const decision = await card(run, step, { rows: ROWS.slice(1) });

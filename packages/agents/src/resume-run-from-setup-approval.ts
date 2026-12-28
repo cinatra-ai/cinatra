@@ -8,6 +8,9 @@ import type {
 import { db } from "./db";
 import { agentRuns } from "./schema";
 import { RunTransitionError } from "./run-status";
+import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
+import { schemaTable } from "./run-send-fence";
+import { AGENT_RUN_HITL_GATES_TABLE } from "@/lib/artifacts/artifact-review-gate-schema";
 import {
   guardedRunWrite,
   AgentRunOrgWriteAuthorityError,
@@ -41,6 +44,19 @@ import {
 // post-commit re-enqueue (a separate Redis system that must fire only AFTER the
 // DB commit) stays in the caller.
 
+/** What the person answered (cinatra#7458): of the submitted values only those for a field that the run's setup form asked
+ *  for. The form is the row the server wrote before it parked the run on it: one field, or a grouped form's fields. */
+async function answersToAskedFields(dtx: typeof db, runId: string, submitted: Record<string, unknown>): Promise<Record<string, unknown>> {
+  // The parked run stays locked to the end of this write, so the row read here is the form it is parked on.
+  await dtx.execute(sql`SELECT id FROM ${agentRuns} WHERE id = ${runId} AND status = 'pending_approval' FOR UPDATE`);
+  const { rows } = await dtx.execute(sql`SELECT field_name, x_renderer, input_schema
+    FROM ${sql.raw(schemaTable(AGENT_RUN_HITL_GATES_TABLE))} WHERE run_id = ${runId} AND review_task_id = ${`setup-${runId}`}`);
+  const form = rows[0] as { field_name: string | null; x_renderer: string; input_schema: { properties?: object } | null } | undefined;
+  const asked = form?.field_name ? [form.field_name]
+    : form?.x_renderer === GROUPED_SETUP_FORM_RENDERER_ID ? Object.keys(form.input_schema?.properties ?? {}) : [];
+  return Object.fromEntries(asked.filter((name) => Object.hasOwn(submitted, name)).map((name) => [name, submitted[name]]));
+}
+
 /**
  * Run the setup-approval CAS (inputParams merge + pending_approval -> queued)
  * inside the org-write kernel guard on the guarded transaction.
@@ -57,7 +73,7 @@ export async function resumeRunFromSetupApproval(
   runId: string,
   inputParamsMerge: SQL | null,
   authority: OrgWriteAuthority | undefined,
-  /** `personAnswers`: the values of this merge that a signed-in person gave (cinatra#7458), recorded beside the inputs. */
+  /** `personAnswers`: the values a signed-in person submitted. Those the setup form asked for are recorded beside the inputs. */
   opts?: { db?: OrgWriteDb<OrgWriteTx>; personAnswers?: Record<string, unknown> | null },
 ): Promise<void> {
   // Fail-closed, mirroring transitionRunStatus: the org (lock + CAS scope) is
@@ -69,6 +85,8 @@ export async function resumeRunFromSetupApproval(
     { orgId, runId, capability: "run.execute", db: opts?.db },
     async (guardedTx) => {
       const dtx = guardedTx as unknown as typeof db;
+      const answers = inputParamsMerge !== null && opts?.personAnswers
+        ? await answersToAskedFields(dtx, runId, opts.personAnswers) : {};
       // ONE atomic CAS (#76): merge the approved value(s) into inputParams (when
       // present) AND flip the status back to "queued", so the re-enqueued run is
       // not skipped. Postgres evaluates the self-referential JSONB merge against
@@ -80,8 +98,8 @@ export async function resumeRunFromSetupApproval(
         .update(agentRuns)
         .set({
           ...(inputParamsMerge !== null ? { inputParams: inputParamsMerge } : {}),
-          ...(inputParamsMerge !== null && opts?.personAnswers ? {
-            personAnsweredInputs: sql`(COALESCE(${agentRuns.personAnsweredInputs}::jsonb, '{}'::jsonb) || ${JSON.stringify(opts.personAnswers)}::jsonb)::text`,
+          ...(Object.keys(answers).length > 0 ? {
+            personAnsweredInputs: sql`(COALESCE(${agentRuns.personAnsweredInputs}::jsonb, '{}'::jsonb) || ${JSON.stringify(answers)}::jsonb)::text`,
           } : {}),
           status: "queued",
           executionSecondsLeft: null,

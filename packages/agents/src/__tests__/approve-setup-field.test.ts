@@ -54,7 +54,8 @@ const kernelAnswers = vi.hoisted(() => ({
 }));
 
 const dbMock = vi.hoisted(() => {
-  const state = { updateCalls: 0 };
+  /** `form`: the row of the setup form the run is parked on (cinatra#7458). */
+  const state = { updateCalls: 0, form: null as object | null };
   const update = () => {
     state.updateCalls += 1;
     return {
@@ -76,7 +77,7 @@ const dbMock = vi.hoisted(() => {
       }),
     };
   };
-  return { state, baseTx: { update, execute: async () => ({ rows: [] }) } };
+  return { state, baseTx: { update, execute: async () => ({ rows: state.form ? [state.form] : [] }) } };
 });
 // cinatra#2485 C: the install-scope run gate reads the agent_runs /
 // agent_templates rows straight from the DB (no live Postgres in this suite).
@@ -263,22 +264,31 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
       const write = dbWrites[0]!.set.personAnsweredInputs as { queryChunks: unknown[] } | undefined;
       return write?.queryChunks.filter((chunk) => typeof chunk === "string");
     };
+    const field = (name: string) => ({ field_name: name, x_renderer: "any", input_schema: { properties: { page: {} } } });
+    const grouped = (...names: string[]) => ({ field_name: null, x_renderer: "@cinatra-ai/agent-builder:grouped-setup-form",
+      input_schema: { properties: Object.fromEntries(names.map((name) => [name, {}])) } });
+    dbMock.state.form = field("site");
     // red-first-expect: one field answered by a person
     expect(await answer({ site: "7" }, "site", "person"), "one field answered by a person").toEqual(['{"site":"7"}']);
+    // The form asked for the site alone: another field that the caller names or adds is no answer.
+    expect(await answer({ page: "8" }, "page", "person")).toBeUndefined();
+    expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"site":"7"}']);
+    dbMock.state.form = grouped("site", "page");
     expect(await answer({ site: "7", page: "8", approved: true }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
-    // A grouped form sends back what the run already holds without drawing it: that is no answer, changed or not.
-    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: { site: "7" } });
+    dbMock.state.form = grouped("page");
     expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
-    expect(await answer({ site: "9", page: "8" }, undefined, "person")).toEqual(['{"page":"8"}']);
-    // An input that the run holds blank is asked for again: its answer is the person's.
-    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: { site: "" } });
-    expect(await answer({ site: "7", page: "8" }, undefined, "person")).toEqual(['{"site":"7","page":"8"}']);
-    storeMock.readAgentRunById.mockResolvedValue({ id: "run-p", templateId: "tpl-p", status: "pending_approval", inputParams: {} });
+    // A form that names no field, and no form at all.
+    for (const form of [{ ...grouped("site"), x_renderer: "any" }, { ...grouped(), input_schema: null }, null]) {
+      dbMock.state.form = form;
+      expect(await answer({ site: "7" }, "site", "person")).toBeUndefined();
+    }
+    dbMock.state.form = grouped("site", "page", "count");
     // The agent's own default is no answer, and neither is a confirmation without a value.
     expect(await answer({}, "count", "person")).toBeUndefined();
     // Every other door: the resume tool, the lent Continue, the resume route of another service.
     expect(await answer({ site: "7" }, "site")).toBeUndefined();
     expect(await answer({ site: "7", page: "8" })).toBeUndefined();
+    dbMock.state.form = null;
   });
 
   // ---------------------------------------------------------------------------

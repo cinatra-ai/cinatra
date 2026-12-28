@@ -83,7 +83,7 @@ export async function lockSendFenceInTx(
   }
 }
 
-function schemaTable(table: string): string {
+export function schemaTable(table: string): string {
   const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
   return `"${schemaName.replaceAll('"', '""')}"."${table}"`;
 }

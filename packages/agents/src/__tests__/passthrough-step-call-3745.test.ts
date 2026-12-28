@@ -145,12 +145,12 @@ describe("a connection chosen at the start", () => {
     ({ source_node: { $component_ref: from }, destination_node: { $component_ref: "w" }, destination_input: input });
   const start = { ...edge("entry", "dock"), source_output: "choice" };
   const form = "{# {{ hint }} #}{{ dock }}";
-  function review(over: { destinationArgument?: string; inputParams?: string; personAnswers?: string | null; edges?: unknown[]; outputs?: unknown;
+  function review(over: { inputs?: unknown; flowInputs?: unknown; destinationArgument?: string; inputParams?: string; personAnswers?: string | null; edges?: unknown[]; outputs?: unknown;
     written?: object; sent?: object; value?: unknown } = {}) {
-    const source = JSON.stringify({ component_type: "Flow", start_node: { $component_ref: "entry" },
+    const source = JSON.stringify({ component_type: "Flow", start_node: { $component_ref: "entry" }, inputs: over.flowInputs,
       data_flow_connections: over.edges ?? [start, { ...edge("entry", "words"), source_output: "message" }],
       $referenced_components: {
-        entry: { id: "entry", component_type: "StartNode", inputs: [{ title: "choice" }, { title: "message" }],
+        entry: { id: "entry", component_type: "StartNode", inputs: "inputs" in over ? over.inputs : [{ title: "choice" }, { title: "message" }],
           ...("outputs" in over ? { outputs: over.outputs } : {}) },
         other: { id: "other", component_type: "StartNode", inputs: [{ title: "choice" }] },
         model: { id: "model", component_type: "AgentNode" },
@@ -185,6 +185,12 @@ describe("a connection chosen at the start", () => {
   it("requires the start to declare the output", () => {
     expect(review({ outputs: [{ title: "choice" }] })).toEqual({ harbor: "7" });
     for (const outputs of [[], [{ title: "message" }], [null], {}, null]) expect(review({ outputs })).toBe(NOT_SHOWN);
+    const named = [{ title: "choice" }], unnamed = [{ title: "message" }];
+    expect(review({ inputs: undefined, outputs: named, flowInputs: named })).toEqual({ harbor: "7" });
+    expect(review({ inputs: undefined })).toBe(NOT_SHOWN);
+    expect(review({ inputs: undefined, flowInputs: named })).toBe(NOT_SHOWN);
+    expect(review({ inputs: unnamed, outputs: named })).toBe(NOT_SHOWN);
+    expect(review({ flowInputs: unnamed })).toBe(NOT_SHOWN);
   });
 
   it("requires matching non-empty strings", () => {
