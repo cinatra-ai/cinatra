@@ -42,7 +42,7 @@ import {
   dropContentAtBase,
   fixtureGit,
   makeFloorRepo,
-  makeOneCommitCheckout, makeStallingCheckout,
+  makeOneCommitCheckout, makeStallingCheckout, LOCK_REFUSAL_RE,
   withGitSpy,
 } from "./floor-base-fixture.mjs";
 
@@ -657,12 +657,15 @@ describe("a fetch that runs into its time limit", () => {
     expect(existsSync(lock)).toBe(false);
     // A lock that another process holds stays, and the fetch fails on it.
     writeFileSync(lock, "");
-    expect(guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 })).toMatchObject({ ok: false, attempts: 2 });
+    const refused = guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 });
+    expect(refused).toMatchObject({ ok: false, attempts: 2, reason: expect.stringMatching(LOCK_REFUSAL_RE) });
     expect(existsSync(lock)).toBe(true);
-    // Also one it takes while the fetch waits for the remote: no retry clears it away.
+    // Also one it takes while the fetch waits for the remote: the second attempt is served as usual and fails on the lock.
     rmSync(lock);
     f.lockWhileStalled(8);
-    expect(guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 })).toMatchObject({ ok: false, attempts: 2 });
+    const later = guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 });
+    expect(later).toMatchObject({ ok: false, attempts: 2, reason: expect.stringMatching(/timed out after 5 s/) });
+    expect(later.reason).toMatch(LOCK_REFUSAL_RE);
     expect(existsSync(lock)).toBe(true);
     expect(guard.FETCH_TIMEOUT_MS).toBe(30_000);
   }, 90_000);

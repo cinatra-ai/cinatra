@@ -54,7 +54,7 @@ import nodeTopLevelReporter, {
 // The rule of the connector conformance caller (cinatra#3828) is reached by name through the namespace,
 // so that a gate without it fails an assertion in each case and not at the import.
 import * as gate from "../extension-suite-gate.mjs";
-import { makeStallingCheckout } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { LOCK_REFUSAL_RE, makeStallingCheckout } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // The `yaml` package is a root dependency only from cinatra#3828 on: it is loaded here and not by a
 // static import, so that this file loads on a tree without it and the cases fail an assertion there.
@@ -2590,12 +2590,15 @@ describe("fetchCoreCommit — a fetch that runs into its time limit", () => {
       expect(fs.existsSync(lock)).toBe(false);
       // A lock that another process holds stays, and the fetch fails on it.
       fs.writeFileSync(lock, "");
-      expect(gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 })).toMatchObject({ ok: false });
+      const refused = gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 });
+      expect(refused).toMatchObject({ ok: false, reason: expect.stringMatching(LOCK_REFUSAL_RE) });
       expect(fs.existsSync(lock)).toBe(true);
-      // Also one it takes while the fetch waits for the remote: no retry clears it away.
+      // Also one it takes while the fetch waits for the remote: the second attempt is served as usual and fails on the lock.
       fs.rmSync(lock);
       f.lockWhileStalled(8);
-      expect(gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 })).toMatchObject({ ok: false });
+      const later = gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 });
+      expect(later).toMatchObject({ ok: false, reason: expect.stringMatching(/timed out/) });
+      expect(later.reason).toMatch(LOCK_REFUSAL_RE);
       expect(fs.existsSync(lock)).toBe(true);
     } finally {
       f.cleanup();

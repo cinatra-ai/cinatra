@@ -83,6 +83,9 @@ export function makeOneCommitCheckout({ base, head }) {
   return { root, bare, cleanup: () => rmSync(top, { recursive: true, force: true }) };
 }
 
+/** The last line git prints when a lock file is in its way (the wording differs between git versions). */
+export const LOCK_REFUSAL_RE = /remove the file manually to continue|the lock file may be stale/;
+
 /**
  * A one-commit checkout whose FIRST fetch stalls: the remote's upload-pack is a
  * wrapper that passes everything through, except that once it withholds the
@@ -91,8 +94,9 @@ export function makeOneCommitCheckout({ base, head }) {
  * commits the checkout does not hold; `stalled` is a file that exists once a
  * fetch was held; `expired` is a file that exists when the wrapper gave up by
  * itself, that is, when no time limit ended the held fetch before `stallMs`.
- * `lockWhileStalled(seconds)` makes every later fetch wait that long, and
- * another process takes .git/shallow.lock while the first of them waits.
+ * `lockWhileStalled(seconds)` sets up one more stall: the next fetch waits that
+ * long while another process takes .git/shallow.lock, and every fetch after it
+ * is served as usual.
  */
 export function makeStallingCheckout({ stallMs }) {
   const top = mkdtempSync(join(tmpdir(), "floor-base-stall-"));
@@ -148,7 +152,8 @@ child.on("close", () => { if (!held) process.stdout.end(); });
   const lockWhileStalled = (seconds) => {
     const taken = join(top, "taken");
     const lock = join(root, ".git", "shallow.lock");
-    git(root, ["config", "remote.origin.uploadpack", `h() { [ -e "${taken}" ] || { : > "${taken}"; : > "${lock}"; }; sleep ${seconds}; }; h`]);
+    const serve = `if [ -e "${taken}" ]; then git upload-pack "$@"; else : > "${taken}"; : > "${lock}"; sleep ${seconds}; fi`;
+    git(root, ["config", "remote.origin.uploadpack", `h() { ${serve}; }; h`]);
   };
   return { root, sha, other, stalled, expired: `${stalled}-expired`, lockWhileStalled, cleanup: () => rmSync(top, { recursive: true, force: true }) };
 }
