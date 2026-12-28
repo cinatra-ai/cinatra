@@ -28,7 +28,8 @@
  * `brand/icon.svg`, `brand/apple-icon.png` (rasterised from the mark), the
  * host copies in `src/app/`, `assets/logo.svg` and the lockup inside
  * `assets/architecture.svg`. `src/components/__tests__/brand-lockup.test.tsx`
- * calculates the lockup from the rule and compares the static copies.
+ * checks the numbers of the lockup and looks for the paths in the SVG copies.
+ * No test compares the PNG and ICO files.
  */
 
 /** The mark: a disc with the hat cut out. Square, 192 x 192. */

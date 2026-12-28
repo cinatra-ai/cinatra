@@ -20,10 +20,10 @@ import { contrastAgainst } from "@/lib/color-contrast";
 // `ring-background` (--background = the spec's --paper).
 //
 // The size of the pill and of the digits is the one of the shared CountBadge
-// (cinatra#7940): src/components/__tests__/count-badge.test.tsx renders the bell,
-// holds the §IV geometry and type (16px pill, 4px x-padding, mono bold digits)
-// and calculates that the digits stand in the middle. The colours, the ring and
-// the place live at the CALL SITE, not as a Badge variant: badge.tsx is
+// (cinatra#7940): src/components/__tests__/count-badge.test.tsx renders the bell
+// and checks the classes of the §IV geometry and type (16px pill, 4px x-padding,
+// mono bold digits). The colours, the ring and the place live at the CALL SITE,
+// not as a Badge variant: badge.tsx is
 // a design-registry primitive vendored byte-for-byte into companion extension
 // repos (vendor-extension-primitives provenance gate), so changing it
 // obligates the multi-repo re-vendor choreography. This suite pins both the

@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
  * a filter). It is the stock Badge with one size, and the digits stand in the
  * middle of the pill (cinatra#7940).
  *
- * The four values belong together, so a call site states none of them:
+ * These values belong together, so a call site states none of them:
  *   - The line is as high as the pill (`h-4`, `leading-4`), with no padding
  *     above and below and no border. Without a line height of its own the
  *     number takes the one of the button around it, 14.2857px. The browser
@@ -20,8 +20,9 @@ import { cn } from "@/lib/utils";
  *
  * Do not move the number with a margin, a padding or a transform. A call site
  * gives the place, the colours and the weight.
- * `src/components/__tests__/count-badge.test.tsx` calculates the middle from
- * the font files, for the bell and for the filters of the notifications page.
+ * `src/components/__tests__/count-badge.test.tsx` checks these classes, and that
+ * the bell and the filters of the notifications page use them. No test measures
+ * the middle.
  */
 export function CountBadge({ className, ...props }: React.ComponentProps<typeof Badge>) {
   return (

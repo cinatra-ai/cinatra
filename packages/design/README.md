@@ -63,7 +63,7 @@ The package ships two static assets:
 - `@cinatra-ai/design/brand/icon.svg`: 192×192 favicon SVG, the mark only, in the ink of the light or dark colour scheme
 - `@cinatra-ai/design/brand/apple-icon.png`: 180×180 app icon, the mark in ink on a white square
 
-The single source of truth for the logo geometry is `brand/logo.ts` (`CINATRA_LOGO`, `CINATRA_WORDMARK`, `CINATRA_LOCKUP`). When you update a path or the lockup, re-sync the static copies by hand (a static asset cannot import a TS module): `icon.svg` and `apple-icon.png` here, `src/app/icon.svg`, `src/app/apple-icon.png`, `assets/logo.svg` and `assets/architecture.svg` in the application.
+The single source of truth for the logo geometry is `brand/logo.ts` (`CINATRA_LOGO`, `CINATRA_WORDMARK`, `CINATRA_LOCKUP`). When you update a path or the lockup, re-sync the static copies by hand (a static asset cannot import a TS module): `icon.svg` and `apple-icon.png` here, `src/app/icon.svg`, `src/app/apple-icon.png`, `src/app/favicon.ico`, `assets/logo.svg` and `assets/architecture.svg` in the application.
 
 The lockup is two boxes of the same height H beside each other, the mark and `CINATRA_WORDMARK.box`, with a gap of 0.328 H between them (0.439 H from ink to ink). `CINATRA_LOCKUP` holds the result; draw it, and do not place the two parts by hand.
 
