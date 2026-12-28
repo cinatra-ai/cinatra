@@ -102,6 +102,9 @@ const run = (queries: { text: string; values: unknown[] }[]) =>
 const ofPlace = (turn: string) =>
   `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')`;
 const after = (turn: string, other: string) => `(${turn}.created_at, ${turn}.id) > (${other}.created_at, ${other}.id)`;
+/** Those of them that nobody has passed yet. */
+const counts = (turn: string) => `${ofPlace(turn)}
+  AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after(turn, "passed")})`;
 const behindBegan = (message: string) =>
   `EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = ${message} AND seen.run_id IS NOT NULL)`;
 
@@ -149,16 +152,14 @@ export type Lane = Omit<State, "sent"> & {
 /** The whole state of a lane in one look. Null: nothing has ever waited there, or the
  *  conversation is gone. */
 export async function readLane(lane: WaitingLane): Promise<Lane | null> {
-  const counts = `${ofPlace("a")}
-    AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after("a", "passed")})`;
   const [found] = await run([
     readState(lane, "", `
       CASE WHEN l.behind IS NULL THEN 'none' WHEN ${behindBegan("l.behind")} THEN 'began'
            WHEN l.look_after > clock_timestamp() THEN 'awaited' ELSE 'missing' END AS behind,
       COALESCE((SELECT CASE WHEN a.lease_expires_at < clock_timestamp() THEN 'lost' ELSE 'taken' END FROM ${TURNS} a
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
-      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
-      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
+      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
+      EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
       ${answersMark("l.thread_id")} AS answers, COALESCE(l.known_cards, '[]'::jsonb) AS "knownCards",
       (SELECT a.id FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "newestAnswer",
@@ -215,20 +216,22 @@ export type AddedMessage =
   /** The conversation was deleted, or was never stored. */
   | "gone";
 
-/** What a new message changes in its lane; $12 is `behind`, $13 the cards from before. The
- *  first message in an empty lane starts everything again. A message without `behind` says that the person goes on, so
- *  no answer that has ended, or that a person has stopped, holds anything any more. */
-const laneOf = (first: boolean, behind: string | null): string => {
-  const seen = `behind = $12::text, look_after = CASE WHEN $12::text IS NULL OR ${behindBegan("$12::text")} THEN NULL
-    ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END`;
-  if (!first && behind !== null) return seen;
-  return `${seen}, ${first ? "hold = NULL, send_next = NULL, known_cards = $13::jsonb" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
-    passed_turn_id = (SELECT a.id FROM ${TURNS} a
-      WHERE ${ofPlace("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL OR $12::text IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = $12::text
-                           AND seen.run_id IS NOT NULL AND NOT ${after("seen", "a")})
-      ORDER BY a.created_at DESC, a.id DESC LIMIT 1)`;
-};
+/** What a new message changes in its lane; $12 is `behind`, $13 the cards that were open
+ *  before it. Who writes one goes on, so no answer from before `behind` holds anything any more;
+ *  without `behind` none that has ended, or that a person has stopped. An answer that still
+ *  counts holds them again at the next look. When a stop or an error held them, the person has
+ *  seen the cards and goes on, too. The first message in an empty lane starts everything again.
+ *  `alone`: nobody else waits that can be sent. */
+const laneOf = (first: boolean, alone: boolean): string => `
+  behind = $12::text, look_after = CASE WHEN $12::text IS NULL OR ${behindBegan("$12::text")} THEN NULL
+    ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END,
+  ${first ? "hold = NULL, send_next = NULL" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
+  known_cards = CASE WHEN ${alone} OR l.hold IN ('stopped', 'error', 'unanswered') THEN $13::jsonb ELSE l.known_cards END,
+  passed_turn_id = COALESCE((SELECT a.id FROM ${TURNS} a
+    WHERE ${first ? ofPlace("a") : counts("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL OR $12::text IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = $12::text
+                         AND seen.run_id IS NOT NULL AND NOT ${after("seen", "a")})
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 1), ${first ? "NULL" : "l.passed_turn_id"})`;
 
 /** Store a message as the last one that waits, and pin its files. It is always the
  *  message of a person, whatever its content says. */
@@ -237,8 +240,7 @@ export async function addWaitingMessage(
     /** The message that shows the answer that the page saw running. The new message shares the
      *  fate of that answer. Null: the page saw none, so the person goes on. */
     behind: string | null;
-    /** The cards that were open before that answer began (`cardsFromBefore`). Only the first
-     *  message that waits says it. */
+    /** The cards that were open before that answer began (`cardsFromBefore`). */
     knownCards: readonly string[];
   },
 ): Promise<AddedMessage> {
@@ -256,7 +258,7 @@ export async function addWaitingMessage(
     return {
       answer: "added",
       write: {
-        set: laneOf(messages.length === 0, input.behind),
+        set: laneOf(messages.length === 0, messages.every((message) => message.refused)),
         // Files belong to an organization, so a message without one has none to pin. A
         // file that was deleted meanwhile gets no pin, as in the save of a page.
         parts: `added AS (

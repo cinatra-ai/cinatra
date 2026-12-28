@@ -246,7 +246,7 @@ export async function closeLostAnswers(threadId: string): Promise<void> {
 /** All that a person, or its own end, can change at the answers of a conversation, in one
  *  word. `thread` is SQL, and `a` in it would be an answer. */
 export const answersMark = (thread: string) =>
-  `(SELECT md5(string_agg(concat_ws(' ', a.id, a.status, a.answer_slot, a.stop_requested_at IS NOT NULL), ',' ORDER BY a.id))
+  `(SELECT md5(string_agg(concat_ws(' ', a.id, a.status, a.answer_slot, a.stop_requested_at IS NOT NULL, a.stop_reason), ',' ORDER BY a.id))
       FROM ${TURNS} a WHERE a.thread_id = ${thread} AND a.run_id IS NOT NULL)`;
 
 /** Messages that waited, and the answer that they get (cinatra#7965). */

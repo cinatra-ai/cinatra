@@ -12,7 +12,8 @@
 import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { Client } from "pg";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import { Client, Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What the assistant was asked. */
@@ -97,6 +98,51 @@ let answers: typeof import("@/lib/assistant-answer-store");
 let runs: typeof import("@/lib/assistant-runtime/answer-run");
 let server: typeof import("@/lib/assistant-runtime/waiting-messages");
 let watch: typeof import("@/lib/assistant-runtime/watch-waiting-messages");
+
+/**
+ * Stands before a real server, so that a connection to it can break. `silence` takes the next
+ * connection that sends such words: it stays open, and nothing goes through it any more.
+ */
+async function wire(address: string) {
+  const { hostname, port } = new URL(address);
+  let words: RegExp | null = null;
+  let closed = false;
+  const open = new Set<Socket>();
+  const silent: (() => void)[] = [];
+  const listener = createServer((client) => {
+    if (closed) return void client.destroy();
+    const behind = connect(Number(port), hostname);
+    for (const [from, into] of [[client, behind], [behind, client]] as const) {
+      open.add(from);
+      from.on("error", () => {});
+      from.on("close", () => { open.delete(from); into.destroy(); });
+    }
+    let held: Buffer[] | null = null;
+    client.on("data", (data) => {
+      if (words?.test(data.toString("latin1"))) {
+        [words, held] = [null, []];
+        silent.push(() => { for (const part of held?.splice(0) ?? []) behind.write(part); held = null; });
+      }
+      if (held) held.push(data); else behind.write(data);
+    });
+    behind.on("data", (data) => client.write(data));
+  });
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const here = new URL(address);
+  here.port = String((listener.address() as AddressInfo).port);
+  return {
+    address: here.href,
+    silence: (what: RegExp) => { words = what; },
+    /** How many went silent. */
+    silent: () => silent.length,
+    speak: () => { words = null; for (const go of silent.splice(0)) go(); },
+    /** The server is gone, until it is there again. */
+    away: (now: boolean) => { closed = now; if (now) for (const socket of open) socket.destroy(); },
+    end: () => { for (const socket of open) socket.destroy(); listener.close(); },
+  };
+}
+let postgres: Awaited<ReturnType<typeof wire>>;
+let redis: Awaited<ReturnType<typeof wire>>;
 
 const request = new AsyncLocalStorage<string>();
 const asked: Asked[] = [];
@@ -207,7 +253,11 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
     await admin.query(`CREATE DATABASE "${NAME}"`);
     const own = new URL(SERVER);
     own.pathname = `/${NAME}`;
+    [postgres, redis] = await Promise.all([wire(own.href), wire(process.env.REDIS_URL!)]);
     vi.stubEnv("SUPABASE_DB_URL", own.href);
+    // Only the reads of the persons: a synchronous read stops this process, and the wire in it.
+    globalThis.__cinatraBetterAuthPool = new Pool({ connectionString: postgres.address });
+    vi.stubEnv("REDIS_URL", redis.address);
     vi.stubEnv("SUPABASE_SCHEMA", "cinatra");
     vi.stubEnv("BULLMQ_QUEUE_NAME", NAME);
     // The whole schema in one call needs longer than one question of the tests.
@@ -227,8 +277,11 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
   }, 240_000);
   afterAll(async () => {
     await db?.end();
+    await globalThis.__cinatraBetterAuthPool?.end();
+    delete globalThis.__cinatraBetterAuthPool;
     await admin.query(`DROP DATABASE IF EXISTS "${NAME}" WITH (FORCE)`);
     await admin.end();
+    for (const one of [postgres, redis]) one?.end();
     vi.unstubAllEnvs();
   });
   /** Nobody hears of the end of an answer, unless the test asks for it. */
@@ -289,6 +342,78 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       await settled(thread);
       expect(await waits(thread)).toEqual([]);
       expect(of(thread).map(({ words }) => words.slice(-2))).toEqual([["text of m-1", "text of m-2"]]);
+    });
+
+    it.each(["stopped", "error"] as const)("sends them with a message that the person writes during a later answer, when one before it was %s", async (hold) => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await add(thread, "m-1", { behind: "a-1" });
+      if (hold === "stopped") await stop(thread, "a-1");
+      await first.end(hold === "error" ? "with an error" : "well");
+      await look(thread);
+      expect(await lane(thread)).toMatchObject({ hold });
+      // This one belongs to the answer that holds them, and only came late.
+      await add(thread, "m-2", { behind: "a-1" });
+      await look(thread);
+      expect(await lane(thread)).toMatchObject({ hold });
+
+      const second = await question(thread, 2);
+      await add(thread, "m-3", { behind: "a-2" });
+      expect(await lane(thread)).toMatchObject({ hold: null, stopped: false, failed: false });
+      await second.end();
+      expect(await store.lanesToLookAt()).toContainEqual({ threadId: thread, place: PLACE });
+      await look(thread);
+      await settled(thread);
+      expect(await waits(thread)).toEqual([]);
+      expect(of(thread).map(({ words }) => words.slice(-3))).toEqual([["text of m-1", "text of m-2", "text of m-3"]]);
+    });
+
+    it("holds them again when the person stops that later answer, too", async () => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await add(thread, "m-1", { behind: "a-1" });
+      await first.end("with an error");
+      await look(thread);
+      const second = await question(thread, 2);
+      await stop(thread, "a-2");
+      await second.end();
+      // It was on its way when the person pressed "Stop".
+      await add(thread, "m-2", { behind: "a-2" });
+      await look(thread);
+      expect(await lane(thread)).toMatchObject({ hold: "stopped", messages: [{ id: "m-1" }, { id: "m-2" }] });
+      expect(of(thread)).toEqual([]);
+    });
+
+    it("counts no answer again that the person had passed, when a message comes late", async () => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await stop(thread, "a-1");
+      await first.end();
+      // The person goes on after it, and changes this one meanwhile.
+      await add(thread, "m-1");
+      await change(thread, "m-1", { kind: "edit" });
+      await add(thread, "m-2", { behind: "a-1" });
+      expect(await lane(thread)).toMatchObject({ stopped: false });
+      await change(thread, "m-1", { kind: "leave" });
+      await look(thread);
+      await settled(thread);
+      expect(of(thread).map(({ words }) => words.slice(-2))).toEqual([["text of m-1", "text of m-2"]]);
+    });
+
+    it("holds them when a person stops an answer between the look and the send that the limit has asked to end", async () => {
+      const thread = await conversation();
+      const first = await question(thread, 1);
+      await first.leave();
+      await add(thread, "m-1");
+      await db.query(`UPDATE ${TURNS} SET stop_requested_at = now(), stop_reason = 'unseen' WHERE thread_id = $1 AND run_id IS NOT NULL`, [thread]);
+      fake.unavailable = async () => {
+        await db.query(`UPDATE ${TURNS} SET stop_reason = NULL WHERE thread_id = $1 AND run_id IS NOT NULL`, [thread]);
+        return null;
+      };
+      await look(thread);
+      expect(await lane(thread)).toMatchObject({ hold: "stopped", messages: [{ id: "m-1" }] });
+      expect(of(thread)).toEqual([]);
+      await first.end();
     });
 
     it("counts every answer since they wait, also when the look comes after the next one", async () => {
@@ -673,6 +798,77 @@ describe.skipIf(!RUN)("the server and the messages that wait", () => {
       await settled(ofOldServer);
       await settled(ofClosedPage);
       expect(said).not.toHaveBeenCalled();
+    });
+
+    it.each(["a provider that does not reply", "a connection to Postgres that went silent"])("goes on with the others when a look does not come back: %s", async (what) => {
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
+      let reply = (): void => postgres.speak();
+      let hangs = () => postgres.silent() === 1;
+      if (what.includes("Postgres")) postgres.silence(/from "member"/i);
+      else {
+        let calls = 0;
+        hangs = () => calls > 0;
+        const replied = new Promise<null>((resolve) => { reply = () => resolve(null); });
+        fake.unavailable = () => ((calls += 1) === 1 ? replied : Promise.resolve(null));
+      }
+      const [hanging, other] = [await conversation(), await conversation()];
+      await add(hanging, "m-1");
+      const end = new AbortController();
+      watch.watchWaitingMessages(end.signal);
+      deaf();
+      try {
+        await vi.waitFor(() => expect(hangs()).toBe(true), { timeout: 9_000 });
+        await add(other, "m-1");
+        await vi.waitFor(() => expect(lastWords(other)).toEqual(["text of m-1"]), { timeout: 16_000, interval: 200 });
+        expect(of(hanging)).toEqual([]);
+        const named = () => said.mock.calls.map((words) => words.join(" ")).filter((line) => line.includes(hanging));
+        await vi.waitFor(() => expect(named()).toHaveLength(1), { timeout: 9_000 });
+        // It comes back late, and nothing is lost or sent twice.
+        reply();
+        await vi.waitFor(() => expect(lastWords(hanging)).toEqual(["text of m-1"]), { timeout: 9_000 });
+      } finally {
+        end.abort();
+        reply();
+      }
+      for (const thread of [hanging, other]) {
+        await settled(thread);
+        expect(await shown(thread)).toEqual(["text of m-1", "[re text of m-1]"]);
+      }
+    });
+
+    it.each(["gone", "silent"])("keeps each message once when Redis is %s while they are sent", async (how) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      hear();
+      const thread = await ofTheTeam();
+      await add(thread, "m-1");
+      await add(thread, "m-2", { user: "u-2" });
+      fake.unavailable = async () => {
+        if (how === "gone") redis.away(true); else redis.silence(/xadd/i);
+        return null;
+      };
+      try {
+        await look(thread);
+        // They are in the conversation, their answer ends with an error, and the others wait.
+        await vi.waitFor(async () => expect(await lane(thread)).toMatchObject({ hold: "error", place: "free", failed: true }), { timeout: 40_000, interval: 200 });
+        expect(await waits(thread)).toEqual(["m-2"]);
+        expect((await shown(thread))[0]).toBe("text of m-1");
+        expect(await store.lanesToLookAt()).not.toContainEqual({ threadId: thread, place: PLACE });
+      } finally {
+        fake.unavailable = async () => null;
+        redis.away(false);
+        redis.speak();
+      }
+      await look(thread);
+      expect(await waits(thread)).toEqual(["m-2"]);
+      // The person goes on, and Redis is there again.
+      await add(thread, "m-3", { user: "u-2" });
+      await look(thread);
+      await vi.waitFor(async () => expect(await waits(thread)).toEqual([]), { timeout: 20_000 });
+      await settled(thread);
+      const words = await shown(thread);
+      for (const id of ["m-1", "m-2", "m-3"]) expect(words.filter((one) => one === `text of ${id}`)).toHaveLength(1);
+      expect(words.at(-1)).toBe("[re text of m-3]");
+      expect(of(thread).length).toBeLessThanOrEqual(2);
     });
 
     it("answers while four jobs block the worker, and a fifth one waits", async () => {
