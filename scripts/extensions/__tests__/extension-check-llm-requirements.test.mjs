@@ -51,7 +51,8 @@ describe("cinatra.llmRequirements in the shared check (cinatra#7022)", () => {
     ["an empty list", []],
     ["an item without a key", [{}]],
     ["another key", [{ ...PDF, preferredModel: "some-model" }]],
-    ["an unknown value", [{ preferredProvider: "other" }]],
+    ["an unknown capability", [{ capabilityRequired: "other" }]],
+    ["an empty provider", [{ preferredProvider: "" }]],
   ])("warns about %s as badly formed", (_, written) => {
     expect(rules(written)).toEqual(["manifest.agent-llm-requirements-malformed"]);
   });

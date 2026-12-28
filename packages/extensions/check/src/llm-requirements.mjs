@@ -4,21 +4,25 @@
 // copied. The two packaging steps write it from the flow with this module, and
 // the shared check compares the written entry with the same reading.
 
-const LLM_REQUIREMENT_VALUES = Object.freeze({
-  preferredProvider: Object.freeze(["openai", "anthropic", "gemini"]),
-  capabilityRequired: Object.freeze(["media_input", "function_tools", "native_mcp"]),
-});
+// The provider is copied as the flow names it: core holds no list of the
+// connectors, and the flow's own validator refuses a name it does not know.
+const CAPABILITIES = Object.freeze(["media_input", "function_tools", "native_mcp"]);
 
-const KEYS = Object.keys(LLM_REQUIREMENT_VALUES);
+const KEYS = Object.freeze(["preferredProvider", "capabilityRequired"]);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function holds(key, value) {
+  if (key === "capabilityRequired") return CAPABILITIES.includes(value);
+  return typeof value === "string" && value.length > 0;
+}
 
 /** The item of one `llm` block: its two need keys, in a fixed order. */
 function item(block) {
   const out = {};
   if (!isObject(block)) return out;
   for (const key of KEYS) {
-    if (LLM_REQUIREMENT_VALUES[key].includes(block[key])) out[key] = block[key];
+    if (holds(key, block[key])) out[key] = block[key];
   }
   return out;
 }
@@ -29,7 +33,7 @@ function item(block) {
  * declares none, and then the package holds no entry.
  *
  * @param {unknown} flow
- * @returns {Array<{ preferredProvider?: "openai" | "anthropic" | "gemini", capabilityRequired?: "media_input" | "function_tools" | "native_mcp" }>}
+ * @returns {Array<{ preferredProvider?: string, capabilityRequired?: "media_input" | "function_tools" | "native_mcp" }>}
  */
 export function llmRequirementsFromFlow(flow) {
   const found = new Map();
@@ -56,9 +60,7 @@ export function llmRequirementsProblem(written) {
     if (keys.length === 0) return `item ${index} holds no key`;
     for (const key of keys) {
       if (!KEYS.includes(key)) return `item ${index} holds a key other than ${KEYS.join(" and ")}`;
-      if (!LLM_REQUIREMENT_VALUES[key].includes(entry[key])) {
-        return `item ${index} holds a ${key} that is none of ${LLM_REQUIREMENT_VALUES[key].join(", ")}`;
-      }
+      if (!holds(key, entry[key])) return `item ${index} holds a ${key} that is none of the values it can have`;
     }
   }
   return undefined;

@@ -371,7 +371,7 @@ export type CinatraManifest = {
    * built. States a need only; no model is picked from it.
    */
   llmRequirements?: Array<{
-    preferredProvider?: "openai" | "anthropic" | "gemini";
+    preferredProvider?: string;
     capabilityRequired?: "media_input" | "function_tools" | "native_mcp";
   }>;
 

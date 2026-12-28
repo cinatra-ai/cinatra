@@ -422,7 +422,7 @@ export const cinatraAgentPackageMetadataSchema = z.object({
     .array(
       z
         .object({
-          preferredProvider: z.enum(["openai", "anthropic", "gemini"]).optional(),
+          preferredProvider: z.string().min(1).optional(),
           capabilityRequired: z.enum(["media_input", "function_tools", "native_mcp"]).optional(),
         })
         .strict(),

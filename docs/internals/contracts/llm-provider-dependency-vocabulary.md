@@ -35,7 +35,7 @@ An agent package also states what its flow needs in
 `cinatra.llmRequirements`, so that the need is readable without the flow. It is a
 list with one item per different `llm` block at the flow root and at the model
 steps, subflows included, sorted and without duplicates. An item holds
-`preferredProvider` (`openai`, `anthropic` or `gemini`), `capabilityRequired`
+`preferredProvider` (the provider as the flow names it), `capabilityRequired`
 (`media_input`, `function_tools` or `native_mcp`), or both, and no other key. A
 flow that declares neither has no entry.
 
