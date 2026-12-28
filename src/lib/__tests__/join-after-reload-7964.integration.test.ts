@@ -263,7 +263,7 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     const from = Date.now();
     const seen = await (await join(runId)).text();
     expect(text(seen)).toBe("Half an answer");
-    expect(events(seen).map((event) => event.type)).toEqual(["TEXT_MESSAGE_CONTENT"]);
+    expect(events(seen).map((event) => event.type), "and says that its end is missing").toEqual(["TEXT_MESSAGE_CONTENT", "RUN_ERROR"]);
     expect(Date.now() - from).toBeLessThan(12_000);
   });
 });
