@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { Client, Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -137,9 +138,9 @@ type Tool = typeof tools[number];
 type Ids = Awaited<ReturnType<typeof seedAgent>>;
 type Answer = "found" | "not found" | "cannot be read";
 
-async function callTool(tool: Tool, person: Person, ids: Ids): Promise<unknown> {
+async function callTool(tool: Tool, person: Person, ids: Ids, cursor?: string): Promise<unknown> {
   const inputs = {
-    agent_version_list: { templateId: ids.templateId },
+    agent_version_list: { templateId: ids.templateId, cursor },
     agent_version_get: { versionId: ids.fromVersionId },
     agent_version_diff: ids,
   };
@@ -351,15 +352,22 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       }
     });
 
-    it(`${tool} gives no version that was published after the caller lost access`, async () => {
+    it(`${tool} gives nothing that was written after the caller lost access`, async () => {
       const ids = await seedAgent("team");
+      const before = await callTool(tool, "teammate", ids);
       during.afterRights = async () => {
         await setTeam("teammate", false);
+        // Also the versions that are asked for change.
+        await admin.query(
+          `UPDATE "${schema}".agent_template_versions SET semver = '9.0.' || version_number,
+           snapshot = '{"name":"later"}' WHERE template_id = $1`, [ids.templateId],
+        );
         await publish(ids.templateId);
       };
       try {
-        await checkTool(tool, "teammate", ids, "found");
+        expect(await callTool(tool, "teammate", ids)).toEqual(before);
         await checkTool(tool, "teammate", ids, "not found");
+        expect(await callTool(tool, "platformAdmin", ids)).not.toEqual(before);
       } finally {
         await setTeam("teammate", true);
       }
@@ -456,6 +464,20 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       }
     }, 30_000);
 
+    it(`${tool} gives a caller under a borrowed user id no access as that person`, async () => {
+      const owned = await seedAgent("team");
+      await setPolicy(owned.templateId, "owner");
+      const open = await seedAgent("unset");
+      await checkTool(tool, "creator", owned, "found");
+      for (const person of ["creator", "teammate", "orgAdmin"] as const) {
+        const frame = { userId: users[person], orgId: org, userIsCaller: false };
+        await mcpRequestContextStorage.run(frame, async () => {
+          await checkTool(tool, person, owned, "not found");
+          await checkTool(tool, person, open, "found");
+        });
+      }
+    });
+
     it(`${tool} reads snapshot text only for an allowed caller`, async () => {
       const ids = await seedAgent("team");
       await admin.query(
@@ -484,6 +506,17 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
     expect(await page("2")).toMatchObject({
       total: 2, items: [{ id: fromVersionId }], hasMore: false, nextCursor: null,
     });
+  });
+
+  it.each(["2147483648", "-2147483649", "1e300"])("answers the cursor %s the same for a hidden and a missing agent", async cursor => {
+    const ids = await seedAgent("team");
+    const missing = { ...ids, templateId: randomUUID() };
+    for (const asked of [ids, missing]) {
+      expect(await callTool("agent_version_list", "stranger", asked, cursor))
+        .toEqual({ error: `Template not found: ${asked.templateId}` });
+    }
+    // Like any other malformed cursor: the first page.
+    expect(await callTool("agent_version_list", "teammate", ids, cursor)).toMatchObject({ total: 2, items: [{}, {}] });
   });
 
   it("reports a missing or unrelated version on the requested side of a diff", async () => {

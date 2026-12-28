@@ -87,6 +87,17 @@ function actsOnBehalf(actor: CallerEnvelope): boolean {
 }
 
 /**
+ * Whether the user id of the call names somebody who is not the caller: the
+ * creator of a service account, the first administrator of the local fallback,
+ * or the user an agent of another system is recorded under. Such a caller has no
+ * access as a person. A run or a chat that a person delegated is that person.
+ */
+export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  return actor?.actorType === "a2a" || Boolean(frame && (frame.a2aActorContext || frame.userIsCaller === false));
+}
+
+/**
  * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
  *
  *   1. the role the envelope states, `member` included;
@@ -127,14 +138,14 @@ export async function resolveCallerPlatformRole(
 /**
  * Is the caller a platform administrator on its own user record, read on `tx`?
  * A stated role can only take the right away: an administrator that the record
- * does not confirm is none, and neither is a caller without a user id or one
+ * does not confirm is none, and neither is a caller without a user id of its own or one
  * that acts on a person's behalf without stating the role. A failed read throws.
  */
 export async function isRecordedPlatformAdmin(
   actor: CallerEnvelope | null | undefined,
   tx: import("@/lib/better-auth-db").AuthReadExecutor,
 ): Promise<boolean> {
-  if (!actor?.userId) return false;
+  if (!actor?.userId || hasBorrowedUserId(actor)) return false;
   if (actor.platformRole ? actor.platformRole !== "platform_admin" : actsOnBehalf(actor)) return false;
   const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
   return readUserIsPlatformAdminStrict(actor.userId, tx);

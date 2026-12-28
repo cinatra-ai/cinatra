@@ -1,7 +1,8 @@
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  snapshot: vi.fn(), audit: vi.fn(), session: vi.fn(), storedAdmin: vi.fn(),
+  facts: vi.fn(), page: vi.fn(), audit: vi.fn(), session: vi.fn(), storedAdmin: vi.fn(),
   membership: vi.fn(), role: vi.fn(), teams: vi.fn(), projects: vi.fn(),
 }));
 
@@ -14,8 +15,8 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: () => true,
   resolveActorGrantsForUserInOrg: async (id: string, org: string, on: object) => ({
     orgRole: await mocks.role(id, org, on),
-    teamIds: await mocks.teams(id, org),
-    projectGrants: await mocks.projects(id, org),
+    teamIds: await mocks.teams(id, org, on),
+    projectGrants: await mocks.projects(id, org, on),
   }),
 }));
 vi.mock("@/lib/better-auth-db", async original => ({
@@ -28,7 +29,8 @@ const tx = vi.hoisted(() => ({}));
 vi.mock("../store-template-versions", async original => ({
   ...await original<typeof import("../store-template-versions")>(),
   readVersionsInOneState: (read: (on: object) => unknown) => read(tx),
-  readVersionSnapshot: mocks.snapshot,
+  readVersionAccessFacts: mocks.facts,
+  readVersionPage: mocks.page,
 }));
 vi.mock("../store", async original => ({
   ...await original<typeof import("../store")>(),
@@ -44,17 +46,17 @@ const policy = {
   runListVisibility: visibility, runDataVisibility: visibility,
   runExecuteVisibility: visibility, allowRunSharing: false,
 };
-const snapshot = {
+const facts = {
   agent: {
     id: "agent", orgId: "org", ownerLevel: "team", ownerId: "readers", creatorId: "creator",
     agentAuthPolicy: null,
   },
   extension: { policy, installed_by_user_id: "installer" },
   coOwners: ["co-owner", "former"],
-  page: {
-    items: versions.map(v => ({ ...v, snapshot: JSON.stringify(v.snapshot) })),
-    total: 2, hasMore: false, nextCursor: null,
-  },
+};
+const page = {
+  items: versions.map(v => ({ ...v, snapshot: JSON.stringify(v.snapshot) })),
+  total: 2, hasMore: false, nextCursor: null,
 };
 const inputs = {
   agent_version_list: { templateId: "agent" },
@@ -78,7 +80,8 @@ beforeEach(async () => {
   mocks.role.mockImplementation((id: string) => id === "admin" ? "org_admin" : "member");
   mocks.teams.mockImplementation((id: string) => id === "reader" ? ["readers"] : []);
   mocks.projects.mockResolvedValue([]);
-  mocks.snapshot.mockResolvedValue(snapshot);
+  mocks.facts.mockResolvedValue(facts);
+  mocks.page.mockResolvedValue(page);
 });
 
 function call(tool: Tool, userId?: string, extra = {}) {
@@ -100,13 +103,18 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     expect(mocks.role.mock.calls).toEqual([[id, "org", tx]]);
     expect(mocks.membership.mock.calls).toEqual([[id, tx]]);
     expect(mocks.storedAdmin.mock.calls).toEqual([[id, tx]]);
-    expect(mocks.snapshot.mock.calls).toEqual([[tx, expect.anything()]]);
+    expect(mocks.teams.mock.calls).toEqual([[id, "org", tx]]);
+    expect(mocks.projects.mock.calls).toEqual([[id, "org", tx]]);
+    expect(mocks.facts.mock.calls).toEqual([[tx, expect.anything()]]);
+    expect(mocks.page.mock.calls).toEqual([[tx, expect.anything()]]);
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
   it.each([
     ["member", {}], ["former", {}], ["stranger", { orgId: "elsewhere" }], [undefined, {}],
     ["reader", { oboCeiling: [{ tier: "team", id: "another" }] }],
+    ["reader", { actorType: "a2a", source: "a2a" }],
+    ["platform", { actorType: "a2a", source: "a2a", platformRole: "platform_admin" }],
     ["demoted", { platformRole: "platform_admin" }],
     ["demoted", { platformRole: "platform_admin", orgId: "elsewhere" }],
     [undefined, { platformRole: "platform_admin", orgId: "elsewhere" }],
@@ -114,6 +122,7 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     ["platform", { platformRole: "platform_admin", oboCeiling: [{ tier: "team", id: "another" }] }],
   ] as const)("records refusal for %s", async (id, extra) => {
     await refused(call(tool, id, extra));
+    expect(mocks.page).not.toHaveBeenCalled();
     expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       resourceType: "agent_template", resourceId: "agent", operation: "read",
       decision: "denied", deniedCooldown: "record_every", actorPrincipalId: id,
@@ -142,30 +151,48 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     expect(mocks.session).not.toHaveBeenCalled();
   });
 
+  it.each(["reader", "creator", "admin", "platform"])(
+    "gives nothing through a setting to a caller that is recorded under the id of %s", async id => {
+      await mcpRequestContextStorage.run({ userId: id, orgId: "org", userIsCaller: false }, async () => {
+        await refused(call(tool, id));
+        mocks.facts.mockResolvedValue({ ...facts, extension: undefined });
+        expect(await call(tool, id)).toMatchObject(found[tool]);
+      });
+      expect(mocks.page).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("takes a run that a person delegated as that person", async () => {
+    const frame = { userId: "reader", orgId: "org", userIsCaller: true, runId: "run" };
+    await mcpRequestContextStorage.run(frame, async () => {
+      expect(await call(tool, "reader")).toMatchObject(found[tool]);
+    });
+  });
+
   it("uses only the caller's organization", async () => {
     const get = tool === "agent_version_get";
     await refused(call(tool, "reader", { orgId: undefined }), get ? undefined : "Active organization required.");
-    expect(mocks.snapshot).toHaveBeenCalledTimes(get ? 1 : 0);
+    expect(mocks.facts).toHaveBeenCalledTimes(get ? 1 : 0);
     expect(mocks.audit).toHaveBeenCalledTimes(get ? 1 : 0);
   });
 
   it("does not record a missing row", async () => {
-    mocks.snapshot.mockResolvedValueOnce(null);
+    mocks.facts.mockResolvedValueOnce(null);
     await refused(call(tool, "reader"));
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
   it("reports a null extension policy only to members", async () => {
-    mocks.snapshot.mockResolvedValue({
-      ...snapshot, extension: { policy: null },
-      agent: { ...snapshot.agent, agentAuthPolicy: JSON.stringify(policy) },
+    mocks.facts.mockResolvedValue({
+      ...facts, extension: { policy: null },
+      agent: { ...facts.agent, agentAuthPolicy: JSON.stringify(policy) },
     });
     await refused(call(tool, "reader"), "The access setting of this agent cannot be read.");
     await refused(call(tool, "former"));
     expect(mocks.audit).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["teams", "projects", "role", "session", "storedAdmin", "membership", "snapshot"] as const)(
+  it.each(["teams", "projects", "role", "session", "storedAdmin", "membership", "facts", "page"] as const)(
     "reports a failed %s lookup without recording a refusal", async lookup => {
       const error = new Error(`${lookup} unavailable`);
       mocks[lookup].mockRejectedValueOnce(error);

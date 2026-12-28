@@ -190,7 +190,8 @@ async function rawVersionPage(
   // arbitrary: a non-integer value would bind NaN to an integer column
   // (CodeRabbit finding), so a malformed cursor is treated as absent.
   const cursorValue = opts.cursor !== undefined ? Number(opts.cursor) : undefined;
-  const whereClauses = cursorValue !== undefined && Number.isInteger(cursorValue)
+  const whereClauses = cursorValue !== undefined && Number.isInteger(cursorValue) &&
+      Math.abs(cursorValue) <= 2147483647 // the range of the column
     ? and(
         eq(agentTemplateVersions.templateId, templateId),
         lt(agentTemplateVersions.versionNumber, cursorValue),
@@ -226,16 +227,12 @@ export function readVersionsInOneState<T>(read: (tx: VersionReadTx) => Promise<T
   return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-export async function readVersionSnapshot(tx: VersionReadTx, query: VersionQuery) {
+/** What decides on the access to the versions of an agent. Nothing the caller asks for in them is read here. */
+export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQuery) {
   const namespace = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
   const versions = agentTemplateVersions;
-  const items = query.kind === "list" ? [] : await tx.select().from(versions).where(
-    query.kind === "get" ? eq(versions.id, query.versionId) : and(
-      eq(versions.templateId, query.templateId),
-      inArray(versions.id, [query.fromVersionId, query.toVersionId]),
-    ),
-  );
-  const id = query.kind === "get" ? items[0]?.templateId : query.templateId;
+  const id = query.kind !== "get" ? query.templateId : (await tx.select({ templateId: versions.templateId })
+    .from(versions).where(eq(versions.id, query.versionId)))[0]?.templateId;
   if (!id) return null;
   const t = agentTemplates;
   const [agent] = await tx.select({
@@ -249,9 +246,20 @@ export async function readVersionSnapshot(tx: VersionReadTx, query: VersionQuery
   const owners = await tx.execute<{ user_id: string }>(sql`
     SELECT user_id FROM ${namespace}.extension_co_owners
     WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
-  const page = query.kind === "list" ? await rawVersionPage(tx, id, query)
-    : { items, total: items.length, hasMore: false, nextCursor: null };
-  return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id), page };
+  return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id) };
+}
+
+/** The versions themselves, for a caller who may read them. */
+export async function readVersionPage(tx: VersionReadTx, query: VersionQuery) {
+  if (query.kind === "list") return rawVersionPage(tx, query.templateId, query);
+  const versions = agentTemplateVersions;
+  const items = await tx.select().from(versions).where(
+    query.kind === "get" ? eq(versions.id, query.versionId) : and(
+      eq(versions.templateId, query.templateId),
+      inArray(versions.id, [query.fromVersionId, query.toVersionId]),
+    ),
+  );
+  return { items, total: items.length, hasMore: false, nextCursor: null };
 }
 
 // ---------------------------------------------------------------------------
