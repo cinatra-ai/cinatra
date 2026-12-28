@@ -43,6 +43,7 @@ import { AuthzError } from "@/lib/authz";
 import type { ActorContext } from "@/lib/authz";
 import {
   logAuditEvent,
+  logAuditEventStrict,
   logDeniedAuditEventStrictWithCooldown,
 } from "@/lib/authz/audit";
 import type {
@@ -544,7 +545,8 @@ async function settleConnectionUse(input: {
   };
 
   if (decision.allowed) {
-    await logAuditEvent({ ...auditBase, decision: "allowed" });
+    // The use for one call goes on only with its record: a failed write throws.
+    await (forCall ? logAuditEventStrict : logAuditEvent)({ ...auditBase, decision: "allowed" });
     return decision;
   }
 

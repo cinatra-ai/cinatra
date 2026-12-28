@@ -449,6 +449,26 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await reasons()).toEqual([reason]);
   });
 
+  it("refuses a call that is allowed when the record of its use cannot be written, before the key is read", async () => {
+    const { server, recordId } = await register(true, "organization");
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const table = `"${SCHEMA}".audit_events`;
+    let keyReads = 0;
+    h.beforeKey = async () => { keyReads += 1; };
+    signIn(MEMBER);
+    await db.query(`ALTER TABLE ${table} ADD CONSTRAINT no_uses CHECK (decision <> 'allowed') NOT VALID`);
+    try {
+      expect(await callThroughProxy(server.id)).toEqual({ status: 403, body: { error: "forbidden" }, contacts: [] });
+    } finally {
+      await db.query(`ALTER TABLE ${table} DROP CONSTRAINT no_uses`);
+    }
+    expect(keyReads).toBe(0);
+    expect(await records(server.id, recordId)).toEqual([]);
+    expect(await callThroughProxy(server.id)).toMatchObject({ status: 200 });
+    expect(keyReads).toBe(1);
+    expect(await records(server.id, recordId)).toEqual([{ decision: "allowed", reason: null }]);
+  });
+
   it("reads the role of the person for this call, not the one that the request read before", async () => {
     const { server } = await register(true, "organization");
     const role = (value: string) => db.query('UPDATE public."member" SET role = $1 WHERE "userId" = $2 AND "organizationId" = $3', [value, MEMBER, OWN]);
