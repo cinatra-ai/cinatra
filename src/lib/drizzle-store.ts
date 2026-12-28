@@ -535,9 +535,6 @@ END $$` },
       created_at timestamptz NOT NULL DEFAULT now(),
       deleted_at timestamptz
     )` },
-    // Set only by the declared disconnect of the host action route: such a row
-    // may come back to its owner. A row any other road ended never does.
-    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."nango_connection" ADD COLUMN IF NOT EXISTS ended_by_disconnect boolean` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS nango_connection_live_identity_idx
   ON "${schemaName.replaceAll('"', '""')}"."nango_connection" (connector_key, connection_id)
   WHERE deleted_at IS NULL` },

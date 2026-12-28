@@ -76,9 +76,7 @@ export async function runEndingDisconnectedRegistrations(
       const gone = before.filter((row) => !hasSavedRecord(row));
       if (gone.length === 0 || !(await isDisconnect(action))) return;
       // Asked again at the write: a connect in between has saved a new record.
-      for (const row of gone) {
-        await softDeleteNangoConnection(row.id, () => !hasSavedRecord(row), { byDisconnect: true });
-      }
+      for (const row of gone) await softDeleteNangoConnection(row.id, () => !hasSavedRecord(row));
     });
   }
 }

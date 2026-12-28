@@ -10,6 +10,11 @@ const { PACKAGE, KEY, ID } = vi.hoisted(() => ({
 }));
 const ORG = "org-1";
 
+type ConnectionRow = {
+  id: string; organization_id: string | null; connector_package_id: string; connector_key: string;
+  connection_id: string; owner_user_id: string; created_at: Date; deleted_at: Date | null;
+};
+
 const state = vi.hoisted(() => ({
   user: "admin-a",
   rows: [] as ConnectionRow[],
@@ -20,19 +25,39 @@ const state = vi.hoisted(() => ({
   place: "image fields" as "image fields" | "image tab" | "store fields" | "store tab",
   installs: [] as Record<string, unknown>[],
   trusted: true,
-  sharingFails: false,
   connectedMeanwhile: false,
 }));
 
+/** The table of registrations: it answers the statements the real store sends. */
 const query = async (sql: string, values: unknown[]) => {
-  if (state.storeFails === "ending" && sql.includes("SET deleted_at = now()")) throw new Error("the store is unreachable");
-  if (state.storeFails === "reading" && sql.includes("connector_package_id = $1")) throw new Error("the store is unreachable");
-  return queryConnectionTable(state.rows, sql, values, state.policies);
+  const { rows } = state;
+  const live = (key: unknown, id: unknown) =>
+    rows.filter((row) => !row.deleted_at && row.connector_key === key && row.connection_id === id);
+  if (sql.includes("INSERT INTO")) {
+    const [organization_id, connector_package_id, connector_key, connection_id, owner_user_id] = values as string[];
+    if (live(connector_key, connection_id).length > 0) return { rows: [] };
+    const row: ConnectionRow = {
+      id: `row-${rows.length + 1}`, organization_id, connector_package_id, connector_key, connection_id,
+      owner_user_id, created_at: new Date(), deleted_at: null,
+    };
+    rows.push(row);
+    return { rows: [row] };
+  }
+  if (sql.includes("SET deleted_at = now()")) {
+    if (state.storeFails === "ending") throw new Error("the store is unreachable");
+    for (const row of rows) if (row.id === values[0] && !row.deleted_at) row.deleted_at = new Date();
+    return { rows: [] };
+  }
+  if (sql.includes("connector_package_id = $1")) {
+    if (state.storeFails === "reading") throw new Error("the store is unreachable");
+    const every = !sql.includes("deleted_at IS NULL");
+    return { rows: rows.filter((row) => row.connector_package_id === values[0] && (every || !row.deleted_at)) };
+  }
+  return { rows: live(values[0], values[1]) };
 };
 
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   seedExtensionAccessPolicyIfAbsent: async (_kind: string, id: string, policy: Record<string, unknown>) => {
-    if (state.sharingFails) throw new Error("the store is unreachable");
     if (state.policies.has(id)) return false;
     state.policies.set(id, policy);
     return true;
@@ -103,7 +128,6 @@ import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { __resetExtensionUiRegistry, registerExtensionUiAction } from "@/lib/extension-ui-registry";
 import { beginVersionKeyedRegistration } from "@/lib/extension-version-keyed-serving";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { queryConnectionTable, type ConnectionRow } from "./connection-identity-table";
 
 type Surface = {
   saveNangoConnectionRecord(key: string, record: { connectionId: string; providerConfigKey: string; scope?: "user" }): Promise<void>;
@@ -169,7 +193,7 @@ const live = () => state.rows.filter((row) => !row.deleted_at);
 const narrowed = { runListVisibility: ["team:t-1"], runDataVisibility: ["team:t-1"], runExecuteVisibility: ["team:t-1"] };
 
 beforeEach(async () => {
-  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: "", place: "image fields", connectedMeanwhile: false, trusted: true, sharingFails: false });
+  Object.assign(state, { user: "admin-a", rows: [], saved: [], role: "disconnect", storeFails: "", place: "image fields", connectedMeanwhile: false, trusted: true });
   state.installs = [installed("install-1", "1.0.0", true, "bundled")];
   state.policies.clear();
   vi.stubGlobal("__cinatraConnectionIdentityPool", { query });
@@ -207,38 +231,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("ends the registration on a disconnect and gives the same owner the former sharing back", async () => {
+/** What is stored for the live connections, without the id and the time of the row. */
+const stored = () =>
+  live().map((row) => ({ ...row, id: null, created_at: null, sharing: state.policies.get(row.id) }));
+
+it.each([
+  ["the workspace", undefined, "workspace"],
+  ["one person", "for me only", "owner"],
+])("stores for a connect after a disconnect what a first connect stores: %s", async (_, input, visibility) => {
+  Object.assign(state, { rows: [], saved: [] });
+  state.policies.clear();
+  expect(await press("save", input)).toBe(200);
+  const first = stored();
+  expect(first).toMatchObject([
+    { owner_user_id: "admin-a", sharing: { runListVisibility: [visibility], runExecuteVisibility: [visibility], seededDefault: true } },
+  ]);
+  const [{ id }] = live();
+  state.policies.set(id, narrowed);
+
   expect(await press("clear")).toBe(200);
   expect(live()).toEqual([]);
-  expect(await press("save")).toBe(200);
-  expect(live()).toMatchObject([{ owner_user_id: "admin-a" }]);
-  expect(state.policies.get(live()[0].id)).toEqual(narrowed);
-});
-
-it("does not bring back a default sharing that nobody had chosen", async () => {
-  const [row] = live();
-  state.policies.set(row.id, { runListVisibility: ["workspace"], seededDefault: true });
-  expect(await press("clear")).toBe(200);
-  expect(await press("save", "for me only")).toBe(200);
-  expect(live()).toMatchObject([{ id: row.id }]);
-  expect(state.policies.get(row.id)).toMatchObject({ seededDefault: true });
-  expect(JSON.stringify(state.policies.get(row.id))).not.toContain("workspace");
-});
-
-it("leaves no former default sharing behind when the new one cannot be written", async () => {
-  const [row] = live();
-  state.policies.set(row.id, { runListVisibility: ["workspace"], seededDefault: true });
-  expect(await press("clear")).toBe(200);
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  state.sharingFails = true;
-  expect(await press("save", "for me only")).toBe(200);
-  expect(live()).toMatchObject([{ id: row.id }]);
-  expect(state.policies.has(row.id)).toBe(false);
-
-  state.sharingFails = false;
-  expect(await press("save", "for me only")).toBe(200);
-  expect(state.policies.get(row.id)).toMatchObject({ seededDefault: true });
-  expect(JSON.stringify(state.policies.get(row.id))).not.toContain("workspace");
+  expect(await press("save", input)).toBe(200);
+  expect(stored()).toEqual(first);
+  expect(live()[0].id).not.toBe(id);
 });
 
 it.each(["image fields", "image tab", "store fields", "store tab"] as const)(

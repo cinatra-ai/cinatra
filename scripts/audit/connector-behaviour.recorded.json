@@ -127,7 +127,6 @@
                 "connector_key": "openai",
                 "owner_user_id": "administrator",
                 "organization_id": "sample",
-                "ended_by_disconnect": null,
                 "connector_package_id": "@cinatra-ai/openai-connector"
               }
             },
@@ -503,7 +502,6 @@
                 "connector_key": "openai",
                 "owner_user_id": "administrator",
                 "organization_id": "sample",
-                "ended_by_disconnect": true,
                 "connector_package_id": "@cinatra-ai/openai-connector"
               }
             }
