@@ -22,7 +22,9 @@ import { WIDGET_THREAD_WRITE_GRANT } from "@/lib/widget-conversation-grants";
 // WHO MAY STOP AN ANSWER: whoever may ask for one here (`authorizeThreadForTurn`).
 //
 // The messages that wait behind it stay for the person (cinatra#7965). A page asks again
-// after a 5xx, and to stop twice changes nothing.
+// after a 5xx, and to stop twice changes nothing, with one exception: the second time takes
+// back a "Send now" that came in between. The server cannot know which click was first, so a
+// page asks no more for a "Stop" after the person pressed "Send now".
 //
 // The window on a public site proves itself with its own token, and never falls back
 // to a cookie. Its token is for one organization, so the conversation must be too.

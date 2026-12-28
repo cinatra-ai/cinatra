@@ -5,8 +5,9 @@ import "server-only";
  * `/api/assistants/threads/<threadId>/waiting` call this, and the chat endpoint for a new
  * message after a stop or an error.
  *
- * A PAGE ONLY STORES A WISH. The server alone sends, so every action ends with a look at
- * what waits (`assistant-runtime/waiting-messages.ts`), and nobody waits for that look.
+ * A PAGE ONLY STORES A WISH. The server alone sends, so every action that can let
+ * something go ends with a look at what waits (`assistant-runtime/waiting-messages.ts`), and
+ * nobody waits for that look.
  *
  * WHO MAY DO IT: whoever may ask for an answer here (`authorizeThreadForTurn`), asked at each
  * call, with the person and the organization of the session. A page can say neither. A person
