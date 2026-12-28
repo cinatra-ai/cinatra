@@ -88,6 +88,12 @@ export function fixtureGit(root, args) {
   return git(root, args);
 }
 
+/** Take the content of `path` at the base out of the fixture: git still lists the file, and cannot read it. */
+export function dropContentAtBase(root, path, ref = "origin/main") {
+  const blob = git(root, ["rev-parse", `${ref}:${path}`]).trim();
+  rmSync(join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+}
+
 /**
  * Count the git processes a call starts: a `git` on the front of PATH logs
  * its arguments (one line per process) and runs the real git. `fn` runs with

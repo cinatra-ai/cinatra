@@ -18,7 +18,7 @@ import {
 function cand(
   id: string,
   scope: ContextCandidate["sourceScope"] = "user",
-  ext = "@cinatra-ai/marketing-icp-artifact",
+  ext = "@example/buyer-profile-artifact",
 ): ContextCandidate {
   return {
     artifactId: `art-${id}`,
@@ -33,7 +33,7 @@ function cand(
 function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
     slotId: "offeringContext",
-    acceptedArtifactExtensions: ["@cinatra-ai/marketing-icp-artifact"],
+    acceptedArtifactExtensions: ["@example/buyer-profile-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 0,
@@ -59,7 +59,7 @@ describe("buildSlotMeta", () => {
     expect("maxItems" in m).toBe(false);
     expect(m.minItems).toBe(0);
     expect(m.readableOnly).toBe(true);
-    expect(m.acceptedArtifactExtensions).toEqual(["@cinatra-ai/marketing-icp-artifact"]);
+    expect(m.acceptedArtifactExtensions).toEqual(["@example/buyer-profile-artifact"]);
   });
   it("includes maxItems when bounded", () => {
     expect(buildSlotMeta(slot({ maxItems: 3 })).maxItems).toBe(3);
@@ -169,7 +169,7 @@ describe("revalidateSelectedRefs (security boundary)", () => {
   it("returns TRUSTED candidates (not body-supplied fields)", () => {
     const forged = [{ ...cand("a"), extension: "@evil/x", sourceScope: "workspace" as const }];
     const trusted = revalidateSelectedRefs({ submitted: forged, candidates, slot: slot() });
-    expect(trusted[0].extension).toBe("@cinatra-ai/marketing-icp-artifact"); // trusted, not forged
+    expect(trusted[0].extension).toBe("@example/buyer-profile-artifact"); // trusted, not forged
     expect(trusted[0].sourceScope).toBe("user");
   });
   it("rejects a ref not in the trusted candidate set", () => {
@@ -223,7 +223,7 @@ describe("buildSelectionRows", () => {
     });
     expect(inter[0].selectedBy).toBe("user");
     expect(inter[0].selectionMode).toBe("interactive");
-    expect(inter[0].extension).toBe("@cinatra-ai/marketing-icp-artifact");
+    expect(inter[0].extension).toBe("@example/buyer-profile-artifact");
     const auto = buildSelectionRows({
       orgId: "org-1",
       parentRunId: "run-1",

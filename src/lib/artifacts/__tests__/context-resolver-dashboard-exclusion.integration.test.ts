@@ -45,7 +45,7 @@ const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const TEST_SCHEMA = "cinatra_test_ctx_dashboard_excl_1896";
 const ORG = "org-1896";
-const EXT = "@cinatra-ai/marketing-icp-artifact";
+const EXT = "@example/buyer-profile-artifact";
 const DOC_TYPE = "@cinatra-ai/doc-artifact:document";
 const DASH_TYPE = "@cinatra-ai/dashboard-artifact:dashboard";
 

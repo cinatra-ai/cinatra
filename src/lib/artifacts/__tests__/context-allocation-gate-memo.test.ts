@@ -46,7 +46,7 @@ const SLOT_ID = "draftContext";
 function slot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
     slotId: SLOT_ID,
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 0,
@@ -61,7 +61,7 @@ function candidate(id: string) {
     artifactId: id,
     representationRevisionId: `${id}-rev`,
     semanticAssertionId: `${id}-sem`,
-    extension: "@cinatra-ai/blog-idea-artifact",
+    extension: "@example/topic-idea-artifact",
     sourceScope: "user",
     ownerId: "user-1",
   };
