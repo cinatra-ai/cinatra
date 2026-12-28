@@ -522,6 +522,22 @@ describeDb("a run confirmed on a schedule card returns to the chat that shows th
   });
 
   it.each([
+    ["beside it is found", true],
+    ["at its call is not found", false],
+  ])("an answer that ended in an error: the card %s", async (_name, beside) => {
+    const card = mint("failed-answer");
+    const call = { kind: "tool_call", id: "call-1", name: "schedule_proposal_render" };
+    await chat("chat-failed-answer");
+    await savedMessage("chat-failed-answer", 1, {
+      id: "answered", role: "assistant", content: "", error: "The answer stopped.",
+      ...(beside ? { parts: [call], dataParts: [view(card.token)] } : { parts: [{ ...call, views: [view(card.token)] }] }),
+    });
+    await confirm(card);
+    expect(cardsOf("chat-failed-answer")).toEqual([view(card.token)]);
+    expect(findChatConversationPathForAgentRun(RUN)).toBe(beside ? pathOf("chat-failed-answer") : null);
+  });
+
+  it.each([
     ["person", { userId: "somebody-else" }],
     ["organization", { orgId: "org-other" }],
   ])("names no chat whose card was made for another %s", async (_name, other) => {

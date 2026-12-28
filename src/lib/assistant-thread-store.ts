@@ -1563,7 +1563,8 @@ const SCHEDULE_CARD_VIEW_TYPE = "trigger_schedule_proposal";
  * card at one of its two places: beside the answer, or at the call that made it.
  * Whether a chat SHOWS the card is answered by the readings the chat itself uses:
  * `reconstructThreadPayload` for its messages, `parseRenderableView` for the card.
- * The chat draws cards on the assistant's messages only.
+ * The chat draws cards on the assistant's messages only, and of an answer that
+ * ended in an error only the cards beside it, not those at its calls.
  * Newest chat first, up to the first hit.
  * A changed or expired card keeps its proposal, so both still count.
  */
@@ -1603,7 +1604,7 @@ function showsConfirmedCard(row: Record<string, unknown>): boolean {
   const messages = reconstructThreadPayload(String(row.thread_row_id))?.messages;
   if (!Array.isArray(messages)) return false;
   return messages.filter(isRecord).filter((message) => message.role === "assistant").some((message) =>
-    [...(Array.isArray(message.dataParts) ? message.dataParts : []), ...slottedViewsOf(message.parts)].some((raw) => {
+    [...(Array.isArray(message.dataParts) ? message.dataParts : []), ...(message.error ? [] : slottedViewsOf(message.parts))].some((raw) => {
       const view = parseRenderableView(raw);
       if (view?.viewType !== SCHEDULE_CARD_VIEW_TYPE) return false;
       const verified = verifyTriggerScheduleProposalTokenDetailed({
