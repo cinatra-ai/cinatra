@@ -391,7 +391,7 @@ export async function continueSetupModelStepAction(
     return {
       ok: false,
       code: "connector-unavailable",
-      sanitizedMessage: `The ${provider === "anthropic" ? "Anthropic" : "OpenAI"} connector is not installed or active on this instance.`,
+      sanitizedMessage: `The ${provider} connector is not installed or active on this instance.`,
     };
   }
 
