@@ -69,7 +69,7 @@ async function writeSource(manifest: Record<string, unknown>, files: Record<stri
   return dir;
 }
 
-function publish(packageName: string | null = PKG, name = "Lantern courier agent") {
+function publish(packageName: string | null = PKG, name = "Lantern courier agent", packageScope = "@lantern-ns") {
   const template = {
     id: "tpl-lantern", orgId: "org-lantern", name, description: "Carries lantern notes.",
     sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
@@ -83,7 +83,7 @@ function publish(packageName: string | null = PKG, name = "Lantern courier agent
       template: template as never, version: version as never, semver: "1.2.0", title: "Lantern courier", changelog: null,
       riskLevel: "low", toolAccess: [], hasApprovalGates: false,
     },
-    { registryUrl, uiUrl: registryUrl, token: "fixture-token", packageScope: "@lantern-ns" } as never,
+    { registryUrl, uiUrl: registryUrl, token: "fixture-token", packageScope } as never,
   );
 }
 
@@ -108,8 +108,8 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     return dir;
   }
 
-  async function unchanged(packageName?: string | null, templateName?: string, publishedName = PKG) {
-    await publish(packageName, templateName);
+  async function unchanged(packageName?: string | null, templateName?: string, publishedName = PKG, packageScope?: string) {
+    await publish(packageName, templateName, packageScope);
     const { dir, manifest, listed } = await received();
     expect(manifest.name).toBe(publishedName);
     expect(manifest).not.toHaveProperty("license");
@@ -163,6 +163,16 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   it("carries nothing when the package is published under another name than the source's", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
     await unchanged(PKG, "Lantern courier", "@lantern-ns/lantern-courier");
+  });
+
+  it("carries nothing under another publish scope with the same slug", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    await unchanged(PKG, undefined, "@other-ns/lantern-courier-agent", "@other-ns");
+  });
+
+  it("carries nothing when the template's package name differs from the published one", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    await unchanged("@other-ns/lantern-courier-agent");
   });
 
   // red-first-pin: answers an existing version before looking at an invalid source
@@ -314,6 +324,15 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   it("refuses malformed source JSON without exposing its contents", async () => {
     await writeSource({}, { "package.json": "{private-marker" });
     expect(await refused(/package\.json.*cannot be read/)).not.toContain("private-marker");
+  });
+
+  it("refuses an unreadable license file without saying that package.json names it", async () => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const source = path.join(dir, "LICENSE");
+    const read = fs.readFile.bind(fs);
+    vi.spyOn(fs, "readFile").mockImplementation(((file: string, options?: never) =>
+      file === source ? Promise.reject(new Error("EACCES")) : read(file, options)) as never);
+    expect(await refused(/cannot be read/)).toBe("The license file of this package cannot be read. Correct the file or its permissions, then try again.");
   });
 
   it("refuses when a staged file cannot be read for the scan", async () => {

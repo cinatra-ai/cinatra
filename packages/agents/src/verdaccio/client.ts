@@ -461,7 +461,7 @@ async function stageTemplateLicense(
   const label = (file: string) =>
     /^(package\.json|\.spdx|license(\.md|\.txt)?|copying)$/i.test(file) ? file : "The license file named in package.json";
   const unreadable =
-    "The license file named in package.json cannot be read, so its license is not known. Correct the file or its permissions, then try again.";
+    "The license file of this package cannot be read. Correct the file or its permissions, then try again.";
   const hidden = <T>(read: Promise<T>) => read.catch(() => { throw new Error(unreadable); });
   function checkSize(file: string, size: number) {
     if (size > MAX_SCAN_BYTES) throw new Error(`${label(file)} is too large to scan for credentials.`);
