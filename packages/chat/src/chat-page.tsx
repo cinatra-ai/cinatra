@@ -418,8 +418,12 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       prevIsSlackModeRef.current = false;
       return;
     }
+    // Until this conversation has loaded, the list on the page counts as nobody's: it is not saved.
+    if (loadedThreadIdRef.current !== activeThreadId) loadedThreadIdRef.current = null;
+    let left = false; // the reader opened another conversation: this answer is not for the page any more
     const noteThreadName = startThreadNameRead(activeThreadId);
     void fetchThreadById(activeThreadId).then((thread) => {
+      if (left) return;
       releaseHeldTranscript(); // cinatra#3062: the page's own read has answered — its own list is drawn from here on.
       noteThreadName(thread);
       if (thread) {
@@ -458,6 +462,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         loadedThreadIdRef.current = activeThreadId;
       }
     });
+    return () => { left = true; };
   }, [activeThreadId, releaseHeldTranscript, startThreadNameRead]);
 
   // Poll the active thread for externally-written messages (e.g. from the
@@ -470,7 +475,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const noteThreadName = startThreadNameRead(activeThreadId);
       void fetchThreadById(activeThreadId).then((thread) => {
         noteThreadName(thread); // a rename or a deletion by another writer reaches the crumb
-        if (!thread) return;
+        if (!thread || activeThreadIdRef.current !== activeThreadId) return; // or another conversation is open by now
         setMessages((prev) => {
           if (thread.messages.length <= prev.length) return prev;
           // Backfill missing ids — same pattern as the thread-load effect.
@@ -702,8 +707,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }
 
   async function submitEmbed() {
+    const threadId = activeThreadIdRef.current;
+    if (loadedThreadIdRef.current !== threadId) return; // the page still shows the conversation before
     const ok = await widgetSubmitRef.current?.submit();
-    if (!ok) return;
+    // What follows belongs to the conversation of the form, never to one opened meanwhile.
+    if (!ok || activeThreadIdRef.current !== threadId) return;
 
     // Determine which widget was just saved.
     const currentWidget = activeWidgets[0];
@@ -738,7 +746,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (!manifest?.wizard) return;
 
     const endpoint = manifest.wizard.confirmation.activateEndpoint.replace("{resourceId}", resourceId);
+    const threadId = activeThreadIdRef.current;
+    if (loadedThreadIdRef.current !== threadId) return; // as in submitEmbed
     const response = await fetch(endpoint, { method: "POST" });
+    if (activeThreadIdRef.current !== threadId) return; // as in submitEmbed
     if (!response.ok) {
       const errorMsg: Message = { id: generateId(), role: "assistant", content: "Failed to create. Please try again." };
       setMessages((prev) => [...prev, errorMsg]);
@@ -746,6 +757,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
 
     const result = await response.json().catch(() => ({})) as { resourceId?: string };
+    if (activeThreadIdRef.current !== threadId) return;
     const realId = result.resourceId ?? resourceId;
     const successMessage = `${manifest.wizard.confirmation.successMessage} The ${resourceType} ID is ${realId}. Continue with the next steps.`;
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
@@ -758,6 +770,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // intent, the intent save it waits for, the origin-thread guards, the routed
   // regeneration); this binding is the page's half (./turn-stream-registry).
   async function editAndResend(messageId: string, newContent: string) {
+    if (loadedThreadIdRef.current !== activeThreadIdRef.current) return; // as in submitEmbed
     await runEditAndResend(
       {
         messages,
