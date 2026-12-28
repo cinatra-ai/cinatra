@@ -1687,10 +1687,11 @@ export function checkConformanceCallerList({ repoRoot, env = process.env, fetch 
 /**
  * Fetch one commit of core by its id, one commit deep, from the remote `origin`, anonymously (no
  * credential helper, no askpass, every extra HTTP header reset: anonymousFetchArgs of
- * floor-base-guard). Two attempts of 30 seconds. FLOOR_BASE_FETCH=0 switches it off.
+ * floor-base-guard). Two attempts of `timeoutMs` (30 seconds) each. FLOOR_BASE_FETCH=0 switches it
+ * off.
  * `{ ok: true }` or `{ ok: false, reason }`; a remote address with a user part is never printed.
  */
-export function fetchCoreCommit({ repoRoot, sha, env = process.env }) {
+export function fetchCoreCommit({ repoRoot, sha, env = process.env, timeoutMs = 30_000 }) {
   if (env[FETCH_SWITCH_VAR] === "0") return { ok: false, reason: `fetching is switched off (${FETCH_SWITCH_VAR}=0)` };
   if (!FULL_COMMIT_RE.test(sha)) return { ok: false, reason: `"${sha}" is not a full commit` };
   let url;
@@ -1711,8 +1712,9 @@ export function fetchCoreCommit({ repoRoot, sha, env = process.env }) {
           env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
-          timeout: 30_000,
-          killSignal: "SIGKILL",
+          // At the limit git gets SIGTERM (the default) and removes its lock files. After a SIGKILL
+          // .git/shallow.lock stays, and every later fetch of this checkout fails on it.
+          timeout: timeoutMs,
         },
       );
       return { ok: true };

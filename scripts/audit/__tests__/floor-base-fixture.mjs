@@ -83,6 +83,60 @@ export function makeOneCommitCheckout({ base, head }) {
   return { root, bare, cleanup: () => rmSync(top, { recursive: true, force: true }) };
 }
 
+/**
+ * A one-commit checkout whose FIRST fetch stalls: the remote's upload-pack is a
+ * wrapper that passes everything through, except that once it withholds the
+ * pack for `stallMs`. By then git holds .git/shallow.lock. Returns
+ * `{ root, sha, stalled, cleanup }`: `sha` is a commit the checkout does not
+ * hold, `stalled` a file that exists once a fetch was held.
+ */
+export function makeStallingCheckout({ stallMs }) {
+  const top = mkdtempSync(join(tmpdir(), "floor-base-stall-"));
+  const work = join(top, "work");
+  const bare = join(top, "remote.git");
+  const root = join(top, "checkout");
+  const stalled = join(top, "stalled");
+  const wrapper = join(top, "upload-pack.cjs");
+  mkdirSync(work);
+  git(work, ["init", "-q"]);
+  for (const n of ["1", "2", "3"]) {
+    writeFiles(work, { "n.json": { n } });
+    git(work, ["add", "-A"]);
+    git(work, ["commit", "-q", "-m", n]);
+  }
+  const sha = git(work, ["rev-parse", "HEAD~1"]).trim();
+  git(top, ["init", "-q", "--bare", bare]);
+  git(work, ["push", "-q", bare, "HEAD:refs/heads/main"]);
+  git(top, ["clone", "-q", "--depth=1", "--single-branch", "--branch", "main", pathToFileURL(bare).href, root]);
+  writeFileSync(
+    wrapper,
+    `const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const [flag, stallMs, ...args] = process.argv.slice(2);
+const child = spawn("git", ["upload-pack", ...args], { stdio: ["pipe", "pipe", "ignore"] });
+process.stdin.pipe(child.stdin);
+child.stdin.on("error", () => {});
+process.stdout.on("error", () => process.exit(0));
+let seen = Buffer.alloc(0);
+let held = false;
+child.stdout.on("data", (chunk) => {
+  if (held) return;
+  seen = Buffer.concat([seen, chunk]);
+  const at = seen.indexOf("packfile\\n");
+  if (at === -1 || fs.existsSync(flag)) return void process.stdout.write(chunk);
+  held = true;
+  fs.writeFileSync(flag, "");
+  process.stdout.write(chunk.subarray(0, Math.max(0, at + 9 - (seen.length - chunk.length))));
+  setTimeout(() => { child.kill(); process.exit(0); }, Number(stallMs));
+});
+child.on("close", () => { if (!held) process.stdout.end(); });
+`,
+  );
+  const command = [process.execPath, wrapper, stalled, String(stallMs)].map((part) => `"${part}"`).join(" ");
+  git(root, ["config", "remote.origin.uploadpack", command]);
+  return { root, sha, stalled, cleanup: () => rmSync(top, { recursive: true, force: true }) };
+}
+
 /** Run git in a fixture directory (the fixture's own configuration). */
 export function fixtureGit(root, args) {
   return git(root, args);

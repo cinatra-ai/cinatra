@@ -42,7 +42,7 @@ import {
   dropContentAtBase,
   fixtureGit,
   makeFloorRepo,
-  makeOneCommitCheckout,
+  makeOneCommitCheckout, makeStallingCheckout,
   withGitSpy,
 } from "./floor-base-fixture.mjs";
 
@@ -642,6 +642,17 @@ describe("the guard's fetch is anonymous", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("a fetch that runs into its time limit", () => {
+  it("leaves no lock behind, so the next attempt succeeds", () => {
+    const f = makeStallingCheckout({ stallMs: 30_000 });
+    fixtures.push(f);
+    const got = guard.fetchBaseCommit({ repoRoot: f.root, commit: f.sha, timeoutMs: 5_000 });
+    expect(existsSync(f.stalled)).toBe(true);
+    expect(got).toMatchObject({ ok: true, attempts: 2 });
+    expect(existsSync(join(f.root, ".git", "shallow.lock"))).toBe(false);
+  }, 90_000);
 });
 
 describe("the record road — the shared reader", () => {

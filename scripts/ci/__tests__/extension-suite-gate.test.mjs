@@ -54,6 +54,7 @@ import nodeTopLevelReporter, {
 // The rule of the connector conformance caller (cinatra#3828) is reached by name through the namespace,
 // so that a gate without it fails an assertion in each case and not at the import.
 import * as gate from "../extension-suite-gate.mjs";
+import { makeStallingCheckout } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // The `yaml` package is a root dependency only from cinatra#3828 on: it is loaded here and not by a
 // static import, so that this file loads on a tree without it and the cases fail an assertion there.
@@ -2573,3 +2574,18 @@ describe("readWorkflowFilesAtPin — the workflow files of a pack at its pinned 
 
 // The rule over the packs, its recorded list and its run in the gate process are tested in
 // extension-conformance-callers.test.mjs.
+
+describe("fetchCoreCommit — a fetch that runs into its time limit", () => {
+  it("leaves no lock behind, so the next attempt succeeds", () => {
+    // The stall is longer than the gate's own 30 seconds: without the limit parameter the fetch still runs into it.
+    const f = makeStallingCheckout({ stallMs: 40_000 });
+    try {
+      const got = gate.fetchCoreCommit({ repoRoot: f.root, sha: f.sha, env: {}, timeoutMs: 5_000 });
+      expect(fs.existsSync(f.stalled)).toBe(true);
+      expect(got).toEqual({ ok: true });
+      expect(fs.existsSync(path.join(f.root, ".git", "shallow.lock"))).toBe(false);
+    } finally {
+      f.cleanup();
+    }
+  }, 120_000);
+});
