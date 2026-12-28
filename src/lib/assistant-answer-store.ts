@@ -20,7 +20,8 @@ import "server-only";
  *
  * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
  * says `left` from then on, also after its end. So the next question starts at
- * once, and the same message asked again gets a new answer.
+ * once. The same message asked again still finds this answer: two of them would do
+ * everything twice.
  *
  * WHO MAY DO IT is the question of the caller: nothing here checks a person.
  * Asynchronous throughout: a run renews its row while it also streams its text.
@@ -145,13 +146,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
         ],
       },
       {
-        // An answer that was lost or left does not stand for its message any more.
+        // An answer that was lost does not stand for its message any more. One whose page
+        // went away does: its page can ask again, and two answers would do everything twice.
         text: `SELECT id, run_id, lease_expires_at::text AS lease,
                       status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
                       COALESCE(message_id = $2, false) AS same_message
                  FROM ${TURNS}
                 WHERE thread_id = $1 AND run_id IS NOT NULL
-                  AND ((message_id = $2 AND COALESCE(end_reason, '') NOT IN ('lost', 'left'))
+                  AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
                        OR (answer_slot = $3 AND status = 'running'))
                 ORDER BY same_message DESC LIMIT 1`,
         values: [request.threadId, request.messageId, request.slot],
@@ -257,9 +259,8 @@ export async function endAnswer(input: {
   runId: string;
   /** `lost` is not here: a claim writes it. */
   reason: "done" | "stopped" | "error";
-  /** Its page went away before the end. The state still says how it ended, but the
-   *  row keeps `left`: the text can be cut, and the same message can have another
-   *  answer by now. */
+  /** Its page went away before the end. The state still says how it ended, and the
+   *  row keeps `left`. It is still the answer of its message. */
   left?: boolean;
   content: Record<string, unknown> | null;
 }): Promise<boolean> {

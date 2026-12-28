@@ -20,12 +20,13 @@
 // for a save that makes the conversation (src/lib/thread-write-version.ts).
 //
 // TWO UNIQUE INDEXES, both partial. The first allows one RUNNING answer per place
-// and conversation, the second one answer per message. An answer that was lost or
-// left keeps its message, and does not stand in the way of a new one.
+// and conversation, the second one answer per message. An answer that was lost
+// keeps its message, and does not stand in the way of a new one. One whose page is gone
+// does: the page can ask again, and two answers to one message do everything twice.
 //
 // ONE PLAIN INDEX for the read of a conversation, which asks for each answer whether
 // its message has another one. The unique index cannot serve it: it leaves out the
-// answers that were lost or left.
+// answers that were lost.
 //
 // OLD ROWS CANNOT MAKE THEM FAIL. An ended server can have left several answers
 // of one conversation on `running`. Each index covers only rows with a value in a
@@ -92,7 +93,7 @@ export const serverOwnedAnswersUpSql = [
     WHERE status = 'running' AND answer_slot IS NOT NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_answer_message_uniq
     ON assistant_turns (thread_id, message_id)
-    WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND COALESCE(end_reason, '') NOT IN ('lost', 'left')`,
+    WHERE run_id IS NOT NULL AND message_id IS NOT NULL AND end_reason IS DISTINCT FROM 'lost'`,
   `DO $$
     BEGIN
       IF EXISTS (

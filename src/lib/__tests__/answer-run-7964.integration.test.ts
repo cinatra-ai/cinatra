@@ -184,17 +184,18 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     const next = held("The next answer");
     next.release();
     expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The next answer");
-    // The same message, asked again, gets an answer of its own.
-    const again = held("Once more");
-    again.release();
-    expect(await (await ask(threadId, again.producer, "m-1")).text()).toContain("Once more");
     expect(Date.now() - from).toBeLessThan(2_000);
 
+    // The page lost only its connection, and asks the same message again.
+    const again = held("A second answer");
+    const same = ask(threadId, again.producer, "m-1");
+    await delay(100);
     agentStarts();
+    const seen = await (await same).text();
+    expect([seen.includes("It runs."), seen.includes("RUN_FINISHED"), again.asked()]).toEqual([true, true, 0]);
     await expect.poll(async () => (await turns(threadId)).filter((turn) => turn.run_id !== null)).toMatchObject([
       { status: "completed", end_reason: "left", text: "I start the agent. It runs." },
       { status: "completed", end_reason: "done", text: "The next answer" },
-      { status: "completed", end_reason: "done", text: "Once more" },
     ]);
     const { reconstructThreadPayload } = await import("@/lib/assistant-thread-store");
     expect(JSON.stringify(reconstructThreadPayload(threadId))).toContain("agent-run-1");

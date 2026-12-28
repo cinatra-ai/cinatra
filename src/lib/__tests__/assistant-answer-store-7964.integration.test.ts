@@ -314,32 +314,38 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const second = await start(threadId, { messageId: "m-1" });
     expect(await row(first.runId)).toMatchObject({ end_reason: "lost", message_id: "m-1" });
     expect(await row(second.runId)).toMatchObject({ status: "running", message_id: "m-1" });
-    // Its run ended because the page that waited for it had gone.
-    await store.endAnswer({ runId: second.runId, reason: "error", left: true, content: { content: "Fo" } });
-    const third = await start(threadId, { messageId: "m-1" });
-    expect(await row(second.runId)).toMatchObject({ status: "error", end_reason: "left", content: { content: "Fo" }, message_id: "m-1" });
-    expect(await row(third.runId)).toMatchObject({ status: "running", message_id: "m-1" });
+  });
+
+  it("keeps the one answer of a message when its page went away: asked again, it is that answer", async () => {
+    const threadId = await conversation();
+    const first = await start(threadId, { messageId: "m-1" });
+    await store.endAnswer({ runId: first.runId, reason: "error", left: true, content: { content: "Fo" } });
+    expect(await claim(threadId, { messageId: "m-1" })).toEqual({ kind: "joined", runId: first.runId, turnId: first.turnId });
+    // The database itself refuses a second one.
+    await expect(db.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, status, message_id) VALUES ('second', $1, 'second', 'running', 'm-1')`, [threadId],
+    )).rejects.toMatchObject({ code: "23505" });
   });
 
   it("lets an answer whose page went away go on without its place, and end beside the next ones", async () => {
     const threadId = await conversation();
     const first = await start(threadId, { messageId: "m-1", leaseMs: 60_000 });
     expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
-    // The next question, and the same message once more, start without a wait.
+    // The next question starts without a wait.
     const from = Date.now();
     const next = await start(threadId, { messageId: "m-2", leaseMs: 60_000 });
     expect(Date.now() - from).toBeLessThan(200);
     await store.endAnswer({ runId: next.runId, reason: "done", content: { content: "Five" } });
-    const again = await start(threadId, { messageId: "m-1", leaseMs: 60_000 });
+    const last = await start(threadId, { messageId: "m-3", leaseMs: 60_000 });
 
     expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
     expect(await store.endAnswer({ runId: first.runId, reason: "done", left: true, content: { content: "Four" } })).toBe(true);
     expect(await row(first.runId)).toMatchObject({ status: "completed", end_reason: "left", content: { content: "Four" } });
     expect(await row(next.runId)).toMatchObject({ status: "completed", end_reason: "done", content: { content: "Five" } });
-    expect(await row(again.runId)).toMatchObject({ status: "running", end_reason: null, content: null });
+    expect(await row(last.runId)).toMatchObject({ status: "running", end_reason: null, content: null });
     // The place still belongs to the last one.
-    keepAlive(again.runId);
-    expect(await claim(threadId, { messageId: "m-3" })).toEqual({ kind: "taken", runId: again.runId });
+    keepAlive(last.runId);
+    expect(await claim(threadId, { messageId: "m-4" })).toEqual({ kind: "taken", runId: last.runId });
   });
 
   it("closes an answer whose page went away when its server is gone, and not before", async () => {
