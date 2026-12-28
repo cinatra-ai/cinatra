@@ -33,9 +33,9 @@ function topbarRow(): string {
 describe("the top bar leads with the toggle, then the trail", () => {
   it("the row carries only the standard edge gutters the drawing names", () => {
     const row = topbarRow();
-    const className = /className="([^"]*)"/.exec(row)?.[1] ?? "";
-    expect(className).toContain("px-5");
-    expect(className).toContain("sm:px-8");
+    // The gutter is the one of each page (one-page-distance.test.ts holds its value).
+    const className = /className=\{cn\("([^"]*)", PAGE_GUTTER\)\}/.exec(row)?.[1] ?? "";
+    expect(className).toContain("w-full");
     // Nothing may widen the left inset beyond that gutter.
     expect(className).not.toMatch(/\b(pl-|ml-|sm:pl-|sm:ml-)/);
   });

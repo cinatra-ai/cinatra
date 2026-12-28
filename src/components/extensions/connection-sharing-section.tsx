@@ -115,6 +115,8 @@ import {
   ConnectorSharingPanels,
   type ConnectorSharingPanelView,
 } from "@/components/extensions/connector-sharing-panels";
+import { PAGE_GUTTER } from "@/components/layout/main";
+import { cn } from "@/lib/utils";
 
 type ConnectionSharingSectionProps = {
   /** The connector package whose OWN connections the actor manages here. */
@@ -310,7 +312,7 @@ export async function ConnectionSharingSection({
       className={
         variant === "tab"
           ? "flex w-full flex-col gap-4"
-          : "mx-auto w-full max-w-3xl px-4 pb-10 sm:px-8 lg:px-6 flex flex-col gap-4"
+          : cn("mx-auto flex w-full max-w-3xl flex-col gap-4 pb-10", PAGE_GUTTER)
       }
     >
       {/* The heading and the intro sentence are drawn by ConnectorSharingPanels

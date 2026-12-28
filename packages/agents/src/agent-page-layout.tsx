@@ -278,7 +278,7 @@ export function AgentPageLayout({
       <div
         data-active-tab={activeTab}
         className={[
-          `mx-auto w-full ${AGENT_FRAME_MAX_WIDTH} px-5 sm:px-8 lg:px-0`,
+          `mx-auto w-full ${AGENT_FRAME_MAX_WIDTH}`,
           "transition-[max-width] duration-200 ease-out",
           "[&:has([data-hitl-output='true'])]:max-w-[min(100%,1400px)]",
           "[&:has([data-hitl-output='true'])]:w-fit",

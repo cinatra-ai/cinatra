@@ -36,7 +36,7 @@ type AgentsTabNavProps = {
 // §Dividers; same pairing MetricApiNav already uses on /analytics/llm*).
 export function AgentsTabNav({ activeTab, toolbarBelow = false, scopeBase = null }: AgentsTabNavProps) {
   return (
-    <div data-slot="agents-tab-nav" className="mx-auto mb-4 w-full max-w-7xl px-5 sm:px-8 lg:px-0">
+    <div data-slot="agents-tab-nav" className="mx-auto mb-4 w-full max-w-7xl">
       <Tabs value={activeTab}>
         <TabsListRow trailingRule={!toolbarBelow}>
           {agentsNavFor(scopeBase).map((item) => (

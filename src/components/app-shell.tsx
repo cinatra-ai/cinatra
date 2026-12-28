@@ -14,6 +14,7 @@ import {
 } from "@/lib/chat-shell-bus";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { IconButton } from "@/components/icon-button";
+import { PAGE_GUTTER } from "@/components/layout/main";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { BoundedDropdownMenuContent, BoundedPopoverContent } from "@/components/bounded-overlays";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
@@ -916,7 +917,7 @@ export function AppShell({
               the bar keeps its capped/centred max-w-7xl stage (unchanged). */}
           <div
             data-testid="app-shell-topbar-row"
-            className="flex h-full w-full items-center gap-3 px-5 sm:gap-4 sm:px-8"
+            className={cn("flex h-full w-full items-center gap-3 sm:gap-4", PAGE_GUTTER)}
           >
             {/* The sidebar toggle stands in front of the breadcrumb, with no
                 divider between them, by the owner's decision of 2026-11-26.
@@ -1141,7 +1142,7 @@ export function AppShell({
 
         <div ref={pageContentRef} className={hideShellPageHeader ? "" : "pb-4"}>
           {activeHeader?.title && !hideShellPageHeader ? (
-            <section className="mx-auto mb-2 w-full max-w-7xl px-5 pt-5 text-left sm:px-8">
+            <section className={cn("mx-auto mb-2 w-full max-w-7xl pt-5 text-left", PAGE_GUTTER)}>
               {/* Adopt PageHeader's spec h1 className inline. Dynamic
                   shell header for package pages without their own <PageHeader>;
                   activeHeader.title is computed at runtime

@@ -2,6 +2,7 @@ import { OrganizationView } from "@daveyplate/better-auth-ui";
 import { organizationViewPaths } from "@daveyplate/better-auth-ui/server";
 import { requireAdminSession } from "@/lib/auth-session";
 import { Card, CardContent } from "@/components/ui/card";
+import { Main } from "@/components/layout/main";
 
 export function generateStaticParams() {
   return Object.values(organizationViewPaths).map((path) => ({ path }));
@@ -16,7 +17,7 @@ export default async function PermissionsOrganizationPage({
   const { path } = await params;
 
   return (
-    <main className="min-h-screen px-5 py-8 sm:px-8 lg:px-6 lg:py-6">
+    <Main className="min-h-screen">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
         <Card className="border-line bg-surface backdrop-blur-none">
           <CardContent className="p-6">
@@ -33,6 +34,6 @@ export default async function PermissionsOrganizationPage({
           </CardContent>
         </Card>
       </div>
-    </main>
+    </Main>
   );
 }
