@@ -459,8 +459,8 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     xaddRunEvent.mockRejectedValue(new Error("redis down"));
     let sawAbort = false;
     runChatTurn.mockImplementation(
-      async (args: { send: (e: string, d: unknown) => void; signal?: AbortSignal }) => {
-        args.signal?.addEventListener("abort", () => {
+      async (args: { send: (e: string, d: unknown) => void; stopSignal?: AbortSignal }) => {
+        args.stopSignal?.addEventListener("abort", () => {
           sawAbort = true;
         });
         args.send("text", { content: "never lands" });
@@ -614,6 +614,8 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     expect(runChatTurn.mock.calls[0][0].sessionId).toBe("th-durable");
     // Its tools ask first whether the answer still has its place (cinatra#7964).
     expect(runChatTurn.mock.calls[0][0].beforeTool).toBeTypeOf("function");
+    // With `signal` alone the provider goes on after "Stop" (cinatra#7836).
+    expect(runChatTurn.mock.calls[0][0].stopSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("hands the DURABLE thread id to a SELECTED assistant's runtime as its session", async () => {
@@ -629,6 +631,7 @@ describe("POST /api/assistants/chat: the assignment-scope seams (cinatra#2815)",
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
     expect(runAssistantTurn.mock.calls[0][1].sessionId).toBe("th-durable");
     expect(runAssistantTurn.mock.calls[0][1].beforeTool).toBeTypeOf("function");
+    expect(runAssistantTurn.mock.calls[0][1].stopSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("freezes the creating human's scopes on the new thread's own insert", async () => {

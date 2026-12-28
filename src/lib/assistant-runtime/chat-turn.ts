@@ -80,7 +80,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
     return {
       ok: true,
       producerAssistantUserId: null,
-      runProducer: (send, signal, turnIdentity, beforeTool) =>
+      runProducer: (send, stopSignal, turnIdentity, beforeTool) =>
         runChatTurn({
           messages,
           actorContext,
@@ -88,7 +88,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
           platformRole,
           sessionOrgId,
           send,
-          signal,
+          stopSignal,
           beforeTool,
           // cinatra#2240 — keys this turn's durable skill-delivery record.
           turnIdentity,
@@ -127,7 +127,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
   return {
     ok: true,
     producerAssistantUserId: assistantUserId,
-    runProducer: (send, signal, turnIdentity, beforeTool) =>
+    runProducer: (send, stopSignal, turnIdentity, beforeTool) =>
       runAssistantTurn(runtimeConfig, {
         messages,
         actorContext,
@@ -135,7 +135,7 @@ async function chooseProducer(input: ChatTurnInput): Promise<ChatTurn> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
         beforeTool,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
