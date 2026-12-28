@@ -124,8 +124,9 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
 
   it("counts as a reader of the answer for as long as it reads (cinatra#7964)", async () => {
     await (await GET(...req("r1"))).text();
+    expect(readFromElsewhere, "the answer hears of its reader").toHaveBeenCalledOnce();
     const [runId, signal] = readFromElsewhere.mock.calls[0] as [string, AbortSignal];
-    expect([readFromElsewhere.mock.calls.length, runId, signal.aborted]).toEqual([1, "r1", true]);
+    expect([runId, signal.aborted]).toEqual(["r1", true]);
 
     // A reader that goes away in the middle.
     subscribeToAgUiEventsWithId.mockImplementation(async function* () { await new Promise(() => {}); });
@@ -139,7 +140,8 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
       yield { id: "1-0", event: { type: "TEXT_MESSAGE_CONTENT", delta: "Half" } };
       if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
     });
-    expect(await (await GET(...req("r1"))).text()).toContain("Half");
+    const read = (await GET(...req("r1"))).text();
+    expect(await Promise.race([read, new Promise((resolve) => setTimeout(resolve, 1_000, "still open"))])).toContain("Half");
   });
 
   it("passes a VALID Last-Event-ID through as the resume cursor and drops junk", async () => {
