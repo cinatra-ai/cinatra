@@ -1595,7 +1595,8 @@ export function mergeProjectGrants(grants: ProjectGrant[]): ProjectGrant[] {
 async function readImplicitOwnedProjectRowsSql(
   userId: string,
 ): Promise<ImplicitOwnedProjectRow[]> {
-  const [teamRows, orgRows] = await Promise.all([
+  // An error goes on only when both have ended: until then each one holds a connection.
+  const [teamRead, orgRead] = await Promise.allSettled([
     betterAuthDb.execute<{ teamId: string }>(sql`
       SELECT tm."teamId" AS "teamId"
       FROM public."teamMember" tm
@@ -1607,8 +1608,10 @@ async function readImplicitOwnedProjectRowsSql(
       WHERE m."userId" = ${userId}
     `),
   ]);
-  const teamIds = teamRows.rows.map((r) => r.teamId);
-  const orgIds = orgRows.rows.map((r) => r.organizationId);
+  if (teamRead.status === "rejected") throw teamRead.reason;
+  if (orgRead.status === "rejected") throw orgRead.reason;
+  const teamIds = teamRead.value.rows.map((r) => r.teamId);
+  const orgIds = orgRead.value.rows.map((r) => r.organizationId);
 
   const ownClause = and(
     eq(projects.ownerLevel, "user"),

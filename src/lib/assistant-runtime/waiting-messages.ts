@@ -25,7 +25,7 @@ import { closeLostAnswers, sendWaitingMessages } from "@/lib/assistant-answer-st
 import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
-import { amongFewReads } from "@/lib/assistant-runtime/few-reads";
+import { amongFewReads, ManyReads } from "@/lib/assistant-runtime/few-reads";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
   holdLane, readLane, refuseWaitingMessages, type Lane, type LaneHold, type WaitingLane, type WaitingMessage,
@@ -66,8 +66,8 @@ export function nextStep(lane: Lane): Step {
   if (lane.place === "lost") return { do: "close-lost" };
 
   if (ordered) return ordered.beingEdited ? REST : { do: "send", messages: [ordered] };
+  if (lane.stopped && lane.hold !== "stopped") return { do: "hold", hold: "stopped" };
   if (heldForPerson) return REST;
-  if (lane.stopped) return { do: "hold", hold: "stopped" };
   if (lane.failed) return { do: "hold", hold: "error" };
   // Also a refused one: when it is saved, it is sent in its place among them.
   if (lane.messages.some((message) => message.beingEdited)) return REST;
@@ -81,6 +81,8 @@ export async function lookAtWaiting(lane: WaitingLane): Promise<void> {
   try {
     await outsideRequests(() => look(lane));
   } catch (err) {
+    // A busy server is no fault. The timer looks again.
+    if (err instanceof ManyReads) return;
     console.error(`[waiting-messages] the look at ${lane.threadId} failed:`, err instanceof Error ? err.message : err);
   }
 }
