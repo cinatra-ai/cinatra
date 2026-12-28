@@ -533,8 +533,8 @@ type ReceivedReplyMatchLike = {
  * re-observed reply updates its row instead of duplicating.
  *
  * `threadId` is written as the DERIVED correlation key
- * `<connectorId>:<providerThreadId>` — the SAME identity `@cinatra-ai/email:thread`
- * uses — so a reply and its originating sends resolve to one thread bucket. It
+ * `<connectorId>:<providerThreadId>`, the same key a sent email carries, so a
+ * reply and its originating sends resolve to one thread bucket. It
  * is a correlation key, never an artifact id (issue #1456: `threadId` redefined
  * as a derived key). Relate-back `campaignId` / `contactId` come from the sent
  * thread the watcher was polling (soft provenance, connector-scoped by

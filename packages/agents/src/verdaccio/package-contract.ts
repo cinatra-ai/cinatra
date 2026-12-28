@@ -110,8 +110,7 @@ export const cinatraDependenciesSchema = z.array(cinatraExtensionDependencySchem
 // consumes entry is a claim, never trusted as the dependency itself). Optional
 // for back-compat; MUST be carried here because the closed cinatra object
 // strips unknown keys, and dropping it would erase a capability-binding claim
-// the host enforces (the pm-work-store PM-seat gate, cinatra#1032
-// deliverable 3, reads `cinatra.consumes` from the INSTALLED manifest).
+// of the INSTALLED manifest (cinatra#1032 deliverable 3).
 export const cinatraConsumedPrimitiveSchema = z.object({
   primitive: z
     .string()
@@ -410,7 +409,7 @@ export const cinatraAgentPackageMetadataSchema = z.object({
   dependencies: cinatraDependenciesSchema.optional(),
   // Consumed cross-extension primitives/capabilities. Optional for back-compat;
   // preserved through publish (see verdaccio/client.ts) so a capability-binding
-  // claim (e.g. the pm-work-store PM seat) survives the closed-object rebuild.
+  // claim (e.g. `pm-work-store`) survives the closed-object rebuild.
   consumes: cinatraConsumesSchema.optional(),
   ownerOrgId: z.string().nullable(),
   uiAdapter: z.literal("ag-ui").optional(),

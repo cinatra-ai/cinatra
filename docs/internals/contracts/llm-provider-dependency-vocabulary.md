@@ -29,6 +29,19 @@ a capability need declares `capabilityRequired` (satisfied by any provider the
 capability matrix maps to). `media-transcript-agent` already declares this shape
 — no manifest change was required to satisfy the ratified vocabulary.
 
+### The form of a written `cinatra.llmRequirements`
+
+An agent package may state its need in `package.json` too, as
+`cinatra.llmRequirements`: a list with at least one item. An item holds
+`preferredProvider` (a provider name of 1–64 characters in lowercase kebab case),
+`capabilityRequired` (`media_input`, `function_tools` or `native_mcp`), or both,
+and no other key. The shared extension check gives an advisory finding when a
+written entry has another form, whether or not the package ships a flow. It does
+not ask for the entry, does not compare it with the flow and does not ask whether
+a provider of that name exists. The flow stays the source of truth: nothing in
+the product reads the entry yet, and packaging does not carry it into the
+published package.
+
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 
 The epic offered an alternative — model the requirement as a canonical
@@ -95,12 +108,8 @@ mirroring the runtime dispatch so the two cannot drift:
   agent package identity, honoring the existing `softPreflight` (dev-preview)
   escape hatch. The package identity is threaded from the same run-start call
   sites that already thread the #1056 connector deps — the two `run-actions.ts`
-  start paths and the MCP `agent_run` handler (hard preflight), plus the
-  project-dispatch scheduler's dispatch tick (`src/lib/project-dispatch.ts`,
-  threading the same deps via `enqueueDepsForTemplate` under `softPreflight`: the
-  tick has no live session actor, so a missing provider surfaces as a run failure
-  at execution rather than a hard enqueue block) — i.e. exact parity with the
-  #1056 connector gate's coverage.
+  start paths and the MCP `agent_run` handler (hard preflight) — i.e. exact
+  parity with the #1056 connector gate's coverage.
 - `packages/agents/src/run-actions.ts` — the run action results surface the
   actionable preflight error (`LlmProviderNotConfiguredError` and the sibling
   `ConnectorNotConfiguredError`) instead of the generic "enqueue failed", so the
@@ -171,12 +180,17 @@ the readers in `packages/agents/src/llm-provider-policy.ts`
 `defaultCapableProviders`, `wizardEligibleProviders`) answer from those
 ACTIVATED declarations. Core keeps no hand-written copy: a provider whose
 connector is not active satisfies nothing, and agent JSON validation skips its
-model check (OAS-LLM-002) for such a provider. The model:
+model check (OAS-LLM-002) for such a provider. An administrator can make a
+provider the stored default only when `defaultCapableProviders()` holds it. The
+model:
 
 - Leaf schema (the single shared authority for connectors + the publish gate):
   `packages/sdk-extensions/src/llm-provider-contract.ts`. Host-side byte-mirror
   (schema + activated-declaration store + resolvers + enforcement):
   `packages/agents/src/llm-provider-policy.ts`.
+- `provider` accepts any id matching `LLM_PROVIDER_ID_PATTERN` (strict lowercase
+  kebab case, up to 64 characters). Core still offers and calls only providers
+  in `LLM_PROVIDERS`.
 - `capabilities.native_mcp.status` ∈ `"native" | "unsupported" | "dormant"`.
   Only `"native"` satisfies `native_mcp`; `"dormant"` means the translator code
   ships ahead of the declaration flip (the dormant-Gemini ordering) and is

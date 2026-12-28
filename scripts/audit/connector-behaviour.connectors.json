@@ -1,0 +1,15 @@
+{
+  "connection service": "@cinatra-ai/nango-connector",
+  "connectors": {
+    "@cinatra-ai/openai-connector": {
+      "save": {
+        "action": "saveConnection",
+        "body": { "apiKey": "<key>", "projectId": "", "organizationId": "", "serviceTier": "default", "defaultModel": "" }
+      },
+      "disconnect": {
+        "action": "clearConnection",
+        "body": { "apiKey": "", "projectId": "", "organizationId": "", "serviceTier": "default", "defaultModel": "" }
+      }
+    }
+  }
+}

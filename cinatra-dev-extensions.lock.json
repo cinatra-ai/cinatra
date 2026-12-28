@@ -170,7 +170,7 @@
     {
       "packageName": "@cinatra-ai/crm-connector",
       "repo": "cinatra-ai/crm-connector",
-      "resolvedSha": "b3b4241593c950ddba38fe783438376af3c0eb3e"
+      "resolvedSha": "c51c051fd17bbd6cdcca0ceb90c3ba11de6a77fb"
     },
     {
       "packageName": "@cinatra-ai/drupal-agent",
@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "be8bc264e09069170f4a0467afbe36653932ab4f"
+      "resolvedSha": "7be8c0b9b02afba2ab77d24b86796aaf8a2f705a"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "43917d2eeb59a091e06ace7a277ec309b06a4cf1"
+      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",
@@ -240,7 +240,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "be67f4a390ceea33f363834316882643e5da69a3"
+      "resolvedSha": "b3dc10010c0500090bb7445af803f2d93f140dd0"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -400,17 +400,17 @@
     {
       "packageName": "@cinatra-ai/social-media-connector",
       "repo": "cinatra-ai/social-media-connector",
-      "resolvedSha": "1bea42bf53dda3cbc3b250c787811b9fb41ab5b1"
+      "resolvedSha": "2e99b2b8b7274facb38053141288aa917ff2123d"
     },
     {
       "packageName": "@cinatra-ai/tailscale-connector",
       "repo": "cinatra-ai/tailscale-connector",
-      "resolvedSha": "744b6d9d31694bf6784b5278c3a0472fadb1642d"
+      "resolvedSha": "c84f5d049485bec8bb7be7b4dcbaf111f05ed13d"
     },
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "df2f61ef1838ec782b2162c7b31c53f695fc327e"
+      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",
@@ -445,7 +445,7 @@
     {
       "packageName": "@cinatra-ai/wordpress-mcp-connector",
       "repo": "cinatra-ai/wordpress-mcp-connector",
-      "resolvedSha": "4424a5107c939e9cd8a41415f8fbeaac13c95e38"
+      "resolvedSha": "93dbf335f79f0dba566bfd573cf0610415d5d235"
     },
     {
       "packageName": "@cinatra-ai/wordpress-widget-chat-skill",

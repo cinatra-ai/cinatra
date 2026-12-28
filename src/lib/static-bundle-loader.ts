@@ -35,6 +35,8 @@ import {
 // cinatra#2762: what this loader puts in service, recorded where the version is
 // known. Descriptive only — nothing gates on it.
 import { recordServingImplementation } from "@/lib/extension-capabilities-registry";
+// cinatra#4893: when a load attempt counts as registered.
+import { createRegistrationCommits } from "@/lib/extension-capabilities-registry";
 
 /**
  * Split-brain guard — the StaticBundleLoader lifecycle gate, now a STRICT
@@ -205,6 +207,8 @@ function recordBundledActivations(
 /** The activation options BOTH the boot pass and the targeted reactivation seam
  *  use, so a package reactivated on its own is wired exactly as boot wires it. */
 function staticActivationOptions() {
+  // cinatra#4893: one set per pass; `ctx.mcp.readStoredFile` works from the commit on.
+  const registrationCommits = createRegistrationCommits();
   return {
     // A `guardedOptional` server entry whose module is absent post-build
     // resolves the standardized degraded result — convert it to a THROWN
@@ -229,10 +233,13 @@ function staticActivationOptions() {
     // validated inside `createExtensionHostContext` before the settings/secrets
     // ports are wired.
     makeContext: (packageName, grantedPorts, record) =>
-      createExtensionHostContext(packageName, grantedPorts, {
-        envOverrides: record.envOverrides,
-        resolution: record.resolution,
-      }, { imageCode: true }),
+      createExtensionHostContext(
+        packageName,
+        grantedPorts,
+        { envOverrides: record.envOverrides, resolution: record.resolution },
+        { imageCode: true, registration: registrationCommits.begin(record) },
+      ),
+    onRegisterSettled: (record, registered) => registrationCommits.settle(record, registered),
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared
     // sdkAbiRange? Unpinned ranges permit; a declared-but-incompatible range
     // (or a host below the range floor) is refused before any extension code runs.
