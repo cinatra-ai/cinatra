@@ -35,6 +35,7 @@ vi.mock("@/lib/nango-system", () => ({ importNangoConnection: vi.fn(), ensureNan
 vi.mock("@/lib/connector-client-providers", () => ({}));
 vi.mock("@/lib/openai-connection-store", () => ({}));
 
+// red-first-expect: to throw error including 'redirect /configuration/llm?error=pro
 it("returns to the page with the code of the notice and writes nothing", async () => {
   const form = new FormData();
   form.set("provider", "gemini");

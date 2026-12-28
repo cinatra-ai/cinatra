@@ -109,6 +109,7 @@ describe("updateDefaultLlmProvider", () => {
 
   const notActive = "The provider was not changed: its connector is not installed or active.";
 
+  // red-first-expect: promise resolved "undefined" instead of rejecting
   it("refuses a provider whose connector is not active, without an audit row and without a write", async () => {
     deactivateConnectors();
     await expect(updateDefaultLlmProvider({ actor: platformAdmin(), provider: "gemini" })).rejects.toThrow(notActive);
