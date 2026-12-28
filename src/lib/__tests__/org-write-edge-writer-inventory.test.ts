@@ -229,8 +229,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
       // cinatra#7964: close a lost answer, insert the new one and its question,
-      // renew, end, change an ended one, note a tool that ran, ask to stop.
-      "src/lib/assistant-answer-store.ts": 8,
+      // renew, end, change an ended one, note a tool that ran, two for a reader, ask to stop.
+      "src/lib/assistant-answer-store.ts": 10,
       "src/lib/thread-write-version.ts": 1,
     });
   });
@@ -349,7 +349,7 @@ describe("newly registered stores — writer-set lockstep", () => {
 
   it("the running answer and the version of a conversation: every DML export stays registered (cinatra#7964)", () => {
     const pinned: Record<string, string[]> = {
-      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteRanTool", "requestAnswerStop"],
+      "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "changeEndedAnswer", "checkAnswer", "endAnswer", "noteRanTool", "readAgain", "requestAnswerStop", "stopReading"],
       "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
