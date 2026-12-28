@@ -14,8 +14,8 @@ import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 // /assets/media surface is purged. The single-write-path invariant test
 // asserts `artifact-creation.ts` is the SOLE writer entry point.
 const GENERIC_ARTIFACT_TYPE = "@cinatra-ai/artifact:object";
-const PACK_TYPE = "@cinatra-ai/pdf-artifact:document";
-const PACK_EXT = "@cinatra-ai/pdf-artifact";
+const PACK_TYPE = "@example/paged-file-artifact:document";
+const PACK_EXT = "@example/paged-file-artifact";
 
 /** Register a synthetic isArtifact PACK type so `artifactObjectTypeIds()`
  *  admits it (the A3 base-pack shape). registerAllObjectTypes is mocked no-op,

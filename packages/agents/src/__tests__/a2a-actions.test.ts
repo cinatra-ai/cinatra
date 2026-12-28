@@ -38,7 +38,7 @@ describe("sendAgentBuilderMessage external branch", () => {
     expect(source).toMatch(/createExternalA2AClient/);
   });
 
-  it("a2a-actions.ts resolves external credentials via @cinatra-ai/nango-connector", () => {
+  it("a2a-actions.ts resolves external credentials from the saved connection", () => {
     const source = readFileSync(
       path.resolve(__dirname, "..", "a2a-actions.ts"),
       "utf8",

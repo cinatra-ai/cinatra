@@ -64,10 +64,6 @@ vi.mock("@cinatra-ai/skills", () => ({
   }),
 }));
 
-vi.mock("@cinatra-ai/anthropic-connector", () => ({
-  getConfiguredAnthropicConnection: () => Promise.resolve(null),
-}));
-
 vi.mock("@cinatra-ai/notifications/server", () => ({
   safeEmitAgentCreationProgress: mockSafeEmit,
 }));
