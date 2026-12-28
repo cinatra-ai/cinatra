@@ -1289,12 +1289,17 @@ Next stage.
 ### `pack-named-value-in-core` (cinatra#4866)
 
 Core writes no name after an installed agent, artifact or skill: no job, tool, alias, purpose or
-settings key that starts with the name of its package. `"blog-post-wordpress-draft-creation"` in
+settings key that starts with the complete short name of its package. `"blog-post-wordpress-draft-creation"` in
 core is a name of the blog family; the family declares it, and core reads the declaration.
 
-The words come from the two extension locks, as for `pack-named-core-tool`: two or more leading
-words of a package name (`blog-post-artifact` gives `blog post` and `blog post artifact`). One word
-alone (`blog`) is never enough.
+The words come from the two extension locks: the complete short name of a package, with or without
+its kind, when that name has two or more words (`blog-post-artifact` gives `blog post` and
+`blog post artifact`). Two readings of `pack-named-core-tool` are left out here, because core uses
+such words for things of its own: the first words of a longer name (`email body` of
+`email-body-matcher-skill`), and a name of one word with its kind (`image artifact`).
+
+The complete short name counts also when its words are ordinary: `"web-research-status"` in core
+reads as a name of the web research agent. Core has no such text when this rule lands.
 
 What the check reads. The files of the leaf rule (`scanPackLeafLiterals`). A name counts when it
 starts with those words, joined by `_` or `-`, and goes on with another `_` or `-`. One finding per
@@ -1305,23 +1310,30 @@ name and file.
 | `"maple_notes_sync"`, `'maple-notes-sync'` or the same between backticks, at any place | yes |
 | `{ maple_notes_sync: 1 }` and `{ "maple-notes-sync": 1 }` | yes |
 | `` `maple-notes-sync-${id}` `` and `` `maple-notes-${id}` ``, by the piece before the first `${` | yes |
+| `"maple-draft-count"` for a package `maple-draft-matcher-skill`, its first words only | no |
+| `"maple-artifact-preview"` for a package `maple-artifact`, one word and the kind | no |
 | `"maple-notes"`, exactly the words | no; exact skill names are cinatra#7327 |
 | `"maple-notes-agent"`, the whole package name | no; `pack-slug-in-core` reads it |
 | `"run_maple_notes_sync"`, the words later in the name | no |
-| `"maplenotes_sync"`, `"maple_notesbook"`, `"mapleNotesSync"` | no |
+| `"maplenotes_sync"`, `"maple_notesbook"`, `"mapleNotesSync"`, `"MAPLE_NOTES_SYNC"` | no |
+| `"maple-notes:sync"`, another sign after the words | no |
 | A text with a space, for example a message or a statement in SQL | no |
-| Text between JSX tags, a comment, an identifier, a member of a type | no |
-| A name of a connector package, for example `quill-mail-connector` | no |
+| Text between JSX tags, a comment, an identifier, an unquoted member of a type | no |
+| A name of a connector package, for example `quill-mail-connector`, also when it is longer than the agent's (`maple-notes-hub-connector` and `"maple_notes_hub_sync"`) | no |
 
 Connectors are left out because they are named after an outside system, which the vendor rules read,
 or with ordinary words such as `mcp-server`. A name that an older pack rule reports in the same file
 (a tool name of `pack-named-core-tool-table`, a step kind of `pack-step-kind-in-core`) stays with
-that rule. A quoted member of a type union is a string literal and is read.
+that rule. A quoted member of a type or of a type union is a string literal and is read.
 
 Next stage.
 
+- The first words of a longer package name, and a name of one word with its kind. Five places on main
+  have such a name: `media_feed_podcast_list` and `media_feed_youtube_list` in core's access table,
+  the boot phases `dashboard-artifact-twin-backfill` and `dashboard-artifact-twin-writer-wiring`, and
+  the settings key `wordpress_widget_auth`. This needs a way to tell them from ordinary words.
 - A name after a connector package whose words are no ordinary words.
-- The words later in a name.
+- The words later in a name, names in upper case, and another sign after the words.
 - A registered background job that nothing queues.
 
 ### `vendor-short-name-in-core-name` (cinatra#5357, stage 1)

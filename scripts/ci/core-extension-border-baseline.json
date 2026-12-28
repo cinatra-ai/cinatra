@@ -729,16 +729,6 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "src/lib/authz/inventory-augment.ts::media_feed_podcast_list",
-      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/authz/inventory-augment.ts::media_feed_youtube_list",
-      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish",
       "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
     },
@@ -764,23 +754,8 @@
     },
     {
       "rule": "pack-named-value-in-core",
-      "key": "src/lib/boot/phases/core-boot.ts::dashboard-artifact-twin-backfill",
-      "reason": "A boot phase that writes artifacts of the dashboard package. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/boot/phases/core-boot.ts::dashboard-artifact-twin-writer-wiring",
-      "reason": "A boot phase that wires the writer of artifacts of the dashboard package. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
       "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
       "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/widget-auth-provider.ts::wordpress_widget_auth",
-      "reason": "The settings key of the widget sign-in of one site connector. It stood in core when this rule landed (cinatra#4866). cinatra#4520 removes it."
     },
     {
       "rule": "pack-shaped-core-domain",

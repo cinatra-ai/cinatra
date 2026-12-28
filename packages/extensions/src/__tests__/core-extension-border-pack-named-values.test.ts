@@ -13,7 +13,7 @@ vi.setConfig({ testTimeout: 180_000 });
 const RULE = "pack-named-value-in-core";
 const REPO_ROOT = path.join(__dirname, "..", "..", "..", "..");
 const LEDGER = path.join(REPO_ROOT, "scripts", "ci", "core-extension-border-baseline.json");
-const PACKS = ["maple-notes-agent", "harbor-chart-artifact", "reed-writing-skill", "quill-mail-connector", "maple-notes-hub-connector"];
+const PACKS = ["maple-notes-agent", "harbor-chart-artifact", "reed-writing-skill", "quill-mail-connector", "maple-notes-hub-connector", "email-body-matcher-skill", "image-artifact"];
 const FILE = "src/lib/x.ts";
 
 type Finding = { rule: string; file: string; line: number; detail: string };
@@ -75,6 +75,7 @@ describe("core/extension border: names written after a pack", () => {
     ["a property value", 'register({ name: "maple_notes_sync", fields: {} });', "maple_notes_sync"],
     ["a comparison", 'if (tool === "maple_notes_sync") run();', "maple_notes_sync"],
     ["a quoted type member", 'type Job = "maple-notes-sync" | "other";', "maple-notes-sync"],
+    ["a quoted member of a type", 'type Row = { "maple-notes-sync": string };', "maple-notes-sync"],
     ["an object key", "const roles = { maple_notes_sync: 1 };", "maple_notes_sync"],
     ["a quoted object key", 'const roles = { "maple-notes-sync": 1 };', "maple-notes-sync"],
     ["the first piece of a template", "const id = `maple-notes-sync-${run}`;", "maple-notes-sync-${}"],
@@ -92,6 +93,12 @@ describe("core/extension border: names written after a pack", () => {
 
   it.each([
     ["exactly the words", 'const a = "maple-notes";'],
+    ["the first words of a longer name, as a field", "const mail = { email_body_html: 1 };"],
+    ["the first words of a longer name, as a text", 'const a = "email-body-preview";'],
+    ["a name of one word with its kind", 'const id = "image-artifact-preview";'],
+    ["another sign after the words", 'const a = "maple-notes:sync";'],
+    ["upper case", "const jobs = { MAPLE_NOTES_SYNC: 1 };"],
+    ["an unquoted member of a type", "type Row = { maple_notes_sync: string };"],
     ["the words later in the name", 'const a = "run_maple_notes_sync";'],
     ["one word of the package", 'const a = "maple_sync";'],
     ["a longer last word", 'const a = "maple_notesbook_sync";'],
@@ -130,6 +137,14 @@ describe("core/extension border: names written after a pack", () => {
       `pack-named-core-tool-table ${FILE}:1 maple_notes_sync`,
       `${RULE} ${FILE}:7 maple_notes_other`,
     ]);
+  });
+
+  it("leaves a step kind to its rule", () => {
+    const file = "packages/agents/src/kinds.ts";
+    const table = 'const RENDERER_KIND_TABLE: Readonly<Record<string, { renderer: string }>> = { "maple-notes-picker": { renderer: "x" } };\n';
+    const found = pack({ [file]: `${table}export const other = "maple-notes-other";\n` }).map((f) => f.split(" (")[0]);
+    // red-first-expect: to deeply equal
+    expect(found.sort()).toEqual([`${RULE} ${file}:2 maple-notes-other`, `pack-step-kind-in-core ${file}:1 maple-notes-picker`]);
   });
 
   it("finds on the product's own tree exactly the recorded places, each with its issue or the reason it stays", () => {

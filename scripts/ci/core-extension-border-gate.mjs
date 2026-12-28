@@ -263,8 +263,9 @@
 // TypeScript parser, not from the authz inventory. See the border document.
 //
 // PACK-NAMED VALUES (cinatra#4866, rule `pack-named-value-in-core`): a whole text, a template or an
-// object key of core that starts with the leading words of a pinned agent, artifact or skill package
-// and goes on with `_` or `-`, such as a job, tool or alias name. See the border document.
+// object key of core that starts with the complete short name (two or more words) of a pinned agent,
+// artifact or skill package and goes on with `_` or `-`, such as a job, tool or alias name. See the
+// border document.
 //
 // BRAND ICON IMPORTS (cinatra#4517, rule `brand-icon-import-in-core`): a vendor mark that core
 // imports from a brand icon package (scripts/ci/lib/brand-icon-packages.mjs), one entry per file and
@@ -1117,15 +1118,30 @@ export function scanCoreToolTables({ files, packs, readText, repoRoot }) {
 /** `pack-named-value-in-core` (cinatra#4866): the rule id of a name that core writes after a pack. */
 export const PACK_NAMED_VALUE_RULE = "pack-named-value-in-core";
 
+/** The complete short name of every package, `_`-joined, with and without its kind:
+ *  `@cinatra-ai/lint-policy-agent` gives `lint_policy` and `lint_policy_agent`. A short name of one
+ *  word gives nothing (`image-artifact`), and a name's first words alone give nothing (`email_body`
+ *  of `email-body-matcher-skill`): both are ordinary words that core uses for things of its own. */
+function packFullNames(packs) {
+  const out = new Set();
+  for (const p of packs) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const stem = leaf.replace(ROLE_SUFFIX_RE, "");
+    if (!stem.includes("-")) continue;
+    for (const name of [stem, leaf]) out.add(name.replaceAll("-", "_"));
+  }
+  return out;
+}
+
 /** The reader of names written after a pinned pack: `(value) => words | null`. The words are the
- *  longest run of two or more leading words of a package name (packNameTokens) that `value` starts
- *  with, joined by `_` or `-`, when another `_` or `-` follows them. A run that only a connector's
- *  name gives is no answer: connectors are named after outside systems or with ordinary words
- *  (`mcp-server`), and the vendor rules read them. `reader.mayHold(text)` is the cheap skip. */
+ *  longest complete short name (packFullNames) that `value` starts with, joined by `_` or `-`,
+ *  when another `_` or `-` follows them. A name that only a connector gives is no answer: connectors
+ *  are named after outside systems or with ordinary words (`mcp-server`), and the vendor rules read
+ *  them. `reader.mayHold(text)` is the cheap skip. */
 function packNamedValueReader(packs) {
   const names = [...packs];
-  const read = packNameTokens(names.filter((name) => !name.endsWith("-connector")));
-  const runs = [...packNameTokens(names)].sort((a, b) => b.length - a.length || a.localeCompare(b));
+  const read = packFullNames(names.filter((name) => !name.endsWith("-connector")));
+  const runs = [...packFullNames(names)].sort((a, b) => b.length - a.length || a.localeCompare(b));
   if (read.size === 0) return Object.assign(() => null, { mayHold: () => false });
   const run = `(${runs.map((t) => t.split("_").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[_-]")).join("|")})`;
   const start = new RegExp(`^${run}(?![A-Za-z0-9])`);
