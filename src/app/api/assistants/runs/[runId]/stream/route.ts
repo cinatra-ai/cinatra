@@ -2,6 +2,7 @@ import "server-only";
 
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { findAssistantTurnByRunId, getAssistantThread } from "@/lib/assistant-thread-store";
+import { readFromElsewhere } from "@/lib/assistant-runtime/answer-run";
 import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
@@ -207,6 +208,14 @@ export async function GET(request: Request, context: RouteContext) {
   const fromId =
     rawLastEventId && /^\d+-\d+$/.test(rawLastEventId) ? rawLastEventId : undefined;
 
+  // Ends the reading: the reader went away, or the answer was closed (or its server is
+  // gone) and its log has no end (cinatra#7964). Then this stream just closes, and the
+  // reader looks at the stored conversation. Until then it counts as a reader of the
+  // answer, which so keeps its place in the conversation.
+  const tail = new AbortController();
+  if (request.signal.aborted) tail.abort();
+  request.signal.addEventListener("abort", () => tail.abort(), { once: true });
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -235,8 +244,9 @@ export async function GET(request: Request, context: RouteContext) {
       request.signal.addEventListener("abort", onAbort, { once: true });
 
       try {
+        void readFromElsewhere(decodedRunId, tail.signal).then(() => tail.abort());
         for await (const { id, event } of subscribeToAgUiEventsWithId(decodedRunId, {
-          signal: request.signal,
+          signal: tail.signal,
           fromId,
         })) {
           if (closed) break;
@@ -259,8 +269,12 @@ export async function GET(request: Request, context: RouteContext) {
         );
       } finally {
         request.signal.removeEventListener("abort", onAbort);
+        tail.abort();
         finish();
       }
+    },
+    cancel() {
+      tail.abort();
     },
   });
 
