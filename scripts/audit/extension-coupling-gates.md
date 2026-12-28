@@ -2668,8 +2668,8 @@ The rules the helper holds for every gate:
 - **Fail closed**: on a pull request's or a merge group's run a base that cannot be read fails the
   gate with a line that names the reason — a flag-like or malformed reference, a merge
   group's event file that is unreadable or names no base commit,
-  a reference that does not resolve, a floor file that is not on the base, a
-  base copy that does not parse. The guard never passes in silence.
+  a reference that does not resolve, a floor file that is not on the base or
+  cannot be read there, a base copy that does not parse. The guard never passes in silence.
 - **Shrinking passes**: a lowered count, a removed stale item or a removed
   package is never growth.
 - **A base that moved** (cinatra#5743): growth against the base's head is
@@ -2991,7 +2991,7 @@ SANCTIONED extension→host paths, each grant- or contract-guarded:
   no SDK type import is needed to compile against an older host.
 - **Frozen pure-data contract ids** (queue names, config keys): inlined
   connector-local constants documented as serialization contracts (e.g. the
-  `twenty-pointer-repair` job name), with the host registry
+  `crm-pointer-repair` job name), with the host registry
   (`BACKGROUND_JOB_NAMES`, …) staying the single authority.
 
 ## Scanner correctness (historical)
