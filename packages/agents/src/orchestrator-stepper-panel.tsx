@@ -1121,6 +1121,13 @@ function HitlApprovalCard({
       interruptContext.values,
       nextBuffered,
     );
+    // cinatra#3380 — on a mid-run gate, a key the gate declares and the renderer
+    // wrote is sent as the renderer wrote it, over approved, approvedAt and every
+    // lift above; the wrap below goes around it, so a declared `userResponse`
+    // keeps its files (cinatra#7570).
+    if (isMidRunHitl) {
+      nextBuffered = withDeclaredRendererValues(renderSchema, answered, nextBuffered);
+    }
     // Wrap the legacy `userResponse` text with the WayFlow envelope when
     // paperclip attachments are pending. Skip wrap for setup gates because the
     // server path doesn't read userResponse there; only enter the wrap when
@@ -1137,12 +1144,6 @@ function HitlApprovalCard({
         nextBuffered,
         pendingAttachmentsRef.current,
       );
-    }
-    // cinatra#3380 — on a mid-run gate, a key the gate declares and the renderer
-    // wrote is sent as the renderer wrote it, over approved, approvedAt and every
-    // lift and wrap above.
-    if (isMidRunHitl) {
-      nextBuffered = withDeclaredRendererValues(renderSchema, answered, nextBuffered);
     }
     let didApprove = false;
     try {

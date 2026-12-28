@@ -1354,8 +1354,8 @@ export function AgenticRunPanel({
         );
       }
       // The person's answer is put into the text the run resumes with
-      // (cinatra#5649), for every road into this submit; an answer put into
-      // words here takes the pending attachments with it.
+      // (cinatra#5649), for every road into this submit, and the pending
+      // attachments go with it (cinatra#7570).
       const asking = latestHitlContextRef.current;
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,

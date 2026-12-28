@@ -17,7 +17,9 @@
  *   - the text typed into the free box of a question that describes no fields
  *     is the text the run resumes with, word for word (cinatra#6168);
  *   - so is what stands in the form drawn for a missing component when the
- *     page's own Continue is pressed, and the changed content of a JSON box.
+ *     page's own Continue is pressed, and the changed content of a JSON box;
+ *   - a file attached on the run page goes with the answer, whatever the step's
+ *     field is named (cinatra#7570).
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -168,6 +170,16 @@ vi.mock("../run-recommendation-actions", () => ({
 vi.mock("../run-name-actions", () => ({
   ensureOrCheckRunNameAction: vi.fn(async () => ({ ok: true, title: "Run 1" })),
 }));
+// The page's window is what a file is attached in: it hands the file to the screen through what the screen registers.
+const windowScreen = vi.hoisted(() => ({
+  current: null as null | { onSubmit: (prompt: string, attachments?: never[]) => Promise<void> },
+}));
+vi.mock("../run-window-screen-context", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  useRunWindowScreen: (registration: typeof windowScreen.current) => {
+    windowScreen.current = registration;
+  },
+}));
 vi.mock("../use-runtime-field-renderer-bindings", () => ({
   useRuntimeFieldRendererBindings: () => ({ bindings: {}, loading: false }),
 }));
@@ -197,6 +209,7 @@ import { carryGateAnswer, GATE_ANSWER_MISSING_TEXT } from "../hitl-gate-submit";
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
+import { choiceRetryPayload } from "../orchestrator-gate-predicate";
 import { requireAnswerToPausedGate } from "../review-task-actions";
 
 const MARKER = "[Approved by operator]";
@@ -733,5 +746,119 @@ describe("the server never turns a missing answer into an approval", () => {
     const gate = await import("../hitl-gate-submit");
     expect(() => gate.readApproveOutcome({ ok: false, answerMissing: true })).toThrow(/no answer arrived.*still open/);
     expect(gate.gateSubmitFailureText(new gate.GateAnswerMissingError())).toBe(gate.GATE_ANSWER_MISSING_TEXT);
+  });
+});
+
+// A FILE GOES WITH THE ANSWER, WHATEVER THE FIELD IS NAMED (cinatra#7570). The run page and its stepper are where a
+// person can attach a file to an answer; the conversation card has no place for one.
+const ATTACHED = {
+  artifactId: "file-1",
+  representationRevisionId: "file-rev-1",
+  digest: "sha256:0",
+  mime: "text/plain",
+  originKind: "upload",
+};
+const withFile = (words: string) => JSON.stringify({ text: words, attachments: [ATTACHED] });
+/** Attaches the file as the page's window does: beside a message to the assistant. */
+async function attachFile() {
+  await waitFor(() => expect(windowScreen.current).not.toBeNull());
+  await act(async () => {
+    // The assistant is not reached here; the file waits for the answer all the same.
+    await windowScreen.current!.onSubmit("See the file", [ATTACHED] as never[]).catch(() => undefined);
+  });
+}
+/** The questions of steps whose one field is the text the run resumes with, and one that is named otherwise. */
+const ADDRESS = { type: "object", properties: { userResponse: { type: "string", title: "Address", "x-required": true } } };
+const ONE_WORDS_FIELD: Array<[string, string, unknown]> = [
+  ["a required address", "userResponse", ADDRESS],
+  ["a longer text", "userResponse", { type: "object", properties: { userResponse: { type: "string", title: "Text", "x-multiline": true, "x-required": true } } }],
+  ["a review note", "userResponse", { type: "object", properties: { userResponse: { type: "string", title: "Review" } }, required: ["userResponse"] }],
+  ["a field with another name", "topic", ONE_FIELD],
+];
+
+describe.each(SURFACES.filter(([name]) => name !== "conversation card"))("%s: a file attached to an answer", (surface, draw) => {
+  beforeEach(() => {
+    windowScreen.current = null;
+  });
+
+  // red-first-pin: run panel: the run receives the words and the file: a required address
+  // red-first-pin: run panel: the run receives the words and the file: a longer text
+  // red-first-pin: run panel: the run receives the words and the file: a review note
+  it.each(ONE_WORDS_FIELD)(`${surface}: the run receives the words and the file: %s`, async (_what, field, schema) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+    draw();
+    await attachFile();
+    await fill({ [field]: "Two words" });
+    await pressContinue();
+    expect(sentText()).toBe(withFile("Two words"));
+  });
+
+  it.each(ONE_WORDS_FIELD)(`${surface}: without a file the run receives the words alone: %s`, async (_what, field, schema) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+    draw();
+    await fill({ [field]: "Two words" });
+    await pressContinue();
+    expect(sentText()).toBe("Two words");
+  });
+
+  // red-first-pin: run panel: the page's own Continue sends the words and the file
+  // red-first-pin: stepper: the page's own Continue sends the words and the file
+  it(`${surface}: the page's own Continue sends the words and the file`, async () => {
+    // A component that writes the value its step declares; the page's own Continue sends it.
+    const WRITES = "@cinatra-test/drawn-agent:output";
+    fieldRendererRegistry.register({
+      id: WRITES,
+      priority: 100,
+      a2uiTranslator: "drafts-output",
+      condition: (_f: string, _s: unknown, ctx: { xRenderer?: string }) => ctx.xRenderer === WRITES,
+      renderer: (({ onChange }: { onChange: (v: unknown) => unknown }) => (
+        <Button type="button" onClick={() => void onChange({ userResponse: "Two words" })}>
+          Write it
+        </Button>
+      )) as never,
+    });
+    ask(WRITES, ADDRESS);
+    draw();
+    await attachFile();
+    await waitFor(() => expect(document.body.textContent).toContain("Write it"));
+    fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Write it")!);
+    await pressContinue();
+    expect(sentText()).toBe(withFile("Two words"));
+  });
+
+  // red-first-pin: run panel: a send that fails keeps the file for the next press
+  it(`${surface}: a send that fails keeps the file for the next press`, async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ADDRESS);
+    draw();
+    await attachFile();
+    await fill({ userResponse: "Two words" });
+    flow.claim.mockRejectedValueOnce(new Error("the claim could not be written"));
+    await pressContinue();
+    expect(flow.claim).toHaveBeenCalledTimes(2);
+    expect(sentText()).toBe(withFile("Two words"));
+  });
+});
+
+describe("carryGateAnswer: files beside an answer that already has its words", () => {
+  const carry = (payload: unknown, attachments: unknown[] = [ATTACHED]) =>
+    carryGateAnswer({ reviewTaskId: TASK, schema: ADDRESS, payload, attachments: attachments as never[] });
+
+  // red-first-pin: the words and the note each take the files, and keep every other key
+  it("the words and the note each take the files, and keep every other key", () => {
+    expect(carry({ userResponse: " a b ", kept: 1 })).toEqual({ userResponse: withFile(" a b "), kept: 1 });
+    // A form's own answer can read as an object with a text; without files in it, it holds none yet.
+    expect(carry({ userResponse: '{"text":"a"}' })).toEqual({ userResponse: withFile('{"text":"a"}') });
+    expect(carry({ approvalNote: " a b " })).toEqual({ approvalNote: " a b ", userResponse: withFile("a b") });
+  });
+
+  it("an answer without files, one that carries its files already and a Try again are the same payload", () => {
+    for (const [payload, files] of [
+      [{ userResponse: "a b" }, []],
+      [{ approvalNote: "a b" }, []],
+      [{ userResponse: withFile("a b") }, [ATTACHED]],
+      [choiceRetryPayload("again"), [ATTACHED]],
+    ] as Array<[Record<string, unknown>, unknown[]]>) {
+      expect(carry(payload, files)).toBe(payload);
+    }
   });
 });
