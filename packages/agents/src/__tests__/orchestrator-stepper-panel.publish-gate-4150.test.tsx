@@ -392,8 +392,10 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(container.querySelectorAll(CARD)).toHaveLength(1);
     // The settled record stands ABOVE the working surface, never in its place.
     expect(container.textContent).toContain(WORKING);
-    const box = container.querySelector('[data-slot="card-title"]')!;
-    expect(container.querySelector(CARD)!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const closed = container.querySelector(CARD)!;
+    const box = container.querySelector('[data-slot="card-title"]')!.closest('[data-slot="card"]')!;
+    expect(box.contains(closed), "The closed card stands inside the box").toBe(false);
+    expect(closed.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // cinatra#7954: the box under the closed card names a listed step, and never shows a number. A run works on the listed
@@ -411,6 +413,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     ["after Allow, without listed steps", [], "approved", "Running"],
     ["at a listed step", [SETUP, DRAFT], "none", "Draft"],
     ["at a listed step without a name", [SETUP, { ...DRAFT, label: "" }], "none", "Running"],
+    ["at a listed step whose name is only spaces", [SETUP, { ...DRAFT, label: "   " }], "none", "Running"],
     ["past the last listed step", [SETUP], "none", "Running"],
     ["without listed steps", [], "none", "Running"],
   ])("the title of the box of a run %s", async (_case, stepperSteps, state, title) => {
@@ -425,10 +428,14 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(titleOf(container), "The box names the running step").toBe(title);
   });
 
-  it.each([["after Allow", "approved", "Paused"], ["at a listed step", "none", "Draft"]])("the title of the box of a run paused %s", async (_case, state, title) => {
+  it.each([
+    ["after Allow", "approved", "Draft", "Paused"],
+    ["at a listed step", "none", "Draft", "Draft"],
+    ["at a listed step whose name is only spaces", "none", "   ", "Paused"],
+  ])("the title of the box of a run paused %s", async (_case, state, label, title) => {
     runs("running");
     publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
-    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, { ...DRAFT, label }] });
     expect(publishStateMock, "The decision was read").toHaveBeenCalled();
     await act(async () => {
       fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === "Pause")!);

@@ -3293,7 +3293,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // icon, message and button, so they agree between a click on Pause or Resume and the stream's answer.
   const listedStep =
     publishRead.state?.state === "approved" ? undefined : stepperSteps.find((s) => s.index === spinnerStepIndex);
-  const spinnerLabel = listedStep?.label || (isPaused && !isResuming ? "Paused" : "Running");
+  const spinnerLabel = listedStep?.label.trim() || (isPaused && !isResuming ? "Paused" : "Running");
 
   // ---------------------------------------------------------------------------
   // Progress message — shown below spinner label in SpinnerCard
