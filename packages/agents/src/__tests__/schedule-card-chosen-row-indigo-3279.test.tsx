@@ -302,6 +302,8 @@ describe("the schedule card's chosen row", () => {
     row.closest('[data-conformance-id="schedule-proposal-card"]')!.setAttribute("data-theme", "retro");
     expect(retroRules(row)).toContain("border-color: var(--indigo-ink)");
     expect(retroRules(row)).toContain("background-color: color-mix(in oklab, var(--indigo-ink) 5%, transparent)");
+    expect(retroRules(disc)).toMatch(/(^|[;\s])border: 2px solid /);
+    expect(retroRules(disc)).toMatch(/(^|[;\s])background-color: transparent;/);
     expect(retroRules(disc)).toContain("border-color: var(--indigo-ink)");
     expect(retroRules(dot)).toContain("background-color: var(--indigo-ink)");
   });
