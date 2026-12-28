@@ -1836,7 +1836,8 @@ The ids come from the pinned extensions, and each has several words:
 - a key of `cinatra.secretSettingsFields` in which `_` or `-` joins at least two words;
 - a connector's package name (scope and `-connector` or `-connectors` suffix dropped, hyphens
   written as underscores), when one of its words is the name of an outside host that the
-  connector's own code names.
+  connector's own code names, as a whole address or as the fixed start of a template up to
+  the slash after the host.
 
 An id of one word is not read. A connector name of ordinary words, such as a protocol or a
 kind of server, names no outside host, so core may use it as an ordinary key. Exact vendor,

@@ -9159,7 +9159,8 @@ describe("core/extension border — vendor-connection-key-name-in-core", () => {
 
 describe("core/extension border — settings-id-key-in-core", () => {
   const packages = ["@example-org/nib-connector", "@example-org/quill-ink-connector", "@example-org/leaf-artifact",
-    "@example-org/lamp-post-connector"];
+    "@example-org/lamp-post-connector", "@example-org/wren-connectors", "@example-org/moss-pad-connector",
+    "@example-org/fern-box-connector"];
   const names = new Map(["relay_vault", "quill_ink"].map((id, i) => [id, { packages: [packages[i]] }]));
   const scan = (code: string, file = "src/table.ts", derive = false) =>
     withDeclaredTree(packages, {
@@ -9171,10 +9172,16 @@ describe("core/extension border — settings-id-key-in-core", () => {
         name: packages[0], cinatra: { secretSettingsFields: Object.fromEntries(
           ["relay_vault", "token", "_default", "-x", "a_", "__"].map((id) => [id, ["token"]])) },
       }),
-      "extensions/example-org/nib-connector/src/index.ts": 'export const API = "https://api.nib-works.dev/v1";',
       "extensions/example-org/quill-ink-connector/package.json": JSON.stringify({ name: packages[1] }),
       "extensions/example-org/quill-ink-connector/src/index.ts": 'export const API = "https://api.quill-works.dev/v1";',
       "extensions/example-org/lamp-post-connector/package.json": JSON.stringify({ name: packages[3] }),
+      // One word, with its outside host; the plural suffix gives it no vendor name.
+      "extensions/example-org/wren-connectors/package.json": JSON.stringify({ name: packages[4] }),
+      "extensions/example-org/wren-connectors/src/index.ts": 'export const API = "https://api.wren-works.dev/v1";',
+      "extensions/example-org/moss-pad-connector/package.json": JSON.stringify({ name: packages[5] }),
+      "extensions/example-org/moss-pad-connector/src/index.ts": "export const item = (id: string) => `https://api.moss-works.dev/items/${id}`;",
+      "extensions/example-org/fern-box-connector/package.json": JSON.stringify({ name: packages[6] }),
+      "extensions/example-org/fern-box-connector/src/index.ts": "export const item = (path: string) => `https://api.fern-works.dev${path}`;",
       "extensions/example-org/leaf-artifact/package.json": JSON.stringify({
         name: packages[2], cinatra: { artifact: { objectTypes: [{ type: `${packages[2]}:note` }] } },
       }),
@@ -9229,8 +9236,9 @@ describe("core/extension border — settings-id-key-in-core", () => {
   });
 
   it("derives ids of several words: a declared key, and a connector name that carries its outside host", () => {
-    const code = "const flags = { relay_vault: true, quill_ink: true, token: true, nib: true, lamp_post: true };";
-    expect(scan(code, "src/table.ts", true)).toEqual([detail, "quill_ink vs flags (object key)"]);
+    const code = "const flags = { relay_vault: true, quill_ink: true, token: true, nib: true, lamp_post: true, wren: true, moss_pad: true, fern_box: true };";
+    // moss_pad comes from a template whose fixed start holds the host; fern_box has no slash after it.
+    expect(scan(code, "src/table.ts", true)).toEqual([detail, "quill_ink vs flags (object key)", "moss_pad vs flags (object key)"]);
   });
 });
 

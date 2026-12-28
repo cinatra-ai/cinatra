@@ -4975,11 +4975,13 @@ export function endpointHostOf(text) {
 /** The outside hosts an extension's code names: every plain string literal and template without a
  *  substitution of its code files whose endpoint host (endpointHostOf) has a registrable name
  *  (registrableNameOf: not an IP address, not a single label such as `localhost`, not a name RFC 2606
- *  / RFC 6761 reserves). A template with any substitution is not read in this stage, and neither
+ *  / RFC 6761 reserves). A template with a substitution is read only when the caller asks for it
+ *  (`templates`), and then only its first fixed part, when that holds the scheme, the host and the slash
+ *  after it. Not read in this stage are the other templates for the other callers, and neither
  *  are other schemes (`wss:`, `ws:` and others); both are a named next stage. Comments are not read. Tests, the SKIP_DIRS folders and the folders `test`,
  *  `fixtures`, `mocks` and `e2e` are left out; a symlink inside the package is not followed. The
  *  package directory itself must be a real directory, else the rule fails. Returns Map<host, file>. */
-export function extensionOutsideHosts(packageDir) {
+export function extensionOutsideHosts(packageDir, { templates = false } = {}) {
   if (!isRealDirectory(packageDir)) throw vendorReadFailure(`the pinned extension ${packageDir} is not a real directory`);
   const hosts = new Map();
   const files = [];
@@ -4995,7 +4997,9 @@ export function extensionOutsideHosts(packageDir) {
   for (const abs of files.sort()) {
     const sf = ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, false);
     const visit = (n) => {
-      const host = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? endpointHostOf(n.text) : null;
+      const start = templates && ts.isTemplateExpression(n) && /^https?:\/\/[^/?#]+\//i.test(n.head.text) ? n.head.text : null;
+      const text = ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : start;
+      const host = text === null ? null : endpointHostOf(text);
       if (host && registrableNameOf(host) && !hosts.has(host)) hosts.set(host, relative(packageDir, abs).split(sep).join("/"));
       ts.forEachChild(n, visit);
     };
@@ -5084,7 +5088,7 @@ export function deriveSettingsIdShortNames(repoRoot, pinnedPacks, known) {
     const leaf = pkg.replace(/^@[^/]+\//, "");
     const slug = leaf.replace(CONNECTOR_ROLE_RE, "");
     if (slug !== leaf && severalWords(slug)) {
-      const hosts = [...extensionOutsideHosts(join(repoRoot, "extensions", pkg.replace(/^@/, ""))).keys()]
+      const hosts = [...extensionOutsideHosts(join(repoRoot, "extensions", pkg.replace(/^@/, "")), { templates: true }).keys()]
         .map((host) => registrableNameOf(host)).filter(Boolean).map((name) => nameWordParts(name.split(".")[0]));
       if (slug.split("-").some((word) => hosts.some((parts) => carriesShortName(parts, word)))) ids.add(slug.replaceAll("-", "_"));
     }
