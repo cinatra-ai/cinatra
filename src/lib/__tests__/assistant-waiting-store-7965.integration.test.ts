@@ -242,6 +242,10 @@ describe.skipIf(!RUN)("the messages that wait in a conversation", () => {
     expect([pinned(f), pinned(onlyInPage)]).toEqual([true, false]);
     expect((await waiting(thread)).map((m) => m.id)).toEqual(["m-1", "m-2"]);
 
+    // A file belongs to an organization, so without one there is nothing to keep.
+    expect(await add(thread, "m-3", { files: [onlyInPage], org: null })).toBe("added");
+    expect(pinned(onlyInPage)).toBe(false);
+
     await change(thread, "m-1", "page-a", { kind: "delete" });
     expect(pinned(f)).toBe(true);
     // The clean-up may take a file that nobody keeps in the library any more (none of
