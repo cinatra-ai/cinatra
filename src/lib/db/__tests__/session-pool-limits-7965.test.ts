@@ -85,6 +85,21 @@ describe("the pools on the way of a page and of a look", () => {
   });
 });
 
+describe("a pool that two callers name", () => {
+  it("is one pool for the same limits, and never one without them", async () => {
+    const { getPooledDb, poolTimeLimits } = await import("@/lib/db/pooled");
+    const get = (poolConfig: Parameters<typeof getPooledDb>[0]["poolConfig"]) => getPooledDb({ name: "one", poolConfig });
+    const first = get(poolTimeLimits(50));
+    expect(get(poolTimeLimits(50))).toBe(first);
+    const { onConnect, ...numbers } = poolTimeLimits(50);
+    expect(onConnect).toBeTypeOf("function");
+    for (const other of [numbers, { ...numbers, onConnect: () => undefined }, poolTimeLimits(60)]) {
+      expect(() => get(other)).toThrow("already registered with different options");
+    }
+    expect(built).toHaveLength(1);
+  });
+});
+
 describe("the pool of the sessions", () => {
   it.each([[undefined, 30_000], ["12345", 12_345], ["1e10", 3_600_000], ["no number", 30_000]])("waits for a connection and for an answer as long as the shared pools: %s", async (set, limit) => {
     const { options } = await pool(set);

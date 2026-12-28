@@ -104,8 +104,10 @@ function fingerprint(connectionString: string, poolConfig: unknown): string {
   // The connection string can carry credentials; hash-free is fine here because
   // this map never leaves the process and is only string-compared, but keep the
   // value short and non-logged. We compare the resolved DSN + a stable config
-  // shape so two genuinely-identical call sites match.
-  return `${connectionString}::${poolConfig ? JSON.stringify(poolConfig) : ""}`;
+  // shape so two genuinely-identical call sites match. JSON drops a function, so
+  // `onConnect` counts with its text (its numbers stand in the other options).
+  const shape = (_key: string, value: unknown) => (typeof value === "function" ? String(value) : value);
+  return `${connectionString}::${poolConfig ? JSON.stringify(poolConfig, shape) : ""}`;
 }
 
 function assertSameOwner(name: string, fp: string): void {
