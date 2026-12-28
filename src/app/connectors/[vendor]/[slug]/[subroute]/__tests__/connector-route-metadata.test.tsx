@@ -137,3 +137,9 @@ describe("connector metadata and page share an authorized identity", () => {
     expect(ports.redirect).not.toHaveBeenCalled();
   });
 });
+
+it("the connector page loads no setup action bridge", () => {
+  const page = readFileSync(join(process.cwd(), "src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx"), "utf8");
+  // red-first-expect: the page still loads the setup action bridge
+  expect(page, "the page still loads the setup action bridge").not.toContain("connector-setup-action-references");
+});

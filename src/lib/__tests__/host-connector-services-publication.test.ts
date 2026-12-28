@@ -870,6 +870,12 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     expect(twentyActionCalls.disconnect.at(-1)).toBe(disconnectFd);
   });
 
+  it("publishes them without a file that copies action marks onto them", () => {
+    const bridge = path.resolve(__dirname, "..", "connector-setup-action-references.server.ts");
+    // red-first-expect: the setup action bridge still exists
+    expect(fs.existsSync(bridge), "the setup action bridge still exists").toBe(false);
+  });
+
   it("the github/linkedin connection ids are NO LONGER host-published — each owning connector registers its relocated client (cinatra#975 Wave 3)", () => {
     // The ids stay minted in the SDK contract (the connectors register under
     // them; consumers resolve them), but the HOST provider is retired: the
