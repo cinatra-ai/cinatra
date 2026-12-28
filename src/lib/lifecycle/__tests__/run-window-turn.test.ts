@@ -424,6 +424,23 @@ describe("when the model cannot use tools, the window says so", () => {
     },
   );
 
+  it.each([
+    ["the platform tools were lost", { platformToolsUnavailable: true }, ""],
+    ["the model has no tools", { conversationOnly: true }, "\n\nI think it is approved."],
+  ])("a stopped answer says so too when %s", async (_label, capability, rest) => {
+    turnBehaviour = (send) => {
+      send("turn_capability", capability);
+      send("text", { content: "I think it is approved." });
+      send("error", { message: "The answer was stopped." });
+    };
+    const turnKey = "message-key-1";
+    expect(mod.stopRunWindowTurn, "the box has a stop").toBeTypeOf("function");
+    await mod.stopRunWindowTurn({ runId: "run-1", turnKey });
+    const out = await mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt: "approve it for me", turnKey });
+    expect(out.stopped).toBe(true);
+    expect(appended.at(-1)?.text).toBe(`${mod.RUN_WINDOW_TOOL_LESS_NOTICE}${rest}`);
+  });
+
   it("keeps the model's missing-tools claim when no reduction was reported", async () => {
     const answer = "I cannot reach the tools, but I think it is approved.";
     turnBehaviour = (send) => {

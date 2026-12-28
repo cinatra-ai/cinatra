@@ -59,6 +59,7 @@ import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
+import { stopAnswers } from "./stop-answer";
 import {
   saveChatThreadInOrder,
   fetchThreadList,
@@ -630,7 +631,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     try {
       await driveAssistantChatTurn({
         threadId,
-        assistantId,
+        assistantId, promptMessageId: anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null,
         authorUserId,
         // Host-runtime assistant: explicit producer endpoint + selector; @cinatra/default neither. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
@@ -1149,9 +1150,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         canSubmitEmpty={hasActiveEmbed}
         onSubmit={(value) => void sendMessage(value)}
         submitAriaLabel={hasActiveEmbed ? "Save form" : "Send message"}
-        onStop={() => {
-          streams.abortAll();
-        }}
+        onStop={() => stopAnswers(activeThreadId, streams.abortAll())}
         onAttachmentsSelected={handleAttachmentsSelected}
         autosave={autosaveProp}
         remoteChat={remoteChat}
