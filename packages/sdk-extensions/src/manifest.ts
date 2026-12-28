@@ -365,6 +365,16 @@ export type CinatraManifest = {
    */
   consumes?: ConsumedPrimitive[];
 
+  /**
+   * What an agent's flow needs (cinatra#7022): one item per different provider
+   * and capability block of `cinatra/oas.json`, written when the package is
+   * built. States a need only; no model is picked from it.
+   */
+  llmRequirements?: Array<{
+    preferredProvider?: "openai" | "anthropic" | "gemini";
+    capabilityRequired?: "media_input" | "function_tools" | "native_mcp";
+  }>;
+
   // ---- legacy dependency shims (normalized into `dependencies`) ----
   /** @deprecated agent→agent map; normalized into `dependencies`. */
   agentDependencies?: Record<string, string>;

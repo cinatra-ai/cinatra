@@ -51,6 +51,7 @@ import {
 // The AUTHORITATIVE `cinatra.consumes` parser is imported DYNAMICALLY inside
 // carryManifestConsumes (route-graph ratchet: keeps the sdk consumes module
 // off every locked route's static graph); only the erased type rides here.
+import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
 export type PublishAgentPackageInput = BuildAgentPackageInput;
@@ -791,6 +792,9 @@ export async function publishAgentPackageFromGitDir(
   const changelog = input.changelog?.trim() || undefined;
 
   // Build distribution-format package.json (satisfies AgentPackageManifest schema)
+  // Read from the flow that ships, never from the source manifest (cinatra#7022).
+  const llmRequirements = llmRequirementsFromFlow(gitAgentJson);
+
   const distManifest: Record<string, unknown> = {
     name: packageName,
     version: packageVersion,
@@ -831,6 +835,7 @@ export async function publishAgentPackageFromGitDir(
       // agent.json; the registry read (`toSummary`) takes it from this block.
       ...(changelog !== undefined ? { changelog } : {}),
       ...(executionProvider && executionProvider !== "default" ? { executionProvider } : {}),
+      ...(llmRequirements.length > 0 ? { llmRequirements } : {}),
       // Unconditionally force kind + apiVersion on the published manifest.
       // Without normalization, chat-created packages can lack `cinatra.kind`,
       // so the marketplace `?tab=agent` filter excludes them (registry manifest

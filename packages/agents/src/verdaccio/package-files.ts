@@ -1,5 +1,6 @@
 import type { AgentTemplateRecord, AgentVersionRecord } from "../store";
 import type { VerdaccioConfig } from "./config";
+import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
 import {
   AGENT_PACKAGE_FORMAT_VERSION,
   CINATRA_AGENT_MANIFEST_VERSION,
@@ -404,6 +405,11 @@ export function buildAgentPackageFiles(
   const publishedAt = (input.publishedAt ?? new Date()).toISOString();
   const metadata = buildAgentMetadata(input.template, input.version, input);
 
+  // The flow is built first: the manifest states what it needs (cinatra#7022).
+  const oas = buildAgentOasFromTemplate(input.template);
+  const llmRequirements = llmRequirementsFromFlow(oas);
+  if (llmRequirements.length > 0) metadata.llmRequirements = llmRequirements;
+
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
@@ -476,7 +482,7 @@ export function buildAgentPackageFiles(
       // Synthesize the OAS Flow document from the DB template so the published
       // package carries cinatra/oas.json, its one definition file. Without it
       // the post-engineering#378 installer throws; no root agent.json ships.
-      "cinatra/oas.json": `${JSON.stringify(buildAgentOasFromTemplate(input.template), null, 2)}\n`,
+      "cinatra/oas.json": `${JSON.stringify(oas, null, 2)}\n`,
     },
   };
 }
