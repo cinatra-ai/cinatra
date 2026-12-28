@@ -95,10 +95,10 @@ export async function clearRunRunBy(runId: string): Promise<void> {
  * Carry grants held in both lists by current members of the run's organization. Each list
  * keeps its own grantor.
  *
- * ONE STATEMENT reads the lists and the membership and writes both copies, so nothing can change
- * between the reading and the writing, and no lock outlives it. It holds the membership rows
- * until it commits and passes over one whose removal is under way, as the notice does
- * (./run-wait-notifier). It locks no row of the schedule's lists: a removal there never waits.
+ * ONE STATEMENT reads the lists as they stood when it began and writes both copies. It holds
+ * the membership rows until it commits and passes over one whose removal is under way, as the
+ * notice does (./run-wait-notifier). No lock outlives it. It locks no row of the schedule's
+ * lists: a removal there never waits.
  */
 export async function carryCoOwnersToScheduledRun({
   scheduleRunId,
