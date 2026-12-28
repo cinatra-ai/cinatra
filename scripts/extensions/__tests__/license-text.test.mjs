@@ -66,6 +66,23 @@ const brief = (license, files) => found({ license }, files).map((f) => [f.rule, 
 const refused = (file = "LICENSE") => [[REFUSED, file, undefined]];
 const hinted = (file = "LICENSE") => [[HINT, file, "advisory"]];
 
+// The same words with other white space. A copyright line keeps its own line, because it ends there.
+const spaced = (text) => [text.replaceAll(" ", "  "), text.replaceAll(" ", "\t"), text.replace(/\n+/g, "\n\n\n"), text.replace(/ +/g, " \u00a0")];
+/** The words of `text` in lines of at most each width, from one word in a line to one line. */
+const folded = (text) =>
+  [1, 12, 16, 20, 24, 28, 33, 40, 47, 55, 64, 72, 79, 100, 160, Infinity].map((width) => {
+    const lines = [""];
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+      if (lines.at(-1) && lines.at(-1).length + word.length >= width) lines.push(word);
+      else lines.push(`${lines.pop()} ${word}`.trim());
+    }
+    return lines.join("\n");
+  });
+/** `text` with a line break before each place of `word`, one place at a time. */
+const brokenBefore = (text, word) => text.split(word).slice(1).map((_, i) => text.split(word).reduce((all, part, at) => all + (at === i + 1 ? "\n" : "") + word + part));
+const OPEN = APACHE.replace(/^ *Copyright \d.*$/m, "   Copyright [yyyy] [name of copyright owner]");
+const ONE_LINE = (text) => text.replace(/\s+/g, " ");
+
 // Each way in which a whole file is the standard text of a license.
 const STANDARD = {
   MIT: [
@@ -76,12 +93,20 @@ const STANDARD = {
     ["with an ampersand in the name of the owner", `(The MIT License)\n\nCopyright (c) 2026 AT&T\n\n${MIT_BODY}`],
     ["with each title", ...["MIT", "MIT License", "MIT License (MIT)", "The MIT License", "The MIT License (MIT)", "(The MIT License)"].map((title) => `${title}\n${MIT_BODY}`)],
     ["with other line breaks and indents", MIT.replace(/\n(?!\n)/g, "\r\n   "), MIT.replaceAll("\n", "\r"), `\uFEFF${MIT}`, `MIT License\n\n${MIT_BODY.replace(/\s+/g, " ")}`],
+    ["with other spaces, in its title and its copyright line too", ...spaced(MIT), ...spaced(`The MIT License (MIT)\n\nCopyright (c) 2026 Example Org\n\n${MIT_BODY}`)],
+    ["in lines of any width", ...folded(`The MIT License (MIT) ${MIT_BODY}`), ...folded(MIT_BODY).map((body) => `MIT License\nCopyright (c) 2026 Example Org\n${body}`)],
+    ["in one line with its title and its copyright line", ONE_LINE(MIT), `Copyright 2026 Example Org ${MIT_BODY}`, `MIT License Copyright 2026 Example Org\n${MIT_BODY}`, `MIT\nLicense\nCopyright\n2026 Example Org\n${MIT_BODY}`],
   ],
   "Apache-2.0": [
     ["with the appendix", APACHE],
     ["with the open copyright line of the official text", changed(APACHE, /^ *Copyright \d.*$/m, "   Copyright [yyyy] [name of copyright owner]")],
     ["without the appendix", TERMS],
     ["with other line breaks and indents", APACHE.replaceAll("\n", "\r\n"), APACHE.replace(/^ +/gm, "")],
+    ["with other spaces, in its copyright line too", ...spaced(APACHE), ...spaced(TERMS)],
+    ["in lines of any width", ...folded(OPEN), ...folded(TERMS)],
+    ["in one line with its copyright line", ONE_LINE(APACHE)],
+    ["with the word Copyright in a line of its own", APACHE.replace(/^ *Copyright (?=\d)/m, "   Copyright\n   ")],
+    ["with a line that begins with the word Copyright in its terms", ...brokenBefore(ONE_LINE(OPEN), "Copyright "), ...brokenBefore(ONE_LINE(TERMS), "Copyright ")],
   ],
 };
 const ROWS = Object.entries(STANDARD).flatMap(([name, rows]) => rows.map(([how, ...texts]) => [name, how, texts]));
@@ -106,6 +131,7 @@ describe("a file that is as a whole a standard text", () => {
 // Texts that are no standard text as a whole. Each gets the same hint, under both names.
 const NOT_STANDARD = [
   ["a blank file", " \n"],
+  ["a title and a copyright line without a text", "MIT License\n\nCopyright (c) 2026 Example Org\n"],
   ["the short notice of Apache-2.0", 'Licensed under the Apache License, Version 2.0 (the "License");\n'],
   ["the text of a third license", "Permission to use, copy, modify, and/or distribute this software for any purpose is hereby granted.\n"],
   ["MIT without its last word", changed(MIT, "DEALINGS IN THE\nSOFTWARE.", "DEALINGS IN THE")],
@@ -124,6 +150,15 @@ const NOT_STANDARD = [
   ["Apache-2.0 with a sentence below it", `${APACHE}\nThe software may not be sold.\n`],
   ["Apache-2.0 with a sentence below its terms", `${TERMS}\nThe software may not be sold.\n`],
   ["Apache-2.0 with a copyright line above it", `Copyright 2026 Example Org\n\n${APACHE}`],
+  ["Apache-2.0 with a sentence below its copyright line", APACHE.replace(/^ *Copyright \d.*$/m, "$&\n   The software may not be sold.")],
+  ["Apache-2.0 with a sentence in place of its copyright line", APACHE.replace(/^ *Copyright \d.*$/m, "   The software may not be sold.")],
+  ["Apache-2.0 without its copyright line", APACHE.replace(/^ *Copyright \d.*$/m, "")],
+  ["Apache-2.0 with other words where its terms name the copyright license", changed(APACHE, "2. Grant of Copyright License.", "2. Grant of\nCopyright made up.")],
+  ["MIT with a sentence below its copyright line", changed(MIT, "Example Org\n", "Example Org\nThe software may not be sold.\n")],
+  ["MIT with a sentence below its copyright line and old line breaks", changed(MIT, "Example Org\n", "Example Org\nThe software may not be sold.\n").replaceAll("\n", "\r")],
+  ["MIT with its title joined to its text", `MIT License${MIT_BODY}`],
+  ["MIT with the word Copyrighted above it", `Copyrighted by nobody\n${MIT_BODY}`],
+  ["MIT with the name of the owner in two lines", changed(MIT, "Example Org", "Example\nOrg")],
   ["both texts in one file", `${APACHE}\n${MIT}`],
 ];
 

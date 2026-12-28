@@ -17,32 +17,40 @@ const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 /** The text with every run of white space as one space. */
 const oneSpaced = (text) => text.split(/\s+/).filter(Boolean).join(" ");
 
-const MIT_TITLE = /^(?:MIT|(?:The )?MIT License(?: \(MIT\))?|\(The MIT License\))$/;
+/** The same, with the line breaks kept: the free lines end at theirs. No line is empty. */
+const inLines = (text) => text.split(/\r\n|\r|\n/).map(oneSpaced).filter(Boolean).join("\n");
 
-/** The text of MIT stands below its title and its copyright lines, which are free. */
-function belowCopyright(text) {
-  const lines = text.split(/\r\n|\r|\n/);
-  const first = lines.map((line) => line.trim()).findIndex((line) => line !== "" && !MIT_TITLE.test(line) && !line.startsWith("Copyright "));
-  return first === -1 ? "" : lines.slice(first).join("\n");
+/** A pattern of the words of a standard text. Each space of it can be a line break in the file. */
+const words = (text) => oneSpaced(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "[ \\n]");
+
+const APACHE_COPYRIGHT = "Copyright [yyyy] [name of copyright owner]";
+const [ABOVE_COPYRIGHT, BELOW_COPYRIGHT] = APACHE_APPENDIX.split(APACHE_COPYRIGHT);
+/** The appendix can be left out. Its copyright line is free, at its place and nowhere else. */
+const APACHE = new RegExp(
+  `^${words(APACHE_TERMS)}(?:[ \\n]${words(ABOVE_COPYRIGHT)}[ \\n](?:${words(APACHE_COPYRIGHT)}|Copyright[ \\n].*)[ \\n]${words(BELOW_COPYRIGHT)})?$`,
+);
+
+const MIT = new RegExp(`(?:^|[ \\n])${words(MIT_TEXT)}$`);
+const MIT_TITLES = ["The MIT License (MIT)", "The MIT License", "(The MIT License)", "MIT License (MIT)", "MIT License", "MIT"];
+/** What can stand above the text of MIT: a title, or the word "Copyright" and the rest of its line. */
+const ABOVE_MIT = new RegExp(`^(?:${MIT_TITLES.map(words).join("|")}|Copyright[ \\n].*)(?:[ \\n]|$)`);
+
+function isMit(text) {
+  const found = MIT.exec(text);
+  if (found === null) return false;
+  let above = text.slice(0, found.index);
+  while (ABOVE_MIT.test(above)) above = above.replace(ABOVE_MIT, "");
+  return above === "";
 }
 
-/** The copyright line in the appendix of Apache-2.0 is free. */
-const withoutCopyrightLine = (text) => text.replace(/^[\t ]*Copyright .*$/m, "Copyright");
-
-// The standard texts, and what leaves out the part that is free in each.
-const STANDARD = {
-  "Apache-2.0": { fixedPart: withoutCopyrightLine, texts: [`${APACHE_TERMS}\n${APACHE_APPENDIX}`, APACHE_TERMS] },
-  MIT: { fixedPart: belowCopyright, texts: [MIT_TEXT] },
-};
-
-/** Whether the whole file is one of the standard texts of the license `name`. */
-function isStandardText(name, file) {
-  const { fixedPart, texts } = STANDARD[name];
-  return texts.some((text) => oneSpaced(fixedPart(text)) === oneSpaced(fixedPart(file)));
-}
+/** For each license, whether the whole text (`inLines`) is its standard text. */
+const STANDARD = { "Apache-2.0": (text) => APACHE.test(text), MIT: isMit };
 
 /** The name of the license whose standard text the file is as a whole, or undefined. */
-const standardName = (file) => Object.keys(STANDARD).find((name) => isStandardText(name, file));
+function standardName(file) {
+  const text = inLines(file);
+  return Object.keys(STANDARD).find((name) => STANDARD[name](text));
+}
 
 export function licenseTextFindings(pkg, paths, readText) {
   const name = pkg.license;
