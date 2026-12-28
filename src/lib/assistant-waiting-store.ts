@@ -279,7 +279,7 @@ const laneOf = (first: boolean, alone: boolean): string => `
     ${first ? "" : "WHEN l.behind = $12::text THEN l.look_after"} ELSE clock_timestamp() + ${BEHIND_MS} * interval '1 millisecond' END,
   ${first ? "hold = NULL, send_next = NULL" : "hold = NULLIF(NULLIF(NULLIF(hold, 'stopped'), 'error'), 'unanswered')"},
   known_cards = CASE WHEN ${alone} OR l.hold IN ('stopped', 'error', 'unanswered') OR (l.hold IS NULL AND $12::text IS NULL)
-    THEN $13::jsonb ELSE l.known_cards END,
+    THEN COALESCE($13::jsonb, l.known_cards) ELSE l.known_cards END,
   passed_turn_id = COALESCE((SELECT a.id FROM ${TURNS} a
     WHERE ${counts("a")} AND (a.status <> 'running' OR a.stop_requested_at IS NOT NULL
         OR a.lease_expires_at < clock_timestamp() OR $12::text IS NOT NULL)
@@ -294,8 +294,9 @@ export async function addWaitingMessage(
     /** The message that shows the answer that the page saw running. The new message shares the
      *  fate of that answer. Null: the page saw none, so the person goes on. */
     behind: string | null;
-    /** The cards that were open before that answer began (`cardsFromBefore`). */
-    knownCards: readonly string[];
+    /** The cards that were open before that answer began (`cardsFromBefore`). Null: one is open
+     *  for those that wait. It goes on holding them, and holds this message too. */
+    knownCards: readonly string[] | null;
   },
 ): Promise<AddedMessage> {
   const content = { ...input.content, id: input.id, role: "user" };
@@ -338,7 +339,7 @@ export async function addWaitingMessage(
         values: [
           input.id, JSON.stringify(content, storable), input.askedByUserId, input.askedInOrgId, input.assistant,
           pinOf(input, input.id), JSON.stringify(files.map((file) => ({ id: randomUUID(), ...file }))),
-          buildLegacyMirrorTurnId(input.threadId, input.id), input.behind, JSON.stringify(input.knownCards),
+          buildLegacyMirrorTurnId(input.threadId, input.id), input.behind, input.knownCards && JSON.stringify(input.knownCards),
         ],
       },
     };
@@ -403,9 +404,9 @@ export async function changeWaitingMessage(
       case "leave":
         return mine ? update("editing_by = NULL, editing_until = NULL") : { answer: "done" };
       case "save":
-        if (!mine) return { answer: "edit-lost" };
         // The page did not hear the reply and saves again. Its words stand there already.
         if (!mine && message.askedByUserId === wanted.userId && message.content.content === storable("", wanted.text)) return { answer: "done" };
+        if (!mine) return { answer: "edit-lost" };
         if (!wanted.orgId && message.askedByUserId !== wanted.userId) return { answer: "no-organization" };
         // The files stay readable for the one who attached them, so a person who
         // changes an own message keeps the organization in which it was written.

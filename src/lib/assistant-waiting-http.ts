@@ -103,7 +103,8 @@ export async function handleReadWaiting(request: Request, { params }: At<Convers
 }
 
 /** POST: a new message. With `behind` it shares the fate of that answer. Without it the
- *  person goes on, also after a stop or an error, and all are sent. */
+ *  person goes on, also after a stop or an error, and all are sent; at a card that is open
+ *  for the others it waits with them. */
 export async function handleAddWaiting(request: Request, { params }: At<Conversation>): Promise<Response> {
   const { threadId } = await params;
   const person = await whoAsks(request, threadId);
@@ -130,12 +131,15 @@ async function store(input: {
   const { threadId, person, message, behind } = input;
   // The server would refuse it at every look, so the person hears it now.
   if (!person.orgId) return conflict("no-organization");
+  const knownCards = await cardsFromBefore({ threadId, messages: input.conversation.messages, behind });
+  // Asked after the cards were read: one that opens in between still holds them.
+  const atCard = behind === null && (await fateOfWaiting(threadId, input.conversation)) === "at a card";
   const result: AddedMessage = await addWaitingMessage({
     ...laneOf(threadId), id: message.id, content: message, behind,
     askedByUserId: person.userId, askedInOrgId: person.orgId,
     // The name in the form in which it is looked up, so that one assistant is one group.
     assistant: input.assistant?.trim().toLowerCase() || null,
-    knownCards: await cardsFromBefore({ threadId, messages: input.conversation.messages, behind }),
+    knownCards: atCard ? null : knownCards,
   });
   if (result === "gone") return notFound();
   if (result === "too-many") return conflict(result);
@@ -219,7 +223,7 @@ export async function goBehindWaiting(input: Person & {
   // A saved form asks for an answer without a new message.
   if (!id || written?.role !== "user" || !orgId) return null;
   const conversation = readConversation(threadId);
-  const takes = !conversation.several && (await personDecides(threadId, conversation));
+  const takes = !conversation.several && (await fateOfWaiting(threadId, conversation)) === "goes along";
   // The page did not hear the reply and sends it again. It has its answer, or gets it. Asked
   // after the lane: when the same message is sent twice at once, the other one can have
   // stored it and the server can have sent it, and then nothing waits any more.
@@ -233,19 +237,19 @@ export async function goBehindWaiting(input: Person & {
   });
 }
 
-/** Whether something waits that a new message takes along. The card is asked for as the look
- *  does it: for the person whose message is the next one. */
-async function personDecides(threadId: string, { messages }: StoredConversation): Promise<boolean> {
+/** What a new message of a person does with those that wait: it takes them along, or they stay
+ *  at an open card. The card is asked for as the look does it: for the person whose message is
+ *  the next one. */
+async function fateOfWaiting(threadId: string, { messages }: StoredConversation): Promise<"nothing waits" | "goes along" | "at a card"> {
   const lane = await readLane(laneOf(threadId));
   const next = lane?.messages.find((message) => !message.refused);
-  if (!lane || !next) return false;
+  if (!lane || !next) return "nothing waits";
   // Also when no look has stored it yet.
   const ended = lane.hold === "stopped" || lane.hold === "error" || lane.stopped || lane.failed
     || lane.place === "lost" || lane.behind === "missing";
-  if (ended || !next.askedInOrgId) return true;
-  return !(await cardWaitsFor({
-    threadId, messages, known: lane.knownCards, userId: next.askedByUserId, orgId: next.askedInOrgId,
-  }));
+  if (ended || !next.askedInOrgId) return "goes along";
+  const card = await cardWaitsFor({ threadId, messages, known: lane.knownCards, userId: next.askedByUserId, orgId: next.askedInOrgId });
+  return card === null ? "goes along" : "at a card";
 }
 
 /** Whether this message is the answer to a card, by the rule of the turn itself. Nothing is

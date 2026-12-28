@@ -179,13 +179,13 @@ async function agentAsks(ago = 30) {
   return { runId, decide: () => db.query(`UPDATE cinatra."agent_runs" SET status = 'running' WHERE id = $1`, [runId]) };
 }
 /** An answer from before shows the card of this run. */
-const showed = (threadId: string, runId: string, ago = 20) => db.query(
+const showed = (threadId: string, runId: string, ago = 20, question = "q-0") => db.query(
   `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, end_reason, message_id, prompt_message_id, answer_slot, content, created_at)
-   VALUES ($1, $2, $1, 'assistant', 'completed', 'done', $1, 'q-0', 'conversation', $3, now() - $4 * interval '1 second')`,
+   VALUES ($1, $2, $1, 'assistant', 'completed', 'done', $1, $5, 'conversation', $3, now() - $4 * interval '1 second')`,
   [randomUUID(), threadId, JSON.stringify({
     format: "assistant-turn-v1", content: "", dataPartSlots: [null], dataParts: [{ kind: "agent_run", toolCallId: "c-1", runId }],
     parts: [{ type: "tool_call", id: "c-1", name: "agent_run" }, { type: "tool_result", id: "c-1", name: "agent_run" }],
-  }), ago],
+  }), ago, question],
 );
 
 describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
@@ -277,6 +277,28 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     await second.end();
   });
 
+  it.each(["while the answer runs", "after it, when the server has not looked yet"])("waits with the others at an open card, added %s and without the name of an answer", async (when) => {
+    const thread = await conversation();
+    // The person saw this card before, and it holds nothing.
+    await save(thread, "q-before", 0);
+    await showed(thread, (await agentAsks()).runId, 25, "q-before");
+    const first = await question(thread);
+    await add(thread, "m-1", "a-1");
+    const card = await agentAsks(0);
+    await showed(thread, card.runId);
+    runs.onAnswerEnded(() => {});
+    if (when.startsWith("after")) await first.end();
+    expect(await add(thread, "m-2")).toBe("202 added");
+    await first.end();
+    await look(thread);
+    await soon(thread, "card m-1 m-2");
+    await card.decide();
+    await look(thread);
+    await soon(thread, "free");
+    await quiet(thread);
+    expect(answered(thread)).toEqual(["text of m-2"]);
+  });
+
   describe("a new message at the ordinary endpoint", () => {
     it.each([
       ["a stop", async (thread: string, first: Awaited<ReturnType<typeof question>>) => { await stop(thread, "a-1"); await first.end(); }, "stopped"],
@@ -309,16 +331,16 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
         },
       };
       runs.onAnswerEnded(() => {});
-      for (const [name, end] of Object.entries(ends)) {
+      for (const [name, end] of Object.entries(ends)) for (const [road, write] of [["chat", ask], ["waiting", add]] as const) {
         const thread = await conversation();
         const first = await question(thread);
         await add(thread, "m-1", "a-1");
         await showed(thread, (await agentAsks(0)).runId);
         await end(thread, first);
-        expect(await ask(thread, "m-2"), name).toBe("202 added");
+        expect(await write(thread, "m-2"), `${name}, ${road}`).toBe("202 added");
         await soon(thread, "free");
         await quiet(thread);
-        expect(answered(thread), name).toEqual(["text of m-2"]);
+        expect(answered(thread), `${name}, ${road}`).toEqual(["text of m-2"]);
         await first.end();
       }
     });
@@ -356,6 +378,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await waits(thread)).toBe("unanswered m-1");
       expect(await ask(thread, "m-2")).toBe("202 added");
       await soon(thread, "free");
+      await quiet(thread);
       expect(fake.asked.map(({ words }) => words)).toEqual([["text of m-1", "text of m-2"]]);
     });
 
@@ -378,7 +401,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await waits(thread)).toBe("card m-1");
       await card.decide();
       await look(thread);
-      await quiet(thread);
       expect(await waits(thread)).toBe("free");
       await quiet(thread);
       expect(answered(thread)).toEqual(["text of m-2", "text of m-1"]);
@@ -507,6 +529,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       fake.answer = () => new Promise((_, reject) => { fail = reject; });
       await first.end();
       await soon(thread, "free");
+      await begun(thread);
       const { rows: [failed] } = await db.query(`SELECT message_id FROM ${TURNS} WHERE thread_id = $1 AND prompt_message_id = 'm-1'`, [thread]);
       await add(thread, "m-2", failed.message_id);
       fail(new Error("the provider failed"));
@@ -518,6 +541,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await waits(thread)).toBe("error m-2");
       expect(await sendNow(thread, "m-2")).toBe("204");
       await soon(thread, "free");
+      await quiet(thread);
     });
 
     it("takes nothing along for a person without an organization", async () => {
@@ -529,7 +553,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       signIn("u-1", null);
       expect(await ask(thread, "m-2")).toBe("200 answered");
       expect(await waits(thread)).toBe("error m-1");
-      await begun(thread);
     });
   });
 
@@ -541,7 +564,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       let finish: () => void = () => {};
       fake.answer = (words) => (words === "text of m-2" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve());
       expect(await sendNow(thread, "m-2")).toBe("204");
-      await quiet(thread);
       await soon(thread, "free m-1 m-3");
       expect((await db.query(`SELECT end_reason FROM ${TURNS} WHERE thread_id = $1 AND message_id = 'a-1'`, [thread])).rows).toEqual([{ end_reason: "stopped" }]);
       await vi.waitFor(() => expect(answered(thread)).toEqual(["text of m-2"]));
@@ -573,6 +595,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       fake.answer = (words) => (words === "text of m-1" ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve());
       await first.end();
       await soon(thread, "free");
+      await begun(thread);
       await add(thread, "m-2");
       // It did not hear the reply to its first click, and another answer runs by now.
       for (const answer of ["a-1", null]) expect(await sendNow(thread, "m-2", answer)).toBe("204");
@@ -595,9 +618,9 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       // The answer was not stopped for that.
       expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1 AND stop_requested_at IS NOT NULL`, [thread])).rows).toEqual([]);
       await patch(thread, "m-1", { editing: "leave", page: "p-1" });
-      await begun(thread);
       await first.end();
       await soon(thread, "free");
+      await quiet(thread);
       expect(await sendNow(thread, "m-1")).toBe("409 already-sent");
     });
   });
@@ -620,7 +643,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     it("takes back a send now also when others write at the same moment", async () => {
       for (let n = 0; n < 5; n += 1) {
         const thread = await conversation();
-      await quiet(thread);
         await question(thread);
         await add(thread, "m-0", "a-1");
         await store.changeWaitingMessage({ threadId: thread, place: PLACE, id: "m-0", page: "", change: { kind: "send-now" } });
@@ -672,6 +694,7 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       fake.answer = () => new Promise((resolve) => { finish = resolve; });
       await first.end();
       await soon(thread, "free");
+      await begun(thread);
       await add(thread, "m-2");
       expect(await stop(thread, "a-1")).toBe("204");
       expect(await waits(thread)).toBe("free m-2");
@@ -694,7 +717,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       fake.answer = () => new Promise((resolve) => { finish = resolve; });
       const alone = ask(thread, "m-2");
       await vi.waitFor(() => expect(answered(thread)).toEqual(["text of m-2"]));
-      await begun(thread);
       expect(await stop(thread, "a-1")).toBe("204");
       finish();
       expect(await alone).toBe("200 answered");
@@ -761,6 +783,10 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await call("one", "DELETE", thread, "m-1")).toBe("409 being-edited");
       expect(await patch(thread, "m-1", { text: "new words", page: "p-1" })).toBe("204");
       expect((await seen(thread)).messages).toMatchObject([{ message: { id: "m-1", content: "new words" }, beingEdited: false }]);
+      // The page did not hear the reply, and saves the same again.
+      for (const [text, said] of [["new words", "204"], ["new words\0", "204"], ["other words", "409 edit-lost"]]) {
+        expect(await patch(thread, "m-1", { text, page: "p-1" }), text).toBe(said);
+      }
       await patch(thread, "m-1", { editing: "begin", page: "p-1" });
       expect(await call("one", "DELETE", thread, "m-1", undefined, "?page=p-1")).toBe("204");
       expect(await call("one", "DELETE", thread, "m-1")).toBe("404");
@@ -783,10 +809,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       expect(await patch(thread, "m-1", { text: "words of page 2", page: "p-2" })).toBe("204");
       for (const late of [{ editing: "renew" }, { text: "old words" }]) expect(await patch(thread, "m-1", { ...late, page: "p-1" })).toBe("409 edit-lost");
       expect((await seen(thread)).messages).toMatchObject([{ message: { content: "words of page 2" }, beingEdited: false }]);
-      // The page did not hear the reply, and saves the same again.
-      for (const [text, said] of [["new words", "204"], ["new words\0", "204"], ["other words", "409 edit-lost"]]) {
-        expect(await patch(thread, "m-1", { text, page: "p-1" }), text).toBe(said);
-      }
       await first.end();
       await soon(thread, "free");
       await quiet(thread);
@@ -822,6 +844,9 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
       signIn("u-2", "org-2");
       expect(await patch(thread, "m-1", { text: "words of B", page: "p-2" })).toBe("204");
       expect((await seen(thread)).messages).toMatchObject([{ askedByUserId: "u-2", message: { content: "words of B" } }]);
+      // The same words are no reply to somebody else.
+      signIn("u-1");
+      expect(await patch(thread, "m-1", { text: "words of B", page: "p-1" })).toBe("409 edit-lost");
       await first.end();
       await soon(thread, "free");
       await quiet(thread);
@@ -844,9 +869,6 @@ describe.skipIf(!RUN)("what a person does with the messages that wait", () => {
     await save(several, "q-1", 1);
     expect(await add(several, "m-1")).toBe("409 several-assistants");
   }, 60_000);
-      // The same words are no reply to somebody else.
-      signIn("u-1");
-      expect(await patch(thread, "m-1", { text: "words of B", page: "p-1" })).toBe("409 edit-lost");
 
   it("leaves a conversation alone in which nothing waits, with the page of today", async () => {
     const thread = await conversation();
