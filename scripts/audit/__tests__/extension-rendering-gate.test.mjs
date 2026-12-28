@@ -93,7 +93,7 @@ function mapLine(pkg, slot = "detail", resolution = "required", representations 
 // map, in the shapes the floor gate's readers parse.
 const ALLOWLIST_FILE = "src/lib/artifacts/artifact-read.ts";
 const DASHBOARD_FILE = "src/lib/dashboards/dashboard-artifact-twin-writer.ts";
-const FIXTURE_ALLOWLIST = ["text/markdown", "text/plain", "application/pdf", "image/png", "application/x-example"];
+const FIXTURE_ALLOWLIST = ["text/markdown", "text/plain", "application/pdf", "image/png", "application/x-example", "font/x-listed"];
 const FIXTURE_DASHBOARD_MIME = "application/vnd.example.dashboard+json";
 
 function allowlistSource(mimes) {
@@ -102,6 +102,12 @@ function allowlistSource(mimes) {
     "const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set([",
     ...mimes.map((m) => `  "${m}",`),
     "]);",
+    // The transport classes with a byte cap: "font/x-listed" is listed without one.
+    "const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {",
+    "  text: 10 * ONE_MB,",
+    "  image: 25 * ONE_MB,",
+    "  application: 100 * ONE_MB,",
+    "};",
     "",
   ].join("\n");
 }
@@ -604,6 +610,12 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
   it("(i) a form served only by a required preview display: deficit", () => {
     const map = [...PROVIDERS, mapLine(PREVIEW, "preview", "required", ["application/x-example"])];
     expectDeficit(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map));
+  });
+
+  it("(i2) an allowlisted form of a transport class without a byte cap: deficit", () => {
+    const map = (form) => [...PROVIDERS, mapLine(TEXT, "detail", "required", [form])];
+    expectDeficit(classifyEta({ file: { mimeTypes: ["font/x-listed"] } }, map("font/x-listed")));
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map("application/x-example")))).toEqual([ETA]);
   });
 
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {

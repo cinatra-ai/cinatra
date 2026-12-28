@@ -140,7 +140,36 @@ function readSource(repoRoot, relPath) {
 // a silently narrower rule set.
 // ---------------------------------------------------------------------------
 
-/** The host safe-transport MIME set `pickHandler` gates on. */
+/** The transport classes the preview route serves: the keys of its byte caps. */
+export function readTransportClasses(text) {
+  const m = stripComments(text).match(
+    /const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = \{([\s\S]*?)\n\};/,
+  );
+  if (!m) throw new InfraError("could not read PREVIEW_TRANSPORT_CLASS_BYTE_CAPS");
+  const lines = m[1].split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+  if (lines.length === 0) throw new InfraError("PREVIEW_TRANSPORT_CLASS_BYTE_CAPS parsed empty");
+  return new Set(
+    lines.map((line) => {
+      const entry = line.match(/^([a-z]+): [1-9]\d* \* ONE_MB,$/);
+      if (!entry) throw new InfraError(`PREVIEW_TRANSPORT_CLASS_BYTE_CAPS carries unparsed syntax (${line.slice(0, 40)})`);
+      return entry[1];
+    }),
+  );
+}
+
+// BYTE-MIRROR of `isScriptCapableForm` in the same TS leaf as
+// `representationMatchSpecificity` below, pinned by the gate's own test.
+const SCRIPT_CAPABLE_FORMS = new Set(["text/html", "application/xhtml+xml"]);
+export function isScriptCapableForm(mime) {
+  const essence = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return SCRIPT_CAPABLE_FORMS.has(essence);
+}
+
+/**
+ * The host-listed forms the preview route really serves: a listed form counts
+ * only when its transport class has a byte cap and it cannot run script — the
+ * one filter `systemRepresentationProviderSpecs()` applies to the same list.
+ */
 export function readMimeAllowlist(text) {
   const m = stripComments(text).match(
     /const PREVIEW_INLINE_MIME_ALLOWLIST: ReadonlySet<string> = new Set\(\[([\s\S]*?)\n\]\);/,
@@ -156,7 +185,10 @@ export function readMimeAllowlist(text) {
       `PREVIEW_INLINE_MIME_ALLOWLIST carries unparsed syntax (${residue.slice(0, 40)}) — this gate cannot derive it`,
     );
   }
-  return new Set(mimes);
+  const classes = readTransportClasses(text);
+  return new Set(
+    mimes.filter((mime) => classes.has(mime.slice(0, mime.indexOf("/"))) && !isScriptCapableForm(mime)),
+  );
 }
 
 /** The dashboard representation form's MIME (the form declares none in a manifest). */

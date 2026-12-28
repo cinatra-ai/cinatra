@@ -84,6 +84,50 @@ test("the allowlist reader REFUSES a set literal it cannot fully account for", (
   assert.throws(() => readMimeAllowlist(doctored), InfraError);
 });
 
+const LIVE_LIST = [
+  "application/json", "application/pdf",
+  "audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a", "audio/x-wav",
+  "image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp",
+  "text/csv", "text/markdown", "text/plain", "text/x-markdown",
+  "video/mp4", "video/ogg", "video/webm",
+];
+
+test("every form on the live host list is served: the filter drops none of the 23", () => {
+  assert.deepEqual([...readMimeAllowlist(src(CANONICAL_SOURCES.mimeAllowlist))].sort(), LIVE_LIST);
+});
+
+test("a listed form without a byte cap, or able to run script, is not counted as served (cinatra#4847)", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  const doctored = live.replace('  "text/plain",\n', '  "text/plain",\n  "font/woff2",\n  "text/html",\n');
+  assert.notEqual(doctored, live);
+  assert.deepEqual([...readMimeAllowlist(doctored)].sort(), LIVE_LIST);
+  // Without the image cap no image form is served any more.
+  const noImage = live.replace(/\n  image: 25 \* ONE_MB,/, "");
+  assert.notEqual(noImage, live);
+  assert.deepEqual([...readMimeAllowlist(noImage)].sort(), LIVE_LIST.filter((form) => !form.startsWith("image/")));
+});
+
+test("the byte caps are read FAIL CLOSED", () => {
+  const live = src(CANONICAL_SOURCES.mimeAllowlist);
+  assert.throws(() => readMimeAllowlist(live.replace("  text: 10 * ONE_MB,", "  ...MORE,")), InfraError);
+  assert.throws(() => readMimeAllowlist(live.replace("  text: 10 * ONE_MB,", "  text: 0 * ONE_MB,")), InfraError);
+  assert.throws(() => readMimeAllowlist(live.replace("const PREVIEW_TRANSPORT_CLASS_BYTE_CAPS", "const OTHER")), InfraError);
+});
+
+test("isScriptCapableForm mirrors its canonical TS implementation", () => {
+  const ts = src("packages/objects/src/artifact-renderer-registry.ts");
+  const forms = ts.match(/const SCRIPT_CAPABLE_FORMS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/);
+  const fn = ts.match(/export function isScriptCapableForm\([\s\S]*?\n\}/);
+  assert.ok(forms && fn, "canonical isScriptCapableForm not found");
+  for (const [, form] of forms[1].matchAll(/"([^"]+)"/g)) assert.ok(floorGate.isScriptCapableForm(form), form);
+  for (const form of ["text/html", "application/xhtml+xml"]) assert.equal(floorGate.isScriptCapableForm(form), true, form);
+  for (const form of ["image/svg+xml", "application/pdf"]) assert.equal(floorGate.isScriptCapableForm(form), false, form);
+  const gate = src("scripts/audit/artifact-review-floor-gate.mjs");
+  assert.ok(gate.includes(`const SCRIPT_CAPABLE_FORMS = new Set([${forms[1]}])`));
+  const normalize = (s) => s.replace(/:\s*(string|boolean)\b/g, "").replace(/\s+/g, " ").trim();
+  assert.equal(normalize(floorGate.isScriptCapableForm.toString()), normalize(fn[0]).replace(/^export function /, "function "));
+});
+
 test("the dashboard form's MIME is read from the host twin writer", () => {
   assert.equal(readDashboardMime(src(CANONICAL_SOURCES.dashboardMime)), "application/vnd.cinatra.dashboard+json");
 });
