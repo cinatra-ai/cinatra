@@ -469,7 +469,8 @@ export type InstallAgentPackageWithDependenciesInput = {
   // mutate-existing-cross-scope-row gate below.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
-  /** The place a person chose for this install (cinatra#7661); every member it installs gets it. */
+  /** The place a person chose for this install (cinatra#7661). The other members it
+   *  installs get it too, unless a place is stored for them. */
   installedFor?: AgentInstallPlace;
   /**
    * cinatra#1039 decision 3: the requesting principal's role bag, used ONLY to
@@ -665,8 +666,8 @@ async function _installAgentPackageWithDependenciesImpl(
     // uninstalled out-of-band while the canonical row survived), skipping
     // would leave the root referencing a dependency with no template, so the
     // member installs anyway (idempotent upsert).
+    const template = isRootNode ? null : await readAgentTemplateByPackageName(member.packageName);
     if (member.alreadyInstalled && !isRootNode) {
-      const template = await readAgentTemplateByPackageName(member.packageName);
       // Skip only when the template row exists AT THE PLANNED PIN — a
       // version-drifted template (e.g. updated through this direct path while
       // the canonical row stayed behind) reinstalls, exactly as the old blind
@@ -701,7 +702,8 @@ async function _installAgentPackageWithDependenciesImpl(
         // transitive install, exactly as before the reroute.
         ownerLevel: input.ownerLevel,
         ownerId: input.ownerId,
-        installedFor: input.installedFor,
+        // The place was chosen for the ROOT: another agent keeps the one it has.
+        installedFor: template?.installedFor ? undefined : input.installedFor,
       },
       resolvedConfig,
     );

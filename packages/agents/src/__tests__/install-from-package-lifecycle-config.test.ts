@@ -193,6 +193,8 @@ beforeEach(() => {
   createLocal.mockImplementation(async () => ({ templateId: "tpl-fresh", versionId: "ver-fresh" }));
   readTemplate.mockReset();
   readTemplate.mockResolvedValue(null);
+  updateTemplate.mockReset();
+  updateTemplate.mockImplementation(async () => {});
   createVersion.mockReset();
   createVersion.mockImplementation(async () => {});
   LIFECYCLE = undefined;
@@ -272,12 +274,23 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
   });
 
   describe("the place chosen for a new agent is the last write (cinatra#7661)", () => {
-    it("a first install that fails before it stores no place, and the next one does", async () => {
+    it("a first install that fails before it stores no place, and the retry on the record it left does", async () => {
       vi.mocked(writeDependencyEdgesToCanonicalRows).mockRejectedValueOnce(new Error("edge write failed"));
       await expect(install({ installedFor: TEAM })).rejects.toThrow(/edge write failed/);
       expect(freshSeed()).not.toHaveProperty("installedFor");
       expect(updateTemplate).not.toHaveBeenCalled();
 
+      // The failed install left its record, so the retry updates it.
+      readTemplate.mockResolvedValue({ id: "tpl-fresh", status: "active", installedFor: null } as never);
+      createLocal.mockClear();
+      await install({ installedFor: TEAM });
+      expect(createLocal).not.toHaveBeenCalled();
+      expect(updateTemplate).toHaveBeenCalledTimes(1);
+      expect(updateTemplate.mock.calls[0]?.[0]).toBe("tpl-fresh");
+      expect(upsertPatch()).toMatchObject({ installedFor: TEAM });
+    });
+
+    it("a first install that succeeds stores the place as its last write", async () => {
       await install({ installedFor: TEAM });
       expect(updateTemplate.mock.calls.map((call) => call.slice(0, 2))).toEqual([["tpl-fresh", { installedFor: TEAM }]]);
       expect(updateTemplate.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -289,6 +302,19 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
       updateTemplate.mockRejectedValueOnce(new Error("place write failed"));
       await expect(install({ installedFor: TEAM })).rejects.toThrow(/place write failed/);
       expect(updateTemplate).toHaveBeenCalledTimes(1);
+    });
+
+    it("a first install whose record is gone when the place is stored fails", async () => {
+      updateTemplate.mockResolvedValueOnce(false as never); // the store found no row
+      await expect(install({ installedFor: TEAM })).rejects.toThrow(/could not be stored/);
+    });
+
+    it("a reinstall for which nobody chose a place leaves the stored one", async () => {
+      // red-first-pin: a reinstall for which nobody chose a place leaves
+      readTemplate.mockResolvedValue({ id: "tpl-existing", status: "active", installedFor: TEAM } as never);
+      await install({ ownerLevel: "organization", ownerId: "org-1" });
+      expect(updateTemplate).toHaveBeenCalledTimes(1);
+      expect(upsertPatch().installedFor).toBeUndefined(); // the store leaves an undefined field
     });
 
     it("a first install for which nobody chose a place writes none", async () => {

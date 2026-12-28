@@ -219,11 +219,33 @@ describe("installAgentPackageWithDependencies — unified-planner routing", () =
     expect(installAgentFromPackageMock.mock.calls[0]![0].orgId).toBeUndefined();
   });
 
-  it("hands the place chosen for the install to every member it installs (cinatra#7661)", async () => {
+  it("keeps the place of another agent that it updates (cinatra#7661)", async () => {
+    const ROOT = "@cinatra-ai/root-agent";
+    const [PLACED, UNPLACED] = ["@cinatra-ai/placed-agent", "@cinatra-ai/unplaced-agent"];
+    const chosen = { level: "organization", id: "org-x" } as const;
+    mockPlan(ROOT, [member(PLACED, { action: "update" }), member(UNPLACED, { action: "update" }), member(ROOT)]);
+    readAgentTemplateByPackageNameMock.mockImplementation(async (name: string) => ({
+      id: `tpl-${name}`,
+      packageVersion: "0.9.0",
+      installedFor: name === UNPLACED ? null : { level: "team", id: "team-1" },
+    }));
+    await installAgentPackageWithDependencies(
+      { packageName: ROOT, orgId: "org-x", ownerLevel: "organization", ownerId: "org-x", installedFor: chosen },
+      INSTANCE_SCOPED_CONFIG,
+    );
+    expect(installAgentFromPackageMock.mock.calls.map((c) => [c[0].packageName, c[0].installedFor])).toEqual([
+      [PLACED, undefined],
+      [UNPLACED, chosen],
+      [ROOT, chosen],
+    ]);
+  });
+
+  it("hands the place chosen for the install to every new member it installs (cinatra#7661)", async () => {
     const ROOT = "@cinatra-ai/root-agent";
     const DEP = "@cinatra-ai/dep-agent";
     const installedFor = { level: "team", id: "team-1" } as const;
     mockPlan(ROOT, [member(DEP), member(ROOT)]);
+    readAgentTemplateByPackageNameMock.mockResolvedValue(null);
     await installAgentPackageWithDependencies(
       { packageName: ROOT, orgId: "org-x", ownerLevel: "team", ownerId: "team-1", installedFor },
       INSTANCE_SCOPED_CONFIG,
