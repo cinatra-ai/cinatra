@@ -197,19 +197,17 @@ describe.skipIf(!RUN)("a page that opens while an answer runs", () => {
     await expect.poll(() => running(threadId)).toEqual([]);
   });
 
-  it("finds only the newest answer to a message", async () => {
+  it("finds the one answer of a message that was asked again", async () => {
     const threadId = await asked();
-    const older = held("The older answer", "");
-    const newer = held("The newer answer", "");
-    await askAndLeave(threadId, older.producer);
-    const first = await runOf(threadId);
-    await expect.poll(async () => (await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [first])).rows[0].end_reason).toBe("left");
-    await askAndLeave(threadId, newer.producer);
-    const second = await runOf(threadId);
-    expect(second).not.toBe(first);
-    expect(await running(threadId)).toMatchObject([{ runId: second, messageId: "a1" }]);
-    older.release();
-    newer.release();
+    const answer = held("The one ", "answer");
+    await askAndLeave(threadId, answer.producer);
+    const runId = await runOf(threadId);
+    await expect.poll(async () => (await db.query(`SELECT end_reason FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0].end_reason).toBe("left");
+    await askAndLeave(threadId, held("Another ", "answer").producer);
+    expect(await running(threadId)).toMatchObject([{ runId, messageId: "a1" }]);
+    const joined = await join(runId);
+    answer.release();
+    expect(text(await joined.text())).toBe("The one answer");
   });
 
   it("reads a long answer from its first event, and its log has an end time while it runs", async () => {

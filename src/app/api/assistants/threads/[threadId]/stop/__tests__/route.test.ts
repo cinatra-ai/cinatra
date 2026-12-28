@@ -18,7 +18,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({ getAssistantThread: () => seen.row }));
 vi.mock("@/lib/assistant-runtime/answer-run", () => ({
-  stopAnswer: (input: unknown) => seen.stopAnswer(input), startAnswer: vi.fn(), answerClosed: vi.fn(),
+  stopAnswer: (input: unknown) => seen.stopAnswer(input), startAnswer: vi.fn(), readFromElsewhere: vi.fn(),
 }));
 vi.mock("@/lib/widget-conversation-door", () => ({
   isWidgetBranchRequest: (request: Request) => request.headers.has("X-Cinatra-Widget-User-Token"),

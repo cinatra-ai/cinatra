@@ -41,8 +41,8 @@ export type StoredAnswer = {
 export const pageCopyPrefix = (threadId: string): string => buildLegacyMirrorTurnId(threadId, "");
 
 /**
- * One message can have several answers: its page went away, and the message was asked
- * again. A complete one counts before a broken one, and then the latest. The others
+ * One message can have several answers: the server of the first one was gone, and the
+ * message was asked again. A complete one counts before a broken one, and then the latest. The others
  * have no name for the reader; a card in one of them is still shown, as before. A row
  * has content from the end of its answer on, so a running one does not count.
  */

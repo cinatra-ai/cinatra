@@ -1,6 +1,6 @@
 import "server-only";
 
-import { answerClosed, type AnswerProducer, readAnswer, startAnswer } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -187,10 +187,10 @@ export async function streamAgUiChatTurn(params: {
   producerAssistantUserId?: string | null;
   /**
    * What the page says about this answer (cinatra#7964): the message that will
-   * show it, the message that it answers, and whether several assistants answer
-   * here at the same time. Absent for a page from before these fields.
+   * show it, and the message that it answers. Both clients name them. A request that does
+   * not gets an answer that nobody can ask for again.
    */
-  answer?: { messageId: string; promptMessageId?: string | null; several?: boolean };
+  answer?: { messageId: string; promptMessageId?: string | null };
   /**
    * The human whose act opens this conversation (cinatra#2815 S3, epic #2812).
    *
@@ -291,7 +291,6 @@ export async function streamAgUiChatTurn(params: {
       assistantUserId: params.producerAssistantUserId ?? null,
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
-      several: params.answer?.several === true,
       signal: request.signal,
       produce: runProducer,
     });
@@ -311,9 +310,10 @@ export async function streamAgUiChatTurn(params: {
     );
   }
   const { runId } = answer;
-  const running = answer.kind === "started" ? answer : null;
-  /** This page went away. The run hears it when no other page reads the answer. */
-  const leave = readAnswer(runId);
+  /** This page went away. */
+  const leave = () => {
+    if (answer.kind === "started") answer.leave();
+  };
 
   // Mint the DISTINCT run-bound resume token NOW (the runId exists) so it rides
   // the turn response header for the cross-origin embed. Only the broker-auth
@@ -331,17 +331,17 @@ export async function streamAgUiChatTurn(params: {
   }
 
   // Ends the reading of the log: the page went away, or the log broke and its end
-  // can never arrive.
+  // can never arrive. A request that joined an answer counts as its reader until then.
   const tailAbort = new AbortController();
   // An ALREADY-aborted request signal fires no further events — check first.
   if (request.signal.aborted) tailAbort.abort();
   request.signal.addEventListener("abort", () => tailAbort.abort(), { once: true });
-  if (running) {
-    void running.ended.then(({ logComplete }) => {
+  if (answer.kind === "started") {
+    void answer.ended.then(({ logComplete }) => {
       if (!logComplete) tailAbort.abort();
     });
   } else {
-    void answerClosed(runId, tailAbort.signal).then(() => tailAbort.abort());
+    void readFromElsewhere(runId, tailAbort.signal, answer.reader).then(() => tailAbort.abort());
   }
 
   const encoder = new TextEncoder();
@@ -408,7 +408,7 @@ export async function streamAgUiChatTurn(params: {
       // The run writes the end of its answer itself. This response waits for it,
       // so that a page that saw the end finds it stored.
       try {
-        await running?.ended;
+        if (answer.kind === "started") await answer.ended;
         if (!sawEnd && !closed) {
           // The log is missing its end, so deliver one directly to THIS
           // consumer before closing (a resume would see an incomplete log).
