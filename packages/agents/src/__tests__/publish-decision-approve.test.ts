@@ -908,6 +908,33 @@ describe("the review fence, read again at Publish (cinatra#4762)", () => {
     expect(sendWayflowResume).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a released decision", null, "released"],
+    ["an open decision", "parked", "parked"],
+  ])("an Allow of %s is not answered by another decision released before the second read", async (_name, open, status) => {
+    const rows = [{ kind: "artifacts", input: "items", label: "Items" }];
+    const first = decision({ id: "d-first", status, declaredRows: rows,
+      surfacedValues: { items: [{ artifactId: "first", representationRevisionId: "r" }] } });
+    const second = decision({ id: "d-second", status: "released", declaredRows: rows,
+      surfacedValues: { items: [{ artifactId: "second", representationRevisionId: "r" }] } });
+    decisions.readOpenDecisionForRun.mockResolvedValue(open ? first : null);
+    let claimed = false;
+    decisions.readLatestDecisionForRun.mockImplementation(async () => (claimed ? second : first));
+    claims.claimPause.mockImplementation(async () => { claimed = true; return refused("moved-on"); });
+    // The person may read the items of the second decision only.
+    reviewSeam.releaserMayReadArtifacts.mockImplementation(async (q: { artifactIds: string[] }) => q.artifactIds.every((id) => id === "second"));
+    for (const decisionId of ["d-first", undefined]) {
+      claimed = false;
+      const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR, ...(decisionId ? { decisionId } : {}) });
+      // red-first-expect: Another decision never answers this Allow
+      expect(answer, "Another decision never answers this Allow").toEqual({ ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null });
+    }
+    expect(reviewSeam.releaserMayReadArtifacts).not.toHaveBeenCalled();
+    expect(decisions.decide).not.toHaveBeenCalled();
+    expect(moves()).toEqual([]);
+    expect(sendWayflowResume).not.toHaveBeenCalled();
+  });
+
   it("the release is written in the transaction that reads the fence under the run row's lock, so an output in flight is seen", async () => {
     // A writer of the attempt inserted an output that commits before the lock is granted: only the reads made in the
     // lock's transaction see it, as on Postgres (the insert holds the row FOR KEY SHARE until it commits).

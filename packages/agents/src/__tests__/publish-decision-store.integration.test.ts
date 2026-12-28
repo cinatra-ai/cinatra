@@ -937,10 +937,20 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
          VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now())`,
         [id, ORG, randomUUID(), randomUUID()],
       );
+      const valid = randomUUID();
+      await admin.query(
+        `INSERT INTO ${TABLE} (id, org_id, run_id, node_id, gate_task_id, status, surfaced_values, expires_at, run_generation)
+         VALUES ($1, $2, $3, 'publish', $4, 'parked', '{}', now(), 3)`,
+        [valid, ORG, randomUUID(), randomUUID()],
+      );
       for (let pass = 0; pass < 2; pass++) {
         for (const query of publishDecisionSchemaQueries(TEST_SCHEMA)) await admin.query(query.text);
         for (const statement of statements) await admin.query(statement);
         expect(await rowOf(id)).toMatchObject({ run_generation: -1 });
+        expect(await rowOf(valid)).toMatchObject({ run_generation: 3 });
+        const { rows: [column] } = await admin.query(
+          `SELECT attnotnull FROM pg_attribute WHERE attrelid = $1::regclass AND attname = 'run_generation'`, [TABLE]);
+        expect(column).toEqual({ attnotnull: true });
       }
     } finally {
       await admin.query("ROLLBACK");

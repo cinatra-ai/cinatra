@@ -594,8 +594,8 @@ const PUBLISH_RESUME_TEXT = "[Publish approved]";
  * must hold a WayFlow context of an internal template. Its decision is the open (parked) one, or else a released one (a
  * resume that failed before its send). The run's pause is claimed first (claimPause, cinatra#4245, the claim every
  * resume road takes, bound to the decision's gate task; the run stays pending_approval): only the claim holder releases or resumes, so a run that is not
- * waiting (another resume holds it, or it went on or ended) gets no release ({ ok: true, resumed: false } when its
- * newest decision is released, else publish_decision_not_open). Under the claim, the run must still wait at the
+ * waiting (another resume holds it, or it went on or ended) gets no release ({ ok: true, resumed: false } when this
+ * same decision is still the newest one and released, else publish_decision_not_open). Under the claim, the run must still wait at the
  * decision's own gate task (pauseIsDecisionGate: the run row, and the latest-task key when present; a released decision
  * is claimed at the pause generation its release recorded and read by releasedAtPause, or, released by older code, needs
  * the key), and the review fence of the decision's attempt must still hold (reviewFenceHolds, read again here: else the
@@ -682,7 +682,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     );
     if (claimed.kind === "refused") {
       const latest = await readLatestDecisionForRun(run.id);
-      return latest?.status === "released" ? await answerNotResumed(latest) : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
+      // Another decision may have become the newest one since the first read: its items and its status answer nothing here.
+      if (latest?.id !== target.id) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+      return latest.status === "released" ? await answerNotResumed(latest) : { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest.status };
     }
     claim = claimed;
     const answerOn = open ? answerTarget(run.id, open, input.decisionId) : null;

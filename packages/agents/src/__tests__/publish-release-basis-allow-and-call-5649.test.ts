@@ -14,12 +14,12 @@ const storeMock = vi.hoisted(() => ({
 vi.mock("../store", () => storeMock);
 
 // The revision rows this run made (none by default: the items were approved in an earlier run).
-const made = vi.hoisted(() => ({ rows: [] as Array<{ id: string; artifactId: string }> }));
+const made = vi.hoisted(() => ({ rows: [] as Array<{ id: string; artifactId: string }>, earlier: [] as Array<{ id: string; artifactId: string }> }));
 // The read of the current revisions names `currentId`; nothing was replaced here.
 const reader = vi.hoisted(() => () => ({ execute: vi.fn(), select: (columns?: Record<string, unknown>) => ({ from: () => ({ where: async () =>
   columns && "currentId" in columns
     ? [{ currentId: "rev-1", artifactId: "art-1" }, { currentId: "rev-2", artifactId: "art-2" },
-        ...made.rows.map(({ id, artifactId }) => ({ currentId: id, artifactId }))]
+        ...[...made.rows, ...made.earlier].map(({ id, artifactId }) => ({ currentId: id, artifactId }))]
     : made.rows }) }) }));
 vi.mock("../db", () => ({ db: reader() }));
 
@@ -75,14 +75,15 @@ const TARGETS = [
   { artifactId: "art-2", representationRevisionId: "rev-2" },
 ];
 const OWN = { id: "own-1", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: PERSON, resolvedBy: "user-reviewer" };
-const seam = { own: [] as unknown[], readable: new Set<string>(), pending: false, declined: false, fails: false };
+const seam = { own: [] as unknown[], readable: new Set<string>(), pending: false, declined: false, fails: false,
+  declinedItem: null as string | null };
 const reviewSeam = {
   listReviews: async () => { if (seam.fails) throw new Error("review store down"); return seam.own; },
   hasPendingProducedReview: async () => seam.pending,
-  listReviewsOfRevisions: async (q: { orgId: string; targets: typeof TARGETS }) => q.targets.map((t) => ({ ...t,
+  listReviewsOfRevisions: vi.fn(async (q: { orgId: string; targets: typeof TARGETS }) => q.targets.map((t) => ({ ...t,
     reviews: q.orgId !== "org-1" ? [] : [{ runId: "run-0", status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-reviewer" },
-      ...(seam.declined && t.artifactId === "art-2"
-        ? [{ status: "resolved", disposition: "reject", fingerprint: PERSON, resolvedBy: "user-reviewer" }] : [])] })),
+      ...((seam.declined && t.artifactId === "art-2") || t.artifactId === seam.declinedItem
+        ? [{ status: "resolved", disposition: "reject", fingerprint: PERSON, resolvedBy: "user-reviewer" }] : [])] }))),
   releaserMayReadArtifacts: vi.fn(async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
     q.orgId === "org-1" && q.artifactIds.every((id) => seam.readable.has(`${q.userId}/${id}`))),
 };
@@ -113,7 +114,8 @@ const releasedOn = (releaseBasis: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   made.rows = [];
-  Object.assign(seam, { own: [], readable: new Set(["user-a/art-1", "user-a/art-2"]), pending: false, declined: false, fails: false });
+  made.earlier = [];
+  Object.assign(seam, { declinedItem: null, own: [], readable: new Set(["user-a/art-1", "user-a/art-2"]), pending: false, declined: false, fails: false });
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   decisions.withRunRowLock.mockImplementation(async (_runId: string, fn: (tx: unknown, run: unknown) => Promise<unknown>) =>
@@ -219,5 +221,35 @@ describe("items made by the run", () => {
     expect(reviewSeam.releaserMayReadArtifacts.mock.calls.map(([q]) => q.artifactIds)).toEqual([
       targets.map((t) => t.artifactId), targets.map((t) => t.artifactId),
     ]);
+  });
+});
+
+describe("items approved in an earlier run", () => {
+  const targets = Array.from({ length: 52 }, (_, i) => ({ artifactId: "early-" + i, representationRevisionId: "rev-" + i }));
+  beforeEach(() => {
+    made.earlier = targets.map((t) => ({ id: t.representationRevisionId, artifactId: t.artifactId }));
+    seam.readable = new Set(targets.map((t) => "user-a/" + t.artifactId));
+    const card = decision({
+      declaredRows: [...ROWS, { kind: "artifacts", label: "Other", input: "other" }],
+      surfacedValues: { messages: targets.slice(0, 26), other: targets.slice(26) },
+    });
+    decisions.readOpenDecisionForRun.mockResolvedValue(card);
+    decisions.readDecisionForRunNode.mockResolvedValue({ ...card, status: "released", decidedBy: "user-a", releaseBasis: "earlier_reviews" });
+  });
+
+  it("reads the reviews of all 52 items, each once per check, and allows the publication and the call", async () => {
+    expect(await allow()).toEqual({ ok: true, resumed: true });
+    expect(releases()).toEqual([expect.objectContaining({ releaseBasis: "earlier_reviews" })]);
+    expect(await callAllowed()).toBe(true);
+    const asked = reviewSeam.listReviewsOfRevisions.mock.calls.map(([q]) => q.targets);
+    expect(Math.max(...asked.map((batch) => batch.length))).toBeLessThanOrEqual(50);
+    for (const t of targets) expect(asked.flat().filter((a) => a.artifactId === t.artifactId).length).toBe(asked.length / 2);
+  });
+
+  it.each([0, 49, 50, 51])("refuses Allow and the call when item %i was also declined", async (index) => {
+    seam.declinedItem = "early-" + index;
+    expect(await allow()).toEqual({ ok: false, code: "publish_review_not_approved" });
+    expect(releases()).toEqual([]);
+    expect(await callAllowed()).toBe(false);
   });
 });
