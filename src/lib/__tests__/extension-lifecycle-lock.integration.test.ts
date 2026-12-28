@@ -68,8 +68,11 @@ if (job) {
         }
       }
       const pending = installExtensionWithDependencies({ packageName: pkg, version: "1.0.0", actor }, deps);
-      if (action === "batch before its undo") await expect(pending).rejects.toThrow("activation failed");
-      else expect((await pending).installed).toContainEqual({ packageName: pkg, version: "1.0.0" });
+      if (action === "batch before its undo") {
+        const error = await pending.catch((reason: unknown) => reason);
+        expect(error).toMatchObject({ message: expect.stringContaining("activation failed"), compensationFailures: [] });
+        expect(error).toHaveProperty("compensated", expect.arrayContaining([pkg.replace("-root", "-extra")]));
+      } else expect((await pending).installed).toContainEqual({ packageName: pkg, version: "1.0.0" });
     } else {
       const lifecycle = await import("@cinatra-ai/extensions/lifecycle-primitive");
       const transition = lifecycle.transitionExtensionLifecycle;
@@ -114,19 +117,21 @@ if (job) {
     const finish = Promise.withResolvers<void>();
     const holder = withLock(async () => { entered.resolve(); await finish.promise; return "done"; });
     await entered.promise;
+    // Postgres would hold back a waiter that starts too early, so its first connection counts, not its work.
+    const connect = vi.spyOn(Client.prototype, "connect");
     const impatient = withLock(async () => false, 100);
-    let passed = false;
-    const last = withLock(async () => { passed = true; });
+    const last = withLock(async () => "passed");
     try {
       await expect(impatient).rejects.toMatchObject(busy);
       await sleep(100);
-      expect(passed).toBe(false);
+      expect(connect).not.toHaveBeenCalled();
     } finally {
       finish.resolve();
       expect(await holder).toBe("done");
-      await last;
+      expect(await last).toBe("passed");
+      expect(connect).toHaveBeenCalledOnce();
+      connect.mockRestore();
     }
-    expect(passed).toBe(true);
   });
 
   describe.skipIf(!hasDb)("artifact lifecycle across servers", () => {
@@ -303,10 +308,15 @@ if (job) {
     it("waits for the undo of a batch before installing the same package", async () => {
       const extra = await publish("@x7108/undo-extra");
       const root = await publish("@x7108/undo-root", [extra.packageName]);
+      let undone: string | undefined;
       await withLockChild({ action: "batch before its undo", pkg: root.packageName }, async (release) => {
+        undone = (await rows(extra.packageName))[0]?.id;
+        expect(undone).toBeTruthy();
         await afterRefusal(() => registry.install("artifact", extra, actor), release);
       });
-      expect(await rows(extra.packageName)).toMatchObject([{ status: "active" }]);
+      const installed = await rows(extra.packageName);
+      expect(installed).toMatchObject([{ status: "active" }]);
+      expect(installed[0].id).not.toBe(undone);
       expect(await rows(root.packageName)).toEqual([]);
     });
   });

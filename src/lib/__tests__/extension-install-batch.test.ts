@@ -37,6 +37,17 @@ import {
 import type { Actor } from "@cinatra-ai/extension-types";
 import { agentRuntimeNotLoaded } from "../../../packages/agents/src/wayflow-preflight";
 
+// What another server did until this start gets the lock, and whether the lock is held now.
+const turn = vi.hoisted(() => ({ held: false, onTaken: () => {} }));
+vi.mock("@cinatra-ai/agents/materialize-agent-package", async (original) => ({
+  ...await original<typeof import("@cinatra-ai/agents/materialize-agent-package")>(),
+  withBootExtensionLock: async (run: () => Promise<unknown>) => {
+    turn.onTaken();
+    turn.held = true;
+    try { return await run(); } finally { turn.held = false; }
+  },
+}));
+
 const actor: Actor = { actorType: "human", source: "ui", userId: "u1", orgId: null };
 const ROOT = "@cinatra-ai/root";
 const EMPTY_RELOAD_REPORT = {
@@ -2007,15 +2018,20 @@ it("sweepStaleInstallBatches leaves a batch alone that ended while the start wai
       preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"],
     }],
   } as InstallBatch;
-  const listStale = vi.fn(async (): Promise<InstallBatch[]> => []).mockResolvedValueOnce([batch]);
+  let open = [batch];
+  turn.onTaken = () => { open = []; };
+  const heldAtRead: boolean[] = [];
+  const listStale = async () => { heldAtRead.push(turn.held); return open; };
   const uninstallMemberRowScoped = vi.fn(async () => {});
   const setPhase = vi.fn(async () => batch);
   const { swept } = await sweepStaleInstallBatches(
     { olderThanMs: 0 },
     { listStale, setPhase, updateMember: async () => batch, uninstallMemberRowScoped },
   );
+  turn.onTaken = () => {};
   expect({ swept, removed: uninstallMemberRowScoped.mock.calls, phases: setPhase.mock.calls })
     .toEqual({ swept: 0, removed: [], phases: [] });
+  expect(heldAtRead).toEqual([false, true]);
 });
 
 describe("sweepStaleInstallBatches — #1040 S3 side-by-side members", () => {
