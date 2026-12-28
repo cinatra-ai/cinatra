@@ -289,7 +289,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   crm_list_search:           { resourceType: "connector_instance", action: "list",    status: "enforced" },
 
   // ───── drupal (connector_instance) ─────
-  drupal_content_editor_run:          { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_instances_list:              { resourceType: "connector_instance", action: "list",    status: "enforced" },
   drupal_node_create_draft_revision:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_node_get:                    { resourceType: "connector_instance", action: "execute", status: "enforced" },
@@ -520,7 +519,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   schedule_proposal_render: { resourceType: "agent_run", action: "read", status: "enforced" },
 
   // ───── wordpress (connector_instance) ─────
-  wordpress_content_editor_run:    { resourceType: "connector_instance", action: "execute", status: "enforced" },
   wordpress_instances_list:        { resourceType: "connector_instance", action: "list",    status: "enforced" },
   wordpress_media_upload:          { resourceType: "connector_instance", action: "execute", status: "enforced" },
   wordpress_pages_list:            { resourceType: "connector_instance", action: "list",    status: "enforced" },

@@ -411,10 +411,8 @@ async function resolveOwnerContainmentsForCompose(input: {
 //
 //   1. CREATION perimeter — `createAgentRun` / `createAgentRunPendingInput`
 //      (`./store`). Every run-creating path in the instance funnels through
-//      these two functions, so a guard here covers the paths that never enqueue
-//      at all (the host content-editor override dispatch mints a `queued`
-//      carrier run and hands it straight to a blocking A2A sendTask — an
-//      enqueue-only guard misses it entirely).
+//      these two functions, so a guard here covers a path that never enqueues
+//      too (an enqueue-only guard would miss it entirely).
 //   2. DISPATCH guard — `enqueueAgentRun` (the single BullMQ chokepoint) and
 //      every `transitionRunStatus(... , "queued", ...)` edge. Creation-time
 //      enforcement alone cannot honor a LATER-SET scope: a run created while
