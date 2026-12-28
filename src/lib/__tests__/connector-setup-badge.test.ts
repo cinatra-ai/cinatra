@@ -5,9 +5,7 @@
 //   1. `resolveConnectorBadgeState` is the fail-soft probe pipeline (a throwing
 //      or absent probe degrades to "not connected", never throws) — it now SEEDS
 //      the status cards instead of a header badge.
-//   2. The dispatch route renders NO top-right badge on any branch, and gives
-//      the wp-assistant bundled-react branch the host-owned Connection status
-//      card in a right column (the ask-6 companion to the frozen extension).
+//   2. The dispatch route renders NO top-right badge on any branch.
 
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -105,7 +103,7 @@ it("a check that fails is unknown and does not refuse the start -6981", async ()
   expect(refusal?.error).not.toContain("test-failing-connector");
 });
 
-describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card", () => {
+describe("dispatch route: no top-right badge", () => {
   const ROUTE_SRC = readFileSync(
     join(
       __dirname,
@@ -143,21 +141,10 @@ describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card
 
   it("still resolves the readiness state to SEED the connection status cards", () => {
     // badgeState survives only to seed the right-column Connection status card
-    // (Model-A schema-config path + the bundled-react host card below), from the
-    // SAME probe that feeds the /connectors grid badge.
+    // of the schema-config path, from the SAME probe that feeds the /connectors
+    // grid badge.
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
-  });
-
-  it("gives the wp-assistant bundled-react branch the host Connection status card", () => {
-    // ask-6 half two: gated to wordpress-assistant-connector, the host wraps the
-    // self-chromed extension page in the shared two-column grid and renders the
-    // host-owned ConnectorStatusProbeCard in the right column (seeded from the
-    // widget-credentials readiness probe). initialConnected comes from badgeState.
-    expect(ROUTE_SRC).toContain('=== "wordpress-assistant-connector"');
-    expect(ROUTE_SRC).toMatch(
-      /ConnectorSetupColumns[\s\S]*?ConnectorStatusProbeCard[\s\S]*?initialConnected=\{badgeState\.connected\}/,
-    );
   });
 });
 
