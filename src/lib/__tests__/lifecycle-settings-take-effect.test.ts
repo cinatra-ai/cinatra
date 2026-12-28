@@ -816,11 +816,9 @@ async function skillReached(call: RecordedCall, transport: Transport, id: string
       continue;
     }
     if (t.type !== "shell") continue;
-    const skills = (t as { skills?: Array<{ id?: string; name?: string; slug?: string }> }).skills;
-    if (!Array.isArray(skills)) continue;
-    if (skills.some((s) => s.id === id || s.name === slugOf(id) || s.slug === slugOf(id))) {
-      const at = `cat /skills/${slugOf(id)}`;
-      const [file, reference] = await (t as unknown as SkillReader).execute({ commands: [`${at}/SKILL.md`, `${at}/${GUIDE}`] });
+    // Read at the path the call gives the model, which is the only one the model knows.
+    for (const { path: at } of (t.skills ?? []).filter((s) => s.name === slugOf(id))) {
+      const [file, reference] = await t.execute({ commands: [`cat ${at}/SKILL.md`, `cat ${at}/${GUIDE}`] });
       if (file?.stdout.includes(body) && reference?.stdout.includes(guide)) return true;
     }
   }
