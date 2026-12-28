@@ -204,7 +204,7 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
   "src/lib/agent-run-conversation-path.ts": {
     class: "migratable-request-path",
     justification:
-      "cinatra#7650: the notification of a waiting run asks which conversation shows the schedule card that the run was confirmed on. One READ (readConfirmedProposalThread) picks the person's own conversations that name a schedule card. It stands beside assistant-thread-store.ts and not in it, because that store is in the module graph of every page; same tables, same best-effort notification path, same migration path.",
+      "cinatra#7650: the notification of a waiting run asks which conversation shows the schedule card that the run was confirmed on. One READ (findConfirmedProposalPath) picks the person's own conversations that name a schedule card. It stands beside assistant-thread-store.ts and not in it, because that store is in the module graph of every page; same tables, same best-effort notification path, same migration path.",
   },
   "src/lib/assistant-thread-store.ts": {
     class: "migratable-request-path",

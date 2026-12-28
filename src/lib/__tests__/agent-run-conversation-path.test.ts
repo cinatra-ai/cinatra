@@ -46,10 +46,10 @@ beforeEach(() => {
 });
 
 describe("findChatConversationPathForAgentRun", () => {
-  it("asks for the turn whose persisted parts carry THIS agent run", () => {
+  it("asks for the turn whose persisted parts carry THIS agent run", async () => {
     rowsOnce([]);
 
-    findChatConversationPathForAgentRun(RUN_ID);
+    await findChatConversationPathForAgentRun(RUN_ID);
 
     const call = runPostgresQueriesSync.mock.calls[0]![0] as {
       queries: Array<{ text: string; values: unknown[] }>;
@@ -64,7 +64,7 @@ describe("findChatConversationPathForAgentRun", () => {
     });
   });
 
-  it("builds the bound container's path, exactly as the chat codec does", () => {
+  it("builds the bound container's path, exactly as the chat codec does", async () => {
     rowsOnce([
       {
         id: TURN_ID,
@@ -75,7 +75,7 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
@@ -84,7 +84,7 @@ describe("findChatConversationPathForAgentRun", () => {
     );
   });
 
-  it("keeps the site instance for an instance-scoped thread", () => {
+  it("keeps the site instance for an instance-scoped thread", async () => {
     rowsOnce([
       {
         id: TURN_ID,
@@ -95,7 +95,7 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
         vendor: "acme",
         slug: "site-assistant",
@@ -105,7 +105,7 @@ describe("findChatConversationPathForAgentRun", () => {
     );
   });
 
-  it("addresses a thread by its id before a title slug is minted", () => {
+  it("addresses a thread by its id before a title slug is minted", async () => {
     rowsOnce([
       {
         id: TURN_ID,
@@ -116,7 +116,7 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
@@ -125,7 +125,7 @@ describe("findChatConversationPathForAgentRun", () => {
     );
   });
 
-  it("puts an UNBOUND thread in the implicit-default container", () => {
+  it("puts an UNBOUND thread in the implicit-default container", async () => {
     rowsOnce([
       {
         id: TURN_ID,
@@ -136,7 +136,7 @@ describe("findChatConversationPathForAgentRun", () => {
       },
     ]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBe(
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBe(
       buildChatPath({
         vendor: "cinatra-ai",
         slug: "cinatra-assistant",
@@ -145,22 +145,22 @@ describe("findChatConversationPathForAgentRun", () => {
     );
   });
 
-  it("returns null when no conversation carries the run", () => {
+  it("returns null when no conversation carries the run", async () => {
     rowsOnce([]);
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
   });
 
-  it("returns null for an empty run id, without asking the store", () => {
-    expect(findChatConversationPathForAgentRun("  ")).toBeNull();
+  it("returns null for an empty run id, without asking the store", async () => {
+    expect(await findChatConversationPathForAgentRun("  ")).toBeNull();
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
-  it("returns null when the store cannot answer", () => {
+  it("returns null when the store cannot answer", async () => {
     runPostgresQueriesSync.mockImplementationOnce(() => {
       throw new Error("db down");
     });
 
-    expect(findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
+    expect(await findChatConversationPathForAgentRun(RUN_ID)).toBeNull();
   });
 });

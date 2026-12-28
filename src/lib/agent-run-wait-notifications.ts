@@ -462,7 +462,8 @@ export const runWaitNotifier: RunWaitNotifier = {
       // Best-effort, like every other refinement on this path: no resolvable
       // conversation (a run started outside chat, a turn not yet persisted, a
       // store that cannot answer) keeps the run page. Whether the conversation
-      // can still be opened is not asked here, for no kind of step.
+      // can still be opened is not asked here, for no kind of step. The lookup asks
+      // it for a run that was confirmed on a schedule card.
       let href = runHref;
       if (reason === "pending_approval") {
         const { findChatConversationPathForAgentRun } = await import(

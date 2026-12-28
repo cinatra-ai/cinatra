@@ -358,9 +358,7 @@ export async function resolveChatContainer(
  *  is no session — fail-toward-less-visibility, matching server-audience-resolver). */
 async function readVisibleRegistryForCurrentActor(): Promise<AssistantRegistryEntry[]> {
   const { getAuthSession, isPlatformAdmin } = await import("@/lib/auth-session");
-  const { resolveAssistantAudienceContext, readAssistantRegistryForActor } = await import(
-    "@/lib/assistant-registry-reader"
-  );
+  const { readAssistantRegistryForActor } = await import("@/lib/assistant-registry-reader");
   const session = await getAuthSession();
   if (!session) {
     const entries = await readAssistantRegistryForActor({
@@ -375,12 +373,23 @@ async function readVisibleRegistryForCurrentActor(): Promise<AssistantRegistryEn
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)?.activeOrganizationId ??
     null;
-  const ctx = await resolveAssistantAudienceContext({
+  return readVisibleRegistryFor({
     userId: session.user.id,
     activeOrgId,
     isPlatformAdmin: isPlatformAdmin(session),
   });
-  return readAssistantRegistryForActor(ctx);
+}
+
+/** The registry a person sees in an organization. */
+async function readVisibleRegistryFor(actor: {
+  userId: string;
+  activeOrgId: string | null;
+  isPlatformAdmin: boolean;
+}): Promise<AssistantRegistryEntry[]> {
+  const { resolveAssistantAudienceContext, readAssistantRegistryForActor } = await import(
+    "@/lib/assistant-registry-reader"
+  );
+  return readAssistantRegistryForActor(await resolveAssistantAudienceContext(actor));
 }
 
 /** Actor-scoped instance authorization via the connector list authority. */
@@ -523,4 +532,37 @@ export function resolveChatRouteForCurrentActor(
   segments: readonly (string | undefined)[] | undefined,
 ): Promise<ChatRouteResolution> {
   return resolveChatRoute(segments, DEFAULT_CHAT_ROUTE_RESOLVER_DEPS);
+}
+
+/**
+ * The thread that a `/chat` path opens for a named person in an organization, or
+ * null when the route refuses it. For a caller that makes a link for that person
+ * and may run without their session (a notification). The route's own guard
+ * decides, over the same reads, and nothing is written. A path of one website
+ * answers null: that authority exists only for the person on the request.
+ */
+export async function chatThreadOpenedFor(
+  path: string,
+  actor: { userId: string; orgId: string },
+): Promise<string | null> {
+  const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
+  const { getOwnedUnboundAssistantThreadById, getOwnedUnboundAssistantThreadBySlug } = await import(
+    "@/lib/assistant-thread-store"
+  );
+  const resolution = await resolveChatRoute(path.split("/").slice(2), {
+    readVisibleRegistry: async () =>
+      readVisibleRegistryFor({
+        userId: actor.userId,
+        activeOrgId: actor.orgId,
+        isPlatformAdmin: await readUserIsPlatformAdmin(actor.userId),
+      }),
+    authorizeInstance: async () => false,
+    resolveThreadIdBySlug: resolveThreadIdBySlugForContainer,
+    resolveThreadIdById: resolveThreadIdByIdForContainer,
+    resolveUnboundThreadIdById: async (threadId) =>
+      getOwnedUnboundAssistantThreadById(threadId, actor)?.id ?? null,
+    resolveUnboundThreadIdBySlug: async (titleSlug) =>
+      getOwnedUnboundAssistantThreadBySlug(titleSlug, actor)?.id ?? null,
+  });
+  return resolution.kind === "resolved" ? resolution.threadId : null;
 }

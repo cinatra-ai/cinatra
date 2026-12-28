@@ -32,8 +32,11 @@ const SCHEDULE_CARD_VIEW_TYPE = "trigger_schedule_proposal";
  * ended in an error only the cards beside it, not those at its calls.
  * Newest chat first, up to the first hit.
  * A changed or expired card keeps its proposal, so both still count.
+ *
+ * Only a path that the /chat route itself opens for the person, in the
+ * organization of Confirm, and that leads to this very chat is named.
  */
-function readConfirmedProposalThread(agentRunId: string): Record<string, unknown> | null {
+async function findConfirmedProposalPath(agentRunId: string): Promise<string | null> {
   const id = agentRunId.trim();
   if (!id) return null;
   try {
@@ -59,7 +62,14 @@ function readConfirmedProposalThread(agentRunId: string): Record<string, unknown
         },
       ],
     });
-    return res.rows.find((row) => showsConfirmedCard(row)) ?? null;
+    const { chatThreadOpenedFor } = await import("@/lib/chat-route-resolver");
+    for (const row of res.rows) {
+      if (!showsConfirmedCard(row)) continue;
+      const path = pathOfThread(row);
+      const actor = { userId: String(row.consumed_by), orgId: String(row.org_id) };
+      if (path && (await chatThreadOpenedFor(path, actor)) === row.thread_row_id) return path;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -82,11 +92,14 @@ function showsConfirmedCard(row: Record<string, unknown>): boolean {
   );
 }
 
-export function findChatConversationPathForAgentRun(
+export async function findChatConversationPathForAgentRun(
   agentRunId: string,
-): string | null {
-  const row = readAgentRunTurnRow(agentRunId) ?? readConfirmedProposalThread(agentRunId);
-  if (!row) return null;
+): Promise<string | null> {
+  const row = readAgentRunTurnRow(agentRunId);
+  return row ? pathOfThread(row) : findConfirmedProposalPath(agentRunId);
+}
+
+function pathOfThread(row: Record<string, unknown>): string | null {
   return buildChatThreadPath({
     id: String(row.thread_row_id),
     assistantPackage:
