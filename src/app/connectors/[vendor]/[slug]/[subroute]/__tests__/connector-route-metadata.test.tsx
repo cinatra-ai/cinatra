@@ -146,10 +146,11 @@ describe("connector metadata and page share an authorized identity", () => {
 });
 
 describe("a connector draws its own setup page", () => {
-  it("adds only the crumbs and Sharing around the page of every connector in the catalog", async () => {
+  it("adds only the crumbs and Sharing around a connector's own setup page, whichever connector of the catalog it is", async () => {
     // red-first-expect: the application draws nothing inside a connector's setup page
-    // Each connector of the real catalog in turn, with one identity throughout:
-    // the slug, the package id and the only active install belong to it.
+    // Each name of the real catalog in turn, with one identity throughout: the slug,
+    // the package id and the only active install belong to it. The connector brings
+    // its own page, here a stand-in; a page made from a config schema is not read.
     const SetupPage = () => null;
     const names = new Map<unknown, string>([
       [CrumbContributions, "crumbs"], [SetupPage, "the connector's page"], [ConnectionSharingSection, "Sharing"],
