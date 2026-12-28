@@ -414,7 +414,7 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
     expect(input.href).toBe("/agents/acme/sales/R1");
   });
 
-  it("sends a genuine APPROVAL gate to the run page, never to a conversation", async () => {
+  it("returns a genuine APPROVAL gate to its conversation without a recorded moment", async () => {
     readAgentRunById.mockResolvedValue({ id: "R1", runBy: "U1", title: "Nightly sync", status: "pending_approval" });
     deriveRunHitlContext.mockResolvedValue({ reviewTaskId: "wayflow-task-7" });
     findChatConversationPathForAgentRun.mockReturnValue("/chat/cinatra-ai/cinatra-assistant/t1");
@@ -422,8 +422,8 @@ describe("runWaitNotifier.onEnterHumanWait — emit-on-wait", () => {
     await runWaitNotifier.onEnterHumanWait({ runId: "R1", reason: "pending_approval" });
 
     const input = (createNotificationForRecipient.mock.calls as any[])[0][1];
-    expect(findChatConversationPathForAgentRun).not.toHaveBeenCalled();
-    expect(input.href).toBe("/agents/acme/sales/R1");
+    expect(findChatConversationPathForAgentRun).toHaveBeenCalledWith("R1");
+    expect(input.href).toBe("/chat/cinatra-ai/cinatra-assistant/t1");
   });
 
   // -------------------------------------------------------------------------

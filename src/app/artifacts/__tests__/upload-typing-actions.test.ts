@@ -181,7 +181,7 @@ describe("assertUploadMeaning — the converging re-confirmation (cinatra#3028, 
   const PACK = "@acme/voice";
   const OWN_TYPE = "@acme/voice:brief";
   /** The base type the row carried before the promotion retyped it. */
-  const BASE_TYPE = "@cinatra-ai/markdown-artifact:artifact";
+  const BASE_TYPE = "@example/plain-note-artifact:artifact";
 
   beforeEach(() => {
     objectTypeRegistry._clearForTests();
@@ -299,7 +299,7 @@ describe("assertUploadMeaning — the converging re-confirmation (cinatra#3028, 
 describe("assertUploadMeaning — the fresh promotion whose retype the store cannot prove (cinatra#3319)", () => {
   const PACK = "@acme/voice";
   const OWN_TYPE = "@acme/voice:brief";
-  const BASE_TYPE = "@cinatra-ai/markdown-artifact:artifact";
+  const BASE_TYPE = "@example/plain-note-artifact:artifact";
 
   beforeEach(() => {
     objectTypeRegistry._clearForTests();
@@ -549,12 +549,12 @@ describe("requestTypeInstall — B4 honest zero-recipient", () => {
 describe("3319 claim-backed meaning types reach the upload picker and its promotion", () => {
   // THE CLAIM-BACKED TYPE (cinatra#3319): the host registers the LinkedIn post
   // draft (no `isArtifact`, no package), and the organisation's artifact-safe
-  // claim winner — the linkedin-artifacts pack — admits it with the accepts of
+  // claim winner — the social-note-artifacts pack — admits it with the accepts of
   // that version's manifest. Neither registry channel lists it, so the only
   // road to the picker is the claim-backed reader's entry.
   const POST_DRAFT = "@cinatra-ai/linkedin:post-draft";
-  const LINKEDIN_PACK = "@cinatra-ai/linkedin-artifacts";
-  const TEXT_TYPE = "@cinatra-ai/text-artifact:text";
+  const LINKEDIN_PACK = "@example/social-note-artifacts";
+  const TEXT_TYPE = "@example/plain-text-artifact:text";
   const ENTRY = {
     objectTypeId: POST_DRAFT,
     extension: LINKEDIN_PACK,
@@ -663,7 +663,7 @@ describe("3319 claim-backed meaning types reach the upload picker and its promot
     });
   });
 
-  it("3319 T5: assertUploadMeaning for linkedin-artifacts on a markdown row promotes into post-draft with threshold null", async () => {
+  it("3319 T5: assertUploadMeaning for social-note-artifacts on a markdown row promotes into post-draft with threshold null", async () => {
     readArtifactForMeaningWrite.mockReturnValue({
       kind: "ok",
       artifact: { mime: "text/markdown", objectType: TEXT_TYPE },
@@ -681,14 +681,14 @@ describe("3319 claim-backed meaning types reach the upload picker and its promot
         artifactId: "a1",
         extension: LINKEDIN_PACK,
         ownType: { typeId: POST_DRAFT, acceptsMimes: ["text/markdown", "text/plain"] },
-        // linkedin-artifacts declares no matcher: the person's own road, no threshold.
+        // social-note-artifacts declares no matcher: the person's own road, no threshold.
         threshold: null,
         confirmed: true,
       }),
     );
   });
 
-  it("3319 T6: a row already typed post-draft, re-confirmed for linkedin-artifacts, converges and answers ok with the promotion", async () => {
+  it("3319 T6: a row already typed post-draft, re-confirmed for social-note-artifacts, converges and answers ok with the promotion", async () => {
     readArtifactForMeaningWrite.mockReturnValue({
       kind: "ok",
       // The row ALREADY carries the claim-backed type; its promotion revision
