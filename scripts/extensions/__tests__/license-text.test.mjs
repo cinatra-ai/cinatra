@@ -1,8 +1,13 @@
 // The license file of a package is compared as a whole with the standard text of a license (cinatra#7704).
 // Each test compares everything the check reports: the package around the file is a conforming one.
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
+import { runConformanceGate } from "../conformance-gate.mjs";
 
 const REFUSED = "manifest.license-text-of-another-license";
 const HINT = "manifest.license-text-not-confirmed";
@@ -176,3 +181,19 @@ describe("not read", () => {
     expect(found({ licenses: "MIT" }, { LICENSE: APACHE })).toEqual([]);
   });
 });
+
+// red-first-pin: the installation and the check of a repository do not run this rule
+it("the installation and the check of a repository do not run this rule", async () => {
+  const root = mkdtempSync(join(tmpdir(), "license-text-"));
+  try {
+    for (const [rel, text] of Object.entries(packageOf({ license: "MIT" }, { LICENSE: APACHE }))) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+    expect(await readKindRoleFindingsFromStore(root, "connector")).toEqual([]);
+    const { blocking, advisory } = runConformanceGate({ packageDir: root, sdkRoot: fileURLToPath(new URL("../../../", import.meta.url)), baseline: {} });
+    expect({ blocking, advisory }).toEqual({ blocking: [], advisory: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
