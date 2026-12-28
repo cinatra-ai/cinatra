@@ -115,8 +115,9 @@ export function useLateAnswer(input: {
     latest.current = input;
   });
   const { threadId } = input;
-  const last = input.opened?.at(-1);
-  const waits = last?.role === "user" || Boolean(last?.error);
+  // Any of them, not only the last one: the answer to a later question can be faster.
+  const waits = Boolean(input.opened?.some((message, at, all) =>
+    message.error || (message.role === "user" && all[at + 1]?.role !== "assistant")));
   useEffect(() => {
     if (!waits) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
