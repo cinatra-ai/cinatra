@@ -95,9 +95,15 @@ vi.mock("../embed-chat-negotiate", () => ({
 const fetchThreadMessages = vi.fn<(threadId: string, transport: unknown) => Promise<unknown[] | null>>();
 vi.mock("@cinatra-ai/chat/conversation-services", () => ({
   fetchThreadMessages: (threadId: string, transport: unknown) => fetchThreadMessages(threadId, transport),
-  buildThreadWrite: () => ({}),
-  saveThreadTranscript: async () => true,
+  buildThreadWrite: (write: unknown) => write,
+  saveThreadTranscript: async (write: unknown, transport: unknown) => {
+    saves.push({ write, transport });
+    return true;
+  },
 }));
+const saves: Array<{ write: unknown; transport: unknown }> = [];
+/** What the column calls when the server has started an answer (cinatra#7964). */
+let answerStarted: ((history: unknown[]) => void) | undefined;
 
 const columnSeeds: unknown[] = [];
 type ColumnProps = {
@@ -116,8 +122,9 @@ vi.mock("@cinatra-ai/chat/conversation-column", () => ({
     columnProps.push(props);
     return React.createElement("div", { "data-test-column": "" });
   },
-  useConversationColumnTurns: (input: { initialMessages?: unknown }) => {
+  useConversationColumnTurns: (input: { initialMessages?: unknown; onAnswerStarted?: (history: unknown[]) => void }) => {
     columnSeeds.push(input.initialMessages);
+    answerStarted = input.onAnswerStarted;
     return {
       messages: [],
       peekRemovedMessageIds: () => ({ ids: [], runIds: [], saveToken: 0 }),
@@ -271,6 +278,8 @@ beforeEach(() => {
   bridges.length = 0;
   columnSeeds.length = 0;
   columnProps.length = 0;
+  saves.length = 0;
+  answerStarted = undefined;
   frameHeaders = null;
   runFrameSignIn.mockReset();
   renewFrameCredential.mockReset();
@@ -1371,5 +1380,20 @@ describe("EmbedAssistantClient — a renewal sent late and the spent check (cina
     expect(vi.getTimerCount(), "no end timer and no chain timer left behind the card").toBe(0);
     await wait(10 * 60_000);
     expect(renewFrameCredential, "nothing renews behind the card").not.toHaveBeenCalled();
+  });
+});
+
+describe("EmbedAssistantClient: a question whose answer goes on without the window (cinatra#7964)", () => {
+  it("stores the question when its answer starts, with the window's own sign-in", async () => {
+    await render();
+    await signedIn(pair(1));
+    expect(saves).toEqual([]);
+    const history = [{ id: "q1", role: "user", content: "hi" }];
+    expect(answerStarted, "the window hears that an answer has started").toBeTypeOf("function");
+    act(() => answerStarted?.(history));
+    expect(saves).toEqual([{
+      write: expect.objectContaining({ threadId: "t-1", messages: history, activeAssistantHandle: "wordpress" }),
+      transport: expect.objectContaining({ credentialsMode: "omit" }),
+    }]);
   });
 });

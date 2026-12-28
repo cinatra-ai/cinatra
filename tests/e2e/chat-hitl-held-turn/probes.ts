@@ -127,6 +127,22 @@ export async function readRecommendationParkStatus(runId: string): Promise<strin
   });
 }
 
+/**
+ * The answers of one conversation in their order, each as its state and the reason of
+ * its end: `running`, `completed: done`, `completed: stopped` (cinatra#7964). The rows
+ * that a page saved have no run and are left out.
+ */
+export async function readAnswers(threadId: string): Promise<string[]> {
+  return withClient(async (c) => {
+    const r = await c.query<{ answer: string }>(
+      `SELECT concat_ws(': ', status, end_reason) AS answer FROM "${SCHEMA}"."assistant_turns"
+        WHERE thread_id = $1 AND run_id IS NOT NULL ORDER BY created_at`,
+      [threadId],
+    );
+    return r.rows.map((row) => row.answer);
+  });
+}
+
 export async function countRuns(): Promise<number> {
   return withClient(async (c) => {
     const r = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM "${SCHEMA}"."agent_runs"`);

@@ -32,12 +32,20 @@ import type { DelegatedChatAdmissionSnapshot } from "./delegated-chat-admission"
  * Existing callers that only read `userId`, `orgId`, `platformRole` are
  * union-compatible; discriminating callsites must check `actor.delegation`.
  */
+/**
+ * The run of the chat answer that this call belongs to (cinatra#7964). It is A NAME
+ * AND NO RIGHT: whether the call may proceed was decided before the frame was built.
+ * It says only which answer has to show what the call did.
+ */
+type AnswerRunId = string;
+
 export type DelegatedMcpActor =
   | {
       delegation: "chat";
       userId: string;
       orgId: string | null;
       platformRole: "platform_admin" | "member";
+      answerRunId?: AnswerRunId;
     }
   | {
       delegation: "agent_run";
@@ -143,6 +151,7 @@ export type DelegatedMcpActor =
        * boundary is the only writer.
        */
       connectorInstancePin?: { connectorKey: string; instanceId: string };
+      answerRunId?: AnswerRunId;
     };
 
 /**
