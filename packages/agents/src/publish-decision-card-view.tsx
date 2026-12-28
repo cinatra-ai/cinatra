@@ -772,7 +772,8 @@ export function PublishDecisionCard({
               </Button>
             </div>
             {itemsWaitLine ? (
-              <p id={waitsLineId} data-conformance-id={itemsWaitAnchor} className="px-3.5 pb-3.25 text-right text-xs leading-normal text-muted-foreground">
+              // On the Allow-again card the footer has no space below, and the line after this one brings its own.
+              <p id={waitsLineId} data-conformance-id={itemsWaitAnchor} className={`px-3.5 text-right text-xs leading-normal text-muted-foreground ${resumeOnly ? "mt-2.5" : "pb-3.25"}`}>
                 {ALLOW_WAITS}
               </p>
             ) : itemsWait ? (

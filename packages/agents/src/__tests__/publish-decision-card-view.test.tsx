@@ -1241,6 +1241,31 @@ describe("the XV.1 empty items panel", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ["an open card", {}, false],
+    ["the Allow-again card", { resumeOnly: true }, true],
+  ])("the line that Allow waits stands clear of the buttons after a failed preview: %s", async (_name, card, spaceAbove) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      stateMock.mockImplementation(async () => ({ ...PENDING, ...card, rows: [ITEMS] }));
+      const { container } = mountOn("run_card", okDoor());
+      const frame = await waitFor(() => container.querySelector("iframe") ?? Promise.reject(new Error("no frame")));
+      expect(frame).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(13_000);
+      });
+      const line = [...container.querySelectorAll("p")].find((p) => p.textContent === "Allow waits until the items are shown.")!;
+      const footer = container.querySelector('[data-slot="publish-footer"]');
+      // The space is either below the footer or above the line, never both and never none.
+      // red-first-expect: space between the buttons and the line
+      expect([footer?.classList.contains("pb-3.25"), line.classList.contains("mt-2.5")], "space between the buttons and the line")
+        .toEqual([!spaceAbove, spaceAbove]);
+      expect(line.previousElementSibling).toBe(footer);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // cinatra#4738: the island spends a widget frame's single-use credential before its later reads, so a refusal after the

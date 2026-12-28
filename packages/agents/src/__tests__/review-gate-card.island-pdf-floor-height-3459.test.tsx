@@ -11,8 +11,8 @@
 // the floor down to the frame's bottom edge.
 //
 // THE CONTRACT. A frame whose document draws the pdf floor is exactly as tall as
-// that document reports; every other frame keeps the floor height beneath a
-// shorter report, as before.
+// that document reports. A text is too. An embedded viewer, whose size follows
+// the window, keeps the minimum height beneath a shorter report.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
