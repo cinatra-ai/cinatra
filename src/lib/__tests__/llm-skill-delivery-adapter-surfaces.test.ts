@@ -84,7 +84,7 @@ describe("getLlmSkillDeliveryAdapterSurface (llm-providers S4.x)", () => {
       impl: validSurface("openai"),
     });
     registerCapabilityProvider(CAP, {
-      packageName: "@cinatra-ai/openai-connector-shadow",
+      packageName: "@example/text-model-connector-shadow",
       impl: { ...validSurface("openai"), abiVersion: 999 },
     });
     expect(() => getLlmSkillDeliveryAdapterSurface("openai")).toThrow(/malformed|abiVersion/i);
@@ -96,18 +96,20 @@ describe("getLlmSkillDeliveryAdapterSurface (llm-providers S4.x)", () => {
       impl: validSurface("openai"),
     });
     registerCapabilityProvider(CAP, {
-      packageName: "@cinatra-ai/openai-connector-2",
+      packageName: "@example/text-model-connector-2",
       impl: validSurface("openai"),
     });
     expect(() => getLlmSkillDeliveryAdapterSurface("openai")).toThrow(/ambiguous|Multiple/i);
   });
 
   it("does NOT poison a healthy provider when a DIFFERENT provider's registration is malformed", () => {
+    const healthy = validSurface("openai");
+    registerCapabilityProvider(CAP, { packageName: OPENAI_PKG, impl: healthy });
     registerCapabilityProvider(CAP, {
       packageName: "@example/second-model-connector",
       impl: { ...validSurface("anthropic"), abiVersion: 999 },
     });
-    expect(getLlmSkillDeliveryAdapterSurface("openai")).toBeNull();
+    expect(getLlmSkillDeliveryAdapterSurface("openai")).toBe(healthy);
     // …and the malformed provider itself still fails closed when resolved.
     expect(() => getLlmSkillDeliveryAdapterSurface("anthropic")).toThrow(/malformed|abiVersion/i);
   });

@@ -44,7 +44,7 @@ import {
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
 const PKG = "@example/site-connector";
-const OTHER = "@cinatra-ai/squatter-connector";
+const OTHER = "@example/squatter-connector";
 const SLUG = "wordpress-runtime-editor";
 const BUILD_SLUG = "wordpress-content-editor";
 const TOKEN_KEY = "site_widget_auth";

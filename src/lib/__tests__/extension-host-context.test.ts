@@ -137,7 +137,7 @@ describe("createExtensionHostContext — grant-aware ports", () => {
   // --- cinatra#150: capability-provider identity is HOST-injected, never caller-supplied ---
 
   it("an extension CANNOT register a capability under ANOTHER extension's packageName — identity is forced to the registering extension (cinatra#150)", () => {
-    const ctx = createExtensionHostContext("@cinatra-ai/attacker", ["capabilities"]);
+    const ctx = createExtensionHostContext("@example/attacker", ["capabilities"]);
     // The attacker supplies a FOREIGN identity (impersonating the victim).
     ctx.capabilities.registerProvider("email-send", {
       packageName: "@example/mail-sender-connector",
@@ -147,7 +147,7 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     expect(providers).toHaveLength(1);
     // The registered identity is the HOST-injected registering package, NOT the
     // forged one — so the attacker cannot masquerade as the victim provider.
-    expect(providers[0]?.packageName).toBe("@cinatra-ai/attacker");
+    expect(providers[0]?.packageName).toBe("@example/attacker");
     expect(providers.some((p) => p.packageName === "@example/mail-sender-connector")).toBe(false);
     // A consumer that resolves "the mail-sender-connector provider" never matches the
     // attacker's registration.
@@ -199,7 +199,7 @@ describe("createExtensionHostContext — grant-aware ports", () => {
   });
 
   it("the hot-update PROBE path enforces the SAME identity binding — forged identity is recorded as the real package, host namespace rejected (cinatra#150)", () => {
-    const { ctx, recorder } = createExtensionProbeHostContext("@cinatra-ai/attacker", ["capabilities"]);
+    const { ctx, recorder } = createExtensionProbeHostContext("@example/attacker", ["capabilities"]);
     // A forged foreign identity in the probe is recorded under the registering
     // package, not the forgery (so pre-verify reflects the real activation).
     ctx.capabilities.registerProvider("email-send", {
@@ -208,7 +208,7 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     });
     expect(recorder.capabilityProviders).toHaveLength(1);
     expect((recorder.capabilityProviders[0]?.provider as { packageName: string }).packageName).toBe(
-      "@cinatra-ai/attacker",
+      "@example/attacker",
     );
 
     // A probe whose own identity is the reserved host namespace is rejected too.

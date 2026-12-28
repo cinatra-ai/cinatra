@@ -116,7 +116,7 @@ describe("isAbsentModuleError", () => {
     expect(
       isAbsentModuleError(
         nodeNotFound(
-          `Package subpath './x' is not defined by "exports" in /app/node_modules/@cinatra-ai/other-connector/package.json`,
+          `Package subpath './x' is not defined by "exports" in /app/node_modules/@example/other-connector/package.json`,
           "ERR_PACKAGE_PATH_NOT_EXPORTED",
         ),
         PKG,

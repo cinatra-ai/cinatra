@@ -17,7 +17,7 @@ import type {
 import { classifyActivationFailure } from "@/lib/extension-activation-failure-class";
 
 const PKG = "@example/booking-slots-connector";
-const OTHER = "@cinatra-ai/some-other-connector";
+const OTHER = "@example/some-other-connector";
 
 /** Rows the injected canonical store returns. */
 let storeRows: ReconcilableRow[] = [];

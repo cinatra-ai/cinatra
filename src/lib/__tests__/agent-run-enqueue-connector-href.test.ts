@@ -17,8 +17,9 @@ import { ConnectorNotConfiguredError } from "@/lib/agent-run-enqueue";
 
 describe("ConnectorNotConfiguredError.settingsHref (multi-vendor, cinatra#1196)", () => {
   it("first-party connector keeps the cinatra-ai vendor route (no regression)", () => {
-    const err = new ConnectorNotConfiguredError("@example/contact-source-connector");
-    expect(err.settingsHref).toBe("/connectors/example/contact-source-connector/setup");
+    const vendor = "cinatra-ai";
+    const err = new ConnectorNotConfiguredError(`@${vendor}/contact-source-connector`);
+    expect(err.settingsHref).toBe(`/connectors/${vendor}/contact-source-connector/setup`);
   });
 
   it("operator/third-party connector deep-links to its OWN vendor route", () => {

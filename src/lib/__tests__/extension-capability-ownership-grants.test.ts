@@ -11,7 +11,7 @@ import {
 } from "@/lib/extension-capability-ownership-grants";
 
 const PKG = "@example/site-connector";
-const OTHER = "@cinatra-ai/squatter-connector";
+const OTHER = "@example/squatter-connector";
 const KEY = "wordpress_widget_auth";
 
 // ---------------------------------------------------------------------------

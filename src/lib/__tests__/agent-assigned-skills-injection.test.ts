@@ -38,7 +38,7 @@ import {
 const AGENT_PKG = "@example/page-scrape-agent";
 const OWNER_PKG = "@example/list-keeping-skill";
 const SKILL_A = `${OWNER_PKG}:list-curation`;
-const OTHER_PKG = "@cinatra-ai/asset-blog";
+const OTHER_PKG = "@example/idea-list-skill";
 const SKILL_B = `${OTHER_PKG}:generate-blog-ideas`;
 
 const POPULATION = [
@@ -108,18 +108,20 @@ describe("stored order, dedup and the empty cases", () => {
   it("emits the assignment rows in the STORED order, not sorted by id", async () => {
     // `position` is what an admin arranged; the store hands rows over ordered.
     // A sort here would silently re-rank the human's choice under the cap.
-    catalogSkills = [skill(), skill({ id: SKILL_B, packageName: OTHER_PKG, slug: "generate-blog-ideas" })];
-    scanned = [descriptor(), descriptor({ pkgName: OTHER_PKG, pkgDirName: "asset-blog", slugs: ["generate-blog-ideas"] })];
+    // The catalog lists B first as well, so its order is not the stored one either.
+    catalogSkills = [skill({ id: SKILL_B, packageName: OTHER_PKG, slug: "generate-blog-ideas" }), skill()];
+    scanned = [descriptor({ pkgName: OTHER_PKG, pkgDirName: "idea-list-skill", slugs: ["generate-blog-ideas"] }), descriptor()];
     installRows = [
       { packageName: OWNER_PKG, status: "active" },
       { packageName: OTHER_PKG, status: "active" },
     ];
     const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
-      // B first (position 1), A second (position 2) — the reverse of id order.
-      readAssignments: async () => [{ skillId: SKILL_B }, { skillId: SKILL_A }],
+      // A first (position 1), B second (position 2) — the reverse of id order.
+      readAssignments: async () => [{ skillId: SKILL_A }, { skillId: SKILL_B }],
       resolveAssignability: realRevalidation,
     });
-    expect(out.skillIds).toEqual([SKILL_B, SKILL_A]);
+    expect(SKILL_B < SKILL_A).toBe(true);
+    expect(out.skillIds).toEqual([SKILL_A, SKILL_B]);
     expect(out.agentPackageName).toBe(AGENT_PKG);
     expect(out.degraded).toBeNull();
   });
@@ -425,7 +427,7 @@ describe("resolution-time revalidation matrix (issue AC 4)", () => {
     ];
     scanned = [
       descriptor(),
-      descriptor({ pkgName: OTHER_PKG, pkgDirName: "asset-blog", slugs: ["generate-blog-ideas"] }),
+      descriptor({ pkgName: OTHER_PKG, pkgDirName: "idea-list-skill", slugs: ["generate-blog-ideas"] }),
     ];
     // Only the FIRST package is still installed.
     installRows = [{ packageName: OWNER_PKG, status: "active" }];

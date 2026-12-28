@@ -251,13 +251,13 @@ describe("acceptance item 5 — an incompatible declaration is refused", () => {
       childSlot: {
         acceptedArtifactExtensions: [
           "@example/house-style-artifact",
-          "@cinatra-ai/style-guide-artifact",
+          "@example/style-guide-artifact",
         ],
       },
     });
     expect(v.compatible).toBe(false);
     if (v.compatible) throw new Error("unreachable");
-    expect(v.conflicts.join("\n")).toMatch(/@cinatra-ai\/style-guide-artifact/);
+    expect(v.conflicts.join("\n")).toMatch(/@example\/style-guide-artifact/);
     expect(v.conflicts.join("\n")).toMatch(/hand down nothing for those/);
   });
 

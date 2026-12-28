@@ -85,7 +85,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
 
   it("mixed map: a REQUIRED deny throws even when an OPTIONAL dep would skip", async () => {
     requireConnectorAuthority.mockImplementation(async (pkg: string) =>
-      pkg.includes("apollo") ? denyOptional("no_grant") : denyRequired("no_grant"),
+      pkg === "@example/contact-source-connector" ? denyOptional("no_grant") : denyRequired("no_grant"),
     );
     await expect(
       runConnectorPreflight(
@@ -96,7 +96,7 @@ describe("runConnectorPreflight — optional skip-step-audit (cinatra#1058)", ()
         ACTOR,
         "use",
       ),
-    ).rejects.toBeInstanceOf(ConnectorNotConfiguredError);
+    ).rejects.toMatchObject({ code: "CONNECTOR_NOT_CONFIGURED", packageId: "@cinatra-ai/wp" });
   });
 
   it("all-optional map: every deny is collected, none throw", async () => {
