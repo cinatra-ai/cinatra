@@ -1,6 +1,6 @@
 /**
  * The pool of the sessions has the time limits of the shared pools (cinatra#7965). What they
- * do with a real Postgres stands in `session-pool-limits-7965.integration.test.ts`.
+ * do with a real Postgres stands in `session-pool-limits.integration.test.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
