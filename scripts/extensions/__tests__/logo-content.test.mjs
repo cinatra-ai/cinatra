@@ -1,16 +1,37 @@
 // The file of a declared logo: its size can refuse a package, its content gives a hint (cinatra#8023).
 // Each test compares everything a road reports: the package around the logo is a conforming one.
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
 import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { folderTree } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
+
+/** The files that this process opened or read, by every synchronous and asynchronous road of node:fs. */
+const { opened } = vi.hoisted(() => ({ opened: [] }));
+const { watching } = vi.hoisted(() => ({
+  watching: (real) => {
+    const watched = { ...real };
+    for (const name of ["readFileSync", "openSync", "readFile", "open", "createReadStream", "copyFileSync", "copyFile"]) {
+      if (typeof real[name] === "function") watched[name] = (path, ...rest) => (opened.push(String(path).replaceAll("\\", "/")), real[name](path, ...rest));
+    }
+    return watched;
+  },
+}));
+vi.mock("node:fs", async (original) => {
+  const fs = await original();
+  const watched = { ...watching(fs), promises: watching(fs.promises) };
+  return { ...watched, default: watched };
+});
+vi.mock("node:fs/promises", async (original) => {
+  const watched = watching(await original());
+  return { ...watched, default: watched };
+});
 
 const TOO_LARGE = "manifest.logo-too-large";
 const HINT = "manifest.logo-not-shown";
@@ -116,8 +137,19 @@ async function expectReport(files, expected, name) {
   expect({ blocking: brief(blocking), advisory: brief(advisory) }, name).toEqual({ blocking: refusals, advisory: hints });
   expect(brief(await installation(root)), name).toEqual(refusals);
 }
-/** Whether the host shows the logo of the package. */
-const isShown = (files) => host(onDisk(files)).error === null;
+/** Whether the host gives a picture of the logo: the file itself, as an SVG data address and without an error. */
+function isShown(files) {
+  const { dataUri, error } = host(onDisk(files));
+  if (dataUri === null) return false;
+  expect({ dataUri, error }).toEqual({ dataUri: `data:image/svg+xml;base64,${Buffer.from(files[FILE].trim()).toString("base64")}`, error: null });
+  return true;
+}
+/** Whether `run` opens the file of the logo in the folder `root`. */
+async function opensLogo(root, run) {
+  const from = opened.length;
+  await run(root);
+  return opened.slice(from).some((path) => path.endsWith(`${root.split("/").at(-1)}/${FILE}`));
+}
 
 describe("the package of these tests", () => {
   // red-first-pin: is a conforming one without a logo
@@ -185,44 +217,44 @@ describe("no logo is refused for its content", () => {
   }, TIMEOUT);
 });
 
-/** The findings of the manifest rules over `tree`, and whether the logo was read for them. */
-const TREES = [
-  ["a list of files", (files, read) => packageTree(Object.entries(files).map(([path, text]) => ({ path, size: text.length, get bytes() { read.push(path); return Buffer.from(text); } })))],
-  ["a folder", (files) => folderTree(onDisk(files))],
+/** Each road, over a package with `options` and a logo of `bytes` bytes: whether the file is opened, and what is found. */
+const ROADS = [
+  ["the manifest rules over a folder", (root) => checkManifest(folderTree(root), manifestOf(root), builtInRules())],
+  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule)],
+  ["the installation", installation],
 ];
-function runOver(treeOf, files) {
-  const read = [];
-  const tree = treeOf(files, read);
-  const watched = { ...tree, readText: (rel) => (read.push(rel), tree.readText(rel)), readBytes: (rel) => (read.push(rel), tree.readBytes(rel)) };
-  return { found: brief(checkManifest(watched, JSON.parse(files["package.json"]), builtInRules())), read: read.includes(FILE) };
+const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+
+async function overRoad(run, logo, options) {
+  const root = onDisk(packageOf(logo, options));
+  let found;
+  const opens = await opensLogo(root, async () => (found = brief(await run(root))));
+  return { found, opens };
 }
 
-describe.each(TREES)("over %s", (_, treeOf) => {
-  it("a declared logo is read", () => expect(runOver(treeOf, packageOf("PNG"))).toEqual({ found: HINTED, read: true }), TIMEOUT);
+describe.each(ROADS)("%s", (_, run) => {
+  it("opens a declared logo within the size", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: true }), TIMEOUT);
 
-  it("a logo beyond the size is refused and never read", () => {
-    expect(runOver(treeOf, packageOf(ofSize(LIMIT + 1)))).toEqual({ found: REFUSED, read: false });
+  it("refuses a logo beyond the size and never opens it", async () => {
+    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: false });
   }, TIMEOUT);
 });
 
-// red-first-pin: a picture that no manifest names is never read
-it("a picture that no manifest names is never read", () => {
-  for (const [name, treeOf] of TREES) expect(runOver(treeOf, packageOf("PNG", { declared: null })), name).toEqual({ found: [], read: false });
+// red-first-pin: no road opens a picture that no manifest names
+it("no road opens a picture that no manifest names", async () => {
+  for (const [name, run] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: false });
 }, TIMEOUT);
 
-describe("the installation", () => {
-  // A file of three gigabytes without content: reading it whole is an error of the runtime.
-  const huge = (options) => {
-    const root = onDisk(packageOf("", options));
-    truncateSync(join(root, FILE), 3 * 1024 ** 3);
-    return root;
-  };
-  it("refuses a logo beyond the size without reading it", async () => {
-    expect(brief(await installation(huge()))).toEqual(REFUSED);
-  }, TIMEOUT);
-
-  // red-first-pin: a huge picture that no manifest names is not read
-  it("a huge picture that no manifest names is not read", async () => {
-    expect(brief(await installation(huge({ declared: null })))).toEqual([]);
-  }, TIMEOUT);
+describe("the rules over a list of files", () => {
+  /** The findings, and whether the bytes of the logo were asked for. */
+  function over(files) {
+    const read = [];
+    const list = Object.entries(files).map(([path, text]) => ({ path, size: text.length, get bytes() { read.push(path); return Buffer.from(text); } }));
+    return { found: brief(checkManifest(packageTree(list), JSON.parse(files["package.json"]), builtInRules())), read: read.includes(FILE) };
+  }
+  it("read a declared logo within the size, and never one beyond it", () => {
+    expect(over(packageOf("PNG"))).toEqual({ found: HINTED, read: true });
+    expect(over(packageOf(ofSize(LIMIT + 1)))).toEqual({ found: REFUSED, read: false });
+    expect(over(packageOf("PNG", { declared: null }))).toEqual({ found: [], read: false });
+  });
 });
