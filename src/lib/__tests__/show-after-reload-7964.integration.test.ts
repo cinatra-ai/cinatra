@@ -158,6 +158,18 @@ describe.skipIf(!RUN)("a reload of the conversation", () => {
     expect(JSON.stringify(load(threadId)[3])).toContain("agent-1");
   });
 
+  it("where several assistants answer, puts an answer with a card behind the answers of the others", async () => {
+    const threadId = `t-${randomUUID()}`;
+    const messages = [question("q1"), said("b1", "from the other one", { authorUserId: "other" }), question("q2")];
+    await save(threadId, messages, { slackMode: true });
+    await ask(threadId, "a1", "q1", async (send) => {
+      send("tool_call", { id: "call-1", name: "agent_run", serverLabel: "cinatra" });
+      send("tool_result", { id: "call-1", name: "agent_run", serverLabel: "cinatra", result: JSON.stringify({ runId: "agent-1" }) });
+      send("done", {});
+    });
+    expect(load(threadId).map((message) => message.id)).toEqual(["q1", "b1", "a1", "q2"]);
+  });
+
   it("shows why an answer broke off", async () => {
     const threadId = `t-${randomUUID()}`;
     await save(threadId, [question("q1")]);
