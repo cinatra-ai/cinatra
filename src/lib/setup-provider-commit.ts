@@ -755,9 +755,8 @@ export async function maybeMigrateReceiptCommitment(deps?: {
 
   const receipt = readSetupReadinessReceipt();
   if (!receipt) return;
-  const readiness = await readSetupReadinessState();
-  if (!readiness.ready || readiness.receipt?.provider !== receipt.provider) return;
-
+  // Before the receipt is checked: without one owner nobody may be asked for the
+  // credential, and that check reads it from the first package that registers.
   const readFingerprint =
     deps?.readCredentialFingerprint ?? readLiveCredentialFingerprint;
   let live: LiveCredentialFingerprint;
@@ -767,6 +766,9 @@ export async function maybeMigrateReceiptCommitment(deps?: {
     return; // unreadable ⇒ unbackfilled, retried on a later read
   }
   if (live.status !== "readable") return;
+
+  const readiness = await readSetupReadinessState();
+  if (!readiness.ready || readiness.receipt?.provider !== receipt.provider) return;
 
   const commitment: SetupProviderCommitmentRecord = {
     recordVersion: 1,

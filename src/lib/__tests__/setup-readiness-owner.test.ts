@@ -7,7 +7,7 @@
 // red-first-pin: anthropic: with one owner the checks before the commitment ask its surface
 // red-first-pin: with one owner the skills probe asks its surface
 // The setup step is ready only when one package owns the provider (cinatra#5115).
-// Real registry, declarations, credential fingerprint, state of the step and ports.
+// Real registry, declarations, credential fingerprint, receipt check, state of the step and ports.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LLM_PROVIDER_ABI_VERSION,
@@ -19,19 +19,25 @@ import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/ext
 import { deriveKeyedCredentialFingerprint } from "@/lib/llm-credential-fingerprint";
 import { SETUP_PROVIDER_COMMIT_METADATA_KEY, deriveSetupAiStepState } from "@/lib/setup-provider-commit";
 import { createSetupReadinessPorts } from "@/lib/setup-readiness-ports";
+import {
+  computeReadinessFingerprint,
+  readSetupReadinessState,
+  writeSetupReadinessReceipt,
+} from "@/lib/setup-readiness-saga";
 
 const rows = vi.hoisted(() => new Map<string, string>());
-const receipt = vi.hoisted(() => ({ value: null as { provider: string } | null }));
+const config = vi.hoisted(() => new Map<string, unknown>());
+const stored = vi.hoisted(() => ({ provider: "openai" }));
 vi.mock("@/lib/database", () => ({
   readRawMetadataStringFromDatabase: (key: string) => rows.get(key) ?? null,
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
     if (!rows.has(key)) rows.set(key, JSON.stringify(value));
   },
-}));
-vi.mock("@/lib/setup-readiness-saga", () => ({
-  areProviderReadinessInputsSatisfied: () => true,
-  readSetupReadinessReceipt: () => receipt.value,
-  readSetupReadinessState: async () => ({ ready: receipt.value !== null, receipt: receipt.value }),
+  readConnectorConfigFromDatabase: (key: string, fallback: unknown) => config.get(key) ?? fallback,
+  writeConnectorConfigToDatabase: (key: string, value: unknown) => void config.set(key, value),
+  readDefaultLlmProviderFromDatabase: () => stored.provider,
+  readSkillCatalogFromDatabase: () => ({ skills: [] }),
+  readAnthropicConnectionFromDatabase: () => null,
 }));
 
 const OWNER = "@example/first-model-connector";
@@ -77,6 +83,18 @@ function commits(provider: Provider) {
   );
 }
 
+/** An older receipt that the real check still accepts. */
+async function holdsReceipt(provider: Provider) {
+  stored.provider = provider;
+  writeSetupReadinessReceipt({
+    receiptVersion: 1,
+    provider,
+    fingerprint: await computeReadinessFingerprint(provider),
+  } as Parameters<typeof writeSetupReadinessReceipt>[0]);
+  expect(await readSetupReadinessState()).toMatchObject({ ready: true });
+  vi.clearAllMocks();
+}
+
 const untouched = () => Object.values(surface).forEach((read) => expect(read).not.toHaveBeenCalled());
 const probe = { skillId: "a skill", version: "1" } as Parameters<
   ReturnType<typeof createSetupReadinessPorts>["probeNativeSkills"]
@@ -87,7 +105,9 @@ beforeEach(() => {
   __resetCapabilityRegistry();
   clearActivatedLlmProviderDeclarationForPackage(OWNER);
   rows.clear();
-  receipt.value = null;
+  config.clear();
+  config.set("anthropic", { mcpMode: "native" });
+  config.set("anthropic_skill_sync_enabled", true);
   vi.clearAllMocks();
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -107,7 +127,7 @@ describe.each<Provider>(["openai", "anthropic"])("%s:", (provider) => {
 
     it("the older receipt becomes no commitment", async () => {
       arrange();
-      receipt.value = { provider };
+      await holdsReceipt(provider);
       expect(await deriveSetupAiStepState()).toMatchObject({ locked: false, ready: false });
       expect(rows.size).toBe(0);
       untouched();
@@ -132,7 +152,7 @@ describe.each<Provider>(["openai", "anthropic"])("%s:", (provider) => {
   it("with one owner the older receipt becomes a commitment", async () => {
     declares(provider);
     registers(OWNER, provider);
-    receipt.value = { provider };
+    await holdsReceipt(provider);
     expect(await deriveSetupAiStepState()).toMatchObject({ locked: true, ready: true });
   });
 
