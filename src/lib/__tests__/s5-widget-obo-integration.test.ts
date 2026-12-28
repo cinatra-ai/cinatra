@@ -19,9 +19,9 @@
  *                            every non-editor primitive is DENIED.
  *   T4 kind binding        — a wordpress-verified actor cannot drive the drupal
  *                            editor primitive (and vice versa).
- *   T5 platform-admin floor— even a token smuggling prole:"platform_admin"
- *                            resolves platformRole:"member" through the whole
- *                            chain.
+ *   T5 platform tier       — a token without the claim resolves
+ *                            platformRole:"member"; the tier the server put
+ *                            into the token rides the whole chain.
  *   T6 replay window       — a token past its 120 s TTL never resolves an actor;
  *                            the per-turn `jti` is surfaced for turn-binding.
  *   T8 cross-type          — a chat / agent-run token never resolves under the
