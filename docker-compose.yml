@@ -85,7 +85,7 @@ services:
     # newer major offered). Dev registry only, ephemeral storage. Re-resolve at
     # bump time: `docker buildx imagetools inspect verdaccio/verdaccio:6`.
     # See docs/internals/workflows/upgrade-track.md §8.
-    image: verdaccio/verdaccio:6@sha256:fcd45478bff37ec37100eb328fcb4d034cff3e904868d4f30e10a3db14a80ab9
+    image: verdaccio/verdaccio:6@sha256:c6b0554b572ab2a4a31c15858912cbe84dab5969f7613b96bd65ec038468fa93
     ports:
       - "127.0.0.1:4873:4873"
     volumes:
