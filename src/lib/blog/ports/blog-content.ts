@@ -5,7 +5,6 @@ import type {
   AvailableTranscriptOption,
   BlogPostIdeaGenerationState,
   BlogPostDraftGenerationState,
-  BlogPostWordPressDraftState,
   BlogPostLinkedInDraftState,
 } from "../store";
 

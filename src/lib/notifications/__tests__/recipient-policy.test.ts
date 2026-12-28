@@ -119,15 +119,13 @@ describe("getRecipientForJob", () => {
       "blog-post-wordpress-draft-creation",
       "blog-post-linkedin-draft-publish",
     ]) {
-      // red-first-expect: No notice for a retired job
-      expect(
-        getRecipientForJob({
-          jobName,
-          jobData: { initiatorUserId: "u-9" },
-          status: "completed",
-        }),
-        "No notice for a retired job",
-      ).toBeNull();
+      for (const status of ["started", "completed", "failed"] as const) {
+        // red-first-expect: No notice for a retired job
+        expect(
+          getRecipientForJob({ jobName, jobData: { initiatorUserId: "u-9" }, status }),
+          `No notice for a retired job: ${jobName} ${status}`,
+        ).toBeNull();
+      }
     }
     warnSpy.mockRestore();
   });

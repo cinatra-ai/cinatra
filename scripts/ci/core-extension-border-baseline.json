@@ -656,8 +656,8 @@
         "src/lib/blog/mcp/handlers.ts": 37,
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
-        "src/lib/blog/ports/blog-content.ts": 119,
-        "src/lib/blog/store.ts": 1288,
+        "src/lib/blog/ports/blog-content.ts": 118,
+        "src/lib/blog/store.ts": 1287,
         "src/lib/blog/wordpress.ts": 458
       }
     },

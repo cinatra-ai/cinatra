@@ -54,6 +54,7 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
     const module = await import("@/lib/blog-post-artifact-materializer");
     // red-first-expect: to deeply equal [ 'materializeBlogPostBodyArtifact' ]
     expect(Object.keys(module)).toEqual(["materializeBlogPostBodyArtifact"]);
+    expect(typeof module.materializeBlogPostBodyArtifact).toBe("function");
   });
 
   // cinatra#4865: the idea-summary materializer (the dormant writer went in
@@ -62,6 +63,12 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
   it("the idea-summary materializer module is gone", () => {
     const path = fileURLToPath(new URL("../../blog-idea-artifact-materializer.ts", import.meta.url));
     expect(existsSync(path)).toBe(false);
+  });
+
+  // cinatra#4529: the writer of a second copy of a draft had no caller and is deleted.
+  it("neither module of the second copy's writer exists", () => {
+    const modules = ["../member-post-draft-projection.ts", "../../member-post-draft-writer-provider.ts"];
+    expect(modules.filter((name) => existsSync(fileURLToPath(new URL(name, import.meta.url))))).toEqual([]);
   });
 
   // cinatra#4862: the blog plugin definition (src/lib/blog/plugin/definition)
