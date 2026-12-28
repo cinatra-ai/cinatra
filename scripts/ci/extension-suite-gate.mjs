@@ -198,6 +198,7 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import {
   anonymousFetchArgs,
+  FETCH_TIMEOUT_MS,
   compareFloorWithBase,
   FETCH_SWITCH_VAR,
   raisedCounts,
@@ -1691,7 +1692,7 @@ export function checkConformanceCallerList({ repoRoot, env = process.env, fetch 
  * off.
  * `{ ok: true }` or `{ ok: false, reason }`; a remote address with a user part is never printed.
  */
-export function fetchCoreCommit({ repoRoot, sha, env = process.env, timeoutMs = 30_000 }) {
+export function fetchCoreCommit({ repoRoot, sha, env = process.env, timeoutMs = FETCH_TIMEOUT_MS }) {
   if (env[FETCH_SWITCH_VAR] === "0") return { ok: false, reason: `fetching is switched off (${FETCH_SWITCH_VAR}=0)` };
   if (!FULL_COMMIT_RE.test(sha)) return { ok: false, reason: `"${sha}" is not a full commit` };
   let url;

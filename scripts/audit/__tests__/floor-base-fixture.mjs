@@ -87,8 +87,12 @@ export function makeOneCommitCheckout({ base, head }) {
  * A one-commit checkout whose FIRST fetch stalls: the remote's upload-pack is a
  * wrapper that passes everything through, except that once it withholds the
  * pack for `stallMs`. By then git holds .git/shallow.lock. Returns
- * `{ root, sha, stalled, cleanup }`: `sha` is a commit the checkout does not
- * hold, `stalled` a file that exists once a fetch was held.
+ * `{ root, sha, other, stalled, expired, cleanup }`: `sha` and `other` are
+ * commits the checkout does not hold; `stalled` is a file that exists once a
+ * fetch was held; `expired` is a file that exists when the wrapper gave up by
+ * itself, that is, when no time limit ended the held fetch before `stallMs`.
+ * `lockWhileStalled(seconds)` makes every later fetch wait that long, and
+ * another process takes .git/shallow.lock while the first of them waits.
  */
 export function makeStallingCheckout({ stallMs }) {
   const top = mkdtempSync(join(tmpdir(), "floor-base-stall-"));
@@ -99,12 +103,13 @@ export function makeStallingCheckout({ stallMs }) {
   const wrapper = join(top, "upload-pack.cjs");
   mkdirSync(work);
   git(work, ["init", "-q"]);
-  for (const n of ["1", "2", "3"]) {
+  for (const n of ["1", "2", "3", "4"]) {
     writeFiles(work, { "n.json": { n } });
     git(work, ["add", "-A"]);
     git(work, ["commit", "-q", "-m", n]);
   }
   const sha = git(work, ["rev-parse", "HEAD~1"]).trim();
+  const other = git(work, ["rev-parse", "HEAD~2"]).trim();
   git(top, ["init", "-q", "--bare", bare]);
   git(work, ["push", "-q", bare, "HEAD:refs/heads/main"]);
   git(top, ["clone", "-q", "--depth=1", "--single-branch", "--branch", "main", pathToFileURL(bare).href, root]);
@@ -127,14 +132,25 @@ child.stdout.on("data", (chunk) => {
   held = true;
   fs.writeFileSync(flag, "");
   process.stdout.write(chunk.subarray(0, Math.max(0, at + 9 - (seen.length - chunk.length))));
-  setTimeout(() => { child.kill(); process.exit(0); }, Number(stallMs));
+  setTimeout(() => {
+    try {
+      fs.writeFileSync(flag + "-expired", "");
+    } catch {} // the test is over and its folder is gone
+    child.kill();
+    process.exit(0);
+  }, Number(stallMs));
 });
 child.on("close", () => { if (!held) process.stdout.end(); });
 `,
   );
   const command = [process.execPath, wrapper, stalled, String(stallMs)].map((part) => `"${part}"`).join(" ");
   git(root, ["config", "remote.origin.uploadpack", command]);
-  return { root, sha, stalled, cleanup: () => rmSync(top, { recursive: true, force: true }) };
+  const lockWhileStalled = (seconds) => {
+    const taken = join(top, "taken");
+    const lock = join(root, ".git", "shallow.lock");
+    git(root, ["config", "remote.origin.uploadpack", `h() { [ -e "${taken}" ] || { : > "${taken}"; : > "${lock}"; }; sleep ${seconds}; }; h`]);
+  };
+  return { root, sha, other, stalled, expired: `${stalled}-expired`, lockWhileStalled, cleanup: () => rmSync(top, { recursive: true, force: true }) };
 }
 
 /** Run git in a fixture directory (the fixture's own configuration). */

@@ -2582,8 +2582,21 @@ describe("fetchCoreCommit — a fetch that runs into its time limit", () => {
     try {
       const got = gate.fetchCoreCommit({ repoRoot: f.root, sha: f.sha, env: {}, timeoutMs: 5_000 });
       expect(fs.existsSync(f.stalled)).toBe(true);
+      // The time limit ended the first attempt: the remote had not given up yet.
+      expect(fs.existsSync(f.expired)).toBe(false);
       expect(got).toEqual({ ok: true });
-      expect(fs.existsSync(path.join(f.root, ".git", "shallow.lock"))).toBe(false);
+      expect(execFileSync("git", ["-C", f.root, "cat-file", "-t", f.sha], { encoding: "utf8" }).trim()).toBe("commit");
+      const lock = path.join(f.root, ".git", "shallow.lock");
+      expect(fs.existsSync(lock)).toBe(false);
+      // A lock that another process holds stays, and the fetch fails on it.
+      fs.writeFileSync(lock, "");
+      expect(gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 })).toMatchObject({ ok: false });
+      expect(fs.existsSync(lock)).toBe(true);
+      // Also one it takes while the fetch waits for the remote: no retry clears it away.
+      fs.rmSync(lock);
+      f.lockWhileStalled(8);
+      expect(gate.fetchCoreCommit({ repoRoot: f.root, sha: f.other, env: {}, timeoutMs: 5_000 })).toMatchObject({ ok: false });
+      expect(fs.existsSync(lock)).toBe(true);
     } finally {
       f.cleanup();
     }

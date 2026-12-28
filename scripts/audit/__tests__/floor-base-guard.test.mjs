@@ -650,8 +650,21 @@ describe("a fetch that runs into its time limit", () => {
     fixtures.push(f);
     const got = guard.fetchBaseCommit({ repoRoot: f.root, commit: f.sha, timeoutMs: 5_000 });
     expect(existsSync(f.stalled)).toBe(true);
+    // The time limit ended the first attempt: the remote had not given up yet.
+    expect(existsSync(f.expired)).toBe(false);
     expect(got).toMatchObject({ ok: true, attempts: 2 });
-    expect(existsSync(join(f.root, ".git", "shallow.lock"))).toBe(false);
+    const lock = join(f.root, ".git", "shallow.lock");
+    expect(existsSync(lock)).toBe(false);
+    // A lock that another process holds stays, and the fetch fails on it.
+    writeFileSync(lock, "");
+    expect(guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 })).toMatchObject({ ok: false, attempts: 2 });
+    expect(existsSync(lock)).toBe(true);
+    // Also one it takes while the fetch waits for the remote: no retry clears it away.
+    rmSync(lock);
+    f.lockWhileStalled(8);
+    expect(guard.fetchBaseCommit({ repoRoot: f.root, commit: f.other, timeoutMs: 5_000 })).toMatchObject({ ok: false, attempts: 2 });
+    expect(existsSync(lock)).toBe(true);
+    expect(guard.FETCH_TIMEOUT_MS).toBe(30_000);
   }, 90_000);
 });
 
