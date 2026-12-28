@@ -79,7 +79,6 @@ describe("the actual artifact-review gate seam", () => {
     const result = { ...firstTarget, text: "draft", truncated: false, mime: "text/plain" };
     const seam = boundSeam();
     store.readArtifactRepresentationText.mockResolvedValueOnce(result);
-    // red-first-expect: the seam returns the pinned revision text
     expect(await seam.readRevisionText?.(input), "the seam returns the pinned revision text").toEqual({ text: "draft" });
     expect(store.readArtifactRepresentationText).toHaveBeenCalledExactlyOnceWith({ ...input, wholeAsRecorded: true });
     for (const change of [{ truncated: true }, { representationRevisionId: "other" }, { artifactId: "other" },
@@ -191,7 +190,7 @@ describe("the run's reviews, as the publish gate reads them (cinatra#4762)", () 
     const targets = [{ artifactId: "a1", representationRevisionId: "v1" }];
     const pinnedTargets = [{ ...targets[0], reviewPlan: "x" }];
     const rows = [
-      { id: "g1", orgId, pinnedTargets, reviewTaskId: "r1", status: "resolved", disposition: "changes_requested", createdAt,
+      { id: "g1", orgId, pinnedTargets, reviewTaskId: "r1", status: "resolved", disposition: "changes_requested", createdAt, createdAtMicros: "1234",
         runGeneration: null, fingerprint: HUMAN, successorGateId: "g2" },
       { id: "g2", orgId, pinnedTargets, reviewTaskId: "r2", status: "resolved", disposition: "approve", createdAt,
         runGeneration: 0, fingerprint: HUMAN, successorGateId: null },
@@ -199,10 +198,11 @@ describe("the run's reviews, as the publish gate reads them (cinatra#4762)", () 
     store.listReviewLineageForRun.mockResolvedValue(rows);
     store.listReviewGatesForRun.mockResolvedValue(rows.map(({ successorGateId: _successor, ...gate }) => gate));
     const seam = slot.__cinatraArtifactReviewGateSeam!;
-    expect(await seam.listReviews(runId)).toEqual([
-      { id: "g1", status: "resolved", disposition: "changes_requested", createdAt,
+    // red-first-expect: missing review order
+    expect(await seam.listReviews(runId), "missing review order").toEqual([
+      { id: "g1", reviewTaskId: "r1", createdAtMicros: "1234", status: "resolved", disposition: "changes_requested", createdAt,
         runGeneration: null, fingerprint: HUMAN, resolvedBy: null, successorGateId: "g2", reproducedGeneration: null, orgId, targets },
-      { id: "g2", status: "resolved", disposition: "approve", createdAt,
+      { id: "g2", reviewTaskId: "r2", status: "resolved", disposition: "approve", createdAt,
         runGeneration: 0, fingerprint: HUMAN, resolvedBy: null, successorGateId: null, reproducedGeneration: null, orgId, targets },
     ]);
     // A review whose pinned revision a later attempt wrote again carries that attempt.

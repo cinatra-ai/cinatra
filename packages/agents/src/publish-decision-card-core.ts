@@ -17,6 +17,7 @@ import "server-only";
 // runs exist, and a card that cannot be read draws nothing rather than half a card.
 // ---------------------------------------------------------------------------
 
+import { reviewGateTargetPairKeys } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
@@ -26,8 +27,10 @@ import type { ActorRoleHints } from "./auth-policy";
 import {
   PUBLISH_DECISION_CARD_NONE,
   publishDecisionCardRows,
+  REVIEWED_ITEMS_ROW,
   type PublishDecisionCardAnswer,
-  type DrawPublishArtifactsRow,
+  type PublishDecisionCardArtifactsRow,
+  type PublishDecisionCardRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
@@ -45,6 +48,7 @@ import {
 import { readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
+export { publishIslandAddress } from "./publish-decision-card-transport";
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
 export type {
   PublishDecisionCardAnswer,
@@ -57,6 +61,7 @@ export type {
 export type PublishDecisionCardActor = {
   actor: PrimitiveActorContext;
   roleHints: ActorRoleHints;
+  orgId?: string;
 };
 
 /** The card for a run already read through the access door. */
@@ -86,6 +91,43 @@ export async function publishDecisionCardStateForWidgetRun(
   );
 }
 
+/**
+ * The rows of one input's items, drawn as the review card draws a gate's targets: a box for each item only while the
+ * card is open, holds several items and every one has its header. Every other reading is one box for all of them,
+ * under the headers this reader may read. Every box of a declared row carries its label.
+ */
+async function reviewedItemRows(
+  row: PublishDecisionCardArtifactsRow,
+  input: string,
+  runId: string,
+  decisionId: string,
+  who: PublishDecisionCardActor,
+): Promise<PublishDecisionCardArtifactsRow[]> {
+  const reading = row.ref === null ? null : await reviewedItemHeaders(input, runId, decisionId, who);
+  if (!reading) return [row];
+  const { headers, complete, decided } = reading;
+  const pairs = decided ? null : reviewGateTargetPairKeys(headers, complete);
+  if (headers === null || pairs === null) return [{ ...row, headers }];
+  return headers.map((header, i) => ({ ...row, headers: [header], target: pairs[i] }));
+}
+
+async function reviewedItemHeaders(input: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
+  const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
+  if (!orgId) return null;
+  try {
+    // Keep artifact reads off the static graph of the decision routes.
+    const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
+    const actorCtx = { ...who, orgId };
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, actorCtx });
+    if (!subject) return null;
+    const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
+    const reading = await readPinnedTargetHeaders(subject.targets, actorCtx, subject.decided);
+    return { headers: reading.headers, complete: reading.complete, decided: subject.decided };
+  } catch {
+    return null;
+  }
+}
+
 async function cardStateForRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
@@ -100,17 +142,26 @@ async function cardStateForRun(
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  const drawArtifacts: DrawPublishArtifactsRow = (row, surfaced) => {
-    const targets = normalizeReviewTargets(surfaced);
-    const ref = targets.ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
+  const inputOf = new Map<PublishDecisionCardRow, string>();
+  const drawn = publishDecisionCardRows(declared, decision.surfacedValues, ({ input, label }, surfaced) => {
+    const ref = normalizeReviewTargets(surfaced).ok
+      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label: row.label, ref, islandSrc: null };
-  };
+    const row: PublishDecisionCardArtifactsRow = { kind: "artifacts", label: input === REVIEWED_ITEMS_ROW.input ? null : label,
+      ref, islandSrc: null, headers: null, target: null };
+    inputOf.set(row, input);
+    return row;
+  });
+  const rows: PublishDecisionCardRow[] = [];
+  for (const row of drawn) {
+    const input = inputOf.get(row);
+    if (input === undefined) rows.push(row);
+    else rows.push(...(await reviewedItemRows(row as PublishDecisionCardArtifactsRow, input, run.id, decision.id, who)));
+  }
   const common = {
     runId: run.id,
     agentName: template.name,
-    rows: publishDecisionCardRows(declared, decision.surfacedValues, drawArtifacts),
+    rows,
   };
   // A settled card names its decider. A row with none recorded, or a name read that fails, draws nothing: never an
   // anonymous card, and never a decline reason the read could not attribute.

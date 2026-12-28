@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The publish card (cinatra#4150 part 7a-1b): design 635da007, specs/app-lifecycle-cards.html XV and IV.1.
-// Red first: at the base the module under test does not exist, so this file fails at its import.
+// red-first-expect: no card root
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 
@@ -226,7 +226,7 @@ describe("the drawn card", () => {
   // Before the list and items rows were read, the card drew nothing for them:
   it("the table scrolls in its own frame and the items panel keeps to the card's content box", async () => {
     const list = { kind: "list", label: "Recipients", columns: ["Name", "Email"], items: [["Ada", "ada@example.test"]], total: 1 };
-    const items = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null };
+    const items = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: null, target: null };
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [ROWS[0], list, items] }));
     const root = await rootOf(mountOn("run_card", okDoor()));
     await settle();
@@ -910,7 +910,7 @@ describe("the decide door", () => {
 // could not be shown. Red at C1's head 2ea9dbd1, where the transport refuses the kind (the card draws nothing).
 describe("the artifacts row (C1b)", () => {
   const REF = "Abc_123-xyz";
-  const ARTIFACTS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ARTIFACTS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null, target: null };
   const frameSrc = async (root: HTMLElement) => {
     await waitFor(() => expect(root.querySelector("iframe")).not.toBeNull());
     return new URL(root.querySelector("iframe")!.getAttribute("src")!, "https://app.example");
@@ -926,6 +926,8 @@ describe("the artifacts row (C1b)", () => {
     const src = await frameSrc(root);
     expect(src.pathname).toBe("/lifecycle/review-island");
     expect(src.searchParams.get("ref")).toBe(REF);
+    expect(src.searchParams.has("target")).toBe(false);
+    expect(value?.querySelector("[data-review-target-frame]")).toBeNull();
     expect(src.searchParams.get("ic")).toBeNull();
     // The controls stay the card's, outside the frame.
     expect(root.querySelector(APPROVE)).not.toBeNull();
@@ -1028,14 +1030,104 @@ describe("the artifacts row (C1b)", () => {
 // itself so a capture can count them. Before the fix the card drew none of them (only publish-card), because the rows carried
 // data-publish-row-kind and no conformance anchor.
 describe("the XV.1 row anchors", () => {
+  afterEach(() => { vi.useRealTimers(); });
   const REF = "Abc_123-xyz";
   const TEXT = ROWS[0];
   const LIST = { kind: "list", label: "Recipients", columns: ["Name"], items: [["Ada"]], total: 1 };
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null, target: null };
+  const approved = (revisionId: string) => ({
+    ...ITEMS, label: null,
+    headers: [{ title: `Draft ${revisionId}`, typeLabel: "Page", objectType: "draft.page", revisionId, facts: ["Private"] }],
+    target: revisionId,
+  });
+
+  it("draws the approved title once above its preview in the same panel", async () => {
+    stateMock.mockResolvedValue({ ...PENDING, rows: [approved("r1")] });
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    const panel = root.querySelector("[data-review-target-frame]")!;
+    expect(panel.firstElementChild?.getAttribute("data-conformance-id")).toBe("review-target-header");
+    expect(panel.textContent).toContain("Draft r1");
+    expect(root.textContent?.match(/Draft r1/g)).toHaveLength(1);
+    expect(panel.querySelector('[data-review-target-type="Page"]')?.textContent).toBe("Page");
+    expect(panel.textContent).toContain("draft.page");
+    expect(panel.textContent).toContain("revision r1");
+    expect(panel.textContent).toContain("Private");
+    expect(panel.querySelector("iframe")).not.toBeNull();
+  });
+
+  it("draws the label of a declared row once above the boxes of its items", async () => {
+    const boxes = ["r1", "r2"].map((id) => ({ ...approved(id), label: "Emails" }));
+    stateMock.mockResolvedValue({ ...PENDING, rows: [TEXT, ...boxes, LIST] });
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    expect(Array.from(root.querySelectorAll('[data-conformance-id="review-target-header"]'), (el) => /Draft r\d/.exec(el.textContent!)?.[0]))
+      .toEqual(["Draft r1", "Draft r2"]);
+    const labels = Array.from(root.querySelectorAll("dt")).filter((el) => el.textContent === "Emails");
+    expect(labels.map((el) => el.className === "sr-only")).toEqual([false, true]);
+    expect(Array.from(root.querySelectorAll("iframe"), (el) => new URL(el.src).searchParams.get("target"))).toEqual(["r1", "r2"]);
+  });
+
+  it("draws several headers over one box for all items", async () => {
+    const headers = [...approved("r1").headers, ...approved("r2").headers];
+    stateMock.mockResolvedValue({ ...PENDING, rows: [{ ...ITEMS, label: null, headers }] });
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    expect(Array.from(root.querySelectorAll('[data-conformance-id="review-target-header"]'), (el) => /Draft r\d/.exec(el.textContent!)?.[0]))
+      .toEqual(["Draft r1", "Draft r2"]);
+    const frames = root.querySelectorAll("iframe");
+    expect(frames).toHaveLength(1);
+    expect(new URL(frames[0].src).searchParams.has("target")).toBe(false);
+  });
+
+  it.each([true, false])("waits for every approved preview in order (last loads %s)", async (loads) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const ids = ["r3", "r1", "r2"];
+    stateMock.mockResolvedValue({ ...PENDING, rows: ids.map(approved) });
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    const panels = Array.from(root.querySelectorAll("[data-review-target-frame]"));
+    expect(panels).toHaveLength(3);
+    const allow = root.querySelector<HTMLButtonElement>(APPROVE)!;
+    for (const [i, panel] of panels.entries()) {
+      expect(panel.textContent).toContain(`Draft ${ids[i]}`);
+      const frame = panel.querySelector("iframe")!;
+      const params = new URL(frame.src).searchParams;
+      expect(params.get("target")).toBe(ids[i]);
+      expect(params.has("ic")).toBe(false);
+      expect(allow.disabled).toBe(true);
+      if (loads || i < 2) fireEvent.load(frame);
+      else await act(async () => { await vi.advanceTimersByTimeAsync(13_000); });
+      await settle();
+    }
+    expect(allow.disabled).toBe(!loads);
+    if (!loads) expect(root.querySelector('[data-conformance-id="publish-allow-waits-failed"]')).not.toBeNull();
+  });
+
   const anchors = (root: HTMLElement) =>
     [root, ...Array.from(root.querySelectorAll("[data-conformance-id]"))]
       .filter((el) => el.hasAttribute("data-conformance-id"))
       .map((el) => el.getAttribute("data-conformance-id"));
+
+  it.each([true, false])("shows the review above any labeled rows and holds Allow (text %s)", async (text) => {
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [{ ...ITEMS, label: null }, ...(text ? [TEXT] : [])] }));
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    const panel = root.querySelector('[data-conformance-id="publish-row-items"]')!;
+    expect(panel.closest("dl")).toBeNull();
+    if (text) expect(panel.nextElementSibling).toBe(root.querySelector("dl"));
+    expect(panel.querySelector("dt,dd")).toBeNull();
+    expect(root.querySelectorAll("dl")).toHaveLength(text ? 1 : 0);
+    expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
+  });
+
+  it("keeps Allow disabled when the reviewed items cannot be shown", async () => {
+    stateMock.mockImplementation(async () => ({ ...PENDING, rows: [{ ...ITEMS, label: null, ref: null }] }));
+    const root = await rootOf(mountOn("run_card", okDoor()));
+    await settle();
+    expect(root.querySelector("[data-publish-row-unavailable]")?.textContent).toBe("These items could not be shown.");
+    expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
+  });
 
   it("a text, a list and an items row each carry their own anchor, under the rows anchor, in the declared order", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [TEXT, LIST, ITEMS] }));
@@ -1089,7 +1181,7 @@ describe("the XV.1 row anchors", () => {
 // load, and drew "The preview did not load" with Try again under publish-row-items.
 describe("the XV.1 empty items panel", () => {
   const REF = "Abc_123-xyz";
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null, target: null };
   const frameOf = async (root: HTMLElement) => {
     await waitFor(() => expect(root.querySelector("iframe")).not.toBeNull());
     return root.querySelector("iframe") as HTMLIFrameElement;
@@ -1172,7 +1264,7 @@ describe("the XV.1 empty items panel", () => {
 // On main the card cannot read an items row at all, so it draws no card:
 describe("an empty widget items frame and a fresh broker address", () => {
   const REF = "Abc_123-xyz";
-  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ITEMS = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null, target: null };
   const credentialOf = (frame: Element | null) =>
     frame === null ? null : new URL(frame.getAttribute("src")!, "https://app.example").searchParams.get("ic");
   const serveEmpty = (frame: HTMLIFrameElement) =>
@@ -1195,17 +1287,24 @@ describe("an empty widget items frame and a fresh broker address", () => {
     });
     await settle();
   };
+  let selected = false;
   let reads = 0;
   beforeEach(() => {
+    selected = false;
     reads = 0;
     globalThis.fetch = (async () => {
       reads += 1;
       const islandSrc = `/lifecycle/review-island?ref=${REF}&ic=credential-${reads}`;
-      return new Response(JSON.stringify({ ...PENDING, rows: [{ ...ITEMS, islandSrc }] }), { status: 200 });
+      const row = selected
+        ? { ...ITEMS, label: null, islandSrc: `${islandSrc}&target=r1`,
+            headers: [{ title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "r1", facts: [] }], target: "r1" }
+        : { ...ITEMS, islandSrc };
+      return new Response(JSON.stringify({ ...PENDING, rows: [row] }), { status: 200 });
     }) as unknown as typeof fetch;
   });
 
-  it("a spent credential that settled empty frames the next fresh address once, and draws the items it serves", async () => {
+  it.each([false, true])("retries an empty frame once and holds the fresh address (selected %s)", async (perItem) => {
+    selected = perItem;
     const root = await rootOf(mountOn("site_widget", okDoor()));
     await settle();
     const first = root.querySelector("iframe")!;
@@ -1216,6 +1315,7 @@ describe("an empty widget items frame and a fresh broker address", () => {
     expect(reads).toBe(2);
     const second = root.querySelector("iframe")!;
     expect(credentialOf(second)).toBe("credential-2");
+    expect(new URL(second.src).searchParams.get("target")).toBe(perItem ? "r1" : null);
     await load(second, false);
     expect(root.querySelector('[data-conformance-id="publish-row-items-empty"]')).toBeNull();
     expect(root.querySelector('[data-conformance-id="publish-row-items"]')).not.toBeNull();

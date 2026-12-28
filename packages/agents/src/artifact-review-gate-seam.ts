@@ -92,7 +92,7 @@ export type ArtifactReviewGateSeam = {
    *  reproduced exactly the gate's pinned revisions (null: none; listReviewLineageForRun). `executor`: a transaction
    *  of the publish store to read in (its run-row lock), else the pool. */
   listReviews(runId: string, executor?: unknown): Promise<Array<{
-    id: string; status: string; disposition: string | null; createdAt: Date; runGeneration: number | null;
+    id: string; reviewTaskId: string; createdAtMicros?: string; status: string; disposition: string | null; createdAt: Date; runGeneration: number | null;
     fingerprint: string | null; resolvedBy: string | null; successorGateId: string | null; reproducedGeneration: number | null;
     orgId: string; targets: Array<{ artifactId: string; representationRevisionId: string }>;
   }>>;
@@ -193,7 +193,8 @@ export function bindArtifactReviewGateSeam(): void {
         ? await listReviewLineageForRun(runId)
         : await listReviewLineageForRun(runId, executor as GateStoreExecutor);
       return gates.map((gate) => ({
-        id: gate.id, status: gate.status, disposition: gate.disposition, createdAt: gate.createdAt,
+        id: gate.id, reviewTaskId: gate.reviewTaskId, createdAtMicros: gate.createdAtMicros,
+        status: gate.status, disposition: gate.disposition, createdAt: gate.createdAt,
         runGeneration: gate.runGeneration ?? null, fingerprint: gate.fingerprint ?? null, resolvedBy: gate.resolvedBy ?? null,
         successorGateId: gate.successorGateId ?? null, reproducedGeneration: gate.reproducedGeneration ?? null,
         orgId: gate.orgId,

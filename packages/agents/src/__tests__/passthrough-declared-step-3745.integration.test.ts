@@ -333,6 +333,38 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     expect(await uses(run.id)).toEqual([]);
   });
 
+  it("the park records what the person approved, and the step sends only values found in it", async () => {
+    const step = "write_page";
+    const rows = ROWS.slice(0, 2);
+    const { PUBLISH_GATE_NODE_PREFIX, holdRunAtPublishGate } = await import("../publish-decision-actions");
+    const { REVIEWED_ITEMS_ROW } = await import("../publish-decision-card");
+    const store = await import("../store");
+    const park = async (approved: object) => {
+      const run = await seedRun();
+      const targets = await seedItem(run.id, approved);
+      await admin.query(`UPDATE ${S}."artifact_review_gates" SET pinned_targets = $2 WHERE run_id = $1`, [run.id, JSON.stringify(targets)]);
+      await admin.query(`UPDATE ${S}."agent_runs" SET dispatch_publish_rows = $2 WHERE id = $1`, [run.id, JSON.stringify({ [step]: rows })]);
+      const node = PUBLISH_GATE_NODE_PREFIX + step;
+      const id = randomUUID();
+      const text = JSON.stringify({ site: SENT.site, page: SENT.page, fields: FIELDS, cinatra_reviewed_items: [{ artifactId: "made-up", representationRevisionId: "made-up" }] });
+      const attestation = "g1:" + createHmac("sha256", KEY).update(`g1\n${run.ctx}\n${id}\n${node}`).digest("hex");
+      await holdRunAtPublishGate({ run: (await store.readAgentRunById(run.id))!, fromStatus: "running", authority: AUTHORITY,
+        task: { id, contextId: run.ctx, history: [{ role: "assistant", parts: [{ kind: "text", text }] }] }, claim: { node, attestation } });
+      const parked = (await decisions.readLatestDecisionForRun(run.id))!;
+      // red-first-expect: the approved item leads the card
+      expect(parked.declaredRows, "the approved item leads the card").toEqual([REVIEWED_ITEMS_ROW, ...rows]);
+      expect(parked.surfacedValues.cinatra_reviewed_items).toEqual(targets);
+      await decisions.decide(parked.id, { from: "parked", to: "released", actor: "person-1" } as never);
+      await admin.query(`UPDATE ${S}."agent_runs" SET status = 'running' WHERE id = $1`, [run.id]);
+      return { run, answer: await call(run, { step, tool: "example_page_write", decision: parked.id }) };
+    };
+    const other = await park({ fields: { ...FIELDS, body: "another text" } });
+    await expectRefused(other.run, other.answer, "passthrough_step_argument_not_shown");
+    const same = await park({ fields: FIELDS });
+    expect(same.answer.status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+  });
+
   it("is refused to a step that is no publishing step, and to a publishing step that calls another tool", async () => {
     const run = await seedRun();
     await expectRefused(run, await call(run, { step: "unreviewed_write", tool: "example_page_write" }), "passthrough_step_not_publishing");
@@ -373,7 +405,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const run = await seedRun();
     const decision = await card(run, step);
     const answer = await call(run, { step, tool: "example_page_write", decision });
-    // red-first-expect: a matching revision supplies the input regardless of its source
     expect(answer.status, "a matching revision supplies the input regardless of its source").toBe(200);
     expect(h.calls).toEqual([{ tool: "example_page_write", input: REACHED }]);
     expect(readRevisionText).toHaveBeenCalledTimes(1);
@@ -390,7 +421,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     const extra = reason === "match off the card" ? await seedItem(run.id) : [];
     const decision = await card(run, "write_page", { surfaced: { snapshot, extra } });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
-    // red-first-expect: only the complete revision on the card can supply fields
     expect(answer.body.code, "only the complete revision on the card can supply fields").toBe("passthrough_step_argument_not_shown");
     await expectRefused(run, answer, "passthrough_step_argument_not_shown");
     expect(readRevisionText).toHaveBeenCalledExactlyOnceWith({ orgId: ORG, ...pin });
@@ -407,7 +437,6 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
     });
     const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
     expect(answer.status).toBe(200);
-    // red-first-expect: each distinct shown revision is read once
     expect(readRevisionText, "each distinct shown revision is read once").toHaveBeenCalledTimes(2);
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...missing });
     expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...matching });

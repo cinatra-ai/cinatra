@@ -76,6 +76,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 
 const decisions = vi.hoisted(() => ({
   insertParkedDecision: vi.fn(),
+  publishDecisionItemsShown: async () => ({ shown: true }),
   // The rows of the plan the run's current attempt was dispatched with (agent_runs.dispatch_publish_rows), for a node.
   readDispatchedPublishRows: vi.fn(async (_runId: string, _nodeId: string) => null as unknown),
   decide: vi.fn(),
@@ -107,6 +108,7 @@ const STARTED = new Date("2026-11-20T10:00:00Z");
 const REASON = "No approved review came before this change outside Cinatra.";
 
 type Review = {
+  reviewTaskId?: string; targets?: { artifactId: string; representationRevisionId: string }[];
   id?: string; status: string; disposition: string | null; createdAt: Date; resolvedBy?: string | null; runGeneration?: number | null;
   fingerprint?: string | null; successorGateId?: string | null;
 };
@@ -161,11 +163,13 @@ const at = (minutes: number) => new Date(STARTED.getTime() + minutes * 60_000);
 let gateSeq = 0;
 const gateId = () => `gate-${++gateSeq}`;
 const approved = (minutes: number, resolvedBy = "user-reviewer", runGeneration: number | null = 0): Review =>
-  ({ id: gateId(), status: "resolved", disposition: "approve", createdAt: at(minutes), resolvedBy, runGeneration, fingerprint: HUMAN_DECISION, successorGateId: null });
+  ({ id: gateId(), reviewTaskId: "review", targets: [{ artifactId: "post", representationRevisionId: "v1" }],
+    status: "resolved", disposition: "approve", createdAt: at(minutes), resolvedBy, runGeneration, fingerprint: HUMAN_DECISION, successorGateId: null });
 /** A review settled changes requested; `successor` is the gate its repair recorded as the successor (none: no repair
  *  of it has finished). */
 const changesRequested = (minutes: number, runGeneration: number | null = 0, successor?: Review): Review =>
-  ({ id: gateId(), status: "resolved", disposition: "changes_requested", createdAt: at(minutes), runGeneration, fingerprint: HUMAN_DECISION, successorGateId: successor?.id ?? null });
+  ({ id: gateId(), reviewTaskId: "review", targets: [{ artifactId: "post", representationRevisionId: "v1" }],
+    status: "resolved", disposition: "changes_requested", createdAt: at(minutes), runGeneration, fingerprint: HUMAN_DECISION, successorGateId: successor?.id ?? null });
 
 const transitions = () =>
   (storeMock.transitionRunStatus.mock.calls as unknown as Array<[string, string, string, { error?: string; completedAt?: Date } | undefined]>)
@@ -193,7 +197,9 @@ beforeEach(() => {
   hasPendingProducedReview.mockResolvedValue(false);
   storeMock.readAgentTemplateById.mockResolvedValue(template);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
-  decisions.insertParkedDecision.mockResolvedValue({ inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" } });
+  decisions.insertParkedDecision.mockImplementation(async ({ attemptGeneration }: { attemptGeneration: number }) => ({
+    inserted: true, current: true, decision: { id: "dec-1", runId: "run-4762", nodeId: "publish", runGeneration: attemptGeneration, status: "parked" },
+  }));
   decisions.readDispatchedPublishRows.mockResolvedValue([{ label: "Title", input: "title" }]);
 });
 
@@ -221,6 +227,14 @@ describe("a publish card opens only after an approved review earlier in the same
     await reachPublishGate();
     expect(listReviews).toHaveBeenCalledWith("run-4762");
     expectStoppedWithoutWriting();
+  });
+
+  it("fails without parking when the approved items cannot be read after the fence", async () => {
+    listReviews.mockResolvedValueOnce([approved(5)]).mockRejectedValueOnce(new Error("read failed"));
+    await reachPublishGate();
+    // red-first-expect: unreadable items must fail the run
+    expect(transitions(), "unreadable items must fail the run").toEqual([{ from: "running", to: "failed", error: "publish_review_unread: the review before the publish could not be read" }]);
+    expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 
   it("a declined review ends the run the same way, even beside an approved one", async () => {
@@ -327,7 +341,7 @@ describe("a publish card opens only after an approved review earlier in the same
         throw Object.assign(new Error("the attempt that reached this stop has ended"), { code: "stale-attempt" });
       }
       parkedRows.push({ runGeneration: 1 });
-      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", status: "parked" } };
+      return { inserted: true, current: true, decision: { id: `dec-${parkedRows.length}`, runId: "run-4762", nodeId: "publish", runGeneration: 1, status: "parked" } };
     }) as never);
     // Attempt A (generation 0) answers late: with no review of B, or with A's own approved review, it writes nothing:
     // no move of the run and no decision row.
@@ -542,7 +556,7 @@ describe("a publish card opens only after an approved review earlier in the same
     listReviews.mockResolvedValue([approved(5, "user-reviewer")]);
     await reachPublishGate();
     expect(transitions()).toEqual([{ from: "running", to: "pending_approval", error: undefined }]);
-    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", status: "parked" };
+    const parked = { id: "dec-1", runId: "run-4762", nodeId: "publish", runGeneration: 0, status: "parked" };
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);
     // The run waits at the gate; its owner is user-a, the review was approved by user-reviewer, user-decider answers.
     storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "pending_approval" }));
@@ -560,7 +574,7 @@ describe("a publish card opens only after an approved review earlier in the same
   it("a gate redelivered after its decision parked, with no approved review, ends stopped and closes that row in the stop", async () => {
     // The row parked before the review rule; the run waits at the gate when the same gate task is delivered again. The
     // store closes the attempt's parked rows only inside a move that asks for it, as transitionRunStatus does.
-    const rows = [{ id: "dec-old", status: "parked" }];
+    const rows = [{ id: "dec-old", runGeneration: 0, status: "parked" }];
     storeMock.transitionRunStatus.mockImplementation((async (...args: unknown[]) => {
       const patch = args[3] as { endParkedDecisions?: boolean; attemptGeneration?: number } | undefined;
       if (patch?.endParkedDecisions === true && patch.attemptGeneration === 0) for (const row of rows) if (row.status === "parked") row.status = "run_ended";
@@ -570,7 +584,7 @@ describe("a publish card opens only after an approved review earlier in the same
       authority: AUTHORITY, runId: "run-4762", run: makeRun({ status: "pending_approval", startedAt: null }), fromStatus: "pending_approval", task: pausedTask(),
     });
     expect(transitions()).toEqual([{ from: "pending_approval", to: "stopped", error: REASON }]);
-    expect(rows).toEqual([{ id: "dec-old", status: "run_ended" }]);
+    expect(rows).toEqual([{ id: "dec-old", runGeneration: 0, status: "run_ended" }]);
     // An unreadable review ends the attempt failed, and closes its parked rows the same way.
     rows[0]!.status = "parked";
     vi.clearAllMocks();
@@ -579,7 +593,7 @@ describe("a publish card opens only after an approved review earlier in the same
       authority: AUTHORITY, runId: "run-4762", run: makeRun({ status: "pending_approval", startedAt: null }), fromStatus: "pending_approval", task: pausedTask(),
     });
     expect(transitions().map((m) => `${m.from}->${m.to}`)).toEqual(["pending_approval->failed"]);
-    expect(rows).toEqual([{ id: "dec-old", status: "run_ended" }]);
+    expect(rows).toEqual([{ id: "dec-old", runGeneration: 0, status: "run_ended" }]);
     expect(decisions.insertParkedDecision).not.toHaveBeenCalled();
   });
 

@@ -1,7 +1,6 @@
 // cinatra#5649: the publish card's island, and its sealed serving paths, draw the items the subject read admitted as
 // items a person approved in an earlier run (a run with no review of its own; the subject read marks them
 // `itemsFrom: "earlier-reviews"`). A subject without that mark keeps the run-made proof as before. Made-up fixtures.
-// red-first-expect: expected { kind: 'refused' } to deeply equal
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
@@ -11,8 +10,8 @@ const subjectModule = vi.hoisted(() => ({
   readPublishDecisionIslandRows: vi.fn(),
   readRevisionsMadeByRun: vi.fn(),
 }));
-vi.mock("../../../../packages/agents/src/publish-decision-island-subject", () => subjectModule);
-vi.mock("@cinatra-ai/agents/publish-decision-island-subject", () => subjectModule);
+vi.mock("../../../../packages/agents/src/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
+vi.mock("@cinatra-ai/agents/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
 
 const gatePorts = vi.hoisted(() => ({ bindReviewRunGatePorts: vi.fn(), streamReviewTargets: vi.fn() }));
 vi.mock("@/app/artifacts/[id]/review-gate-ports", () => gatePorts);

@@ -70,6 +70,7 @@ vi.mock("@/lib/artifacts/artifact-read", () => ({
       ? { id: input.artifactId } : null),
 }));
 
+import { reviewedPublishItems } from "../declared-review-pause";
 import * as actions from "../publish-decision-actions";
 import { holdRunAtPublishGate, publishCallAllowed, reviewFenceHolds } from "../publish-decision-actions";
 import { bindArtifactReviewGateSeam, releaserMayReadArtifacts } from "../artifact-review-gate-seam";
@@ -84,7 +85,8 @@ const A1 = { artifactId: "art-1", representationRevisionId: "rev-1a" };
 const A2 = { artifactId: "art-2", representationRevisionId: "rev-2a" };
 const ROWS = [{ kind: "artifacts", label: "Emails", input: "bodies" }];
 
-type OwnReview = { id: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null };
+type OwnReview = { orgId?: string; reviewTaskId?: string; targets?: typeof A1[]; createdAtMicros?: string; successorGateId?: string;
+  id: string; status: string; disposition: string | null; runGeneration: number | null; fingerprint?: string | null; resolvedBy?: string | null };
 const own = { reviews: [] as OwnReview[] };
 
 /** The run's own reviews and its pending outputs are stubbed; the items read and the read check stay the bound ones. */
@@ -239,6 +241,45 @@ describe("cinatra#5649 — the park and the call read the card", () => {
     storeMock.readAgentTemplateById.mockResolvedValue(template);
     decisions.readDispatchedPublishRows.mockResolvedValue(ROWS);
     decisions.insertParkedDecision.mockResolvedValue({ current: true, inserted: true, decision: { id: "dec-1", status: "parked", declaredRows: ROWS } });
+  });
+
+  const gate = (id: string, reviewTaskId: string, targets: typeof A1[], time = 1) => ({
+    id, orgId: ORG, reviewTaskId, targets, createdAtMicros: String(time), runGeneration: 0,
+    status: "resolved", disposition: "approve", fingerprint: PERSON, resolvedBy: "user-a",
+  });
+  const park = async (values: unknown) => {
+    await holdRunAtPublishGate({ run: runRecord, fromStatus: "running", task: gateTask(values), claim, authority: { orgId: ORG } as never });
+    return decisions.insertParkedDecision.mock.calls[0]?.[0];
+  };
+
+  it("keeps the last step in leg order with the repair in its original place", async () => {
+    decisions.readDispatchedPublishRows.mockResolvedValue([]);
+    const revised = { ...A1, representationRevisionId: "new" };
+    const third = { artifactId: "art-3", representationRevisionId: "rev-3" };
+    own.reviews = [
+      gate("c", "last#10", [third], 2), gate("b", "last#2", [A2], 2),
+      { ...gate("a", "last", [A1], 2), disposition: "changes_requested", successorGateId: "r" },
+      gate("r", "repair", [revised], 3), gate("old", "first", [A1]),
+    ];
+    // red-first-expect: the items of the last step in leg order
+    expect((await park({})).surfacedValues, "the items of the last step in leg order")
+      .toEqual({ cinatra_reviewed_items: [revised, A2, third] });
+  });
+
+  it("requires a unique latest step and readable times", () => {
+    const read = (middle: number) => reviewedPublishItems([
+      gate("a", "first", [A1], 1), gate("b", "second", [A1], middle), gate("c", "last", [A2], 2),
+    ], 0);
+    expect(read(1), "earlier tie").toEqual([A2]);
+    expect(read(2)).toBeNull();
+    expect(read(NaN)).toBeNull();
+  });
+
+  it("keeps the declared rows as they are and drops a supplied value under the reserved name", async () => {
+    own.reviews = [gate("a", "step", [A1, A2])];
+    const parked = await park({ bodies: [A1], cinatra_reviewed_items: [A2] });
+    expect(parked.declaredRows).toEqual(ROWS);
+    expect(parked.surfacedValues).toEqual({ bodies: [A1] });
   });
 
   it("opens the card of a run with no review of its own when its items were approved in an earlier run", async () => {

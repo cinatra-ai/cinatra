@@ -11,12 +11,13 @@ import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROWS_MAX,
   declaredPublishRowsFor,
-  parsePublishDecisionCardState,
   publishDecisionCardRows,
   publishRowKind,
   type PublishRowDeclaration,
   type PublishDecisionCardState,
 } from "../publish-decision-card";
+// red-first-expect: publish-decision-card-transport
+import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
 
@@ -72,7 +73,8 @@ describe("parsePublishDecisionCardState", () => {
 describe("the split between the shape and the read", () => {
   const src = (name: string) => readFileSync(join(__dirname, "..", name), "utf8");
   it("the shape module a card imports reaches no store, database or server-only module", () => {
-    const imports = [...src("publish-decision-card.ts").matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+    const code = src("publish-decision-card.ts").replace(/^import type .*$/gm, "");
+    const imports = [...code.matchAll(/from\s+"([^"]+)"|import\s+"([^"]+)"/g)].map((m) => m[1] ?? m[2]);
     expect(imports).toEqual([]);
   });
   it("the read is server-only and the session entry is a server action", () => {
@@ -134,6 +136,17 @@ describe("the list row (W4)", () => {
     expect(publishDecisionCardRows([decl], { people: [{}] })).toEqual([
       { kind: "list", label: "Recipients", columns: ["C"], items: [[""]], total: 1 },
     ]);
+  });
+
+  it("keeps the renderer's name and every fact of an item's header, and refuses a header that is not one", () => {
+    const facts = Array.from({ length: 10 }, (_, i) => `Fact ${i}`);
+    const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts, drawnBy: "page-view" };
+    const row = { kind: "artifacts", label: null, ref: "Abc_123-xyz", islandSrc: null, headers: [header], target: null };
+    const state = { state: "pending", ...COMMON, rows: [row], decisionId: "d1", mayDecide: true };
+    expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+    for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" }]) {
+      expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [bad] }] })).toBeNull();
+    }
   });
 
   it("round-trips a card that holds a text row and a list row", () => {
@@ -205,8 +218,65 @@ describe("the row cap on the transport and the own-kind reading (pre-2)", () => 
 // the server-minted island address. Every case is red at C1's head 2ea9dbd1, where the kind is unreadable.
 describe("the artifacts row (C1b)", () => {
   const REF = "Abc_123-xyz";
-  const ARTIFACTS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null };
+  const ARTIFACTS_ROW = { kind: "artifacts", label: "Proposed page", ref: REF, islandSrc: null, headers: null, target: null };
   const DECL = { kind: "artifacts", label: "Proposed page", input: "reviewTargets" } as const;
+
+  const aggregate = { ...ARTIFACTS_ROW, label: null };
+  const heading = (revisionId: string) => ({ title: "Draft", typeLabel: "Page", objectType: "page", revisionId, facts: [] });
+  const item = (revisionId: string) => ({
+    ...aggregate, headers: [heading(revisionId)], target: revisionId,
+  });
+  const declared = (revisionId: string) => ({ ...item(revisionId), label: "Page" });
+  const parse = (rows: unknown[]) => parsePublishDecisionCardState({ ...COMMON, state: "expired", rows });
+  const dozen = Array.from({ length: 12 }, (_, i) => item(String(i)));
+
+  it("counts the approved items separately from declared rows", () => {
+    const rows = [...dozen, ...Array(4).fill(ARTIFACTS_ROW)];
+    expect(parse(rows)).toMatchObject({ rows });
+    expect(parse([item("a"), ...Array(5).fill(ARTIFACTS_ROW)])).toBeNull();
+  });
+
+  it("a declared row drawn as one box per item counts as one row", () => {
+    const boxes = dozen.map((row) => ({ ...row, label: "Page" }));
+    const rows = [item("a"), ...boxes, ...Array(3).fill(ARTIFACTS_ROW)];
+    expect(parse(rows), "every box keeps its own header").toMatchObject({ rows });
+    expect(parse([...rows, ARTIFACTS_ROW])).toBeNull();
+    expect(parse([{ ...aggregate, label: "Page", headers: [heading("a"), heading("b")] }])).not.toBeNull();
+  });
+
+  it("one box for all items carries every header it was given, or none", () => {
+    for (const headers of [null, [heading("a")], [heading("a"), heading("a"), heading("..")]]) {
+      const rows = [{ ...aggregate, headers }];
+      expect(parse(rows), "one box carries the readable headers").toMatchObject({ rows });
+    }
+  });
+
+  it.each([
+    ["missing headers", [{ kind: "artifacts", label: null, ref: REF, islandSrc: null, target: null }]],
+    ["missing target", [{ kind: "artifacts", label: null, ref: REF, islandSrc: null, headers: null }]],
+    ["no header in the list", [{ ...aggregate, headers: [] }]],
+    ["target without its header", [{ ...aggregate, target: "a" }]],
+    ["target of another item", [{ ...item("a"), target: "b" }]],
+    ["target over two headers", [{ ...item("a"), headers: [heading("a"), heading("b")] }]],
+    ["inherited headers", [Object.assign(Object.create({ headers: null, target: null }), { kind: "artifacts", label: null, ref: REF, islandSrc: null })]],
+    ["undefined headers", [{ ...aggregate, headers: undefined }]],
+    ["partial header", [{ ...aggregate, headers: [{ title: "Draft" }] }]],
+    ["extra header field", [{ ...aggregate, headers: [{ ...heading("a"), extra: true }] }]],
+    ["inexact revision", [item("..")]],
+    ["missing ref", [{ ...item("a"), ref: null }]],
+    ["text header", [{ ...COMMON.rows[0], headers: [heading("a")] }]],
+    ["list header", [{ ...LIST_ROW, headers: [heading("a")] }]],
+    ["duplicate revision in one declared row", [declared("a"), declared("a")]],
+    ["too many items in one declared row", [...dozen.map((row) => ({ ...row, label: "Page" })), declared("extra")]],
+    ["duplicate revision", [item("a"), item("a")]],
+    ["two aggregate rows", [aggregate, aggregate]],
+    ["aggregate first", [aggregate, item("a")]],
+    ["aggregate last", [item("a"), aggregate]],
+    ["late item", [item("a"), ARTIFACTS_ROW, item("b")]],
+    ["too many items", [...dozen, item("extra")]],
+  ] as const)("refuses %s", (_, rows) => {
+    expect(parse([...rows])).toBeNull();
+  });
 
   it.each([
     ["a cookie host's row", ARTIFACTS_ROW],
@@ -218,8 +288,8 @@ describe("the artifacts row (C1b)", () => {
   });
 
   it.each([
-    ["no ref field", { kind: "artifacts", label: "Proposed page", islandSrc: null }],
-    ["no islandSrc field", { kind: "artifacts", label: "Proposed page", ref: REF }],
+    ["no ref field", { kind: "artifacts", label: "Proposed page", islandSrc: null, headers: null, target: null }],
+    ["no islandSrc field", { kind: "artifacts", label: "Proposed page", ref: REF, headers: null, target: null }],
     ["a ref that is not one base64url word", { ...ARTIFACTS_ROW, ref: "a b" }],
     ["a ref over 512 characters", { ...ARTIFACTS_ROW, ref: "a".repeat(513) }],
     ["an empty ref", { ...ARTIFACTS_ROW, ref: "" }],
@@ -228,19 +298,19 @@ describe("the artifacts row (C1b)", () => {
     ["an address over 2048 characters", { ...ARTIFACTS_ROW, islandSrc: "x".repeat(2049) }],
     ["an empty label", { ...ARTIFACTS_ROW, label: "" }],
     ["a label with a line break", { ...ARTIFACTS_ROW, label: "Pro\nposed" }],
-    // pre-1 MUST-FIX 1: exactly the four own keys, as the compiler and the stored reader hold their shapes.
+    // pre-1 MUST-FIX 1: exactly the six own keys, as the compiler and the stored reader hold their shapes.
     ["an extra targets field", { ...ARTIFACTS_ROW, targets: [{ artifactId: "a", representationRevisionId: "r" }] }],
     ["an extra value field", { ...ARTIFACTS_ROW, value: "x" }],
-    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null }), { kind: "artifacts", label: "Proposed page" })],
-    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null })],
+    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null, headers: null, target: null }), { kind: "artifacts", label: "Proposed page" })],
+    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null, headers: null, target: null })],
     // pre-2 MUST-FIX 1: a key with a comma joins to the same text as two keys, so a key-text comparison is not exact.
     [
       "an own \"label,ref\" key over an inherited label and ref",
-      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, "label,ref": 1 }),
+      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, headers: null, target: null, "label,ref": 1 }),
     ],
     [
       "a hidden own label beside an extra field",
-      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
+      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, headers: null, target: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
     ],
     ["an extra symbol key", { ...ARTIFACTS_ROW, [Symbol("targets")]: [] }],
   ])("refuses an artifacts row with %s", (_name, row) => {
@@ -256,7 +326,7 @@ describe("the artifacts row (C1b)", () => {
     const seen: unknown[] = [];
     const rows = publishDecisionCardRows(decls, surfaced, (row, raw) => {
       seen.push([row, raw]);
-      return { kind: "artifacts", label: row.label, ref: REF, islandSrc: null };
+      return { kind: "artifacts", label: row.label, ref: REF, islandSrc: null, headers: null, target: null };
     });
     expect(rows).toEqual([{ label: "Title", value: "About us" }, ARTIFACTS_ROW]);
     expect(seen).toEqual([[DECL, surfaced.reviewTargets]]);

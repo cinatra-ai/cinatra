@@ -18,19 +18,13 @@ import { readRegenerateNote } from "@/lib/lifecycle/lifecycle-policy";
 import { db } from "./db";
 import { artifactReviewGates } from "./schema";
 import { listReviewGatesForRun, readResumeIntent } from "./artifact-review-gate-store";
-import { personApproved } from "./declared-review-pause";
+import { legNumber, personApproved } from "./declared-review-pause";
 import { readRepairLineage } from "./lifecycle-repair-store";
 
 type SettledGate = {
   id: string; reviewTaskId: string; status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null;
 };
 type Target = { artifactId: string; representationRevisionId: string };
-
-/** The place of a leg in the order the step named its artifacts: 1, then `#2`, `#3`, ... */
-function legNumber(reviewTaskId: string): number {
-  const base = baseReviewTaskId(reviewTaskId);
-  return base === reviewTaskId ? 1 : Number(reviewTaskId.slice(base.length + 1));
-}
 
 /**
  * The note a person sent with the decision on `gate`, from the answer that decision

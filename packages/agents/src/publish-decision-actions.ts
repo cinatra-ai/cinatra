@@ -43,11 +43,13 @@ import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
+import { publishRowKind, REVIEWED_ITEMS_ROW } from "./publish-decision-card";
 import {
   CARD_NOT_ANSWERED,
   cardItemsAdmittedByEarlierReviews,
   itemsReviewedElsewhere,
   releaserMayReadCard,
+  reviewedPublishItems,
   reviewSeam,
   reviewsOfAttempt,
   via,
@@ -330,24 +332,27 @@ export async function holdRunAtPublishGate(args: {
   // the attempt the move ends.
   const endAttempt = { ...attempt, endParkedDecisions: true as const };
   // The rows of the dispatched plan are the card's only rows: without them no decision is written.
-  const declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
+  let declaredRows = await readDispatchedPublishRows(run.id, nodeId).catch(() => null);
   if (declaredRows === null) {
     await moveRun(run.id, fromStatus, "failed", { error: PUBLISH_DECISION_UNRECORDED_TEXT, completedAt: new Date(), ...endAttempt }, authority);
     return true;
   }
+  const surfacedValues = surfacedValuesOf(task);
+  delete surfacedValues[REVIEWED_ITEMS_ROW.input];
+  const card = { declared: declaredRows, surfacedValues };
   let reviewed: boolean;
   try {
     // cinatra#5649: a run with no review of its own may pass on the items of the card it is about to open.
-    reviewed = await reviewFenceHolds({
-      runId: run.id, orgId: run.orgId, generation: attempt.attemptGeneration,
-      items: {
-        releaser: CARD_NOT_ANSWERED,
-        card: async () => ({
-          declared: declaredRows,
-          surfacedValues: surfacedValuesOf(task),
-        }),
-      },
-    });
+    const generation = attempt.attemptGeneration;
+    const basis = await reviewFenceBasis({ runId: run.id, orgId: run.orgId, generation, items: { releaser: CARD_NOT_ANSWERED, card: async () => card } });
+    reviewed = basis !== null;
+    // cinatra#7458: a step that declares no items shows what the person approved in the run's last review.
+    if (basis === "own_review" && !declaredRows.some((row) => publishRowKind(row) === "artifacts")) {
+      const items = reviewedPublishItems(await reviewSeam().listReviews(run.id), generation);
+      if (!items) throw new Error("the items of the last review are not one readable set");
+      surfacedValues[REVIEWED_ITEMS_ROW.input] = items;
+      declaredRows = [REVIEWED_ITEMS_ROW, ...declaredRows];
+    }
   } catch (err) {
     console.warn(`[publish-decision] the review before a publish could not be read: ${nameOf(err)}`);
     await moveRun(run.id, fromStatus, "failed", { error: "publish_review_unread: the review before the publish could not be read", completedAt: new Date(), ...endAttempt }, authority);
@@ -358,7 +363,6 @@ export async function holdRunAtPublishGate(args: {
     return true;
   }
 
-  const surfacedValues = surfacedValuesOf(task);
   // A stop that surfaced more than the record holds is refused by name, before any write. The text is fixed: it names
   // the cap, never a value, the step or the size the pack surfaced.
   // The measure itself can fail (a structure nested past the serializer's depth): that stop cannot be recorded either, so
