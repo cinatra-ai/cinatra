@@ -369,8 +369,35 @@ describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider)
     }
   });
 
-  it.each(["public_site_widget", "content_editor_dispatch"])("are the declared ones for a run of the source %s", async (sourceType) => {
-    expect(await offeredTools(ORDINARY, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
+  describe.each(["public_site_widget", "content_editor_dispatch"])("in a run of the source %s", (sourceType) => {
+    it("are the declared ones for every agent", async () => {
+      for (const packageName of [ORDINARY, MADE_UP_EDITOR_PACKAGE, null]) {
+        expect(await offeredTools(packageName, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
+      }
+    });
+
+    it("hold the own ones of an agent that a recorded entry of its organization names", async () => {
+      for (const status of ["approved", "pending", "revoked"]) {
+        store.entries = [{ agent: RECORDED, org: "org-1", status }];
+        expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL, "recorded_agent_tool"));
+      }
+      delete declarations[MADE_UP_EDITOR_PACKAGE];
+      expect(await offeredTools(RECORDED, sourceType)).toEqual(only("recorded_agent_tool"));
+    });
+
+    it("hold nothing of an agent that only an entry of another organization names", async () => {
+      store.entries = [{ agent: RECORDED, org: "org-2", status: "approved" }];
+      expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
+      delete declarations[MADE_UP_EDITOR_PACKAGE];
+      expect(await offeredTools(RECORDED, sourceType)).toEqual([]);
+    });
+
+    it("are the content editors' declared ones while the entries cannot be read", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      store.entries = [{ agent: RECORDED, org: "org-1", status: "approved" }];
+      store.readable = false;
+      expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
+    });
   });
 
   it("are none when none is declared", async () => {

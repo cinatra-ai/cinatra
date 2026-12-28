@@ -785,9 +785,10 @@ export async function inAdminCmsContentEditorDeclaredTools(
  * It is limited for a run of a content-editor source (`editorSource`) and for a
  * run of a content editor's agent: the relay agent of a content-editor widget of
  * this build, or one that a recorded entry names, whatever its status: a global
- * entry in every organization, any other only in its own. While the entries
- * cannot be read, the offer is limited for every agent, also for one without a
- * package.
+ * entry in every organization, any other only in its own. The offer of a
+ * recorded agent holds its own declared tools, whatever the source of its run.
+ * While the entries cannot be read, the offer is limited for every agent, also
+ * for one without a package.
  */
 export async function contentEditorToolOffer(
   run: { packageName: string | null | undefined; orgId: string | null; editorSource: boolean },
@@ -797,7 +798,7 @@ export async function contentEditorToolOffer(
   const buildEditor =
     !!packageName &&
     Object.values(GENERATED_WIDGET_STREAM_AGENTS).some((entry) => entry.relayAgentPackage === packageName);
-  if (run.editorSource || buildEditor) return inAdminCmsContentEditorDeclaredTools(deps);
+  if (buildEditor) return inAdminCmsContentEditorDeclaredTools(deps);
   let recorded: ReadonlySet<string>;
   try {
     recorded = await listRecordedRelayAgentPackages(run.orgId, deps?.metadataGrantDeps);
@@ -808,7 +809,7 @@ export async function contentEditorToolOffer(
     );
     return inAdminCmsContentEditorDeclaredTools(deps);
   }
+  if (packageName && recorded.has(packageName)) return inAdminCmsContentEditorDeclaredTools(deps, packageName);
   // The one answer without a limit, given only after the entries were read.
-  if (!packageName || !recorded.has(packageName)) return null;
-  return inAdminCmsContentEditorDeclaredTools(deps, packageName);
+  return run.editorSource ? inAdminCmsContentEditorDeclaredTools(deps) : null;
 }

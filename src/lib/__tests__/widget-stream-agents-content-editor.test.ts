@@ -185,6 +185,7 @@ function depsFor(input: {
   };
 }
 
+// red-first-expect: contentEditorToolOffer is not a function
 describe("the offer of tools for a run (#1214, cinatra#8217)", () => {
   const toolsOf = async (pkg: string | null | undefined, deps: WidgetStreamRuntimeResolveDeps, orgId: string | null = "org-1") =>
     [...((await contentEditorToolOffer({ packageName: pkg, orgId, editorSource: false }, deps)) ?? ["not limited"])].sort();
