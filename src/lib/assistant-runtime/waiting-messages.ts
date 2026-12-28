@@ -29,7 +29,7 @@ import { runAnswer } from "@/lib/assistant-runtime/answer-run";
 import { rightsOfAsker } from "@/lib/assistant-runtime/asker-rights";
 import { prepareChatTurn, type ChatTurn } from "@/lib/assistant-runtime/chat-turn";
 import { amongFewReads, ManyReads } from "@/lib/assistant-runtime/few-reads";
-import { cardWaitsFor } from "@/lib/assistant-runtime/waiting-cards";
+import { cardWaitsFor, stillWaits } from "@/lib/assistant-runtime/waiting-cards";
 import { reconstructThreadPayload, touchAssistantThread } from "@/lib/assistant-thread-store";
 import {
   holdLane, readLane, refuseWaitingMessages, type Lane, type LaneHold, type WaitingLane, type WaitingMessage,
@@ -118,11 +118,19 @@ async function send(lane: WaitingLane, state: Lane, { messages, ordered }: Extra
     return false;
   };
 
+  // The rights and the conversation are read synchronously, and a card can wait for days.
+  const { heldBy } = state;
+  if (!ordered && heldBy !== null && askedInOrgId
+    && (await amongFewReads(() => stillWaits(heldBy, { userId: askedByUserId, orgId: askedInOrgId })))) {
+    return holdLane(lane, state.version, "card");
+  }
+
   const person = await amongFewReads(() => rightsOfAsker({ userId: askedByUserId, orgId: askedInOrgId, threadId }));
   if (!person || !askedInOrgId) return refuse();
   const before = (reconstructThreadPayload(threadId)?.messages ?? []) as StoredMessage[];
   const cards = { threadId, messages: before, known: state.knownCards, userId: askedByUserId, orgId: askedInOrgId };
-  if (!ordered && (await amongFewReads(() => cardWaitsFor(cards)))) return holdLane(lane, state.version, "card");
+  const card = ordered ? null : await amongFewReads(() => cardWaitsFor(cards));
+  if (card !== null) return holdLane(lane, state.version, "card", { card, rows: state.rows });
   // The connector of the provider takes the organization of its settings from this frame. A
   // provider that does not reply keeps no connection to the database, so it takes no place.
   if (await withActorContext(person.actorContext, describeLlmRuntimeUnavailability)) return hold();

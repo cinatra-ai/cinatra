@@ -13,7 +13,8 @@ import "server-only";
  * the one that the button of the card needs.
  *
  * A CARD FROM BEFORE HOLDS NOTHING. The person saw it and wrote all the same, so its name is
- * kept with the messages. A run that asks again has a new name each time.
+ * kept with the messages. A run that asks again has a new name each time, and so has a run
+ * that was started again.
  *
  * A read that fails throws: nobody knows whether a card waits, and the server looks again.
  */
@@ -38,6 +39,8 @@ type Person = { userId: string; orgId: string };
 type Card = {
   /** The same card has the same name in each look. */
   name: string;
+  /** How {@link stillWaits} finds it again, when its name is not enough. */
+  ref?: string;
   /** It was open before the answer that runs began. */
   before: boolean;
   mayAnswer: (person: Person) => Promise<boolean>;
@@ -60,16 +63,54 @@ export async function cardsFromBefore(input: {
   return cards.filter((card) => card.before).map((card) => card.name);
 }
 
-/** Whether a card waits for this person that is not one of `known`. */
+/** A card that waits for this person and is not one of `known`, as {@link stillWaits} takes
+ *  it. Null: none does. */
 export async function cardWaitsFor(input: Person & {
   threadId: string;
   messages: Message[];
   known: readonly string[];
-}): Promise<boolean> {
+}): Promise<string | null> {
   for (const card of await openCards(input.threadId, input.messages, null)) {
-    if (!input.known.includes(card.name) && (await card.mayAnswer(input))) return true;
+    if (!input.known.includes(card.name) && (await card.mayAnswer(input))) return card.ref ?? card.name;
   }
-  return false;
+  return null;
+}
+
+/**
+ * The card that {@link cardWaitsFor} found still waits. A card can wait for days, so this is
+ * one question that keeps no other request waiting. It holds only while nothing in the
+ * conversation has changed, and the right to answer the card is looked at elsewhere.
+ */
+export async function stillWaits(card: string, person: Person): Promise<boolean> {
+  const [kind, ...rest] = card.split(":");
+  // It is open as long as it stands in the last message, and no other message has come.
+  if (kind === "form") return true;
+  if (kind === "schedule") return mayConfirm(rest.join(":"), person);
+  const id = (kind === "run" ? rest.slice(0, -3) : rest).join(":");
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `SELECT CASE $1
+            WHEN 'run' THEN EXISTS (SELECT 1 FROM ${table("agent_runs")} WHERE id = $2 AND ${NAME_OF_RUN} = $3)
+            WHEN 'review' THEN EXISTS (SELECT 1 FROM ${table("artifact_review_gates")} WHERE id = $2 AND status = 'pending')
+            WHEN 'skills' THEN EXISTS (SELECT 1 FROM ${table("lifecycle_continuation_park")} WHERE id = $2 AND status = 'parked')
+            WHEN 'tool' THEN EXISTS (SELECT 1 FROM ${table("connector_instance_pending_call")}
+                                      WHERE id = $2 AND status = 'pending' AND expires_at > clock_timestamp())
+            ELSE false END AS waits`,
+        values: [kind, id, card],
+      },
+    ],
+  });
+  return found?.rows[0]?.waits === true;
+}
+
+/** The status and both numbers: of its questions, and of its starts after a failure. */
+const NAME_OF_RUN = "concat_ws(':', 'run', id, status, pause_generation, reset_generation)";
+
+async function mayConfirm(ref: string, person: Person): Promise<boolean> {
+  const proposal = await resolveProposalForReader(ref, person);
+  return proposal.phase === "proposal" && proposal.canConfirm;
 }
 
 async function openCards(threadId: string, messages: Message[], behind: string | null): Promise<Card[]> {
@@ -93,11 +134,9 @@ async function openCards(threadId: string, messages: Message[], behind: string |
         if (run) runs.push(run.runId);
         else proposals.push({
           name: `schedule:${createHash("sha256").update(ref).digest("hex").slice(0, 32)}`,
+          ref: `schedule:${ref}`,
           before: message.id !== behind,
-          mayAnswer: async (person) => {
-            const proposal = await resolveProposalForReader(ref, person);
-            return proposal.phase === "proposal" && proposal.canConfirm;
-          },
+          mayAnswer: (person) => mayConfirm(ref, person),
         });
       }
     }
@@ -160,7 +199,7 @@ async function storedCards(
                 FROM review JOIN ${table("lifecycle_repair")} repair ON repair.gate_id = review.id
                 JOIN ${table("artifact_review_gates")} next ON next.id = repair.successor_gate_id),
             card AS (
-              SELECT concat_ws(':', 'run', id, status, pause_generation) AS name, id AS of,
+              SELECT ${NAME_OF_RUN} AS name, id AS of,
                      CASE WHEN status <> 'pending_approval' THEN 'start' WHEN publish.since IS NULL THEN 'question' ELSE 'publish' END AS kind,
                      COALESCE(publish.since, (SELECT max(screen.materialized_at) FROM ${table("agent_run_hitl_gates")} screen
                                                WHERE screen.run_id = run.id), created_at) AS since

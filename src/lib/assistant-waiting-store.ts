@@ -49,6 +49,9 @@ export const BEHIND_MS = 25_000;
  *  a while more slowly. Its answer often starts no answer of the assistant. */
 const CARD_SOON_MS = 600_000;
 const CARD_LATER_MS = 60_000;
+/** So long a look asks only for the card that held them. Then it reads everything again: the
+ *  person can have lost the right to answer the card, or to write here. */
+const CARD_KNOWN_MS = 300_000;
 /** So many conversations a server looks at in one round of its timer. */
 const LANES_IN_A_ROUND = 100;
 
@@ -104,6 +107,9 @@ const after = (turn: string, other: string) => `(${turn}.created_at, ${turn}.id)
 const counts = (turn: string) => `${turn}.thread_id = l.thread_id AND ${turn}.run_id IS NOT NULL
   AND (${turn}.answer_slot = l.place OR ${turn}.end_reason = 'left')
   AND NOT EXISTS (SELECT 1 FROM ${TURNS} passed WHERE passed.id = l.passed_turn_id AND NOT ${after(turn, "passed")})`;
+/** A message that comes, or that an edit removes, is a row; what grows in one is no other card. */
+const rowsMark = (thread: string) =>
+  `(SELECT md5(string_agg(a.id, ',' ORDER BY a.id)) FROM ${TURNS} a WHERE a.thread_id = ${thread} AND a.superseded_at IS NULL)`;
 const behindBegan = (message: string) =>
   `EXISTS (SELECT 1 FROM ${TURNS} seen WHERE seen.thread_id = l.thread_id AND seen.message_id = ${message} AND seen.run_id IS NOT NULL)`;
 
@@ -143,6 +149,11 @@ export type Lane = Omit<State, "sent"> & {
   answers: string | null;
   /** The cards that hold nothing, because they were open before (`waiting-cards.ts`). */
   knownCards: string[];
+  /** The card that held them in the last whole look. Null: it needs a whole look, because
+   *  the lane or the conversation has changed since, or because it was long ago. */
+  heldBy: string | null;
+  /** All that is written in the conversation, in one word. */
+  rows: string | null;
   /** The newest answer, whatever became of it, and the last question that has one. */
   newestAnswer: string | null;
   lastQuestion: string | null;
@@ -159,7 +170,10 @@ export async function readLane(lane: WaitingLane): Promise<Lane | null> {
                  WHERE a.thread_id = l.thread_id AND a.answer_slot = l.place AND a.status = 'running'), 'free') AS place,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.stop_requested_at IS NOT NULL AND a.stop_reason IS NULL) AS stopped,
       EXISTS (SELECT 1 FROM ${TURNS} a WHERE ${counts("a")} AND a.answer_slot = l.place AND a.status = 'error') AS failed,
-      ${answersMark("l.thread_id")} AS answers, COALESCE(l.known_cards, '[]'::jsonb) AS "knownCards",
+      ${answersMark("l.thread_id")} AS answers, ${rowsMark("l.thread_id")} AS rows,
+      CASE WHEN l.held_by->>'version' = l.version::text AND (l.held_by->>'until')::timestamptz > clock_timestamp()
+             AND l.held_by->>'rows' = ${rowsMark("l.thread_id")} THEN l.held_by->>'card' END AS "heldBy",
+      COALESCE(l.known_cards, '[]'::jsonb) AS "knownCards",
       (SELECT a.id FROM ${TURNS} a WHERE a.thread_id = l.thread_id AND a.run_id IS NOT NULL
         ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS "newestAnswer",
       (SELECT a.prompt_message_id FROM ${TURNS} a
@@ -371,17 +385,23 @@ export async function changeWaitingMessage(
 /** Say why nothing is sent by itself, or that nothing holds the messages any more. An error
  *  also takes back "Send now": the person sees it and decides again. A card is looked at
  *  again, and as long as it holds them nothing changes for anybody, so the version stays.
+ *  `found`: the card of a whole look, and the rows of the conversation before that look.
  *  False: somebody changed the lane since it was read. */
-export async function holdLane(lane: WaitingLane, version: string, hold: LaneHold | null): Promise<boolean> {
+export async function holdLane(
+  lane: WaitingLane, version: string, hold: LaneHold | null, found?: { card: string; rows: string | null },
+): Promise<boolean> {
+  const next = hold === "card" ? "version + (hold IS DISTINCT FROM $4)::int" : undefined;
   const set = hold === "card"
-    ? `hold = $4, held_at = CASE WHEN hold = $4 THEN held_at ELSE clock_timestamp() END,
+    ? `hold = $4, ${found ? `held_by = jsonb_build_object('card', $5::text, 'rows', $6::text, 'version', (${next})::text,
+         'until', clock_timestamp() + ${CARD_KNOWN_MS} * interval '1 millisecond'),` : ""}
+       held_at = CASE WHEN hold = $4 THEN held_at ELSE clock_timestamp() END,
        look_after = CASE WHEN hold = $4 AND held_at < clock_timestamp() - ${CARD_SOON_MS} * interval '1 millisecond'
                          THEN clock_timestamp() + ${CARD_LATER_MS} * interval '1 millisecond' END`
     : "hold = $4, send_next = CASE WHEN $4 = 'error' THEN NULL ELSE send_next END";
   const [held] = await run([
     {
-      text: `${changedLane(set, hold === "card" ? "version + (hold IS DISTINCT FROM $4)::int" : undefined)} SELECT count(*)::int AS changed FROM lane`,
-      values: [lane.threadId, lane.place, version, hold],
+      text: `${changedLane(set, next)} SELECT count(*)::int AS changed FROM lane`,
+      values: [lane.threadId, lane.place, version, hold, ...(found ? [found.card, found.rows] : [])],
     },
   ]);
   return held?.rows[0]?.changed === 1;
