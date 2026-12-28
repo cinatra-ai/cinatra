@@ -21,6 +21,71 @@ afterEach(() => {
   while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
 });
 
+// What the check has to watch, written out here once more: a name that is taken
+// out of the check itself fails rows 1, 3 and 10.
+const SDK = "packages/sdk-extensions/src";
+const WRITERS = {
+  invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
+  callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
+  sendPlatformEmail: "src/lib/email-system.ts",
+  sendEmailThroughSystem: "src/lib/email-system.ts",
+  syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
+  deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
+  pushSkillStoreToGitHub: "packages/skills/src/github.ts",
+  deliverOutbound: "packages/webhooks/src/outbound.ts",
+  googleApiFetch: "packages/google-oauth-connection/src/index.ts",
+  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
+  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
+  startWordPressDraftCreation: "src/lib/blog/generation.ts",
+  runWordPressDraftCreationJob: "src/lib/blog/generation.ts",
+  deleteWordPressDraft: "src/lib/blog/generation.ts",
+  runLinkedInDraftPublishJob: "src/lib/blog/generation.ts",
+};
+const CONTRACTS = {
+  EmailConnector: `${SDK}/email-connector-contract.ts`,
+  EMAIL_SEND_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveEmailSendProviders: "src/lib/email-send-providers.ts",
+  findEmailSendProvider: "src/lib/email-send-providers.ts",
+  EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
+  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
+  HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
+  LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  requireLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  SocialMediaSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  requireSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  SocialMediaConnector: `${SDK}/social-media-connector-contract.ts`,
+  SOCIAL_POST_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  SourceRepositoryProvider: `${SDK}/source-repository-contract.ts`,
+  defaultConnectorInstanceMcpClientFactory: "src/lib/connector-instance-mcp-transport.ts",
+  CrmConnector: `${SDK}/crm-connector-contract.ts`,
+  CRM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  lookupCrmProvider: `${SDK}/crm-provider-registry-contract.ts`,
+  listCrmProviders: `${SDK}/crm-provider-registry-contract.ts`,
+  GitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  requireGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  getRepositoryClient: "packages/skills/src/github.ts",
+  HostConnectorInstanceInvokerService: `${SDK}/connector-instance-invoker-contract.ts`,
+  HostGoogleOAuthService: `${SDK}/host-connector-services-contract.ts`,
+};
+const PROJECT_NAMES = {
+  PM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  PM_WORK_STORE_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  readRunTriggerPmState: "src/lib/pm-integration-providers.ts",
+};
+const PROJECT_FILES = [
+  `${SDK}/pm-connector-contract.ts`,
+  `${SDK}/pm-provider-registry-contract.ts`,
+  `${SDK}/pm-work-store-contract.ts`,
+  `${SDK}/pm-work-store-registry-contract.ts`,
+  `${SDK}/project-template-contract.ts`,
+];
+
 const PATHS = {
   "@/*": ["./src/*"],
   "@cinatra-ai/skills": ["./packages/skills/src/index.ts"],
@@ -41,12 +106,14 @@ function coreFiles(extra = {}, list = {}) {
   const files = {
     "tsconfig.json": JSON.stringify({ compilerOptions: { paths: PATHS } }),
     "packages/webhooks/src/index.ts": `export { deliverOutbound } from "./outbound";\nexport const verifyInbound = 1;\n`,
+    // A harmless function beside the writer; the writer itself is added below.
+    "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
     "packages/skills/src/index.ts": `export * from "./github";\nexport const skillName = 1;\n`,
     // The package keeps its capability ids to itself; it passes the types on.
     "packages/sdk-extensions/src/index.ts": `export type { PmWorkItem, PmWorkStore } from "./pm-work-store-contract";\nexport type { HostConnectorInstanceInvokerService } from "./connector-instance-invoker-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
   };
-  for (const rel of gate.PROJECT_FILES) files[rel] = `${PROJECT_TYPES[rel.split("/").pop()]?.map((name) => `export type ${name} = number;\n`).join("") ?? ""}export const read${rel.length} = 1;\n`;
-  for (const [name, rel] of Object.entries({ ...gate.WRITERS, ...gate.CONTRACTS, ...gate.PROJECT_NAMES })) files[rel] = `${files[rel] ?? ""}export const ${name} = (_: unknown) => 1;\nexport type ${name} = number;\n`;
+  for (const rel of PROJECT_FILES) files[rel] = `${PROJECT_TYPES[rel.split("/").pop()]?.map((name) => `export type ${name} = number;\n`).join("") ?? ""}export const read${rel.length} = 1;\n`;
+  for (const [name, rel] of Object.entries({ ...WRITERS, ...CONTRACTS, ...PROJECT_NAMES })) files[rel] = `${files[rel] ?? ""}export const ${name} = (_: unknown) => 1;\nexport type ${name} = number;\n`;
   return { ...files, [gate.LIST_REL]: JSON.stringify({ recorded: [], ...list, allowed: [...PASSES_ON, ...(list.allowed ?? [])] }), ...extra };
 }
 
@@ -81,7 +148,7 @@ it("1 a file imports a writer by value, also under another name or over another 
   const r = check({ [FILE]: HELPER });
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain(`+ ${KEY}`);
-  const [each, all] = oneFileEach(gate.WRITERS, (name, from) => `import { ${name} as other } from "${from}";\nexport const f = () => other(1);\n`);
+  const [each, all] = oneFileEach(WRITERS, (name, from) => `import { ${name} as other } from "${from}";\nexport const f = () => other(1);\n`);
   expect(found(each).sort()).toEqual(all);
   expect(found({
     "src/lib/a.ts": `export { sendPlatformEmail as mail } from "@/lib/email-system";\n`,
@@ -94,7 +161,7 @@ it("2 a file takes the file of a writer or a contract as a whole", () => {
   const forms = {
     a: `import * as hooks from "@cinatra-ai/webhooks/outbound";\nexport const f = hooks.deliverOutbound;`,
     b: `export const f = () => import("@cinatra-ai/webhooks/outbound").then((hooks) => hooks.deliverOutbound({}));`,
-    b2: `export const f = () => (import("@cinatra-ai/webhooks/outbound") as Promise<typeof import("@/lib/own/none")>).then((hooks) => hooks.deliverOutbound({}));`,
+    b2: `export const f = () => (import("@cinatra-ai/webhooks/outbound") as Promise<typeof import("@cinatra-ai/webhooks/outbound")>).then((hooks) => hooks.deliverOutbound({}));`,
     c: `export const f = async () => { const { ...rest } = await import("@cinatra-ai/webhooks/outbound"); return rest; };`,
     d: `export const f = () => require("@cinatra-ai/webhooks/outbound");`,
     e: `import hooks = require("@cinatra-ai/webhooks/outbound");\nexport const f = hooks;`,
@@ -102,7 +169,7 @@ it("2 a file takes the file of a writer or a contract as a whole", () => {
   };
   const files = Object.fromEntries(Object.entries(forms).map(([k, source]) => [`src/lib/${k}.ts`, source]));
   expect(found(files)).toEqual(Object.keys(forms).map((k) => `src/lib/${k}.ts * from packages/webhooks/src/outbound.ts`));
-  expect(found({ [FILE]: `import type * as mail from "@cinatra-ai/sdk-extensions/email-contract";\nexport type M = mail.EmailConnector;\n` })).toEqual([`${FILE} * from ${gate.CONTRACTS.EmailConnector}`]);
+  expect(found({ [FILE]: `import type * as mail from "@cinatra-ai/sdk-extensions/email-contract";\nexport type M = mail.EmailConnector;\n` })).toEqual([`${FILE} * from ${CONTRACTS.EmailConnector}`]);
 }, 120_000);
 
 it("2 a file that names what it takes is judged by that, also over a file in between", () => {
@@ -145,7 +212,7 @@ it("3 a file imports a contract, as a type or a value, also in a declaration fil
   expect(r.ok, text(r)).toBe(false);
   expect(text(r)).toContain(`+ ${FILE} PmWorkStore`);
   for (const word of ["import", "import type"]) {
-    const [each, all] = oneFileEach(gate.CONTRACTS, (name, from) => `${word} { ${name} as Other } from "${from}";\nexport type T = Other;\n`);
+    const [each, all] = oneFileEach(CONTRACTS, (name, from) => `${word} { ${name} as Other } from "${from}";\nexport type T = Other;\n`);
     expect(found(each).sort()).toEqual(all);
   }
   expect(found({
@@ -176,6 +243,7 @@ const AS_A_TYPE = {
     "src/lib/own/mail.ts": `export type * from "@/lib/email-system";\n`,
     [FILE]: `import { sendPlatformEmail } from "./own/mail";\nexport type A = typeof sendPlatformEmail;\n`,
   },
+  "import type m = require": { [FILE]: `import type mail = require("@/lib/email-system");\nexport type A = typeof mail.sendPlatformEmail;\n` },
   "a type import that is exported": { [FILE]: `import type { sendPlatformEmail } from "@/lib/email-system";\nexport { sendPlatformEmail };\n` },
 };
 
@@ -324,6 +392,12 @@ it("10 a file imports a contract of a project tool or of a project template", ()
     "src/lib/c.ts * from packages/sdk-extensions/src/project-template-contract.ts",
     "src/lib/d.ts readRunTriggerPmState",
   ]);
+}, 120_000);
+
+it("10 every contract file of project tools and templates is watched, and the three names from elsewhere", () => {
+  const names = { ...PROJECT_NAMES, ...Object.fromEntries(PROJECT_FILES.map((rel) => [`read${rel.length}`, rel])) };
+  const [each, all] = oneFileEach(names, (name, from) => `import type { ${name} as Other } from "${from}";\nexport type T = typeof Other;\n`);
+  expect(found(each).sort()).toEqual(all);
 }, 120_000);
 
 it("11 a contract of a project tool can be recorded with its issue, and is never allowed", () => {

@@ -219,7 +219,7 @@ export function scan(repoRoot = REPO_ROOT) {
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
       else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel))) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
       else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isNamespaceExport(n.exportClause)) takeWhole(n.moduleSpecifier, n.isTypeOnly);
-      else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, false);
+      else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, n.parent.isTypeOnly);
       else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {
         let first = n.qualifier; // `import("m").A.B` takes A
         while (first && ts.isQualifiedName(first)) first = first.left;

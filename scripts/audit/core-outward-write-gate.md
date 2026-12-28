@@ -90,6 +90,7 @@ Each row is one test with the same number.
   where it is queued.
 - A capability asked for by a written-out id (core has none today) is not read, and neither is a
   service of the host taken by an id of `HOST_CONNECTOR_SERVICE_CAPABILITIES` without its type.
+- `await Promise.all([import("...")] as const)` counts as the whole module.
 - A module path that is put together at run time is not read, and neither is a `require` under
   another name, made with `createRequire`.
 - The admin client of a connected WordPress or Drupal site is not in the sets. It manages the
