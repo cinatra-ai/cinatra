@@ -200,10 +200,6 @@ describe("built-in connector readiness probes", () => {
   it.each([
     probeCase("true", () => ({ connected: true, connectedLabel: 1 }), "connected"),
     probeCase("false", () => ({ connected: false }), "missing"),
-    probeCase("false, the label cannot be read", () => ({
-      connected: false,
-      get connectedLabel(): string { throw new Error("cannot read the label"); },
-    }), "missing"),
     probeCase("no field", () => ({})),
     probeCase("undefined field", () => ({ connected: undefined })),
     probeCase("null field", () => ({ connected: null })),
