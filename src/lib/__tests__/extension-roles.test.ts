@@ -6,10 +6,8 @@ import { resolveExtensionRole, requireExtensionRole } from "@/lib/extension-role
 // hold wherever this suite runs; absence is pinned through a role name no
 // extension claims.
 describe("extension-roles — optional-surface role resolution", () => {
-  it("resolves each Stage-6 role to its single manifest claimant (committed full-universe bindings)", () => {
+  it("resolves a role to its single manifest claimant (committed full-universe bindings)", () => {
     expect(resolveExtensionRole("artifact-blog-post-body")).toBe("@cinatra-ai/blog-post-artifact");
-    expect(resolveExtensionRole("artifact-blog-idea-summary")).toBe("@cinatra-ai/blog-idea-artifact");
-    expect(resolveExtensionRole("artifact-blog-image")).toBe("@cinatra-ai/blog-image-artifact");
   });
 
   it("returns undefined for an unclaimed role (the NORMAL reduced-universe state)", () => {

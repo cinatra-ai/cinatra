@@ -355,6 +355,7 @@ import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNa
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
+import { scanRoleNames } from "./lib/role-names.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -6600,6 +6601,8 @@ export const KNOWN_RULES = new Set([
   // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
   "pack-slug-reversed-in-core",
   "hand-catalog-reader-in-core",
+  // cinatra#8164: roles and finding sources made of the words of a package's name.
+  "role-named-after-pack",
   // cinatra#5357, stage 2.
   "vendor-short-name-in-core-table",
   "vendor-short-name-in-core-job",
@@ -7050,6 +7053,7 @@ export function scanRepository({
           findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
+      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));

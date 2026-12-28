@@ -736,6 +736,39 @@ not end like one takes a disguise.
 
 Next stage: the declared identity property of cinatra#5481.
 
+### `role-named-after-pack` (cinatra#8164)
+
+Core finds an extension for a duty by a role that the extension claims in `cinatra.roles`. A role that
+is made of the words of the package's name names the package again: `agent-maple-notes` for
+`maple-notes-agent`. The same holds for the source of a review finding.
+
+Files: the product code of the pack slug rule under `src/` and `packages/`, without tests and generated
+files. The packages are those the two extension locks pin.
+
+| Written form | Read |
+| --- | --- |
+| A string member of a type with the name `KnownAgentRole`, `OptionalExtensionRole`, `ReviewFindingSource` or `ReviewLaneSource` | yes |
+| The plain string handed over first to `requireAgentRole`, `findAgentRole`, `agentRoleDirSlug`, `requireExtensionRole`, `resolveExtensionRole` or `resolveExtensionRoleArtifactType`, also as a method | yes |
+| A template type such as `` `agent-${string}` `` in one of these types | no |
+| The same functions with a name, a joined string or a template with a substitution | no |
+| The generated role list `src/lib/generated/agent-bindings.ts` | no, it is written from the packages' own claims |
+| Any other string, comments and tests | no |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around the string or the function change nothing.
+
+| Name in core | Package | Reported |
+| --- | --- | --- |
+| `agent-maple-notes`, every word of the short name, in any order | `maple-notes-agent` | yes |
+| `agent-maple-notes-summary`, with further words | `maple-notes-agent` | yes |
+| `agent-maple`, a short name of two words and no other word | `maple-agent` | yes |
+| `agent-maple-summary`, a short name of two words and a further word | `maple-agent` | no, one ordinary word says too little |
+| `maple-notes`, without the kind | `maple-notes-agent` | no |
+
+Nine places stood on main when the rule landed. Each is recorded with the issue that removes it.
+
+Next stage: `CORE_REPAIRABLE_PRODUCED_ROLES`, a list of values and no type; a finding source written as
+a value, such as `source: "…"`; a role without the kind; one of the functions under another name.
+
 ### `unbounded-port-member` (cinatra#4872)
 
 A host port member that takes a FREE NAME together with an UNTYPED PAYLOAD, the shape
