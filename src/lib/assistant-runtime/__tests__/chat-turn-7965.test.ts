@@ -3,6 +3,8 @@
 // what the choice of the assistant hands to the runtime.
 import { beforeEach, expect, it, vi } from "vitest";
 
+import { getActorContext } from "@cinatra-ai/llm/actor-context";
+
 const fakes = vi.hoisted(() => ({
   runChatTurn: vi.fn(async () => {}),
   runAssistantTurn: vi.fn(async () => {}),
@@ -74,4 +76,20 @@ it.each([
   given();
   expect(await prepared("writer")).toEqual({ ok: false });
   expect(fakes.runChatTurn).not.toHaveBeenCalled();
+  expect(fakes.runAssistantTurn).not.toHaveBeenCalled();
 });
+
+it.each([["the turn of a page", false], ["a turn that the server builds", true]])(
+  "sets the frame of the person only when there is no session: %s",
+  async (_which, withoutSession) => {
+    expect(prepareChatTurn, "a turn can be built without the endpoint").toBeTypeOf("function");
+    const frames: unknown[] = [];
+    const seen = async () => void frames.push(getActorContext());
+    fakes.runChatTurn.mockImplementationOnce(seen);
+    fakes.runAssistantTurn.mockImplementationOnce(seen);
+    for (const assistant of [undefined, "writer"]) {
+      await run(await prepareChatTurn({ person, threadId: "t-1", messages, assistant, boundCard: null, withoutSession }));
+    }
+    expect(frames).toEqual(Array(2).fill(withoutSession ? person.actorContext : undefined));
+  },
+);
