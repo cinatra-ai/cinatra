@@ -380,6 +380,7 @@ export type CreateAgentTemplateInput = {
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
   installedFor?: AgentInstallPlace | null;
+  keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
 export type CreateAgentVersionInput = {
@@ -850,7 +851,7 @@ export async function _runAgentTemplateUpdate(
       .where(eq(agentTemplates.id, id));
     assertNotAssistantPublication(existing?.agentKind, patch.status);
   }
-  const updates: Partial<ReturnType<typeof serializeTemplate>> & { updatedAt?: Date } = {
+  const updates: Omit<Partial<ReturnType<typeof serializeTemplate>>, "installedFor"> & { updatedAt?: Date; installedFor?: AgentInstallPlace | SQL | null } = {
     updatedAt: new Date(),
   };
   if (patch.seededFlowDigest !== undefined) updates.seededFlowDigest = patch.seededFlowDigest;
@@ -929,7 +930,11 @@ export async function _runAgentTemplateUpdate(
   // keeps prior scope). null clears the column; omit to leave unchanged.
   if (patch.ownerLevel !== undefined) updates.ownerLevel = patch.ownerLevel ?? null;
   if (patch.ownerId !== undefined) updates.ownerId = patch.ownerId ?? null;
-  if (patch.installedFor !== undefined) updates.installedFor = patch.installedFor;
+  if (patch.installedFor !== undefined) {
+    updates.installedFor = patch.keepInstalledFor && patch.installedFor
+      ? sql`coalesce(${agentTemplates.installedFor}, ${JSON.stringify(patch.installedFor)}::jsonb)`
+      : patch.installedFor;
+  }
 
   // pre-run gate for ownership reassignment.
   //

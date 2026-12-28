@@ -122,4 +122,23 @@ describe.skipIf(!HAS_DB)("an agent keeps the place it is installed for (cinatra#
     await store.updateAgentTemplate(id, { installedFor: PROJECT });
     expect((await stored(id)).place).toEqual(PROJECT);
   });
+
+  // The last write of a first install (A), and a reinstall (B) of another
+  // process that ends before it, after it, or before it without a place.
+  it.each([
+    ["B, then A", ["B", "A"], PROJECT],
+    ["A, then B", ["A", "B"], PROJECT],
+    ["B without a place, then A", ["none", "A"], TEAM],
+  ] as const)("the place chosen last stays: %s", async (_name, order, place) => {
+    const id = await newAgent();
+    const claim = { kind: "organization", orgId: ORG } as const;
+    const writes = {
+      A: { installedFor: TEAM, keepInstalledFor: true },
+      B: { description: "reinstalled", installedFor: PROJECT },
+      none: { description: "reinstalled", installedFor: undefined },
+    };
+    for (const step of order) expect(await store.updateAgentTemplate(id, writes[step], claim)).not.toBeNull();
+    expect((await stored(id)).place).toEqual(place);
+    expect((await store.readAgentTemplateById(id))?.installedFor).toEqual(place);
+  });
 });

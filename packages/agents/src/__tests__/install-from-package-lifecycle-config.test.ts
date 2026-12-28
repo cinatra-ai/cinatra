@@ -303,10 +303,23 @@ describe("cinatra#2047 D-1 — installAgentFromPackage compiles cinatra.lifecycl
 
     it("a first install that succeeds stores the place as its last write", async () => {
       await install({ installedFor: TEAM });
-      expect(updateTemplate.mock.calls.map((call) => call.slice(0, 2))).toEqual([["tpl-fresh", { installedFor: TEAM }]]);
+      expect(updateTemplate.mock.calls.map((call) => call.slice(0, 2))).toEqual([["tpl-fresh", expect.objectContaining({ installedFor: TEAM })]]);
       expect(updateTemplate.mock.invocationCallOrder[0]).toBeGreaterThan(
         vi.mocked(writeDependencyEdgesToCanonicalRows).mock.invocationCallOrder.at(-1)!,
       );
+    });
+
+    it("a place that another install stored meanwhile stays, and the first install does not fail", async () => {
+      // red-first-expect: to match object { installedFor:
+      await expect(install({ installedFor: TEAM })).resolves.toMatchObject({ templateId: "tpl-fresh" });
+      expect(updateTemplate.mock.calls.at(-1)?.[1]).toMatchObject({ installedFor: TEAM, keepInstalledFor: true });
+    });
+
+    it("a reinstall replaces the stored place", async () => {
+      readTemplate.mockResolvedValue({ id: "tpl-existing", status: "active", installedFor: { level: "project", id: "p" } } as never);
+      await install({ installedFor: TEAM });
+      expect(upsertPatch()).toMatchObject({ installedFor: TEAM });
+      expect(upsertPatch()).not.toHaveProperty("keepInstalledFor");
     });
 
     it("a first install whose place cannot be stored fails", async () => {

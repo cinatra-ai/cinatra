@@ -788,7 +788,9 @@ async function _installAgentFromPackageImpl(
         // The place of a NEW agent is the last write (cinatra#7661): an install
         // that fails before it leaves no place. Nothing is undone after it: the
         // commit below swallows its own failure, so the catch cannot be reached.
-        const placed = await updateAgentTemplate(templateId, { installedFor: input.installedFor }, claim);
+        // The lock holds in this process only: a place that a reinstall in
+        // another one stored since the INSERT stays.
+        const placed = await updateAgentTemplate(templateId, { installedFor: input.installedFor, keepInstalledFor: true }, claim);
         if (!placed) {
           throw new Error(
             `[installAgentFromPackage] the place chosen for '${extracted.packageName}' could not be ` +
