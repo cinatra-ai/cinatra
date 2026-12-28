@@ -18,6 +18,7 @@ import {
   hostPeerValueImportFindings,
   programFileInAgentFindings,
   readmeFindings,
+  sdkCopyFindings,
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "./conformance-rules.mjs";
@@ -90,6 +91,7 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
       ...connectorWorkFindings(pkg, regular, readText),
       ...checkManifestShape(pkg, regular, used),
       ...hostPeerValueImportFindings(pkg, regular, readText),
+      ...sdkCopyFindings(pkg, tree.paths),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
