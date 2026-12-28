@@ -948,14 +948,191 @@ def test_the_records_are_the_steps_the_injection_added(row):
         assert {r["slotId"] for r in own} == {s["slotId"] for s in own[0]["slots"]}
 
 
-@pytest.mark.parametrize("subflow", [{"$component_ref": "context-c-subflow"}, "context-c-subflow"])
-def test_no_other_definition_names_an_injected_step(subflow):
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("subflow", {"$component_ref": "context-c-subflow"}),
+        ("subflow", {"$component_ref": "context_c"}),
+        ("subflows", [{"$component_ref": "context-c-subflow"}]),
+    ],
+    ids=["its flow", "its step", "in a list of flows"],
+)
+def test_no_other_definition_names_an_injected_step(key, value):
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
     _embed(doc, leaf, "call-leaf")
-    doc["$referenced_components"]["again"] = {"component_type": "FlowNode", "id": "again", "subflow": subflow}
+    doc["$referenced_components"]["again"] = {"component_type": "FlowNode", "id": "again", key: value}
     doc["nodes"].append({"$component_ref": "again"})
-    with pytest.raises(ContextInjectionError, match="the flow names 'context-c-subflow'"):
+    with pytest.raises(ContextInjectionError, match="the flow names 'context[-_]c"):
         inject_context_subflows(doc, "t")
+
+
+def _add_step(definition, step, component_type="FlowNode"):
+    step = {"component_type": component_type, **step}
+    definition["$referenced_components"][step["id"]] = step
+    definition["nodes"].append({"$component_ref": step["id"]})
+
+
+_B_FLOW = {"$component_ref": "context-b-subflow"}
+
+
+def _runs_by_reference(root, leaf):
+    _add_step(leaf, {"id": "quiet", "subflow": _B_FLOW})
+
+
+def _runs_a_copy(root, leaf):
+    flow = copy.deepcopy(root["$referenced_components"]["context-b-subflow"])
+    _add_step(leaf, {"id": "quiet", "subflow": flow})
+
+
+def _runs_a_list_of_flows(root, leaf):
+    _add_step(leaf, {"id": "quiet", "subflows": [_B_FLOW]}, "ParallelFlowNode")
+
+
+def _runs_over_a_list(root, leaf):
+    _add_step(leaf, {"id": "quiet", "subflow": _B_FLOW}, "MapNode")
+
+
+def _runs_in_a_flow_of_its_own(root, leaf):
+    helper = _slim_spec([], [], "@example-org/leaf")
+    helper["id"] = "helper"
+    _add_step(helper, {"id": "quiet", "subflow": _B_FLOW})
+    _add_step(leaf, {"id": "call-helper", "subflow": helper})
+
+
+def _runs_in_a_flow_without_a_package(root, leaf):
+    _runs_in_a_flow_of_its_own(root, leaf)
+    del leaf["$referenced_components"]["call-helper"]["subflow"]["metadata"]
+
+
+def _runs_under_another_name(root, leaf):
+    _runs_by_reference(root, leaf)
+    leaf["$referenced_components"]["quiet"]["metadata"] = {"cinatra": {"packageName": "@example-org/other"}}
+
+
+def _runs_the_api_step(root, leaf):
+    refs = root["$referenced_components"]["context-b-subflow"]["$referenced_components"]
+    leaf["nodes"].append(copy.deepcopy(refs["ctx-b-resolve_context"]))
+
+
+def _runs_nothing_of_it(root, leaf):
+    pass
+
+
+def _holds_an_unused_step(root, leaf):
+    _runs_by_reference(root, leaf)
+    leaf["nodes"].pop()
+
+
+def _runs_another_agent_that_runs_it(root, leaf):
+    inner = _agent("inner")
+    _runs_by_reference(root, inner)
+    _embed(leaf, inner, "call-inner")
+
+
+def _shares_an_ordinary_api_step(root, leaf):
+    step = {"component_type": "ApiNode", "id": "log", "url": "https://example.org/log"}
+    flow = root["$referenced_components"]["context-b-subflow"]
+    flow["$referenced_components"]["log"] = step
+    flow["nodes"].append({"$component_ref": "log"})
+    leaf["nodes"].append(copy.deepcopy(step))
+
+
+@pytest.mark.parametrize(
+    "arrange, refused",
+    [
+        (_runs_by_reference, True),
+        (_runs_a_copy, True),
+        (_runs_a_list_of_flows, True),
+        (_runs_over_a_list, True),
+        (_runs_in_a_flow_of_its_own, True),
+        (_runs_in_a_flow_without_a_package, True),
+        (_runs_under_another_name, True),
+        (_runs_the_api_step, True),
+        (_runs_nothing_of_it, False),
+        (_holds_an_unused_step, False),
+        (_runs_another_agent_that_runs_it, False),
+        (_shares_an_ordinary_api_step, False),
+    ],
+)
+def test_a_placed_step_is_known_by_what_it_runs(arrange, refused):
+    """The run's own agent places a step for slot b. The embedded agent declares c."""
+    doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    _place(doc, "b", _RESOLVE_URL)
+    arrange(doc, leaf)
+    _embed(doc, leaf, "call-leaf")
+    records = {}
+    if refused:
+        with pytest.raises(
+            ContextInjectionError,
+            match="'leaf' declares context slots and places a context step for slot 'b'",
+        ):
+            inject_context_subflows(doc, "t", records=records)
+        assert records == {}
+        return
+    inject_context_subflows(doc, "t", records=records)
+    assert {r["slotId"] for r in records.values()} == {"c"}
+
+
+@pytest.mark.parametrize("field", ["data", "headers", "query_params", "metadata"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"subflow": "context_c"},
+        {"subflow": "context-c-subflow"},
+        {"subflow": {"$component_ref": "context_c"}},
+        {"nodes": [{"$component_ref": "context_c"}]},
+        {"metadata": {"cinatra": {"purpose": "author-placed-context-resolution-for-c"}}},
+        {
+            "component_type": "FlowNode",
+            "metadata": {"cinatra": {"purpose": "loader-injected-context-resolution-for-c"}},
+        },
+        {"component_type": "ApiNode", "id": "context_c"},
+        {
+            "component_type": "Flow",
+            "id": "sent-flow",
+            "nodes": [],
+            "metadata": {"cinatra": {"packageName": "@example-org/sent", "contextSlots": [_slot("d")]}},
+        },
+        {
+            "component_type": "FlowNode",
+            "subflow": {"$component_ref": "leaf"},
+            "metadata": {"cinatra": {"packageName": "@example-org/sent"}},
+        },
+    ],
+    ids=[
+        "step id",
+        "flow id",
+        "reference",
+        "node list",
+        "marker",
+        "marked step",
+        "taken id",
+        "declaring flow",
+        "caller",
+    ],
+)
+@pytest.mark.parametrize("holder", ["root", "leaf"])
+def test_what_a_payload_holds_is_data(holder, payload, field):
+    flows = {"root": _agent("root"), "leaf": _agent("leaf", ["c"])}
+    plain = copy.deepcopy(flows)
+    step = {"id": "send", "url": "https://example.org/x"}
+    _add_step(plain[holder], dict(step), "ApiNode")
+    _add_step(flows[holder], {**step, field: {"held": payload}}, "ApiNode")
+    results = []
+    for pair in (plain, flows):
+        _embed(pair["root"], pair["leaf"], "call-leaf")
+        records = {}
+        try:
+            composed, _ = inject_context_subflows(pair["root"], "t", records=records)
+        except ContextInjectionError as refusal:
+            pytest.fail(f"the payload was read as a component: {refusal}")
+        results.append((composed, records))
+    (expected, expected_records), (composed, records) = results
+    owner = composed if holder == "root" else composed["$referenced_components"]["leaf"]
+    assert owner["$referenced_components"]["send"].pop(field) == {"held": payload}
+    assert composed == expected
+    assert records == expected_records
+    assert len(records) == 3
 
 
 @pytest.mark.parametrize("row", _RECORDS["rows"], ids=lambda row: row["name"])
@@ -1350,6 +1527,41 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
         "headers": {name: request.headers[name] for name in expected["headers"]},
         "body": json.loads(request.content),
     } == expected
+
+
+def test_the_runtime_follows_only_a_reference_of_a_component():
+    """Why the checks read references through the component fields alone."""
+    pytest.importorskip("wayflowcore")
+    from wayflowcore.agentspec import AgentSpecLoader
+
+    import agent_loader as al
+
+    al._patch_pyagentspec_deserialization_error_mask()
+
+    def load(step):
+        text = json.dumps(_slim_spec([], []))
+        for name in ("start", "work", "end"):
+            text = text.replace(f'"{name}"', f'"inner-{name}"')
+        inner = {**json.loads(text), "id": "inner"}
+        del inner["agentspec_version"]
+        doc = _slim_spec([], [])
+        refs = doc["$referenced_components"]
+        refs["inner"] = inner
+        work = refs["work"]
+        refs["work"] = {"id": "work", "name": "Work", "inputs": inner["inputs"], "outputs": work["outputs"], **step}
+        text = json.dumps(doc).replace("{{CINATRA_BASE_URL}}", "http://host.docker.internal:3000")
+        return AgentSpecLoader().load_json(text).steps["Work"]
+
+    called = load({"component_type": "FlowNode", "subflow": {"$component_ref": "inner"}})
+    assert type(called).__name__ == "FlowExecutionStep"
+    with pytest.raises(Exception, match="expected the content to be a dictionary, but got str"):
+        load({"component_type": "FlowNode", "subflow": "inner"})
+    payload = {"brief": "{{brief}}", "subflow": "inner", "held": {"$component_ref": "inner"}}
+    sent = load(
+        {"component_type": "ApiNode", "url": "https://example.org/x", "http_method": "POST", "data": payload}
+    )
+    assert type(sent).__name__ == "ApiCallStep"
+    assert sent.data == payload
 
 
 def test_composed_slim_doc_deserializes_with_real_pyagentspec() -> None:

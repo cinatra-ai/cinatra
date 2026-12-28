@@ -57,6 +57,38 @@ CONTEXT_SUBFLOW_TEMPLATE_VERSION = "1"
 AUTHOR_PLACED_PURPOSE_PREFIX = "author-placed-context-resolution-for-"
 LOADER_INJECTED_PURPOSE_PREFIX = "loader-injected-context-resolution-for-"
 
+#: The keys through which a flow component holds other components, a copy of
+#: the product's nesting keys (NESTING_KEYS in
+#: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
+#: step's `data`, `metadata`, headers or query among them, is payload and is
+#: never entered. Stated limit: if the product adds a key, a step under it gets
+#: no host route until this copy follows, unless it reuses the id of a collected
+#: ApiNode: WayFlow builds one step per id, so that step is read by the
+#: collected node's written url.
+NESTING_KEYS = (
+    "$referenced_components",
+    "start_node",
+    "nodes",
+    "control_flow_connections",
+    "data_flow_connections",
+    "from_node",
+    "to_node",
+    "source_node",
+    "destination_node",
+    "subflow",
+    "subflows",
+    "flow",
+    "agent",
+    "agents",
+    "tools",
+    "toolboxes",
+    "tool",
+    "workers",
+    "group_manager",
+    "first_agent",
+    "relationships",
+)
+
 _SLOT_TOKEN = "__SLOT__"
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "context_subflow_template.json"
 
@@ -368,8 +400,21 @@ def _read_parent_satisfied_lines(
 # ---------------------------------------------------------------------------
 
 
+def _held_components(node: Dict[str, Any]) -> List[Any]:
+    """What ``node`` holds through ``NESTING_KEYS``, in document order. What a
+    step's payload holds is data, never a component.
+    """
+    held: List[Any] = []
+    for key, value in node.items():
+        if key == "$referenced_components" and isinstance(value, dict):
+            held.extend(value.values())
+        elif key in NESTING_KEYS:
+            held.append(value)
+    return held
+
+
 def _collect_all_ids(doc: Any) -> set:
-    """Every ``id`` string and every $referenced_components key in the tree."""
+    """Every component id and every $referenced_components key of the document."""
     ids: set = set()
 
     def walk(node: Any) -> None:
@@ -385,7 +430,7 @@ def _collect_all_ids(doc: Any) -> set:
         refs = node.get("$referenced_components")
         if isinstance(refs, dict):
             ids.update(k for k in refs.keys() if isinstance(k, str))
-        for value in node.values():
+        for value in _held_components(node):
             walk(value)
 
     walk(doc)
@@ -415,7 +460,7 @@ def _definition_local_marker_slots(definition: Dict[str, Any]) -> set:
         slot = _marker_slot(node)
         if slot is not None:
             slots.add(slot)
-        for value in node.values():
+        for value in _held_components(node):
             scan(value, False)
 
     scan(definition, True)
@@ -454,27 +499,20 @@ def _find_declaration_carriers(
             return
         if _is_flow_definition(node):
             consider(node)
-        for value in node.values():
+        for value in _held_components(node):
             walk(value)
 
     # The root document is itself the top-level Flow definition.
     if isinstance(doc, dict):
         consider(doc)
-    for value in doc.values():
+    for value in _held_components(doc):
         walk(value)
     return carriers
 
 
-def _resolve_owner_package(
-    doc: Dict[str, Any], definition: Dict[str, Any], def_label: str
-) -> str:
-    """The package owning ``definition``'s slots.
-
-    Sources, cross-checked (Codex round-0, decision 4): the definition's own
-    metadata.cinatra.packageName, and the packageName of every FlowNode in
-    the document referencing the definition via subflow.$component_ref.
-    Disagreement, absence, or ambiguity → mount error.
-    """
+def _owner_packages(doc: Dict[str, Any], definition: Dict[str, Any]) -> set:
+    """Every package named as the owner of ``definition``: by itself and by the
+    FlowNodes that reference it."""
     candidates: set = set()
     cin = _metadata_cinatra(definition)
     own = cin.get("packageName") if cin else None
@@ -498,13 +536,25 @@ def _resolve_owner_package(
             pkg = node_cin.get("packageName") if node_cin else None
             if isinstance(pkg, str) and pkg:
                 referencer_packages.add(pkg)
-        for value in node.values():
+        for value in _held_components(node):
             walk(value)
 
     if isinstance(def_id, str):
         walk(doc)
-    candidates.update(referencer_packages)
+    return candidates | referencer_packages
 
+
+def _resolve_owner_package(
+    doc: Dict[str, Any], definition: Dict[str, Any], def_label: str
+) -> str:
+    """The package owning ``definition``'s slots.
+
+    Sources, cross-checked (Codex round-0, decision 4): the definition's own
+    metadata.cinatra.packageName, and the packageName of every FlowNode in
+    the document referencing the definition via subflow.$component_ref.
+    Disagreement, absence, or ambiguity → mount error.
+    """
+    candidates = _owner_packages(doc, definition)
     if not candidates:
         raise ContextInjectionError(
             f"{def_label}: cannot determine the owner package for declared "
@@ -1200,7 +1250,7 @@ def _markers_with_definitions(
         slot = _marker_slot(node)
         if slot is not None:
             found.append((node, slot, owner))
-        for value in node.values():
+        for value in _held_components(node):
             walk(value, owner)
 
     root_id = doc.get("id")
@@ -1224,21 +1274,97 @@ def _referenced_flow_definitions(doc: Dict[str, Any], key: str) -> List[Any]:
             target = refs[key]
             if isinstance(target, dict) and target.get("component_type") == "Flow":
                 hits.append(target)
-        for value in node.values():
+        for value in _held_components(node):
             walk(value)
 
     walk(doc)
     return hits
 
 
+def _components_by_reference(doc: Any) -> Dict[str, List[Any]]:
+    """Every component of the document, by the name a ``$component_ref`` uses."""
+    named: Dict[str, List[Any]] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            refs = node.get("$referenced_components")
+            if isinstance(refs, dict):
+                for key, component in refs.items():
+                    named.setdefault(key, []).append(component)
+            for value in _held_components(node):
+                walk(value)
+
+    walk(doc)
+    return named
+
+
+def _context_calls(
+    named: Dict[str, List[Any]], start: Dict[str, Any], own_packages: Optional[set] = None
+) -> set:
+    """The ids of the context API steps that run when ``start`` runs.
+
+    Each reference is followed to what it names and each step into the flows it
+    holds, so it does not matter how a flow is named or how deep it stands. With
+    ``own_packages``, only the API steps that a flow of another package lists
+    itself are read: every other step in it is that agent's own.
+    """
+    calls: set = set()
+    seen: set = set()
+
+    def run(value: Any, own: bool) -> None:
+        if isinstance(value, list):
+            for item in value:
+                run(item, own)
+            return
+        if not isinstance(value, dict):
+            return
+        ref = _component_ref(value)
+        if ref is not None:
+            for target in named.get(ref, []):
+                run(target, own)
+            return
+        if value.get("component_type") == "ApiNode":
+            url, step_id = value.get("url"), value.get("id")
+            if isinstance(url, str) and isinstance(step_id, str):
+                if _RESOLVE_ROUTE in url or _FINALIZE_ROUTE in url:
+                    calls.add(step_id)
+            return
+        is_flow = _is_flow_definition(value)
+        if not is_flow and not own:
+            return
+        package = (_metadata_cinatra(value) or {}).get("packageName")
+        if own_packages is not None and isinstance(package, str) and package:
+            own = own and package in own_packages
+        if (id(value), own) in seen:
+            return
+        seen.add((id(value), own))
+        for key in ("start_node", "nodes") if is_flow else NESTING_KEYS:
+            run(value.get(key), own)
+
+    run(start, True)
+    return calls
+
+
 def _refuse_placed_steps(doc: Dict[str, Any], definition: Dict[str, Any]) -> None:
     """An embedded agent that declares slots holds and runs no context step of
     a flow's author: the loader would sign no slot record for it, and it would
     be planned over another list than the injected ones.
+
+    A step counts as run when the agent runs one of its context calls, by
+    whatever step or flow of its own.
     """
-    run = {_component_ref(node) for node in definition.get("nodes") or []}
+    named = _components_by_reference(doc)
+    listed = {_component_ref(node) for node in definition.get("nodes") or []}
+    run = _context_calls(named, definition, _owner_packages(doc, definition))
     for marker, slot_id, owner in _markers_with_definitions(doc):
-        if owner == definition.get("id") or marker.get("id") in run:
+        if (
+            owner == definition.get("id")
+            or marker.get("id") in listed
+            or run & _context_calls(named, marker)
+        ):
             raise ContextInjectionError(
                 f"definition {definition.get('id')!r} declares context slots and places a "
                 f"context step for slot {slot_id!r}. An embedded agent that declares slots "
@@ -1247,7 +1373,9 @@ def _refuse_placed_steps(doc: Dict[str, Any], definition: Dict[str, Any]) -> Non
 
 
 def _named_components(doc: Any) -> set:
-    """Every component id that a ``$component_ref`` or a ``subflow`` text names."""
+    """Every component id that a ``$component_ref`` of a component names. The
+    runtime loads no other form of reference and runs nothing a payload names.
+    """
     named: set = set()
 
     def walk(node: Any) -> None:
@@ -1255,10 +1383,10 @@ def _named_components(doc: Any) -> set:
             for item in node:
                 walk(item)
         elif isinstance(node, dict):
-            named.update(
-                v for v in (node.get("$component_ref"), node.get("subflow")) if isinstance(v, str)
-            )
-            for value in node.values():
+            ref = _component_ref(node)
+            if ref is not None:
+                named.add(ref)
+            for value in _held_components(node):
                 walk(value)
 
     walk(doc)

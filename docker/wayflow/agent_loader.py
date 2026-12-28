@@ -85,6 +85,7 @@ from starlette.routing import Mount, Route
 # file in the image; see context_subflow_injection.py for the contract).
 from context_subflow_injection import (
     CONTEXT_SUBFLOW_TEMPLATE_VERSION,
+    NESTING_KEYS as _NESTING_KEYS,
     inject_context_subflows,
 )
 
@@ -970,38 +971,6 @@ _WRITTEN_API_NODE_URLS: contextvars.ContextVar[Optional[Dict[str, str]]] = (
 #: `_load_waiting_conversation` around that load only).
 _REBUILT_API_CALL_STEPS: contextvars.ContextVar[Optional[List[Any]]] = (
     contextvars.ContextVar("_REBUILT_API_CALL_STEPS", default=None)
-)
-
-#: The keys through which a flow component holds other components, a copy of
-#: the product's nesting keys (NESTING_KEYS in
-#: packages/agents/src/validate-oas-runtime-invariants.ts). Every other key, a
-#: step's `data`, `metadata`, headers or query among them, is payload and is
-#: never entered. Stated limit: if the product adds a key, a step under it gets
-#: no host route until this copy follows, unless it reuses the id of a collected
-#: ApiNode: WayFlow builds one step per id, so that step is read by the
-#: collected node's written url.
-_NESTING_KEYS = (
-    "$referenced_components",
-    "start_node",
-    "nodes",
-    "control_flow_connections",
-    "data_flow_connections",
-    "from_node",
-    "to_node",
-    "source_node",
-    "destination_node",
-    "subflow",
-    "subflows",
-    "flow",
-    "agent",
-    "agents",
-    "tools",
-    "toolboxes",
-    "tool",
-    "workers",
-    "group_manager",
-    "first_agent",
-    "relationships",
 )
 
 #: A refusal names at most this many placeholders, then the count of the rest.
