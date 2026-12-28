@@ -15,6 +15,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
 /** This file makes and drops a schema, so it works in one of its own and never
  *  in the one the environment names. Set before the product code reads it. */
@@ -238,7 +239,7 @@ describeDb("reading a picked context item on a real Postgres (cinatra#7745)", ()
       madePublic.push(name);
     }
     const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
-    for (const statement of buildCreateStoreSchemaQueries(SCHEMA)) await admin.query(statement.text);
+    await replayStoreSchema(admin, buildCreateStoreSchemaQueries(SCHEMA));
     const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
     objectTypeRegistry.register(
       {

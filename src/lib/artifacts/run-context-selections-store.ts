@@ -514,23 +514,8 @@ export function readLatestRunContextAnswer(input: {
   parentRunId: string;
   slotId: string;
 }): RunContextAnswer | null {
-  ensurePostgresSchema();
-  const schema = q();
-  const [res] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `SELECT parent_package_name, slot_id, answer_seq, refs, selected_by, selection_mode
-FROM "${schema}"."run_context_answers"
-WHERE org_id = $1 AND parent_run_id = $2 AND slot_id = $3
-ORDER BY answer_seq DESC
-LIMIT 1`,
-        values: [input.orgId, input.parentRunId, input.slotId],
-      },
-    ],
-  });
-  const row = res?.rows?.[0] as AnswerRow | undefined;
-  return row ? toRunContextAnswer(row) : null;
+  const answers = readRunContextAnswers(input);
+  return answers.findLast((answer) => answer.slotId === input.slotId) ?? null;
 }
 
 /**
