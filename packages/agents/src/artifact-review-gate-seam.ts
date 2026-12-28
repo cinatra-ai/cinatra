@@ -117,8 +117,7 @@ export type ArtifactReviewGateSeam = {
  * one the run-row builder makes for a runner in that organization (its org role, teams and project grants, read live),
  * here with the releasing person as the runner; each artifact goes through the canonical read (the row with the actor's
  * ownership filter, the artifact type, `object.read`). Both modules are loaded at call time, so neither joins the boot
- * graph. No id, an empty list, a person who is not a member of the organization any more, or any artifact that is not
- * readable answers false.
+ * graph. No id, an empty list, or any artifact that is not readable answers false.
  */
 export async function releaserMayReadArtifacts(input: {
   orgId: string; runId: string; userId: string; artifactIds: readonly string[];
@@ -126,12 +125,10 @@ export async function releaserMayReadArtifacts(input: {
   const { orgId, runId, userId } = input;
   const ids = [...new Set(input.artifactIds)];
   if (!orgId || !runId || !userId || ids.length === 0 || ids.some((id) => typeof id !== "string" || id.length === 0)) return false;
-  const [{ buildActorContextFromRun, resolveRunOwnerMembershipOrgRole }, { readArtifactRowForActor }] = await Promise.all([
+  const [{ buildActorContextFromRun }, { readArtifactRowForActor }] = await Promise.all([
     import("@/lib/authz/build-actor-context-from-run"),
     import("@/lib/artifacts/artifact-read"),
   ]);
-  // The actor builder reads a missing membership as `member`, so a person who left the organization is refused here.
-  if (!(await resolveRunOwnerMembershipOrgRole({ orgId, runBy: userId }))) return false;
   const actor = await buildActorContextFromRun({ id: runId, runBy: userId, orgId });
   return ids.every((artifactId) => readArtifactRowForActor({ artifactId, orgId, actor }) !== null);
 }
