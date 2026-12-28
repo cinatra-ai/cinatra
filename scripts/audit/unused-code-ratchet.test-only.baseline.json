@@ -48,6 +48,21 @@
     ],
     [
       "exports",
+      "packages/agent-ui-protocol/src/conformance-fixtures.ts",
+      "CONFORMANCE_CORPUS"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/conformance.ts",
+      "EventLogEntry"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/conformance.ts",
+      "analyzeEventLog"
+    ],
+    [
+      "exports",
       "packages/agent-ui-protocol/src/contract.ts",
       "ASSISTANT_STREAM_TRANSPORT"
     ],
@@ -885,6 +900,16 @@
       "exports",
       "packages/extensions/src/screens/registry-risk.ts",
       "resolveRiskLevelsByPackageName"
+    ],
+    [
+      "exports",
+      "packages/google-oauth-connection/src/disconnect.ts",
+      "clearGoogleOAuthConnection"
+    ],
+    [
+      "exports",
+      "packages/google-oauth-connection/src/disconnect.ts",
+      "clearUserGoogleOAuthConnection"
     ],
     [
       "exports",
@@ -3579,6 +3604,11 @@
     [
       "exports",
       "src/lib/nango-system.ts",
+      "clearNangoConnectionRecords"
+    ],
+    [
+      "exports",
+      "src/lib/nango-system.ts",
       "createNangoConnectSession"
     ],
     [
@@ -4185,6 +4215,11 @@
       "files",
       "packages/extensions/src/screens/registry-risk.ts",
       "registry-risk.ts"
+    ],
+    [
+      "files",
+      "packages/google-oauth-connection/src/disconnect.ts",
+      "disconnect.ts"
     ],
     [
       "files",

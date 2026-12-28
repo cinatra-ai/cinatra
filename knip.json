@@ -77,9 +77,7 @@
       ]
     },
     "packages/agent-ui-protocol": {
-      "entry": [
-        "src/conformance-entry.ts!"
-      ],
+      "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!**/__tests__/**!",
@@ -120,9 +118,7 @@
       ]
     },
     "packages/google-oauth-connection": {
-      "entry": [
-        "src/disconnect.ts!"
-      ],
+      "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!**/__tests__/**!",

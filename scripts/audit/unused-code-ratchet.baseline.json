@@ -972,6 +972,11 @@
     ],
     [
       "files",
+      "packages/agent-ui-protocol/src/conformance-entry.ts",
+      "conformance-entry.ts"
+    ],
+    [
+      "files",
       "packages/agents/src/blog-post-repair-producer.ts",
       "blog-post-repair-producer.ts"
     ],
@@ -1204,6 +1209,11 @@
       "optionalPeerDependencies",
       "packages/sdk-extensions/package.json",
       "zod"
+    ],
+    [
+      "types",
+      "packages/agent-ui-protocol/src/conformance.ts",
+      "streamEntry.EventLogEntry"
     ],
     [
       "types",

@@ -380,8 +380,9 @@ test("in every package a file is an entry only as long as its package.json decla
   }
 }, 120_000);
 
-test("an entry that no package.json declares is still named by what starts it or by tsconfig.json", () => {
-  const places = ["tsconfig.json", ...tracked("Dockerfile", "docker/**/Dockerfile", "scripts/build-*.mjs")];
+test("an entry that no package.json declares is still named by what starts it", () => {
+  // An alias in tsconfig.json is no use of a file, so it gives no entry.
+  const places = tracked("Dockerfile", "docker/**/Dockerfile", "scripts/build-*.mjs");
   const code = (path) => readFileSync(join(repoRoot, path), "utf8").split("\n").filter((line) => !/^\s*(#|\/\/|\*)/.test(line)).join("\n");
   // Quotes and spaces end a path, so a path stands here whole: the file, or its folder when the image copies that.
   const named = new Set(places.flatMap((path) => code(path).split(/[\s"',]+/)).map((word) => word.replace(/^(\.\/|\/app\/)/, "")));
