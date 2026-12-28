@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, readBase, scan } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, readBase, sameStage, scan, testOnly } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -69,7 +73,7 @@ test("--write retains matches, drops stale entries and still refuses additions",
 });
 
 test("the base permits shrinkage and refuses even an equal-size replacement", () => {
-  const other = ["types", file, "example"];
+  const other = ["types", file, "other"];
   expect(check(list(entry), current, list(entry, other)).errors).toEqual([]);
   expect(check(list(entry), current, list(other)).errors).toEqual([expect.stringContaining("Baseline grew")]);
   expect(check(list(), current, list(), "--init").errors).toHaveLength(1);
@@ -85,7 +89,6 @@ test.each([
   ["workflow_dispatch", record + "\n", false],
   [undefined, record + "\n", false],
 ])("event %s with baseline diff %j enforces stale entries: %s", (event, output, enforced) => {
-  // red-first-expect: changesRecord) is not a function
   const commands = [];
   expect(changesRecord(event, (args) => {
     commands.push(args);
@@ -259,4 +262,235 @@ test.each([
   { stdout: 'ERROR: Error loading config.ts\n{"issues":[]}' },
 ])("rejects unsuccessful or incomplete scans %j", (result) => {
   expect(() => scan(() => ({ ...clean, ...result }))).toThrow();
+});
+
+// The second run: what only tests use (cinatra#7808).
+
+const testOnlyRecord = "scripts/audit/unused-code-ratchet.test-only.baseline.json";
+const none = report();
+
+test("a finding of the production run alone is left to the second record", () => {
+  // red-first-expect: testOnly) is not a function
+  expect([...testOnly(current, none)]).toEqual([JSON.stringify(entry)]);
+});
+
+test("the second record leaves out what the first run reports too", () => {
+  expect([...testOnly(current, current)]).toEqual([]);
+});
+
+test("the second run reads no dependency kind", () => {
+  const findings = report({ file, dependencies: [{ name: "example" }], devDependencies: [{ name: "other" }] });
+  expect([...testOnly(findings, none)]).toEqual([]);
+});
+
+test("a base record of this stage is compared, one of an earlier stage is not", () => {
+  const same = { stage: 1, ...list() };
+  expect(check(list(entry), current, sameStage(same)).errors).toEqual([expect.stringContaining("Baseline grew")]);
+  expect(check(list(entry), current, sameStage({ stage: 0, ...list() })).errors).toEqual([]);
+  expect(sameStage(null)).toBeNull();
+});
+
+test.each([2, undefined])("a base record of stage %s is refused", (stage) => {
+  expect(() => sameStage({ stage, ...list() })).toThrow("at the base has stage");
+});
+
+test("the second record is read at the base by its own name", () => {
+  const lock = "importers:\n  .:\n    devDependencies:\n      knip:\n        version: 6.17.1\n";
+  const records = {
+    [testOnlyRecord]: { stage: 1, files: ["second"] },
+    "scripts/audit/unused-code-ratchet.baseline.json": { files: ["first"] },
+  };
+  const text = (name) => (name === "pnpm-lock.yaml" ? lock : JSON.stringify(records[name] ?? {}));
+  const git = (args) => {
+    if (args[0] === "rev-parse") return "abc\n";
+    if (args[0] === "ls-tree") return `${args.at(-1)}\n`;
+    if (args[0] === "show") return text(args[1].slice("abc:".length));
+    return "";
+  };
+  expect(readBase("base", git, text, testOnlyRecord)).toMatchObject({ stage: 1, files: ["second"] });
+});
+
+test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  // The entry patterns of knip.json that reach tests: a script test must not count as production.
+  const patterns = config.workspaces["."].entry.filter((pattern) => pattern.startsWith("scripts/") || pattern.startsWith("!"));
+  const files = {
+    "package.json": '{"name":"example","type":"module"}',
+    "knip.json": JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts", ...patterns], project: config.workspaces["."].project }),
+    "scripts/__tests__/scripted.test.mjs": 'import { scripted } from "../../src/lib.ts";\nscripted();\n',
+    "src/main.ts": 'import { used } from "./lib.ts";\nused();\n',
+    "src/lib.ts": "export function used() {}\nexport function lonely() {}\n/** @internal */\nexport function reset() {}\nexport function scripted() {}\n",
+    "src/__tests__/lib.test.ts": 'import { lonely, reset, used } from "../lib.ts";\nused(); lonely(); reset();\n',
+  };
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const run = (...extra) => scan(() => spawnSync(
+      join(root, "node_modules/.bin/knip"), [...extra, "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+    ));
+    expect([...run()].filter((key) => key.includes("lonely"))).toEqual([]);
+    expect([...testOnly(run("--production"), run())].sort())
+      .toEqual(["lonely", "scripted"].map((name) => JSON.stringify(["exports", "src/lib.ts", name])));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a package's src/index is an entry only when its package.json names it", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const files = {
+    "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
+    "knip.json": JSON.stringify({ workspaces: { "packages/*": config.workspaces["packages/*"], "packages/agents": config.workspaces["packages/agents"] } }),
+    "packages/named/package.json": '{"name":"@example-org/named","type":"module","exports":{".":"./src/index.ts"}}',
+    "packages/named/src/index.ts": "export function lamp() {}\n",
+    "packages/unnamed/package.json": '{"name":"@example-org/unnamed","type":"module"}',
+    "packages/unnamed/src/index.ts": "export function horn() {}\n",
+    "packages/agents/package.json": '{"name":"@example-org/agents","type":"module"}',
+    "packages/agents/src/index.ts": "export function ember() {}\n",
+  };
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    }
+    const found = [...scan(() => spawnSync(
+      join(root, "node_modules/.bin/knip"), ["--production", "--no-exit-code", "--reporter", "json"], { cwd: dir, encoding: "utf8" },
+    ))];
+    expect(found.filter((key) => key.includes("/named/"))).toEqual([]);
+    expect(found.filter((key) => key.includes("/unnamed/"))).not.toEqual([]);
+    expect(found.filter((key) => key.includes("/agents/"))).not.toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+// A file that only tests use as a whole, and `main` itself run on a made-up project.
+const lib = "export function first() {}\nexport function second() {}\nexport type Shape = string;\n";
+const exported = (name) => ["exports", "src/lib.ts", name];
+const wholeFile = ["files", "src/lib.ts", "lib.ts"];
+
+function madeUpProject() {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const config = JSON.parse(readFileSync(join(root, "knip.json"), "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "unused-code-ratchet-"));
+  const write = (name, text) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  const read = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+  write("package.json", '{"name":"example","type":"module"}');
+  write("knip.json", JSON.stringify({ entry: ["src/main.ts!", "src/__tests__/lib.test.ts"], project: config.workspaces["."].project }));
+  write("src/main.ts", "export {};\n");
+  write("src/lib.ts", lib);
+  write("src/__tests__/lib.test.ts", 'import * as lib from "../lib.ts";\nObject.values(lib);\n');
+  write(record, JSON.stringify(list()));
+  write(testOnlyRecord, JSON.stringify({ stage: 1, ...list() }));
+  // `main` starts knip as `pnpm exec knip`; here that is the knip of this repository.
+  write("bin/pnpm", `#!/bin/sh\nshift 2\nexec "${join(root, "node_modules/.bin/knip")}" "$@"\n`);
+  chmodSync(join(dir, "bin/pnpm"), 0o755);
+  const env = { ...process.env, PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}` };
+  delete env.UNUSED_CODE_RATCHET_BASE;
+  delete env.GITHUB_EVENT_NAME;
+  const main = (...mode) => spawnSync(
+    process.execPath, [join(root, "scripts/audit/unused-code-ratchet.mjs"), ...mode], { cwd: dir, env, encoding: "utf8" },
+  );
+  return { dir, env, write, read, main, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("a stale whole-file entry of the first record hides no new export that only tests use", () => {
+  const project = madeUpProject();
+  try {
+    expect(project.main("--init").status).toBe(0);
+    expect(project.read(testOnlyRecord).findings).toContainEqual(wholeFile);
+    // The first record still lists the file as unused; the tests use it, so the first run does not report it.
+    project.write(record, JSON.stringify(list(wholeFile)));
+    project.write("src/lib.ts", `${lib}export function fresh() {}\n`);
+    const result = project.main();
+    expect(result.stdout).toContain(`Stale entry ${JSON.stringify(wholeFile)}`);
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("when production starts to use one export of such a file, the other export and the type stay listed", () => {
+  const project = madeUpProject();
+  try {
+    expect(project.main("--init").status).toBe(0);
+    expect(project.read(testOnlyRecord).findings).toEqual([exported("Shape"), exported("first"), exported("second"), wholeFile]);
+    project.write("src/main.ts", 'import { first } from "./lib.ts";\nfirst();\n');
+    expect(project.main("--write").status).toBe(0);
+    expect(project.read(testOnlyRecord).findings).toEqual([exported("Shape"), exported("second")]);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// The whole road once, through `main` with a base.
+test("--write moves the names that stood on the base and refuses a new export the test calls", () => {
+  const project = madeUpProject();
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: project.dir });
+  const found = () => [project.read(record).findings, project.read(testOnlyRecord).findings];
+  const check = (...mode) => {
+    project.env.UNUSED_CODE_RATCHET_BASE = "HEAD";
+    return project.main(...mode);
+  };
+  try {
+    project.write("pnpm-lock.yaml", inputs["pnpm-lock.yaml"]);
+    project.write("src/__tests__/lib.test.ts", "export {};\n");
+    expect(project.main("--init").status).toBe(0);
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    // The base holds the file as a whole, unused.
+    expect(found()).toEqual([[wholeFile], []]);
+
+    const shape = ["types", "src/lib.ts", "Shape"];
+    const calls = (...names) => project.write("src/__tests__/lib.test.ts",
+      `import { ${names.join(", ")} } from "../lib.ts";\n${names.map((name) => `${name}();\n`).join("")}`);
+
+    // A test for one export of the unused file, which the change leaves as it is: the names move.
+    calls("first");
+    expect(check("--write").status).toBe(0);
+    expect(found()).toEqual([[exported("second"), shape], [exported("first"), wholeFile]]);
+    git("commit", "-qam", "tested");
+
+    // The names move both ways, and a new export the test calls stays refused.
+    project.write("src/lib.ts", `${lib}export function fresh() {}\n`);
+    calls("second", "fresh");
+    const result = check("--write");
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(exported("fresh"))}`);
+    expect(result.status).toBe(1);
+    expect(found()).toEqual([[exported("first"), shape], [exported("second"), wholeFile]]);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+// When a name stood on the base, one row each: what a record held there, the change, the answer of --write.
+const wholeExample = ["files", file, "example.ts"];
+test.each([
+  ["the other record held the name", [], [entry], false, [entry]],
+  ["a record held the file as a whole and the change leaves it", [wholeExample], [], true, [entry]],
+  ["a record held the file as a whole and the change touches it", [wholeExample], [], false, []],
+  ["no record held the name", [], [], true, []],
+  ["there is no base", null, null, true, []],
+])("--write where %s", (_, own, other, untouched, kept) => {
+  const base = own && { ...list(...own), changes: [], canAdd: () => untouched };
+  const result = check(list(), current, base, "--write", false, other && list(...other));
+  expect(result.findings).toEqual(kept);
+  expect(result.errors).toEqual(kept.length ? [] : expect.arrayContaining([`New unused ${JSON.stringify(entry)}. Remove it or use it.`]));
+});
+
+test("a stale entry for a whole file fails also where no record is edited", () => {
+  const stale = ["files", file, "example.ts"];
+  expect(check(list(stale), report(), null).errors).toEqual([`Strike stale entry ${JSON.stringify(stale)} with --write.`]);
+  expect(check(list(stale), report(), null, "--write")).toEqual({ errors: [], findings: [] });
 });
