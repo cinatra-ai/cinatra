@@ -28,7 +28,6 @@
     { "file": "src/app/api/llm-bridge/route.ts", "context": "bridge-run skill resolution", "status": "legacy-pending", "reason": "hot request path; migrate once the explicit triggers have soaked (biggest win of the split)" },
     { "file": "src/lib/agents-store.ts", "context": "matching/compile catalog reads (3 sites; readAgentSkillMatches and getAssignedSkillIdsForAgent take the pure read when a caller passes snapshot: true)", "status": "legacy-pending" },
     { "file": "src/lib/anthropic-skill-sync-service.ts", "context": "buildSyncCandidates full-pool read", "status": "pure-read" },
-    { "file": "src/lib/register-host-connector-services.ts", "context": "host skills-catalog service binding", "status": "legacy-pending" },
     { "file": "src/lib/boot/phases/skills-catalog-rebuild.ts", "context": "boot phase after extension activation/materialization", "status": "explicit-rebuild-trigger" },
     { "file": "src/lib/boot/phases/dev-boot.ts", "context": "dev detached scan after skill-package load", "status": "explicit-rebuild-trigger" },
     { "file": "src/lib/extensions-dev-watcher.ts", "context": "watcher settle after skill-kind reload", "status": "explicit-rebuild-trigger" },

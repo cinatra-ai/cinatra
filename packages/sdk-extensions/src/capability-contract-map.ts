@@ -55,7 +55,6 @@ import type {
   LLM_PROVIDER_SURFACE_CAPABILITY,
   LLM_PROVIDER_ADAPTER_CAPABILITY,
   LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY,
-  EMAIL_SYSTEM_CAPABILITY,
   MODEL_PRICE_LIST_CAPABILITY,
 } from "./host-connector-services-contract";
 import type { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
@@ -75,7 +74,6 @@ import type {
   LlmProviderSurface,
   LlmProviderAdapterSurface,
   LlmSkillDeliveryAdapterSurface,
-  EmailSystemProvider,
 } from "./host-connector-services-contract";
 import type { EmailConnector } from "./email-connector-contract";
 import type { CrmConnector } from "./crm-connector-contract";
@@ -100,7 +98,6 @@ import type { ModelPriceListProvider } from "./model-price-list-contract";
 export type CapabilityContractMap = {
   [NANGO_SYSTEM_CAPABILITY]: NangoSystemSurface;
   [EMAIL_SEND_CAPABILITY]: EmailConnector;
-  [EMAIL_SYSTEM_CAPABILITY]: EmailSystemProvider;
   [EMAIL_SENDER_IDENTITIES_CAPABILITY_ID]: EmailSenderIdentitiesProvider;
   [LLM_TOOLBOX_CAPABILITY]: LlmToolboxProvider;
   [LLM_PROVIDER_SURFACE_CAPABILITY]: LlmProviderSurface;

@@ -356,7 +356,6 @@ import {
   type HostInstanceConnectionGateService,
   type HostRuntimeModeService,
   type HostOpenAIConnectionService,
-  type HostAnthropicConnectionService,
   type HostGoogleOAuthService,
   type HostPortName,
   runStaticBundleActivation,
@@ -365,16 +364,15 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { readGoogleOAuthConfigurationPresenceForPreflight } from "@cinatra-ai/google-oauth-connection";
-import {
-  HOST_CONNECTOR_SERVICE_CAPABILITIES,
-  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
-} from "@cinatra-ai/sdk-extensions/internal";
+import * as sdkInternal from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
+
+const { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } = sdkInternal;
 
 // The owning connector package names — in TEST code only (the coupling gates
 // exempt tests); production core derives them from the connectors-catalog
@@ -575,14 +573,26 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     expect(typeof openai.clear).toBe("function");
     expect(typeof openai.updateLoggingEnabled).toBe("function");
 
-    const anthropic = resolveSingle<HostAnthropicConnectionService>(svc.anthropicConnection);
-    expect(typeof anthropic.readRowFromDatabase).toBe("function");
-
     expect(typeof resolveSingle<{ dispatch: unknown }>(svc.contentEditorDispatch).dispatch).toBe(
       "function",
     );
     expect(typeof resolveSingle<{ create: unknown }>(svc.notifications).create).toBe("function");
-    expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
+  });
+
+  it("omits all four unused capability ids from the SDK and publishes no providers for them (cinatra#7826)", () => {
+    const sdkIds = [
+      ...Object.values(HOST_CONNECTOR_SERVICE_CAPABILITIES),
+      ...Object.values(sdkInternal),
+    ];
+    for (const id of [
+      "@cinatra-ai/host:mcp-self-client",
+      "@cinatra-ai/host:skills-catalog",
+      "@cinatra-ai/host:anthropic-connection",
+      "email-system",
+    ]) {
+      expect(sdkIds).not.toContain(id);
+      expect(resolveCapabilityProviders(id), id).toEqual([]);
+    }
   });
 
   it("the old nango-connection-storage id is FULLY retired — out of the SDK contract AND no longer published (cinatra#151 Stage 7)", () => {
@@ -2107,10 +2117,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.19.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.22.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.19.0");
+    expect(seen.abiVersion).toBe("2.22.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
@@ -2300,9 +2310,5 @@ describe("the instance's own MCP client stays in the host (cinatra#6784)", () =>
     expect(() => svc.write(id as string, {})).toThrow(refusal);
     expect(() => svc.delete(id as string)).toThrow(refusal);
     expect(callCounts()).toEqual(before);
-  });
-
-  it("the MCP self-client service is not published", () => {
-    expect(resolveCapabilityProviders("@cinatra-ai/host:mcp-self-client")).toEqual([]);
   });
 });

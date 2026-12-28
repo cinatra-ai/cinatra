@@ -22,6 +22,8 @@ import type { ExtensionHostContext } from "./host-context";
 /** The FROZEN SDK ABI version. Bump the MAJOR for any breaking change to the
  * author-facing contract (ports, lifecycle, manifest fields); MINOR for additive
  * OPTIONAL methods on existing ports.
+ * A capability id that neither core nor a pinned extension looks up is removed
+ * in a MINOR version, because no host port changes.
  * 2.0.0: added the `telemetry` host port — see `host-context.ts`.
  * 2.1.0: added optional `mcp.getPublicBaseUrl`.
  * 2.2.0: added optional `nango` render-time getters (getStatus,
@@ -88,8 +90,11 @@ import type { ExtensionHostContext } from "./host-context";
  *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
  *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
  *   the payload must send both, using `null` for `workspaceId` when the CRM
- *   names no workspace (cinatra#7129). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
+ *   names no workspace (cinatra#7129).
+ * 2.22.0: removed four capability ids that nothing looked up, and their types
+ *   (cinatra#7826).
+ *   No port, port method, lifecycle step or manifest field changes. */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.22.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.19.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.22.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -50,6 +50,8 @@ The ABI is semantic-versioned independently of the npm package version (see
   (or feature-detect it). If a minor release also makes a payload field
   mandatory, its changelog entry names the field and payload builders must
   include it in that release.
+  A capability id that neither core nor a pinned extension looks up is removed
+  in a MINOR version, because no host port changes.
 - **PATCH** — documentation/typing clarifications with no surface change.
 
 ### ABI changelog
@@ -168,6 +170,9 @@ The ABI is semantic-versioned independently of the npm package version (see
   mandatory fields, `providerId` and `workspaceId`. Anyone building the payload
   must send both, using `null` for `workspaceId` when the CRM names no workspace
   (cinatra#7129).
+- **`2.22.0`** — REMOVES four capability ids and their types (cinatra#7826).
+  Neither core nor a pinned extension looked them up. No port, port method,
+  lifecycle step or manifest field changes.
 
 ### ABI-evolution policy
 
