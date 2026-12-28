@@ -218,9 +218,14 @@ export async function checkAnswer(
   return row.stopping === true ? "stop" : "go-on";
 }
 
-/** Postgres stores no zero character and no half of a character pair. */
-const storable = (_key: string, value: unknown) =>
-  typeof value === "string" ? value.replaceAll("\0", "").toWellFormed() : value;
+/** Postgres stores no zero character and no half of a character pair, also not in the
+ *  name of a property: a model chooses the names in what it hands to a tool. */
+const storableText = (text: string) => text.replaceAll("\0", "").toWellFormed();
+const storable = (_key: string, value: unknown) => {
+  if (typeof value === "string") return storableText(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, inside]) => [storableText(name), inside]));
+};
 
 /**
  * Close the answer of a run, with the text it has. False: somebody closed it
