@@ -4,12 +4,13 @@
 
 import { posix } from "node:path";
 
-/** `raw` with each "." and ".." applied, in one pass over its parts. No "/" at the end; "" is the folder itself. */
-export function plainPath(raw) {
+/** `raw` with each "." and ".." applied, in one pass over its parts, which `separator` divides. The answer has "/"
+ * between the parts and none at the end; "" is the folder itself. */
+export function plainPath(raw, separator = "/") {
   const path = String(raw);
   const parts = [];
   let above = 0;
-  for (const part of path.split("/")) {
+  for (const part of path.split(separator)) {
     if (part === "" || part === ".") continue;
     if (part !== "..") parts.push(part);
     else if (parts.pop() === undefined) above += 1;
