@@ -1,0 +1,136 @@
+{
+  "note": "The names through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink.",
+  "stays": [
+    {
+      "name": "extensionGet",
+      "service": "extension_get",
+      "reason": "Looking up: reads the published version of one extension before a submission or an installation"
+    },
+    {
+      "name": "extensionList",
+      "service": "extension_list",
+      "reason": "Looking up: reads the catalog of published extensions with the login of the instance; core has no caller of it today"
+    },
+    {
+      "name": "extensionInstallAuthorize",
+      "service": "extension_install_authorize",
+      "reason": "Installing: asks for the permission to install one published version with everything it needs"
+    },
+    {
+      "name": "extensionInstallGrantRefresh",
+      "service": "extension_install_grant_refresh",
+      "reason": "Installing: extends that permission while a longer installation is still running"
+    },
+    {
+      "name": "vendorGet",
+      "reason": "Looking up: reads the entry of a vendor; core has no caller of it today and the marketplace does not serve it yet"
+    },
+    {
+      "name": "vendorRegisterSelf",
+      "service": "vendor_register_self",
+      "reason": "Connection of the instance: registers the account under the scope of this instance"
+    },
+    {
+      "name": "vendorGetSelf",
+      "service": "vendor_get_self",
+      "reason": "Connection of the instance: reads the account that this instance is connected to"
+    },
+    {
+      "name": "vendorRegistryTokenRotateSelf",
+      "service": "vendor_registry_token_rotate_self",
+      "reason": "Connection of the instance: gets a new login for the registry of the marketplace"
+    },
+    {
+      "name": "extensionSubmitForReview",
+      "service": "extension_submit_for_review",
+      "reason": "Submitting: sends the package of one version of an extension to the marketplace"
+    },
+    {
+      "name": "extensionSubmissionListSelf",
+      "service": "extension_submission_list_self",
+      "reason": "Showing the state: reads the submissions of this instance with status and date"
+    },
+    {
+      "name": "instanceAttachSelf",
+      "service": "instance_attach_self",
+      "reason": "Connection of the instance: gets the login with which this instance reads and installs"
+    },
+    {
+      "name": "vendorApplicationStatus",
+      "service": "vendor_application_status",
+      "reason": "Connection of the instance: reads whether the scope of this instance is approved for submitting extensions"
+    }
+  ],
+  "leaving": [
+    {
+      "name": "vendorApply",
+      "service": "vendor_apply",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorProfileVisibilitySet",
+      "service": "vendor_profile_visibility_set",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "extensionSubmissionListAdmin",
+      "service": "extension_submission_list_admin",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "extensionSubmissionWithdraw",
+      "service": "extension_submission_withdraw",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "extensionSubmissionApprove",
+      "service": "extension_submission_approve",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "extensionSubmissionReject",
+      "service": "extension_submission_reject",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "extensionSubmissionPromotionRetry",
+      "service": "extension_submission_promotion_retry",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationApply",
+      "service": "vendor_application_apply",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationCancel",
+      "service": "vendor_application_cancel",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationReset",
+      "service": "vendor_application_reset",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationListAdmin",
+      "service": "vendor_application_list_admin",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationApprove",
+      "service": "vendor_application_approve",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationReject",
+      "service": "vendor_application_reject",
+      "issue": "cinatra#7706"
+    },
+    {
+      "name": "vendorApplicationCompleteRecovery",
+      "service": "vendor_application_complete_recovery",
+      "issue": "cinatra#7706"
+    }
+  ]
+}

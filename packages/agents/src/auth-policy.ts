@@ -30,9 +30,9 @@ import {
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerPlatformRole } from "./frame-role-hints";
+import { ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -543,8 +543,13 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves teamIds and projectIds from the DB, then delegates
- * to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles and project grants from
+ * the DB, then delegates to buildActorContextFromPrimitive.
+ *
+ * A person's own call takes them from the one place the pages use
+ * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
+ * with a bounded token gets the memberships without team roles. A failed read of
+ * the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -558,20 +563,16 @@ export async function actorContextFromMcpRequest(
   orgId?: string | null,
 ): Promise<ActorContext> {
   let teamIds: string[] | undefined;
+  let teamRoles: ActorContext["teamRoles"];
   let projectGrants: ProjectGrant[] | undefined;
 
   if (actor.userId && orgId) {
-    const teams = await readTeamsForUser(actor.userId, orgId);
-    teamIds = teams.map((t) => t.id);
-    // Route through the canonical resolver
-    // (owned ∪ accessed, role-by-authority, active-org-anchored). teamRoles
-    // is unavailable from public."teamMember" (no role column; verified
-    // better-auth-db.ts:93) — missing teamRoles degrades a team-owned
-    // implicit grant to {read, team} which is safe (never over-grants) and
-    // preserves the binary projectIds back-compat.
-    projectGrants = await readProjectGrantsForUser(actor.userId, orgId, {
-      teamIds,
-    });
+    if (ownRolesCountIn(orgId, actor)) {
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+    } else {
+      teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
+      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+    }
   }
 
   // The caller's own platform role: without it the kernel's `platform_admin`
@@ -606,6 +607,7 @@ export async function actorContextFromMcpRequest(
   // buildActorContextFromPrimitive (single derivation).
   const built = buildActorContextFromPrimitive(actor, orgId, {
     teamIds,
+    ...(teamRoles ? { teamRoles } : {}),
     projectGrants,
     platformRole,
     orgRole,

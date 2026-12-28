@@ -11,7 +11,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-const PKG = "@cinatra-ai/blog-idea-generator-agent";
+const PKG = "@example/topic-finder-agent";
 
 let PUBLISHING_STEPS: string[] = ["publish"];
 
