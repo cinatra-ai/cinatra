@@ -185,6 +185,8 @@ describe("skills reach every model step on the container way, without code execu
     return { response, drops };
   }
 
+  // Without one budget for both, the large mounted skill is asked to be synced.
+  // red-first-expect: requires pre-synced Custom Skills
   it("an installed copy sent as text spends the same inline budget as the mounted skill", async () => {
     const { drops } = await runInstalled([bigMount()], "600");
     expect(captured!.system).toContain("BODY-OF-installed-copy");

@@ -1,4 +1,3 @@
-// red-first-expect: No "installSkillPackageFromGitHub" export is defined on the "../github" mock
 /**
  * Regression coverage for agent-level skill listing.
  *
