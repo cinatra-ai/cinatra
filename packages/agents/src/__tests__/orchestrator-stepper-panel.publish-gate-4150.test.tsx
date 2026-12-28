@@ -395,7 +395,8 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     const closed = container.querySelector(CARD)!;
     const box = container.querySelector('[data-slot="card-title"]')!.closest('[data-slot="card"]')!;
     expect(box.contains(closed), "The closed card stands inside the box").toBe(false);
-    expect(closed.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Exactly "after": neither stands inside the other.
+    expect(closed.compareDocumentPosition(box), "The box follows the closed card").toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   // cinatra#7954: the box under the closed card names a listed step, and never shows a number. A run works on the listed
@@ -411,7 +412,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     ["after Allow, past the last listed step", [SETUP], "approved", "Running"],
     ["after Allow, with a listed step still to come", [SETUP, DRAFT], "approved", "Running"],
     ["after Allow, without listed steps", [], "approved", "Running"],
-    ["at a listed step", [SETUP, DRAFT], "none", "Draft"],
+    ["at a listed step", [SETUP, { ...DRAFT, label: "Draft post" }], "none", "Draft post"],
     ["at a listed step without a name", [SETUP, { ...DRAFT, label: "" }], "none", "Running"],
     ["at a listed step whose name is only spaces", [SETUP, { ...DRAFT, label: "   " }], "none", "Running"],
     ["past the last listed step", [SETUP], "none", "Running"],
