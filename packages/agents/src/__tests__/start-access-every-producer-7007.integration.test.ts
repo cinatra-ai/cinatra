@@ -25,6 +25,8 @@ const standIn = vi.hoisted(() => ({
   session: null as null | { user: { id: string; role: string }; session: { activeOrganizationId: string } },
   /** What the other system does when a message reaches it. */
   onMessage: vi.fn(async () => {}),
+  /** Runs when a road reaches the launch, before the launch itself. */
+  atLaunch: vi.fn(async () => {}),
 }));
 
 vi.mock("next/headers", async (importOriginal) => ({
@@ -59,10 +61,19 @@ vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
   }),
   startExternalSseProxyFromStream: async () => {},
 }));
+// The real check, with a record of each decision and of the answer it gave.
+vi.mock("../agent-start-access", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../agent-start-access")>();
+  return { ...real, assertAgentStartAllowed: vi.fn(real.assertAgentStartAllowed) };
+});
 // The real launch, with a record of what each road hands to it.
 vi.mock("../lifecycle-coordinator", async (importOriginal) => {
   const real = await importOriginal<typeof import("../lifecycle-coordinator")>();
-  return { ...real, launchAgentRun: vi.fn(real.launchAgentRun) };
+  const launchAgentRun: typeof real.launchAgentRun = async (input) => {
+    await standIn.atLaunch();
+    return real.launchAgentRun(input);
+  };
+  return { ...real, launchAgentRun: vi.fn(launchAgentRun) };
 });
 
 import { sendAgentBuilderMessage } from "../a2a-actions";
@@ -207,6 +218,12 @@ async function setAccess(start: string[], see: { list: string[]; data: string[] 
   ]);
 }
 
+const storedStartSetting = async () =>
+  JSON.parse(
+    (await db.query(`SELECT agent_auth_policy::text AS setting FROM "${SCHEMA}"."agent_templates" WHERE id = $1`, [agentId])).rows[0]
+      .setting,
+  ).runExecuteVisibility;
+
 /** The agent bound to a project that belongs to this person. */
 async function bindToProjectOf(person: string): Promise<void> {
   await db.query(
@@ -259,7 +276,9 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
   beforeEach(async () => {
     standIn.session = null;
     standIn.onMessage.mockReset();
+    standIn.atLaunch.mockReset();
     vi.mocked(launchAgentRun).mockClear();
+    vi.mocked(assertAgentStartAllowed).mockClear();
     agentId = `t_${randomUUID()}`;
     packageName = `@test-7007/agent-${agentId.slice(2, 10)}`;
     await createAgentTemplate({
@@ -309,15 +328,33 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
   });
 
   it.each(["external_agent_message", "agent_builder_in_process"])(
-    "%s hands the answer to its one question to the launch",
+    "%s asks once, and hands that very answer to the launch",
     async (producer) => {
-      // The setting changes while the message is under way: what was let in keeps its run.
-      standIn.onMessage.mockImplementation(async () => setAccess(["owner"]));
+      // The setting changes after the question and before the launch: what was let in keeps its run.
+      // An external agent is already at work by then, so there its message makes the change.
+      const external = producer === "external_agent_message";
+      const change = async () => setAccess(["owner"]);
+      let settingAtLaunch: unknown;
+      let messagesAtLaunch = -1;
+      if (external) standIn.onMessage.mockImplementation(change);
+      standIn.atLaunch.mockImplementation(async () => {
+        if (!external) await change();
+        settingAtLaunch = await storedStartSetting();
+        messagesAtLaunch = standIn.onMessage.mock.calls.length;
+      });
       await expectStarted(producer, TEAMMATE);
-      expect(vi.mocked(launchAgentRun).mock.lastCall![0].startPermit).toEqual({ templateId: agentId, orgId: ORG, userId: TEAMMATE });
+      expect(settingAtLaunch).toEqual(["owner"]);
+      expect(messagesAtLaunch).toBe(external ? 1 : 0);
+      expect(standIn.onMessage).toHaveBeenCalledTimes(external ? 1 : 0);
+
+      const check = vi.mocked(assertAgentStartAllowed);
+      expect(check).toHaveBeenCalledTimes(1);
+      const issued = await check.mock.results[0]!.value;
+      expect(issued).toEqual({ templateId: agentId, orgId: ORG, userId: TEAMMATE });
+      expect(vi.mocked(launchAgentRun).mock.lastCall![0].startPermit).toBe(issued);
       expect((await runsOfTheAgent()).map((run) => run.run_by)).toEqual([TEAMMATE]);
 
-      await setAccess(["owner"]);
+      // The next start is asked again.
       await expectRefused(producer, TEAMMATE);
       expect(await runsOfTheAgent()).toHaveLength(1);
     },
@@ -349,14 +386,18 @@ describe.skipIf(!hasDb)("the access set on an agent, on a real database (cinatra
     },
   );
 
-  it("a call from another system starts an agent that is open to its organization, and no other", async () => {
+  // A service account comes with an empty permission list; the list does not decide here.
+  it.each([
+    { permissions: "no permission", tokenScopes: [] },
+    { permissions: "a permission to execute", tokenScopes: ["agent.execute"] },
+  ])("a call from another system with $permissions starts an agent open to its organization, and no other", async ({ tokenScopes }) => {
     const scopeActor = {
       principalType: "ServiceAccount",
       principalId: "system-7007",
       organizationId: ORG,
       authSource: "a2a",
       policyVersion: "v2",
-      tokenScopes: ["agent.execute"],
+      tokenScopes,
     };
     await expect(launch("external_a2a_invocation", null, { create: { scopeActor } })).rejects.toMatchObject(REFUSED);
     expect(await runsOfTheAgent()).toEqual([]);
