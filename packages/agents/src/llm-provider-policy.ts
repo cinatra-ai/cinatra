@@ -566,12 +566,15 @@ export function findSkillDeliveryTransportDeclaration(provider: string): SkillDe
  * recorded package declares that provider, `undefined` when none or several do.
  */
 export function findActivatedLlmProviderDeclaration(provider: string): LlmProviderDeclaration | undefined {
-  let found: LlmProviderDeclaration | undefined;
-  let count = 0;
-  for (const declaration of activatedLlmProviderDeclarations().values()) {
-    if (declaration.provider !== provider) continue;
-    count += 1;
-    found = declaration;
-  }
-  return count === 1 ? found : undefined;
+  return soleActivatedDeclaration(provider)?.[1];
+}
+
+/** The package whose declaration `findActivatedLlmProviderDeclaration` answers with. */
+export function findActivatedLlmProviderDeclarationPackage(provider: string): string | undefined {
+  return soleActivatedDeclaration(provider)?.[0];
+}
+
+function soleActivatedDeclaration(provider: string): [string, LlmProviderDeclaration] | undefined {
+  const declaring = [...activatedLlmProviderDeclarations()].filter(([, d]) => d.provider === provider);
+  return declaring.length === 1 ? declaring[0] : undefined;
 }

@@ -75,6 +75,7 @@ const saveAPISettings = vi.fn(async () => ({}));
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (providerId: string) =>
     providerId === "anthropic" ? { providerId, saveAPISettings } : null,
+  getLlmProviderSurfacePackageName: () => "@example/model-connector",
 }));
 
 const writeAnthropicMcpMode = vi.fn();

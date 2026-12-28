@@ -47,7 +47,6 @@ import { buildKnownWizardEligibleProviders } from "@cinatra-ai/sdk-extensions/ll
 import { requireAdminSession } from "@/lib/auth-session";
 import { getSetupWizardSteps, getFirstIncompleteStep } from "@/lib/setup-wizard";
 import {
-  getLlmProviderSurface,
   getLlmProviderSurfacePackageName,
 } from "@/lib/llm-provider-surfaces";
 import { readAnthropicMcpMode } from "@/lib/setup-readiness-saga";
@@ -256,7 +255,7 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
       <div className="grid gap-3 sm:grid-cols-2">
         {eligible.map((provider) => {
           const copy = PROVIDER_COPY[provider] ?? { label: provider };
-          const installed = getLlmProviderSurface(provider) !== null;
+          const installed = getLlmProviderSurfacePackageName(provider) !== null;
           const isSelected = selected === provider;
           // S3 (cinatra#2388): a commitment LOCKS the choice — the other card
           // is de-emphasized and refuses selection; Administration is the

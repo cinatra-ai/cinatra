@@ -46,7 +46,7 @@ const aiState = {
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => ({}),
-  getLlmProviderSurfacePackageName: () => null,
+  getLlmProviderSurfacePackageName: () => "@example/model-connector",
 }));
 vi.mock("@/lib/setup-readiness-saga", () => ({
   readAnthropicMcpMode: () => "native",

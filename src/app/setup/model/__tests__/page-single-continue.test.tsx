@@ -57,7 +57,7 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
     getConfiguredConnection: async () => null,
     isConnectionReady: () => false,
   }),
-  getLlmProviderSurfacePackageName: () => null,
+  getLlmProviderSurfacePackageName: () => "@example/model-connector",
 }));
 vi.mock("@/lib/openai-connection-store", () => ({
   readOpenAIConnection: () => null,

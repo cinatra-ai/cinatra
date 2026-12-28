@@ -64,6 +64,7 @@ import {
   releaseSetupProviderClaim,
 } from "@/lib/setup-provider-commit";
 import { readLiveCredentialFingerprint } from "@/lib/llm-credential-fingerprint";
+import { getLlmProviderSurfacePackageName } from "@/lib/llm-provider-surfaces";
 import {
   ANTHROPIC_SETUP_CONSENT_FIELD,
   SETUP_PROVIDER_SELECTION_CONFIG_KEY,
@@ -122,6 +123,9 @@ export async function selectSetupProviderAction(formData: FormData) {
   }
   if (commitState.kind === "committed" && commitState.commitment.provider !== parsed.data) {
     redirect("/setup/model?stay=1&error=setup-provider-locked");
+  }
+  if (!getLlmProviderSurfacePackageName(parsed.data)) {
+    redirect("/setup/model?stay=1&error=setup-provider-invalid");
   }
   writeConnectorConfigToDatabase(SETUP_PROVIDER_SELECTION_CONFIG_KEY, parsed.data);
   redirect("/setup/model?stay=1");
@@ -380,7 +384,17 @@ export async function continueSetupModelStepAction(
   // --- The GATES: everything that can refuse without writing anything ------
   // Ordered before the first durable write on purpose, so "consent declined ⇒
   // nothing was written" is literally true rather than nearly true.
-  //
+
+  // Without one owning connector there is nothing to verify and nobody to hand
+  // a key to.
+  if (!getLlmProviderSurfacePackageName(provider)) {
+    return {
+      ok: false,
+      code: "connector-unavailable",
+      sanitizedMessage: `The ${provider === "anthropic" ? "Anthropic" : "OpenAI"} connector is not installed or active on this instance.`,
+    };
+  }
+
   // An EMPTY key field over a readable stored credential is not an error: the
   // reopened-key flow explicitly tells the operator they do not need to
   // re-enter a key that is still there, and a ready stored connection renders
