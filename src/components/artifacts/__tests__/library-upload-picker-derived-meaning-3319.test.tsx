@@ -57,11 +57,11 @@ import {
 } from "@/components/artifacts/library-upload";
 
 const ARTIFACT_ID = "a-3319";
-const IDEA_EXT = "@cinatra-ai/blog-idea-artifact";
+const IDEA_EXT = "@example/topic-idea-artifact";
 const POST_EXT = "@example/field-note-artifact";
 const TYPES = [
   {
-    objectTypeId: "@cinatra-ai/blog-idea-artifact:blog-idea",
+    objectTypeId: "@example/topic-idea-artifact:blog-idea",
     extension: IDEA_EXT,
     displayName: "Blog idea",
     extensionLabel: "Blog Idea",
@@ -73,7 +73,7 @@ const TYPES = [
     extensionLabel: "Blog Post",
   },
 ];
-const IDEA_NAME = "Blog idea @cinatra-ai/blog-idea-artifact:blog-idea Blog Idea";
+const IDEA_NAME = "Blog idea @example/topic-idea-artifact:blog-idea Blog Idea";
 const POST_NAME = "Post @example/field-note-artifact:post Blog Post";
 
 /** The upload answer the real route gives a filed file: 201 with its id. */

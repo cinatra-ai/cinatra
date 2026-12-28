@@ -166,11 +166,6 @@
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
     {
-      "file": "src/lib/__tests__/integration/dashboard-twin-scope-tuple-core0082.integration.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
       "file": "src/lib/__tests__/integration/dashboards-visibility-drop-core0087.integration.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
@@ -237,11 +232,6 @@
     },
     {
       "file": "src/lib/__tests__/integration/objects-ownership-vocabulary.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
-      "file": "src/lib/__tests__/integration/org-anchor-backfill.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },

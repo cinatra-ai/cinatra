@@ -183,17 +183,15 @@ describe("the extension check package stands alone", () => {
     expect(live.ok).toBe(true);
     const written = builtInRules();
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
-    // Every value the rules read is written, except the one the caller hands in.
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
-      if (name !== "llmProviders") expect(Object.keys(written), name).toContain(name);
+      expect(Object.keys(written), name).toContain(name);
     }
-    expect(Object.keys(written)).not.toContain("llmProviders");
   });
 });
 
-describe("the list of known providers is handed in by the caller", () => {
-  const found = (provider, options) => {
+describe("the built-in provider id pattern", () => {
+  const found = (provider) => {
     const pkg = JSON.parse(connector["package.json"]);
     pkg.cinatra.llmProvider = {
       provider,
@@ -203,34 +201,19 @@ describe("the list of known providers is handed in by the caller", () => {
       capabilities: { function_tools: false, media_input: false, native_mcp: { status: "unsupported" } },
       models: { default: "example", allowed: ["example"] },
     };
-    return checkExtensionFiles(fileList({ ...connector, "package.json": JSON.stringify(pkg) }), options).findings;
+    return checkExtensionFiles(fileList({ ...connector, "package.json": JSON.stringify(pkg) })).findings;
   };
 
-  it("refuses a provider outside the list", () => {
-    const findings = found("another-provider", { llmProviders: ["made-up-provider"] });
-    expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-provider"]);
-    expect(findings[0].detail).toContain("must be one of made-up-provider");
+  it("accepts a made-up provider without options", () => {
+    expect(found("made-up-provider")).toEqual([]);
   });
 
-  it("passes a provider inside the list", () => {
-    expect(found("made-up-provider", { llmProviders: ["made-up-provider"] })).toEqual([]);
-  });
-
-  it("says that no list was given, and refuses no provider name for it", () => {
-    for (const options of [undefined, { llmProviders: [] }]) {
-      const findings = found("another-provider", options);
-      expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-list-not-given"]);
-      expect(findings[0].severity).toBe("advisory");
-      expect(findings[0].detail).toContain("the list of known providers was not given");
+  it("refuses a malformed provider id and a number", () => {
+    for (const provider of ["made_up", 7]) {
+      const findings = found(provider);
+      expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-provider"]);
+      expect(findings[0].detail).toContain("lowercase");
     }
-  });
-
-  it("still refuses a provider that is not a name, without a list", () => {
-    expect(found(7, undefined).map((f) => f.rule)).toEqual(["manifest.llm-provider-provider", "manifest.llm-provider-list-not-given"]);
-  });
-
-  it("says nothing about the list for a package that declares no provider", () => {
-    expect(rulesOf(checkExtensionFiles(fileList(connector)))).toEqual([]);
   });
 });
 

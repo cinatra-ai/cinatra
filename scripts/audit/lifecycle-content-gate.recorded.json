@@ -1,0 +1,22 @@
+{
+  "note": "The places on main where the agent lifecycle draws rows or raw content itself, and the pinned agents whose flow passes a list row to the publish card, when the check landed (cinatra#7909; see scripts/audit/lifecycle-content-gate.md). The parts code and flows only shrink: a place not on it fails, a listed place that is gone fails until its entry is lowered or removed, and against the base branch a new entry or a higher count fails. The part returns names a review or publish step that a flow has to come back to, each with its reason; a new one may be added.",
+  "code": [
+    {"file":"packages/agents/src/agent-hitl-screen-card.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/agentic-run-panel.tsx","what":"import of a run result drawing","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/agentic-run-panel.tsx","what":"<pre>","count":4,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/hitl-skill-chips.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/publish-decision-card-view.tsx","what":"<Table>","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/result-renderers/table-renderer.tsx","what":"<PaginatedTable>","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/review-report-panel.tsx","what":"<pre>","count":2,"issue":"cinatra#7909"},
+    {"file":"packages/agents/src/verification-summary-card.tsx","what":"<Table>","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/chat/src/mermaid-block.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"},
+    {"file":"packages/chat/src/pending-tool-confirmation-card.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"}
+  ],
+  "flows": [
+    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-outreach-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/email-test-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"}
+  ],
+  "returns": []
+}

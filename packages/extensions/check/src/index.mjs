@@ -3,6 +3,7 @@
 import { builtInRules } from "./constants.mjs";
 import { fileNameCaseFindings } from "./file-name-case.mjs";
 import { licenseDeclarationFindings } from "./license-declaration.mjs";
+import { licenseTextFindings } from "./license-text.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { packageTree } from "./package-files.mjs";
 import {
@@ -19,6 +20,7 @@ import {
   hostPeerValueImportFindings,
   programFileInAgentFindings,
   readmeFindings,
+  sdkCopyFindings,
   sharingPanelsImportFindings,
   uiImportFindings,
 } from "./conformance-rules.mjs";
@@ -40,10 +42,7 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * judged; a list whose bytes cannot be read is thrown to the caller.
  *
  * - `expectedKind`: the kind the caller accepted the package as.
- * - `llmProviders`: the names of the providers the caller knows. The package
- *   holds no list; without one, a package that declares `cinatra.llmProvider`
- *   gets the finding `manifest.llm-provider-list-not-given`.
- * - `rules`: the other values the rules compare with; the written ones by
+ * - `rules`: the values the rules compare with; the written ones by
  *   default.
  *
  * A list beyond the limits of a package is reported (`files.*`). One with a
@@ -56,13 +55,12 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * A list the rules cannot read (no package.json, a code file that does not
  * parse) is a thrown ScannerError, never an empty result.
  */
-export function checkExtensionFiles(files, { expectedKind, llmProviders, rules = builtInRules() } = {}) {
+export function checkExtensionFiles(files, { expectedKind, rules = builtInRules() } = {}) {
   // Only this copy reaches a rule, so no rule meets a value that fails when it is read.
   // The inner `Buffer.from` of an ArrayBuffer shares its memory; the outer one copies.
   const data = files.map((file) => ({ path: file.path, bytes: Buffer.from(Buffer.from(file.bytes)) }));
   const listed = fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
   if (listed.some((finding) => finding.rule === "files.unsafe-path")) return { findings: listed };
-  const used = llmProviders === undefined ? rules : { ...rules, llmProviders: new Set(llmProviders) };
   const tree = packageTree(data);
   if (!tree.isFile("package.json")) {
     const misnamed = fileNameCaseFindings({}, tree.paths).filter((finding) => finding.item === "package.json");
@@ -91,15 +89,17 @@ export function checkExtensionFiles(files, { expectedKind, llmProviders, rules =
       ...listed,
       ...fileNameCaseFindings(pkg, tree.paths, { readme: true, license: true }),
       ...checkKindRoles(pkg, [...tree.paths, ...setupFolders].sort()),
-      ...checkManifest(tree, hasManifest ? pkg : written, used),
+      ...checkManifest(tree, hasManifest ? pkg : written, rules),
       ...licenseDeclarationFindings(pkg, tree.paths, readText),
+      ...licenseTextFindings(pkg, tree.paths, readText),
       ...checkAgentKindRoles(pkg),
       ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
       ...readmeFindings(pkg, readText),
       ...uiImportFindings(pkg, regular, readText),
       ...connectorWorkFindings(pkg, regular, readText),
-      ...checkManifestShape(pkg, regular, used),
+      ...checkManifestShape(pkg, regular, rules),
       ...hostPeerValueImportFindings(pkg, regular, readText),
+      ...sdkCopyFindings(pkg, tree.paths),
       ...sharingPanelsImportFindings(pkg, regular, readText, SHARING_PANELS_SPECIFIERS),
       ...checkMoreRoleRules(pkg, regular, readText),
       ...programFileInAgentFindings(pkg, tree.paths.map((rel) => ({ rel, link: false }))),
