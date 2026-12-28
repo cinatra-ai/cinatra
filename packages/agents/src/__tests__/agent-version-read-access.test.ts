@@ -263,10 +263,15 @@ describe.each(Object.keys(inputs) as Tool[])("%s", tool => {
     ["platform", {}], ["platform", { platformRole: "platform_admin" }],
     ["reader", { actorType: "a2a", source: "a2a" }],
   ] as const)("refuses %s without an organization on the call before any read", async (id, extra) => {
-    for (const orgId of [undefined, null, ""]) {
-      await refused(call(tool, id, { ...extra, orgId }),
-        tool === "agent_version_get" ? undefined : "Active organization required.");
-    }
+    const refuses = async () => {
+      for (const orgId of [undefined, null, ""]) {
+        await refused(call(tool, id, { ...extra, orgId }),
+          tool === "agent_version_get" ? undefined : "Active organization required.");
+      }
+    };
+    await refuses();
+    // The organization of the request around the call is not the call's own.
+    await mcpRequestContextStorage.run({ userId: id ?? null, orgId: "org", userIsCaller: true }, refuses);
     for (const read of [mocks.transaction, mocks.outside, mocks.audit]) expect(read).not.toHaveBeenCalled();
   });
 
