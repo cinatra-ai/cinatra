@@ -1261,10 +1261,10 @@ export type NangoConnectionSavedHook = {
  * save path awaits every registered materializer for the saved `connectorKey`
  * and FOLDS FAILURES INTO ITS RESULT (a materializer failure fails the save —
  * the inline semantics of the wordpress/linkedin account materialization that
- * historically ran inside the save body). The host registers one provider
- * whose `materialize` dispatches by `connectorKey` and reports `handled`; the
- * save path FAILS LOUD when a connector key that requires materialization
- * finds no handler (never a silent skip).
+ * historically ran inside the save body). The connector that owns a key registers
+ * its own provider, which reports `handled` for that key only; the host registers
+ * none (cinatra#7378). The save path FAILS LOUD when a connector key that requires
+ * materialization finds no handler (never a silent skip).
  */
 export const NANGO_CONNECTION_MATERIALIZER_CAPABILITY = "nango-connection-materializer";
 export type NangoConnectionMaterializerInput = {

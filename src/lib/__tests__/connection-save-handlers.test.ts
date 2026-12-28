@@ -5,6 +5,7 @@
 // request is judged by its own answer, handler calls and log.
 // Not held here: the other fields of the row, keys saved without this request,
 // webhooks and the hooks that run after a save.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -57,6 +58,10 @@ type Attempt = {
   calls: Call[];
   /** What the request did, in order: "write <row>", "delete <row>", "evict <site>". */
   log: string[];
+  /** Each write or delete of the key's own row, by the handler that made it, or "no handler". */
+  writers: string[];
+  /** What the site's cached probe says after the request; `STALE` stood there before it. */
+  verdict: string;
   /** The connection service's records of the key, and the key's own row. */
   records: unknown[];
   row: unknown;
@@ -69,6 +74,9 @@ const missing = pinnedExtensionsNotOnDisk(root, pins);
 const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
 const connectionId = "saved-connection";
 const siteUrl = "https://site.example";
+/** The verdict from before the save, and the one that a new probe of the site gives. */
+const STALE = "auth_error";
+const FRESH = "registered";
 
 /** For each key a handler takes on a shared save: the list of the key's row it writes, and what binds an entry to the connection. */
 const SHARED_BINDING: Record<string, { list: string; binding: (providerConfigKey: string) => Record<string, string> }> = {
@@ -122,7 +130,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   beforeAll(async () => {
     expect(missing, "Missing pinned extensions").toEqual([]);
-    vi.stubGlobal("fetch", async () => Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
+    let siteStatus = 200;
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }, { status: siteStatus }));
     vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
     await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
     const serverUrl = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
@@ -149,12 +159,17 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       stored(rows.get(String(id))) ?? (fallback && typeof fallback === "object"
         ? { ...stored(fallback), loggingEnabled: false } : fallback));
     let log: string[] = [];
+    const inHandler = new AsyncLocalStorage<string>();
+    let writers: Array<{ id: string; by: string }> = [];
+    const wrote = (id: unknown) => writers.push({ id: String(id), by: inHandler.getStore() ?? "no handler" });
     vi.spyOn(host, "write").mockImplementation((id, row) => {
       log.push(`write ${String(id)}`);
+      wrote(id);
       return rows.set(String(id), stored(row));
     });
     vi.spyOn(host, "delete").mockImplementation((id) => {
       log.push(`delete ${String(id)}`);
+      wrote(id);
       return rows.delete(String(id));
     });
     const [sites] = resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressMcp).filter((p) => p.packageName === "@cinatra-ai/host");
@@ -172,7 +187,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       vi.spyOn(handler, "materialize").mockImplementation(async (input) => {
         const call: Call = { packageName, scope: input.scope };
         calls.push(call);
-        const answer = await materialize(input);
+        const answer = await inHandler.run(packageName, () => materialize(input));
         call.handled = answer?.handled;
         return answer;
       });
@@ -180,6 +195,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     const system = requireNangoSystem();
+    const { invalidateWordPressMcpProbeCache, probeWordPressInstanceMcpAdapter } = await import("@/lib/wordpress-mcp-connection");
+    const probe = () => probeWordPressInstanceMcpAdapter({ siteUrl, username: "probe", applicationPassword: "probe" });
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
       for (const scope of ["app", "user"] as const) {
@@ -190,6 +207,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
           rows.clear();
           calls = [];
           log = [];
+          // The site refused the last credential, and the real cache keeps that verdict. From here on it accepts.
+          invalidateWordPressMcpProbeCache(siteUrl);
+          siteStatus = 401;
+          expect(await probe()).toBe(STALE);
+          siteStatus = 200;
+          expect(await probe()).toBe(STALE);
+          writers = [];
           const request = new Request("https://app.example/api/nango/connections/save", {
             method: "POST",
             body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
@@ -201,6 +225,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
             body: result.body as Attempt["body"],
             calls,
             log: [...log],
+            writers: writers.filter(({ id }) => id === key).map(({ by }) => by),
+            verdict: await probe(),
             records: system.listSavedNangoConnections(key),
             row: stored(rows.get(key)),
           });
@@ -273,7 +299,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     }
   });
 
-  it("writes the key's row only on the successful request of a shared save, and binds the connection there", () => {
+  it("writes the key's row only on the successful request of a shared save, from its one handler, and binds the connection there", () => {
     const shared = handled().filter((save) => save.scope === "app");
     expect(shared.map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
     for (const { save, attempt, name } of each(accepted())) {
@@ -284,6 +310,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         continue;
       }
       expect.soft(rowLog, name).toContain(`write ${save.key}`);
+      // A handler that writes the row and then says it did not take the save is a second writer too.
+      const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
+      expect.soft([...new Set(attempt.writers)], name).toEqual(took);
       expect.soft((attempt.row as Record<string, unknown> | undefined)?.[target.list], name).toEqual(
         expect.arrayContaining([expect.objectContaining(target.binding(save.providerConfigKey))]),
       );
@@ -295,5 +324,6 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     const log = save?.attempts.at(-1)?.log ?? [];
     expect(log).toContain("write wordpress");
     expect(log.lastIndexOf(`evict ${siteUrl}`)).toBeGreaterThan(log.lastIndexOf("write wordpress"));
+    expect(save?.attempts.at(-1)?.verdict).toBe(FRESH);
   });
 });
