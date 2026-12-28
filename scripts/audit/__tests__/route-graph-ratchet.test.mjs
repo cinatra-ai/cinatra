@@ -348,14 +348,15 @@ test("the ratchet measures the core count and reports what it leaves out", () =>
 });
 
 // The base the committed baseline is checked against: the gate's own base when
-// it is set, else the commit a merge queue group is built on, else the pull
-// request's base branch (the shared resolver of the floor guard), else main. A
-// group must not read main: main can move while the group runs, and the group
-// would be judged against a commit it does not contain. Fails closed when the
-// base does not resolve.
+// it is set, else the commit a merge queue group is built on, else the main side
+// of the trial merge a pull request's run checks out, else main. A group and a
+// pull request must not read the branch: it can move after the merge was built,
+// and the merge would be judged against a commit it does not contain. Fails
+// closed when the base does not resolve.
 function baselineBaseRef(env) {
   const where = resolveFloorBase("ROUTE_GRAPH_RATCHET_BASE", env);
   assert.notEqual(where.kind, "invalid", where.reason);
+  if (where.source === "GITHUB_BASE_REF") return "HEAD^1";
   return where.kind === "ref" ? where.ref : "origin/main";
 }
 
@@ -371,21 +372,65 @@ test("the baseline's base is the group's own base on a merge group, never main",
     writeFileSync(event, JSON.stringify({ merge_group: {} }));
     assert.throws(() => baselineBaseRef(group), /names no base commit/);
     assert.throws(() => baselineBaseRef({ GITHUB_EVENT_NAME: "merge_group" }), /cannot be read/);
-    assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release/1" }), "origin/release/1");
+    assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "release/1" }), "HEAD^1");
+    assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main", ROUTE_GRAPH_RATCHET_BASE: "abc" }), "abc");
+    assert.throws(() => baselineBaseRef({ GITHUB_EVENT_NAME: "pull_request" }), /GITHUB_BASE_REF is empty/);
     assert.equal(baselineBaseRef({ GITHUB_EVENT_NAME: "push" }), "origin/main");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-function readBaseBaseline() {
-  const ref = baselineBaseRef(process.env);
+function readBaseBaseline(root = REPO_ROOT, env = process.env) {
+  const ref = baselineBaseRef(env);
   assert.ok(!ref.startsWith("-"), `the base ${ref} is flag-like`);
-  const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: REPO_ROOT, encoding: "utf8" });
+  const resolved = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root, encoding: "utf8" });
   assert.equal(resolved.status, 0, `the base ${ref} did not resolve: fetch it, the committed absorb records are checked against it`);
-  const shown = spawnSync("git", ["show", `${ref}:scripts/audit/route-graph-ratchet.baseline.json`], { cwd: REPO_ROOT, encoding: "utf8" });
+  const shown = spawnSync("git", ["show", `${ref}:scripts/audit/route-graph-ratchet.baseline.json`], { cwd: root, encoding: "utf8" });
   return { ref, baseline: shown.status === 0 ? JSON.parse(shown.stdout) : null };
 }
+
+test("a pull request is judged against the main its trial merge was built on, also after main moved", () => {
+  const root = mkdtempSync(join(tmpdir(), "ratchet-trial-merge-"));
+  const git = (...args) => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  const commit = (baseline, message) => {
+    writeFileSync(join(root, "scripts/audit/route-graph-ratchet.baseline.json"), JSON.stringify(baseline));
+    git("add", "-A");
+    git("commit", "-q", "-m", message);
+  };
+  const pullRequest = { GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: "main" };
+  const before = { routes: { "/chat": 110, "/login": 50 }, absorbs: { "/chat": rec(100, 110) } };
+  const raised = { routes: { "/chat": 120, "/login": 50 }, absorbs: { "/chat": rec(110, 120) } };
+  // The pull request raises the limit of another route, with its record.
+  const own = { routes: { "/chat": 110, "/login": 60 }, absorbs: { "/chat": rec(100, 110), "/login": rec(50, 60) } };
+  const judged = (committed) => gate.validateCommittedAbsorbs(readBaseBaseline(root, pullRequest).baseline, committed);
+  try {
+    mkdirSync(join(root, "scripts/audit"), { recursive: true });
+    git("init", "-q", "-b", "main");
+    commit(before, "main");
+    git("checkout", "-q", "-b", "topic");
+    commit(own, "topic");
+    git("checkout", "-q", "--detach", "main");
+    git("merge", "-q", "--no-ff", "-m", "trial merge", "topic");
+    git("tag", "trial");
+    // Main raises the limit after the trial merge was built.
+    git("checkout", "-q", "main");
+    commit(raised, "main moves");
+    git("update-ref", "refs/remotes/origin/main", "main");
+    git("checkout", "-q", "--detach", "trial");
+    assert.deepEqual(readBaseBaseline(root, pullRequest).baseline, before);
+    assert.deepEqual(judged(own), []);
+    // The case is real: against main of now the same files fail.
+    assert.deepEqual(gate.validateCommittedAbsorbs(raised, own).map((e) => [e.route, e.field]), [["/chat", "from"]]);
+    // A record of the pull request that fits no raise still fails.
+    assert.equal(judged({ routes: { "/chat": 130, "/login": 50 }, absorbs: { "/chat": rec(90, 130) } }).length > 0, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const errorLines = (errors) => errors.map((e) => `${e.route} [${e.field}]: ${e.reason}`).join("; ");
 
