@@ -7,7 +7,7 @@ and that view is the same in the review, on the publish card and on the item's
 page. The lifecycle carries the item and its revision and asks the view to draw
 it. An agent files an item and passes that item on. One item gets one review and
 one publish card, in one whole revision; a flow does not come back to such a
-step with the next part of it.
+step with the next part of it, and does not hand the parts to two such steps.
 
 ## What it reads
 
@@ -42,7 +42,7 @@ that is not checked out fails the check.
 | an import of a module whose path goes through `result-renderers`, by a file outside `packages/agents/src/result-renderers/` (same forms) | lifecycle code |
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 | a review or publish step that one run can reach more than once | flow files |
-| a node, an edge, an end of an edge or a held flow written in a form the check does not follow (see below; never recorded) | flow files |
+| two review steps, or two publish steps, that one run can pass both | flow files |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
@@ -57,22 +57,53 @@ any depth. Such a step can be reached more than once when:
 A loop that does not pass through the step, two ways that meet at it, and a loop
 through an input step that reviews no item are fine.
 
-The check follows one way of writing a flow, the one every pinned flow uses:
+One run can pass both of two steps when:
 
-- `nodes`, `control_flow_connections` and `subflows` are lists;
-- an edge stands in place in its list;
-- an entry of `nodes`, each end of an edge, and each flow a node holds is
-  `{ "$component_ref": "<id>" }` and nothing else;
-- the component it names stands under that id, with the same `id`, in the
+- the second can be reached from the first over the `control_flow_connections`; a
+  step in a held flow stands where the node that holds the flow stands, or
+- one node holds both: in two of its flows, or one as the node itself and one in
+  its flow.
+
+Two places that hold the same flow count as two. One review step followed by one
+publish step is fine, and so are two steps on ways of which a run takes only one.
+A flow file does not say whether two steps carry the same item. So each such pair
+is recorded with a reason that says what the two steps carry, and a person reads
+it in the review. Two parts of one item are not a reason: make it one step.
+
+### Forms of a flow
+
+Reads: plain references, the form every pinned flow uses. A plain reference is
+`{ "$component_ref": "<id>" }` and nothing else.
+
+- an entry of the list `nodes`, a `subflow`, a `flow` and an entry of the list
+  `subflows`, each a plain reference to a component that stands under that id in the
   `$referenced_components` of the same flow; a held one is of the type `Flow`;
-- a node or an edge brings no `$referenced_components` of its own.
+- an edge that stands in place in the list `control_flow_connections`, with a plain
+  reference at both ends.
 
-The loader also takes other forms: a bare id, a component in place of its reference,
-a list where one is expected, an entry that is itself a reference, a component
-without an `id`, a name from a flow around. The check refuses each of them in these
-places, with the file, the place and the form to write, because a way back through it
-could go unseen. This cannot be recorded; write the flow in the form above.
-A component that nothing uses is not judged.
+Passes unread: a file can also be written in other forms. At a place written in one
+of them the check reads nothing and reports nothing. The rest of the flow is read. A
+plain reference at an end of an edge leads on to the next edge also when its name
+stands in a flow around, is a name for another reference, or stands nowhere.
+
+Forms that the runtime loads (tried with `pyagentspec` 26.1.2):
+
+- a component in place of its reference, such as a flow written inside the node;
+- a reference with something beside it;
+- a name that stands in a flow around;
+- a name for another reference;
+- the references of a node or an edge that brings `$referenced_components` of its own,
+  also an empty one;
+- an edge that is itself a reference, whatever stands beside it.
+
+Forms that the runtime refuses. The check leaves them to the runtime:
+
+- a bare id;
+- a name that stands nowhere in the file;
+- a list where one value is expected, and one value where a list is expected.
+
+So a step, a way back or a pair behind such a place is not seen (next stage). A
+component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
 imports, `@/` as `src/`, the SDK's package name as `packages/sdk-extensions/src`,
@@ -106,6 +137,11 @@ in a pull request, where the reviewer sees the reason, so this part is not compa
 with the base branch. An entry whose step no longer comes back fails until it is
 removed. The part is empty today.
 
+Under `pairs` stand two review steps, or two publish steps, that one run passes and
+that are not two parts of one item. An entry names the `pack`, the `file`, the
+`first` and the `second` step as the check prints them, an `issue` and a `reason`.
+The same rules hold as for `returns`. There are two today.
+
 ## Limits
 
 Not read, and so not caught:
@@ -120,16 +156,25 @@ Not read, and so not caught:
   path, or a string in parentheses);
 - content read through another module than the four named, or through a
   re-export elsewhere, and a run result drawing handed on by another module;
-- a new list row or a new way back in an agent's repository until core pins that commit;
+- a new list row, a new way back or a new pair in an agent's repository until core
+  pins that commit;
 - which part of an item a flow hands to a step: every way back to a review or
   publish step is refused, also one with a new revision, until it is recorded;
-- one item split over separate steps, over two places that hold the same flow, or
-  filed by an agent as several items;
+- whether a recorded reason is true: a person reads it in the review;
+- the conditions of a branch: two steps count as passed in one run when the edges
+  lead from one to the other, also when no run meets both conditions;
+- a pair on two ways of a branch whose flow runs again: the two steps are refused as
+  coming back, and the pair is not named beside them;
+- one step that is handed several items or several parts at once, one item that an
+  agent files as several, and the steps of a second agent that a tool starts;
 - a flow that a tool holds: the tool of an agent or of a `ToolNode`; or that stands in
   a node under another key than `subflow`, `subflows` and `flow`;
 - a step that no `nodes` list names;
+- a step, a way back or a pair behind a place that passes unread (see "Forms of a
+  flow"; next stage);
 - two steps whose node ids are chosen so that their printed names are the same (an
-  id with `/` or `[0]` in it): they share one entry under `returns`;
+  id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
+  `, then ` in it): they share one entry under `returns` or `pairs`;
 - a publish step that names no whole revision of an item (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the

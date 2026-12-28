@@ -528,6 +528,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, declares no `cinatra.views` and no renderer component, and
+     makes no call `x.registerProvider("chat-user-context", ...)` with the id
+     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1655,6 +1664,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |

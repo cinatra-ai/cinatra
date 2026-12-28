@@ -117,6 +117,7 @@ import {
   extensionKindFindings,
   checkMoreRoleRules,
   fileListFindings,
+  fileNameCaseFindings,
   isAgentManifest,
   isAgentPack,
   loadTypeScriptParser,
@@ -280,6 +281,8 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
   return [
+    // cinatra#7010: a name that differs from an expected one only in capitals.
+    ...fileNameCaseFindings(judged, files),
     ...checkKindRoles(judged, published),
     ...manifest,
     ...checkAgentKindRoles(judged),
