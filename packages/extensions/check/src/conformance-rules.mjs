@@ -310,12 +310,12 @@ export const RULE_DAYS = Object.freeze({
   "2026-12-23": [
     "border.connector-writes-object",
   ],
-  "2026-12-25": [
-    "manifest.llm-provider-list-not-given",
-  ],
   "2026-12-26": [
     "connector.calls-chat-route",
     "connector.starts-agent",
+  ],
+  "2026-12-27": [
+    "manifest.sdk-copy-in-package",
   ],
 });
 
@@ -1000,6 +1000,8 @@ export const AGENT_ROLE_RULES = Object.freeze({
 });
 
 const AGENT_KIND = "agent";
+/** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
+export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const absent = (v) => v === undefined || v === null;
 
@@ -1986,15 +1988,29 @@ const isNoJson = (err, tree, rel) => err instanceof SyntaxError || (tree.exists(
 /** A flow file of a package: `cinatra/<name>.json` at the package root. */
 export const FLOW_FILE_RE = /^cinatra\/[^/]+\.json$/;
 
-/** The steps of one parsed flow that call `extension_tool`, and the API steps whose call cannot be read, each as `{ id, what }`. */
-export function extensionToolSteps(flow) {
-  const steps = [];
-  const unreadable = [];
+/** Visits every object of a parsed document, whatever key holds it. */
+function everyObject(document, visit) {
   const seen = new WeakSet();
   const walk = (v) => {
     if (!v || typeof v !== "object" || seen.has(v)) return;
     seen.add(v);
-    if (Array.isArray(v)) return v.forEach(walk);
+    if (!Array.isArray(v)) visit(v);
+    for (const c of Object.values(v)) walk(c);
+  };
+  walk(document);
+}
+
+/**
+ * The steps of one parsed flow that call `extension_tool`, and the API steps
+ * whose call cannot be read, each as `{ id, what }`. `walkFlow(flow, visit)`
+ * gives the objects that are read. A host that has the compiler passes a walk
+ * over the passthrough calls of a flow, so neither a payload nor a request to
+ * another address is read as a step; without it every object is read.
+ */
+export function extensionToolSteps(flow, walkFlow = everyObject) {
+  const steps = [];
+  const unreadable = [];
+  walkFlow(flow, (v) => {
     if (Object.prototype.hasOwnProperty.call(v, "data")) {
       const id = typeof v.id === "string" && v.id ? v.id : typeof v.name === "string" && v.name ? v.name : "(no id)";
       const apiShape = Object.prototype.hasOwnProperty.call(v, "url") || Object.prototype.hasOwnProperty.call(v, "http_method") || v.component_type === "ApiNode";
@@ -2015,16 +2031,19 @@ export function extensionToolSteps(flow) {
         }
       }
     }
-    for (const c of Object.values(v)) walk(c);
-  };
-  walk(flow);
+  });
   return { steps, unreadable };
 }
 
-/** RULE: no flow step calls `extension_tool`. `files` are the package's regular files, `readText(rel)` reads one. */
-export function extensionToolStepFindings(pkg, files, readText) {
+/**
+ * RULE: no flow step calls `extension_tool`. `files` are the package's regular
+ * files, `readText(rel)` reads one. `isFlowFile(rel)` names the files that are
+ * read as flows: every `cinatra/*.json` file, unless a host passes the one file
+ * its compiler reads.
+ */
+export function extensionToolStepFindings(pkg, files, readText, { isFlowFile = (rel) => FLOW_FILE_RE.test(rel), walkFlow } = {}) {
   const out = [];
-  for (const rel of files.filter((f) => FLOW_FILE_RE.test(f)).sort()) {
+  for (const rel of files.filter((f) => isFlowFile(f)).sort()) {
     let flow;
     try {
       flow = JSON.parse(readText(rel));
@@ -2038,7 +2057,7 @@ export function extensionToolStepFindings(pkg, files, readText) {
       }
       continue;
     }
-    const { steps, unreadable } = extensionToolSteps(flow);
+    const { steps, unreadable } = extensionToolSteps(flow, walkFlow);
     for (const s of steps) {
       out.push(finding(MORE_ROLE_RULES.extensionToolStep, rel, `the step ${JSON.stringify(s.id)} of a package of kind ${kindLabel(pkg)}: ${s.what}. The host runs no module of an extension in a flow: such a step uses a generic host step, a connector tool or an agent.`, `steps[${JSON.stringify(s.id)}]`));
     }
@@ -2129,8 +2148,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText) {
-  return [...extensionToolStepFindings(pkg, files, readText), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading) {
+  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
 }
 
 // ---------------------------------------------------------------------------
@@ -2303,6 +2322,11 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
 //     its object type claims included. `cinatra.artifact.ui` has its own rules.
 //   - imports.host-peer-value-import: no file the server entry loads at run time
 //     imports a host peer as a value; a type-only import is erased and passes.
+//   - manifest.sdk-copy-in-package: the package brings no copy of a host peer.
+//     `dependencies` names none (the package store refuses that,
+//     `validateBundledDependencies` in src/lib/extension-package-store-core.ts),
+//     and no shipped file lies in a `node_modules` folder of one. The install
+//     check does not call this rule: the store has its own refusal.
 // Stated limits: a `cinatra/project-template.json` is read by the install only;
 // a specifier put together at run time is not seen.
 // ---------------------------------------------------------------------------
@@ -2315,6 +2339,7 @@ export const MANIFEST_SHAPE_RULES = Object.freeze({
   configSchema: "manifest.config-schema-invalid",
   artifactDescriptor: "manifest.artifact-descriptor-invalid",
   hostPeerValueImport: "imports.host-peer-value-import",
+  sdkCopy: "manifest.sdk-copy-in-package",
 });
 
 const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
@@ -2515,6 +2540,27 @@ export function checkManifestShape(pkg, files, { hostPortNames, hostDesignPrimit
 
 /** The packages the host keeps to itself: a loaded extension cannot resolve them (`HOST_PEERS` in scripts/audit/host-peer-value-import-ban.mjs). */
 export const HOST_PEER_PACKAGES = Object.freeze([...SDK_PACKAGE_NAMES, "@cinatra-ai/mcp-client"]);
+
+/** A file of a copy of one of them, at any depth: the folder of the copy. */
+const HOST_PEER_COPY_RE = new RegExp(`(?:^|/)node_modules/(?:${HOST_PEER_PACKAGES.join("|")})(?=/)`, "g");
+
+/** RULE: the package brings no copy of a package the application provides. `shipped` are the files that ship in it. */
+export function sdkCopyFindings(pkg, shipped) {
+  const found = (file, detail, item) => finding(MANIFEST_SHAPE_RULES.sdkCopy, file, detail, item);
+  const declared = HOST_PEER_PACKAGES.filter((name) => isPlainObject(pkg.dependencies) && hasOwn(pkg.dependencies, name));
+  // The first file of each copy, by its folder.
+  const copies = new Map();
+  for (const rel of [...shipped].sort()) {
+    for (const match of rel.matchAll(HOST_PEER_COPY_RE)) {
+      const folder = rel.slice(0, match.index + match[0].length);
+      if (!copies.has(folder)) copies.set(folder, rel);
+    }
+  }
+  return [
+    ...declared.map((name) => found("package.json", `dependencies names ${name}, which the application provides. Move it to "peerDependencies"; an install refuses it here.`, name)),
+    ...[...copies].map(([folder, rel]) => found(rel, `The package brings its own copy of a package that the application provides. Leave the folder ${folder} out of the package.`, folder)),
+  ];
+}
 
 /**
  * The specifiers `text` (the code file `rel`) loads at run time: an import or
@@ -3374,7 +3420,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
-  } else if (kind === "agent") {
+  } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
@@ -4288,19 +4334,8 @@ function checkChatViews(tree, pkg, rules) {
   return findings;
 }
 
-// cinatra.llmProvider LLM-provider declaration (cinatra#1712, epic #1711 S1
-// AC1): the top-level provider field an LLM connector (openai/anthropic/gemini)
-// ships to declare its OWN capability matrix + model catalog. FAIL-CLOSED at the
-// publish/conformance gate (the host path degrades an unsupported block to
-// core's build-known catalog on the SAME shape). OPTIONAL: no connector declares
-// it yet (the cross-repo connector-block wave is AC6, a later slice), so an
-// ABSENT block yields ZERO findings; a PRESENT block must validate against the
-// leaf. Rules mirror the leaf `llm-provider-contract.ts` schema (the EXACT
-// public mirror of the host `llm-provider-policy.ts` declaration model); every
-// DATA literal (abiVersion + the four vocabularies) is DERIVED (loadLiveRules),
-// never re-listed — the #979 addendum principle, exactly as checkArtifactUi /
-// checkChatViews do. Run cross-kind (returns [] when absent) so it is never
-// LOOSER than the leaf/host verdict.
+// Check an optional cinatra.llmProvider block on any kind of extension.
+// The SDK contract supplies the ABI version, provider id pattern and vocabularies.
 function checkLlmProvider(pkg, rules) {
   const findings = [];
   const file = "package.json";
@@ -4369,23 +4404,11 @@ function checkLlmProvider(pkg, rules) {
       detail: `cinatra.llmProvider.skillDeliveryTransport, when present, must be one of ${[...rules.llmSkillDeliveryTransports].join(", ")} (got ${JSON.stringify(decl.skillDeliveryTransport)}).`,
     });
   }
-  // The known providers are handed in by the caller. Without a list the name is
-  // not compared, and a finding of its own says so.
-  const knownProviders = rules.llmProviders?.size ? rules.llmProviders : null;
-  if (typeof decl.provider !== "string" || (knownProviders !== null && !knownProviders.has(decl.provider))) {
-    const expected = knownProviders === null ? "the name of a provider" : `one of ${[...knownProviders].join(", ")}`;
+  if (typeof decl.provider !== "string" || !new RegExp(rules.llmProviderIdPattern).test(decl.provider)) {
     findings.push({
       rule: "manifest.llm-provider-provider",
       file,
-      detail: `cinatra.llmProvider.provider must be ${expected} (got ${JSON.stringify(decl.provider)}).`,
-    });
-  }
-  if (knownProviders === null) {
-    findings.push({
-      rule: "manifest.llm-provider-list-not-given",
-      file,
-      severity: "advisory",
-      detail: `the list of known providers was not given, so cinatra.llmProvider.provider (${JSON.stringify(decl.provider)}) was not checked against it.`,
+      detail: `cinatra.llmProvider.provider must be 1–64 characters in lowercase kebab case (a-z, 0-9 and single hyphens between groups) (got ${JSON.stringify(decl.provider)}).`,
     });
   }
 

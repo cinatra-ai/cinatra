@@ -18,8 +18,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { evaluateProducesMaterializationContract } from "../verdaccio/package-contract";
 import { scanOasForArtifactParityFindings } from "../validate-oas-runtime-invariants";
 
-const IMAGE = "@cinatra-ai/blog-image-artifact";
-const IMAGE_TYPE = "@cinatra-ai/blog-image-artifact:blog-image";
+const IMAGE = "@example/cover-picture-artifact";
+const IMAGE_TYPE = "@example/cover-picture-artifact:blog-image";
 const OTHER = "@example/field-note-artifact";
 
 const NODE_ID = "file_picture";

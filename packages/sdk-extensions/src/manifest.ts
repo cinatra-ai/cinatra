@@ -296,7 +296,7 @@ export type CinatraManifest = {
    * Connector only. The ids of the sign-in methods whose OAuth client this
    * connector supplies by registering a provider under the `sign-in-client`
    * capability. Checked at install and stored on the installation row.
-   * Core does not read them yet (ABI 2.25.0, cinatra#4526).
+   * Core does not read them yet (ABI 2.22.0, cinatra#4526).
    */
   signInMethods?: string[];
 
