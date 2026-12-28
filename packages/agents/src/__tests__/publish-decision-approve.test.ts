@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthzError } from "@/lib/authz/errors";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
@@ -30,7 +31,24 @@ const decisions = vi.hoisted(() => ({
   readRunBoundGraph: vi.fn(async (_runId: string): Promise<string | null> => null),
 }));
 // cinatra#5203: the card's rows and the items answer are the store's own (real); a decision with no artifacts row reads nothing.
-vi.mock("../publish-decision-store", async (importOriginal) => ({ ...(await importOriginal<object>()), ...decisions }));
+// cinatra#7468: the revisions a corrected item stands at; unset, the store's own item readings answer.
+const corrected = vi.hoisted(() => ({ versions: null as Record<string, string> | null }));
+vi.mock("../publish-decision-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../publish-decision-store")>();
+  return {
+    ...real,
+    ...decisions,
+    readPublishItemVersions: (...a: Parameters<typeof real.readPublishItemVersions>) =>
+      corrected.versions ? Promise.resolve(corrected.versions) : real.readPublishItemVersions(...a),
+    lockDecisionArtifacts: (...a: Parameters<typeof real.lockDecisionArtifacts>) =>
+      corrected.versions ? Promise.resolve() : real.lockDecisionArtifacts(...a),
+    publishDecisionItemsShown: (...a: Parameters<typeof real.publishDecisionItemsShown>) =>
+      corrected.versions ? Promise.resolve({ shown: true as const }) : real.publishDecisionItemsShown(...a),
+  };
+});
+
+const readIslandTargetsReadableBy = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/lifecycle/island-target-read-access", () => ({ readIslandTargetsReadableBy }));
 
 // cinatra#4762: the graph a run is bound to execute (its step tool policy's source), as the loader composed it: a publish
 // gate in front of a publishing ParallelFlowNode whose branches call `urls`. By default every call goes to a checked host
@@ -140,6 +158,7 @@ const moves = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as un
 
 beforeEach(() => {
   vi.clearAllMocks();
+  corrected.versions = null;
   for (const m of [storeMock.readAgentRunById, storeMock.readAgentTemplateById, storeMock.transitionRunStatus,
     decisions.decide, decisions.readOpenDecisionForRun, decisions.readLatestDecisionForRun, sendWayflowResume,
     enforceRunAccess, resolveOrgRoleForUser, assertAgentRunDispatchAuthorized, resolveLatestWayflowGateTaskId,
@@ -1097,4 +1116,32 @@ describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
       .toEqual({ ok: true, resumed: true });
     expect((sendWayflowResume.mock.calls[0]![0] as { resumed?: unknown }).resumed).toEqual({ leg: 5, previousLegEnded });
   });
+});
+
+// cinatra#7468: a corrected item goes out only by an Allow of a person who may read it.
+describe("Allow of a card that shows a person's correction (cinatra#7468)", () => {
+  const RECORDED = { artifactId: "art-1", representationRevisionId: "rev-1" };
+  const shownVersions = { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) };
+  const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1", shownVersions } as never);
+
+  beforeEach(() => {
+    corrected.versions = { "rev-1": "rev-2" };
+    decisions.readOpenDecisionForRun.mockResolvedValue(decision({
+      declaredRows: [{ label: "What", input: "what", kind: "artifacts" }], surfacedValues: { what: [RECORDED] } }));
+  });
+
+  it("releases the correction of a person who may read the item", async () => {
+    readIslandTargetsReadableBy.mockResolvedValue([RECORDED]);
+    expect(await allow()).toEqual({ ok: true, resumed: true });
+    expect(readIslandTargetsReadableBy).toHaveBeenCalledWith({ targets: [RECORDED], userId: "user-a", orgId: "org-1" });
+    expect(decisions.decide).toHaveBeenCalledWith("d1", expect.objectContaining({ to: "released", releasedItems: { "rev-1": "rev-2" } }), TX);
+  });
+
+  it.each([["may not read the item", []], ["has no standing in the organization", null]])(
+    "releases nothing for a person who %s", async (_label, readable) => {
+      readIslandTargetsReadableBy.mockResolvedValue(readable);
+      expect(await allow()).toMatchObject({ ok: false, code: "publish_decision_items_not_shown" });
+      expect(decisions.decide).not.toHaveBeenCalled();
+      expect(sendWayflowResume).not.toHaveBeenCalled();
+    });
 });

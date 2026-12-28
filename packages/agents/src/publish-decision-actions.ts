@@ -20,6 +20,7 @@ import {
   listParkedOfEndedRuns,
   listSettledWithWaitingRun,
   lockDecisionArtifacts,
+  movedPublishItems,
   publishDecisionItemsShown,
   readDecisionForRunNode,
   readDispatchedPublishRows,
@@ -773,6 +774,14 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         const standing = answeredAsShown(declared, target.surfacedValues, {}, shown)
           ? {} : await readPublishItemVersions(run.orgId, target, tx);
         if (!answeredAsShown(declared, target.surfacedValues, standing, shown)) return ITEMS_NOT_SHOWN;
+        // A corrected item goes out only by an Allow of a person who may read it: the card's frame draws nothing of an
+        // item its reader may not read, and the send reads the corrected text by the organization alone.
+        const moved = movedPublishItems(target, standing);
+        if (moved.length > 0) {
+          const { readIslandTargetsReadableBy } = await import("@/lib/lifecycle/island-target-read-access");
+          const readable = await readIslandTargetsReadableBy({ targets: moved, userId: deciderId, orgId: run.orgId });
+          if (readable?.length !== moved.length) return ITEMS_NOT_SHOWN;
+        }
         if (!answerOn) {
           const current = await decisionRevisionsCurrent(run.orgId, target, tx, standing);
           if (!current) return ITEMS_NOT_SHOWN;

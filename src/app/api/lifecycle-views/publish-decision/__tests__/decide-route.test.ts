@@ -39,10 +39,21 @@ vi.mock("../../../../../../packages/agents/src/publish-decision-store", () => ({
   readOpenDecisionForRun: (...a: unknown[]) => readOpenDecisionForRun(...a),
   readLatestDecisionForRun: (...a: unknown[]) => readLatestDecisionForRun(...a),
 }));
+// The widget reader's Allow road: the real one, unless a test gives it an answer of its own.
+const allowRoad = vi.hoisted(() => ({ answer: null as null | ((input: unknown) => unknown) }));
+vi.mock("../../../../../../packages/agents/src/publish-decision-actions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../../../../packages/agents/src/publish-decision-actions")>();
+  return {
+    ...real,
+    approvePublishDecisionAsWidgetReader: (input: Parameters<typeof real.approvePublishDecisionAsWidgetReader>[0]) =>
+      allowRoad.answer ? allowRoad.answer(input) : real.approvePublishDecisionAsWidgetReader(input),
+  };
+});
 vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: (...a: unknown[]) => resolveOrgRoleForUser(...a),
 }));
 
+import { encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import * as actor from "@/lib/lifecycle/widget-lifecycle-actor";
 import * as scope from "@/lib/widget-lifecycle-scope";
 
@@ -80,6 +91,7 @@ function request(body: unknown, headers?: Record<string, string>): Request {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  allowRoad.answer = null;
   resolveAssistantWidgetBinding.mockReturnValue({ agentSlug: "blog" });
   resolveWidgetLifecycleActorContext.mockResolvedValue({ ok: true, actorCtx: ACTOR_CTX, claims: CLAIMS });
   readAgentRunById.mockResolvedValue(OWN_RUN);
@@ -170,10 +182,18 @@ describe("the answer", () => {
     expect((transitionRunStatus.mock.calls[0] as unknown[]).slice(0, 3)).toEqual([RUN_ID, "pending_approval", "stopped"]);
   });
 
-  it("takes the refs the card showed beside the answer (cinatra#7468)", async () => {
+  it("an Allow hands the revisions the card showed to the decision (cinatra#7468)", async () => {
+    // The ref of a row is sealed with the instance's secret.
+    vi.stubEnv("BETTER_AUTH_SECRET", "a-test-secret-for-the-row-ref");
     const POST = await loadRoute();
-    const res = await POST(request({ runId: RUN_ID, decisionId: "d1", answer: "decline", shown: ["Abc_123-xyz"] }));
-    expect(res.status).toBe(200);
+    const allow = vi.fn(async () => ({ ok: true, resumed: true }));
+    allowRoad.answer = allow;
+    const shown = [encodePublishDecisionIslandRef({ runId: RUN_ID, decisionId: "d1", input: "page", versions: "Abc_123-xyz" })!];
+    const res = await POST(request({ runId: RUN_ID, decisionId: "d1", answer: "approve", shown }));
+    expect(await res.json()).toEqual({ outcome: "decided" });
+    expect(allow).toHaveBeenCalledWith({ runId: RUN_ID, decisionId: "d1", actorContext: ACTOR_CTX.actor,
+      roleHints: ACTOR_CTX.roleHints, shownVersions: { page: "Abc_123-xyz" } });
+    vi.unstubAllEnvs();
   });
 
   it("a second answer after the request was decided is not_open, and nothing is written", async () => {

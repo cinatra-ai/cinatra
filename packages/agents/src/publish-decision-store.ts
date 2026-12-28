@@ -899,6 +899,11 @@ function decisionTargets({ declaredRows, surfacedValues }: DecisionArtifacts) {
   return { targets, valid };
 }
 
+/** cinatra#7468: the recorded items of a decision's card that stand at a person's later revision. */
+export function movedPublishItems(decision: DecisionArtifacts, versions: PublishItemVersions): ArtifactReviewTarget[] {
+  return decisionTargets(decision).targets.filter((t) => Object.prototype.hasOwnProperty.call(versions, t.representationRevisionId));
+}
+
 /** cinatra#7468: the artifact page's own record of a person's save (artifact-edit-audit.ts). A later revision counts
  *  as saved by a person only when it was written by no run and carries this record. */
 function everyLaterRevisionSavedByAPersonSql(schema: string): string {

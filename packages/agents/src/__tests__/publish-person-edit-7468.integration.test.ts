@@ -85,7 +85,7 @@ async function seedRun(): Promise<Run> {
   // The park the runtime's stop writes, with its gate task and the human-wait time of the attempt.
   await (await import("../store")).transitionRunStatus(id, "running", "pending_approval", { pauseTaskId: gateTask }, dispatchOf(ORG));
   const [itemId, revisionId, resourceId] = [`art-${randomUUID()}`, `rev-${randomUUID()}`, `res-${randomUUID()}`];
-  await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@example/mail:draft', '{}'::jsonb, $2)`, [itemId, ORG]);
+  await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@cinatra-ai/artifact:object', '{}'::jsonb, $2)`, [itemId, ORG]);
   await admin.query(`INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
     VALUES ($1, $2, 'blob', $3, 'text/plain', 1, NULL, '{}'::jsonb)`, [resourceId, ORG, `blob:${itemId}`]);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
@@ -180,6 +180,9 @@ beforeAll(async () => {
   await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA), { additionalHeads: ["DO $$ "] });
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
   await admin.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
+  // The person who answers is a member of the organization: the read of a corrected item runs as that person.
+  await admin.query(`INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1, $1, $2, true) ON CONFLICT (id) DO NOTHING`, [USER, `${USER}@example.test`]);
+  await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now()) ON CONFLICT (id) DO NOTHING`, [`member-${USER}`, ORG, USER]);
   await admin.query(`INSERT INTO ${S}.agent_templates
     (id, org_id, owner_level, owner_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name, publish_rows)
     VALUES ('tpl-7468', $1, 'organization', $1, 'seed', 'seed', '[]', '{}', '{}', '@example/mail', $2)`,
@@ -237,6 +240,17 @@ describe.skipIf(!HAS_DB)("an edit made before the answer", () => {
     // The call names the item the run holds; the host reads the released version's body.
     expect(await send(run)).toEqual({ answer: "sent", revisionId: run.item.revisionId, body: `body of ${corrected}` });
     expect(await sends(run)).toBe(1);
+  }, 30_000);
+
+  it("does not release the correction of an item the person answering may not read", async () => {
+    const run = await seedRun();
+    await personSaves(run);
+    const shown = await card(run);
+    // The item becomes another person's own, private one.
+    await admin.query(`UPDATE ${S}."objects" SET owner_level = 'user', owner_id = 'person-7468', visibility = 'private' WHERE id = $1`, [run.item.itemId]);
+    expect(await allow(run, shown.ref)).toBe("reread");
+    expect(await statusOf(run)).toBe("parked");
+    expect(await sends(run)).toBe(0);
   }, 30_000);
 
   it("is shown after several saves of a person, the newest one", async () => {
