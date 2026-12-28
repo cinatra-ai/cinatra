@@ -1870,15 +1870,37 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 
 ### `vendor-named-module-import` (cinatra#7326)
 
-An import is judged when the TypeScript compiler, with the options of `tsconfig.json`, resolves
-it to a file this rule reads. It reads the product code in `src/` and `packages/<name>/src/`:
-no test or tooling file, no declaration file, no generated map and nothing in a folder the walk
-skips. The rule resolves no path itself, and the compiler also says whether a place takes the
-`import` or the `require` branch of a package.
+The rule judges an import when TypeScript resolves it to product code in `src/` or
+`packages/<name>/src/` with the options of `tsconfig.json`. The product walk excludes tests,
+tooling, declaration files, generated maps and skipped folders. A file outside the walk is neither
+an importer nor a target.
 
 It takes the import forms the app rules read: `import … from`, `import type`, an import without
 names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
 without a substitution, also as a type.
+The compiler chooses the package branch for each of these forms.
+
+The rule also reads the calls of the CommonJS loader. Only the written form counts: the rule follows
+no name to its declaration. The first argument is a string or a template without a substitution, and
+it resolves from the file it stands in, in the compiler's CommonJS mode. Parentheses, `as`,
+`satisfies`, `<T>` and `!` around a part change nothing.
+
+| Written form | Result |
+| --- | --- |
+| `require("…")` | judged |
+| `module.require("…")` | judged |
+| `require.resolve("…")` | judged |
+| `module.require.resolve("…")` | judged |
+| One of these four in a file that declares `require` or `module` | judged |
+| The name `createRequire` in any place of the code | refused |
+| `require` or `module` under another name | not read |
+| `require` as a member of anything but `module` | not read |
+| A member in square brackets | not read |
+| A computed address | not read |
+
+A loader made with `createRequire` may start in another folder and take any name, so the rule does
+not read its calls. It refuses the name instead, once for each file. No file that this rule reads
+writes it today.
 
 A file records an imported file once. The rule checks the imported file, its folders and the
 core package folder for the same whole word parts as above and skips names on the importer's
@@ -1886,9 +1908,10 @@ own path. A recorded match anywhere on the path wins, then the part nearest the 
 longest name, then plain string order. A place that another rule also records stands in both
 lists, and goes from both when it is removed.
 
-What the compiler does not resolve is not read. The next stage covers an address in brackets,
-`require()` and every other form of the module loader, `declare module`, `import.meta.resolve`,
-`new URL`, computed addresses, triple-slash references, JSDoc imports, imports past the first step, and raw SQL table names.
+Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
+`import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
+triple-slash references, JSDoc imports, imports past the first step, raw SQL table names, and the
+route entries that Next.js serves from a folder the walk skips.
 
 ### `vendor-name-in-module-constant`
 
@@ -1903,8 +1926,30 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations, call arguments, table names in raw SQL and
-local functions.
+Later stages cover web links, migrations, call arguments and table names in raw SQL.
+
+### `vendor-name-in-local-function`
+
+In the same product code roots, the gate reads the name of each function that a file declares and
+does not export under that name. The rule `vendor-short-name-in-core-export` reads an exported name.
+Whole word parts count, and a name gives one place per file, with the ledger rules above.
+
+| Written form | Read |
+| --- | --- |
+| `function quillRun() {}` in a file, a function or a block, also `async` and a generator | yes |
+| A variable that holds an arrow function or a `function` | yes |
+| A variable that holds a function inside `useCallback(…)` or `React.useCallback(…)` | yes |
+| A variable whose function stands after `??` or `\|\|`, or in a condition | yes |
+| `export default function quillRun() {}` | yes |
+| A function exported under another name | yes |
+| A function exported under its own name | no, the export rule reads it |
+| A variable that holds something else, also the result of a call | no |
+| A method, or a property that holds a function | no |
+| A parameter or a destructured name with a function as default | no |
+| A variable that gets its function in a later assignment | no |
+
+Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
+and properties that hold a function.
 
 ### `vendor-name-in-permitted-value`
 
@@ -1932,6 +1977,7 @@ list stands. A `const` counts as in the rule above.
 
 Parentheses, `as`, `satisfies` and `!` around a value change nothing. A value gives one place per
 list and file, and one per file for all its schemas, with the whole word and ledger rules above.
+
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
@@ -2021,6 +2067,40 @@ Each reported package has one key,
 `config/build-config.manifest.json::external package <name>`, at line 1.
 **Stated limit.** Helper packages identified by neither source
 produce no finding.
+
+### `connector-short-name-in-core-address` (cinatra#7772)
+
+Core reads a connector's address from the registry or the connector's declaration.
+The gate reads every string and template in the vendor rules' product files that starts with one
+slash:
+
+| What stands in core | Example | Result |
+| --- | --- | --- |
+| A string in any place of the code | `open("/connectors/quill")` | finding |
+| A string as a JSX attribute | `<a href="/connectors/quill" />` | finding |
+| A string as a type | `type Link = "/connectors/quill"` | finding |
+| A string as a module name or as the argument of a loader | `require.resolve("/connectors/quill")` | finding |
+| The name as a whole path segment | `"/connectors/quill/setup"` | finding |
+| The name as a whole query value | `"/tools?tool=quill"` | finding |
+| A longer segment or value | `"/connectors/quill-pen"` | none |
+| The name as a query name | `"/tools?quill=on"` | none |
+| The name after `#` | `"/tools#/quill"` | none |
+| A text that starts with two slashes or with none | `"//host/quill"` | none |
+| A template with the name as a whole segment or value of its fixed parts | `` `/connectors/quill/${tab}` `` | finding |
+| A template with a substitution that touches the name | `` `/connectors/quill${tab}` `` | none |
+| A template that starts with a substitution | `` `${base}/connectors/quill` `` | not read |
+| JSX text | `<code>/connectors/quill</code>` | not read |
+
+A connector is a pinned package whose manifest says `cinatra.kind: "connector"`. Its names are what
+the same manifest declares: `cinatra.slug`, `cinatra.llmProvider.provider` and each of
+`cinatra.connectionKeys`. The spelling must be the same. A package name says neither that a package
+is a connector nor what it is called. An address that core serves itself is a finding too.
+A recorded place holds the complete address, with `${…}` for a substitution. Another address of the
+same connector is a new finding, and the recorded one is stale.
+
+The next stage covers templates that start with a substitution, JSX text, addresses put together from
+separate texts, addresses in JSON and Markdown, and a short name that no manifest declares, such as
+`a2a-server`.
 
 ### Retired word rules (cinatra#5060)
 
