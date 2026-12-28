@@ -1,0 +1,64 @@
+// An answer goes on at the server when its page goes away (cinatra#7964). The next page
+// reads it from its first word, so a person sees it grow as if they had stayed.
+//
+// Only in a conversation with one assistant. Where several answer, a page shows each
+// answer as a whole at its end, and the regular read of the conversation does that.
+
+import type { JoinableAnswer, UiMessage, UiThread } from "./types";
+
+export type AnswersToJoin = { threadId: string; answers: JoinableAnswer[] };
+
+export type AnswerJoins = {
+  /** A conversation was opened: each of its answers can be joined again. */
+  opened: () => void;
+  /** The answers to join now. Each run comes once, so a page that cannot read it does
+   *  not try again and again. */
+  next: (thread: UiThread, shown: UiMessage[], isReading: (messageId: string) => boolean) => AnswersToJoin | null;
+};
+
+export function createAnswerJoins(): AnswerJoins {
+  const tried = new Set<string>();
+  return {
+    opened: () => tried.clear(),
+    next: (thread, shown, isReading) => {
+      if (thread.slackMode ?? (thread.taggedAssistantUserIds ?? []).length > 0) return null;
+      const answers = (thread.runningAnswers ?? []).filter((answer) => {
+        const { runId, messageId } = answer;
+        const here = shown.find((message) => message.id === messageId);
+        // Here without an error: the person stopped it, or it has just ended.
+        if (tried.has(runId) || isReading(messageId) || (here && !here.error)) return false;
+        if (!isOpenQuestion(thread.messages, answer)) return false;
+        tried.add(runId);
+        return true;
+      });
+      return answers.length > 0 ? { threadId: thread.id, answers } : null;
+    },
+  };
+}
+
+/** The question is there, and has no other answer. */
+function isOpenQuestion(messages: UiMessage[], { messageId, promptMessageId }: JoinableAnswer): boolean {
+  const question = messages.findIndex((message) => message.id === promptMessageId);
+  if (question < 0) return false;
+  const next = messages[question + 1];
+  return next?.role !== "assistant" || next.id === messageId;
+}
+
+/** Put a joined answer in place of its own copy, else behind its question. */
+export function placeJoinedAnswer(messages: UiMessage[], answer: UiMessage, promptMessageId?: string | null): UiMessage[] {
+  if (messages.some((message) => message.id === answer.id)) {
+    return messages.map((message) => (message.id === answer.id ? answer : message));
+  }
+  const question = messages.findIndex((message) => message.id === promptMessageId);
+  return question < 0 ? [...messages, answer] : messages.toSpliced(question + 1, 0, answer);
+}
+
+/** Take the whole answer of the server where this page lost its connection. */
+export function repairBrokenAnswers(shown: UiMessage[], stored: UiMessage[]): UiMessage[] {
+  const whole = new Map(stored.filter((message) => !message.error).map((message) => [message.id, message]));
+  const repaired = shown.map((message) => {
+    const other = message.error ? whole.get(message.id) : undefined;
+    return other?.content.startsWith(message.content) ? other : message;
+  });
+  return repaired.some((message, at) => message !== shown[at]) ? repaired : shown;
+}

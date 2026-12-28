@@ -688,6 +688,34 @@ describe("driveAssistantChatTurn", () => {
     }
   });
 
+  it("joins a running answer: reads it from its first word, and asks nothing (cinatra#7964)", async () => {
+    const fetchMock = vi.fn(async () => new Response(sseBody(turnFrames()), { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const f = fakePort();
+    const old: UiMessage[] = [{ id: "p1", role: "user", content: "hi" }, { id: "p2", role: "user", content: "and" }];
+    f.port.updateMessages(() => old);
+    await driveAssistantChatTurn({
+      threadId: "th1", assistantId: "a1", promptMessageId: "p1", joinRunId: "r1", messages: [], slack: false,
+      signal: new AbortController().signal, ui: f.port,
+    });
+    expect(fetchMock.mock.calls.map(([url, init]: unknown[]) => [url, (init as RequestInit).method])).toEqual([
+      ["/api/assistants/runs/r1/stream", undefined],
+    ]);
+    expect(f.messages.map((message) => [message.id, message.content, message.error])).toEqual([
+      ["p1", "hi", undefined], ["a1", "Hello", undefined], ["p2", "and", undefined],
+    ]);
+  });
+
+  it("shows the text so far and an error when a joined answer has no end (cinatra#7964)", async () => {
+    globalThis.fetch = vi.fn(async () => new Response(sseBody(turnFrames().slice(0, 3)), { status: 200 })) as unknown as typeof fetch;
+    const f = fakePort();
+    await driveAssistantChatTurn({
+      threadId: "th1", assistantId: "a1", joinRunId: "r1", messages: [], slack: false,
+      signal: new AbortController().signal, ui: f.port,
+    });
+    expect(f.messages[0]).toMatchObject({ content: "Hello", error: "The assistant stream failed. Please try again." });
+  });
+
   it("shows the general error when another answer runs in the conversation (cinatra#7964)", async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ code: "answer-running", error: "Another answer is still running.", runId: "r9" }, { status: 409 }));

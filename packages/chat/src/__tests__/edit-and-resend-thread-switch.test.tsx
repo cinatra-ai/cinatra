@@ -120,6 +120,8 @@ vi.mock("../inline-agent-run-card", () => ({
 // guard sits on top of is the round-5 chain, and a stubbed chain would not have
 // the suspension point this suite exists for.
 const driveCalls: Array<{ threadId: string; messages: Array<{ role: string; content: string }> }> = [];
+/** The dispatches that only read an answer which already runs (cinatra#7964). */
+const joined: Array<Record<string, unknown>> = [];
 /** What the assistant does with a dispatch. It returns at once unless an arm says otherwise. */
 let whileDriving: (request: { assistantId: string; signal: AbortSignal }) => Promise<void> = async () => {};
 vi.mock("../ag-ui-chat-client", async (importOriginal) => {
@@ -129,7 +131,12 @@ vi.mock("../ag-ui-chat-client", async (importOriginal) => {
     ensureAssistantChatWireNegotiated: vi.fn(async () => true),
     driveAssistantChatTurn: vi.fn(async (req: {
       threadId: string; messages: Array<{ role: string; content: string }>; assistantId: string; signal: AbortSignal;
+      joinRunId?: string; promptMessageId?: string | null; slack: boolean;
     }) => {
+      if (req.joinRunId) {
+        const { threadId, assistantId, joinRunId, promptMessageId, slack } = req;
+        joined.push({ threadId, assistantId, joinRunId, promptMessageId, slack });
+      }
       driveCalls.push({ threadId: req.threadId, messages: req.messages });
       await whileDriving(req);
     }),
@@ -295,6 +302,7 @@ function selectThread(threadId: string) {
 
 beforeEach(() => {
   driveCalls.length = 0;
+  joined.length = 0;
   routing.hold = false;
   routing.gate = null;
 });
@@ -557,5 +565,59 @@ describe("Stop on the page (cinatra#7964)", () => {
       [`/api/assistants/threads/${THREAD_A}/stop`, "POST", JSON.stringify({ answer: answering })],
     ]);
     await waitFor(() => expect(view.container.querySelector('button[aria-label="Stop generating"]')).toBeNull());
+  });
+});
+
+describe("an answer that still runs when the page opens (cinatra#7964)", () => {
+  const A = BODIES[THREAD_A] as { messages: unknown[] };
+  const answer = { runId: "r-2", messageId: "a-a2", promptMessageId: "a-u2", authorUserId: null };
+  const open = { ...A, messages: [...A.messages, { id: "a-u2", role: "user", content: "second question" }], runningAnswers: [answer] };
+  const stopButton = (view: ReturnType<typeof render>) => view.container.querySelector('button[aria-label="Stop generating"]');
+  const untilAborted = ({ signal }: { signal: AbortSignal }) =>
+    new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+
+  afterEach(() => {
+    BODIES[THREAD_A] = A;
+    whileDriving = async () => {};
+  });
+
+  it("is read from its first word, and counts as running", async () => {
+    BODIES[THREAD_A] = open;
+    whileDriving = untilAborted;
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toEqual([
+      { threadId: THREAD_A, assistantId: "a-a2", joinRunId: "r-2", promptMessageId: "a-u2", slack: false },
+    ]));
+    await waitFor(() => expect(stopButton(view)).not.toBeNull());
+  });
+
+  it("is found by the regular read of a page that was open before, and joined once", async () => {
+    chatNetwork();
+    await mountOnOriginThread();
+    expect(joined).toEqual([]);
+    // Another window asked. This page cannot read the answer, and does not try again.
+    BODIES[THREAD_A] = open;
+    await waitFor(() => expect(joined).toHaveLength(1), { timeout: 5_000 });
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === `/api/assistants/threads/${THREAD_A}`).length;
+    const before = reads();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before), { timeout: 5_000 });
+    expect(joined).toHaveLength(1);
+  }, 15_000);
+
+  it("leaves the page alone after a switch to another conversation", async () => {
+    BODIES[THREAD_A] = open;
+    let reading: AbortSignal | undefined;
+    whileDriving = (request) => { reading = request.signal; return untilAborted(request); };
+    chatNetwork();
+    const view = await mountOnOriginThread();
+    await waitFor(() => expect(joined).toHaveLength(1));
+    selectThread(THREAD_B);
+    await waitFor(() => expect(view.getByText("bravo question")).toBeTruthy());
+    expect(reading?.aborted).toBe(true);
+    expect(stopButton(view)).toBeNull();
+    // Back again: the same answer is joined again.
+    selectThread(THREAD_A);
+    await waitFor(() => expect(joined).toHaveLength(2));
   });
 });
