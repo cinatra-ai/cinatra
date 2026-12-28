@@ -1121,8 +1121,8 @@ describe("cinatra#6074 - the Allow hands on the leg its fence started", () => {
 // cinatra#7468: a corrected item goes out only by an Allow of a person who may read it.
 describe("Allow of a card that shows a person's correction (cinatra#7468)", () => {
   const RECORDED = { artifactId: "art-1", representationRevisionId: "rev-1" };
-  const shownVersions = { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) };
-  const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1", shownVersions } as never);
+  const allow = () => approvePublishDecision({ runId: "run-1", actorContext: ACTOR, decisionId: "d1",
+    shownVersions: { what: publishItemVersionsKey([{ artifactId: "art-1", representationRevisionId: "rev-2" }]) } } as never);
 
   beforeEach(() => {
     corrected.versions = { "rev-1": "rev-2" };
