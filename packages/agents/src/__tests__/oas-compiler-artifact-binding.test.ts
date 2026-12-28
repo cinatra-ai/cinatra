@@ -54,7 +54,7 @@ function buildOas(binding: Record<string, unknown> | null): Record<string, unkno
 }
 
 const VALID_BINDING = {
-  extension: "@cinatra-ai/blog-post-artifact",
+  extension: "@example/field-note-artifact",
   contentFrom: "draft",
   declaredMime: "text/markdown",
   titleFrom: "title",

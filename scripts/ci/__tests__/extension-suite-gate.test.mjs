@@ -2310,12 +2310,12 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     expect(runs([])).toBe(false);
   });
 
-  it("map form: both keys, with no filter or a filter that covers main", () => {
+  it("map form: both keys, with no filter or a push filter that covers main", () => {
     expect(runs({ pull_request: null, push: { branches: ["main"] } })).toBe(true);
     expect(runs({ pull_request: null, push: null })).toBe(true);
     expect(runs({ pull_request: {}, push: {} })).toBe(true);
     expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: { branches: ["main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: "main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: "main" } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["**"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["*"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["ma*"] } })).toBe(true);
@@ -2337,8 +2337,10 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     // the three default types, with others added, still run for every pull request
     expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: null })).toBe(true);
     expect(runs({ pull_request: { types: ["labeled", "reopened", "opened", "synchronize"] }, push: null })).toBe(true);
-    // a branch filter alone is not a trigger-level filter of this kind
-    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": ["develop"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { branches: ["**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": null }, push: null })).toBe(false);
   });
 
   it("map form: a missing event, another event in its place, or an empty map", () => {
@@ -2377,11 +2379,8 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
   // and `a/main` and `a/b/main` (the repository's own reading: merge-readiness.mjs).
   it("`branches` with a leading globstar covers main, as `**` and `*` do", () => {
     expect(runs({ pull_request: null, push: { branches: ["**/main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**/main"] }, push: null })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**/main"] }, push: { branches: "**/main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: "**/main" } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["release/*", "**/main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**"] }, push: { branches: ["**"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["*"] }, push: { branches: ["*"] } })).toBe(true);
   });
 
   it("`branches-ignore` with a leading globstar leaves main out, as `**` and `*` do", () => {

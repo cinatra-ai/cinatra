@@ -925,6 +925,17 @@ Not read in this stage (next stages, tracked in the issue): a re-export
 and an array re-exported under a name that does not end with `PrimitiveMetadata`. A reader that hides the import on
 purpose behind one of these forms is not blocked by this stage.
 
+### `unused-step-kind`
+
+Every static key in the step-screen tables read by `pack-step-kind-in-core` must match
+a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either the required
+or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
+if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
+runtime installations do not count. The ledger tracks each occurrence by file and kind.
+It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
+pinned agent declares any more and a later change removes.
+
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
 `pack-step-kind-in-core` finds a step-screen kind whose name carries a pack's words. Some kinds
@@ -955,7 +966,7 @@ entries, each naming the issue that removes it. A locked package without a reada
 fails the gate closed.
 
 Stated limits: a kind that no pinned extension uses is not read by this rule (an older pack
-version installed at run time may still use it); the word rule still reads its name. A family is
+version installed at run time may still use it); `unused-step-kind` covers it. A family is
 seen only through what the manifests name, so two packages of one family that never name each
 other count as unrelated.
 
@@ -1120,6 +1131,87 @@ Next stage.
   and are not read yet.
 - The three campaign type ids that only prompt text names (`@cinatra-ai/campaigns:recipients`,
   `:email-draft-bundle`, `:email-followup-bundle`): they have no exact reading on the extensions' side.
+
+### `single-family-field-name-in-core` (stage 1)
+
+The gate collects field names from the components of a pinned flow (the flow itself, its
+`$referenced_components`, subflows and inline nodes), by position and never by a key name
+found somewhere:
+
+| Position | Read |
+|---|---|
+| Title of an entry of `inputs` or `outputs` | yes |
+| `properties.<field>` and `items` of such an entry, of its `json_schema` and of its `schema` | yes |
+| The same in `metadata.cinatra.inputMessageSchema` | yes |
+| `properties.<field>` and `items` at any depth below these | yes |
+| Any other schema keyword (`additionalProperties`, `allOf`, `$defs`, and so on) | no |
+| A map called `properties` anywhere else in the file | no |
+
+Components are found by the compiler's walk (`forEachNestedObject`): the gate
+reads the key list `NESTING_KEYS` from `packages/agents/src/artifact-binding.ts`
+and enters each listed key, through lists of any nesting, and each entry of
+`$referenced_components`. A key added to that list is read without a gate change.
+A step's payload is not entered.
+
+It skips names containing `{{` and keeps names declared by exactly one
+family under the step-kind rule's dependency test.
+
+One TypeScript program over the project as `tsconfig.json` defines it checks seven files. Under `packages/agents/src/` these are
+`hitl-gate-submit.ts`, `review-task-actions.ts`, `run-resume-under-claim.ts`,
+`wayflow-user-response-envelope.ts` and `mcp/resume-message.ts`. Under `src/app/api/`
+they are `agents/passthrough/route.ts` and `lifecycle-views/decide/route.ts`.
+A malformed flow, an agent without a flow, a missing checked file or an unresolved
+import in a checked file fails the check.
+
+The gate reads dotted and optional property access except an access that the compiler
+classifies as a write only, and the operand of `delete`. It also reads identifier keys in top-level object bindings
+of variables (also `for of` variables) and parameters, including renamed bindings and
+excluding rest elements.
+It asks TypeScript for the symbol at the property name or, for bindings, the property
+on the non-nullable type of the pattern. The symbol needs at least one declaration.
+Only members of type literals inside the receiver, the binding initializer or the list
+of a `for of` are excluded. Reads from `any`, `unknown` or an index signature alone fail.
+
+Here `ink` belongs to one family, `x` is `any`, `raw` is `unknown` and `bag` has only a
+string index signature. `Note` declares `ink: number`, `note` is a `Note` and `maybe` is
+a nullable `Note`.
+
+| Form | Refused example | Accepted example |
+|---|---|---|
+| Property access | `bag.ink` | `note.ink` |
+| Optional access | `x?.ink` | `maybe?.ink` |
+| Compound assignment | `x.ink += 1` | `note.ink += 1` |
+| Increment | `++x.ink` | `note.ink--` |
+| Plain write | None | `bag.ink = 1` |
+| Delete | None | `delete x.ink` |
+| Inline receiver type | `(raw as { ink: number }).ink` | `(raw as Note).ink` |
+| Variable binding | `const { ink } = x` | `const { ink } = note` |
+| Parameter binding | `function f({ ink: n }: any) {}` | `function g({ ink: n }: Note) {}` |
+| Initializer type | `const { ink } = raw as { ink: number }` | `const { ink } = raw as Note` |
+| `for of` binding | `for (const { ink } of rows) {}` | `for (const { ink } of notes) {}` |
+| `for of` list type | `for (const { ink } of raw as { ink: number }[]) {}` | `for (const { ink } of raw as Note[]) {}` |
+| Parenthesized write | None | `(bag.ink) = 1` |
+| Parenthesized delete | None | `delete (bag.ink)` |
+| Inline method type | `(raw as { ink(): number }).ink()` | `(raw as Writer).ink()` |
+| `for of` target | None | `for (bag.ink of rows) {}` |
+| `for in` target | None | `for (bag.ink in x) {}` |
+| Array pattern target | None | `[bag.ink] = rows` |
+| Object pattern target | None | `({ key: bag.ink } = x)` |
+| Pattern target with default | None | `[bag.ink = 1] = rows` |
+| Type wrapped write | `(bag.ink as any) = 1` | None |
+| Non-null write | `bag.ink! = 1` | None |
+| Rest target | `[...bag.ink] = rows` | None |
+
+Stated limits.
+
+- The gate skips strings, computed keys, element access, and the names inside assignment and
+  nested patterns.
+- A write behind a type wrapper or `!`, and a rest target of a pattern, are judged like a read.
+- It refuses even valid properties without declarations, such as those created by mapped types.
+- An inline type written elsewhere passes (`const a = raw as { name: string }; a.name`).
+- A name declared by two unrelated families passes.
+- Next stage: every other schema keyword, and the field of an input message that the
+  compiler derives from an output's id when it has no title.
 
 ### `pack-named-core-tool-table` (cinatra#5354)
 
@@ -1776,19 +1868,76 @@ holds a dot is quoted, so owner and member stay apart. Repetitions share a place
 - `vendor-name-in-package-folder` reads each folder directly under `packages/`.
   The finding belongs to `packages/<folder>`.
 
-The next stage covers raw SQL table names and an import of a vendor-named file, folder or
-package from core code outside `src/app`. The import reading shares one resolver with the
-app rules above, prefers a recorded name over every other one on the imported path, and
-counts a `require()` only where the type checker resolves the name to the module loader.
+### `vendor-named-module-import` (cinatra#7326)
 
-### `vendor-name-in-stack-file` and `vendor-name-in-docker-and-config-file` (cinatra#7328, stages 1 and 3)
+The rule judges an import when TypeScript resolves it to product code in `src/` or
+`packages/<name>/src/` with the options of `tsconfig.json`. The product walk excludes tests,
+tooling, declaration files, generated maps and skipped folders. A file outside the walk is neither
+an importer nor a target.
+
+It takes the import forms the app rules read: `import … from`, `import type`, an import without
+names, `import x = require("…")`, `export … from`, and `import("…")` with a string or a template
+without a substitution, also as a type.
+The compiler chooses the package branch for each of these forms.
+
+The rule also reads the calls of the CommonJS loader. Only the written form counts: the rule follows
+no name to its declaration. The first argument is a string or a template without a substitution, and
+it resolves from the file it stands in, in the compiler's CommonJS mode. Parentheses, `as`,
+`satisfies`, `<T>` and `!` around a part change nothing.
+
+| Written form | Result |
+| --- | --- |
+| `require("…")` | judged |
+| `module.require("…")` | judged |
+| `require.resolve("…")` | judged |
+| `module.require.resolve("…")` | judged |
+| One of these four in a file that declares `require` or `module` | judged |
+| The name `createRequire` in any place of the code | refused |
+| `require` or `module` under another name | not read |
+| `require` as a member of anything but `module` | not read |
+| A member in square brackets | not read |
+| A computed address | not read |
+
+A loader made with `createRequire` may start in another folder and take any name, so the rule does
+not read its calls. It refuses the name instead, once for each file. No file that this rule reads
+writes it today.
+
+A file records an imported file once. The rule checks the imported file, its folders and the
+core package folder for the same whole word parts as above and skips names on the importer's
+own path. A recorded match anywhere on the path wins, then the part nearest the file, then the
+longest name, then plain string order. A place that another rule also records stands in both
+lists, and goes from both when it is removed.
+
+Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
+`import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
+triple-slash references, JSDoc imports, imports past the first step, raw SQL table names, and the
+route entries that Next.js serves from a folder the walk skips.
+
+### `vendor-name-in-module-constant`
+
+In the same product code roots, the gate reads each top-level `const` with an identifier
+name, exported or not. It skips `declare const`, `using`, `await using`, destructuring, arrows
+and function expressions. It reads the name, and the value when it is a plain string or a
+template without substitutions after removing wrappers. It skips values with whitespace, web
+links (`https://…`, `wss://…`, `//…`) and strings inside objects or arrays. A bare host name
+such as `api.quill.example` counts.
+
+The name and the value each give at most one finding, with the whole word and ledger rules
+above. Both point to the name's line. This rule looks at no other rule: a place that another
+rule also records stands in both lists, and goes from both when it is removed.
+
+Later stages cover web links, migrations, call arguments, table names in raw SQL,
+local functions and schema values.
+
+### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
 An extension brings its own service declaration. Stage 1 keeps `vendor-name-in-stack-file`
 for root Compose files, the root `Dockerfile` and the `Makefile`.
-Stage 3 uses `vendor-name-in-docker-and-config-file` for Dockerfiles and YAML
-under `docker/` and all JSON under `config/`, including the upgrade matrix.
+The `vendor-name-in-docker-and-config-file` rule covers Dockerfiles, YAML and
+JSON under `docker/` and all JSON under `config/`, including the upgrade matrix.
+Stage 5 adds `vendor-name-in-docker-lock-file` for files named exactly `pins.lock`.
 
-Both rules use the same combined names and whole word comparison as the three positions above.
+All three rules use the same combined names and whole word comparison as the three positions above.
 
 - In root `docker-compose*.yml` and `docker-compose*.yaml` files and every `.yml`
   and `.yaml` file at any depth under `docker/`, it reads all string
@@ -1798,6 +1947,10 @@ Both rules use the same combined names and whole word comparison as the three po
   it reads every key and each string value without whitespace. In
   `config/build-config.manifest.json` it skips the top-level `//` member and
   the `comment` members of items in `next*Packages` lists.
+- At any depth under `docker/`, outside folders named `tests`, the rules read
+  `.json` files and `pins.lock` as JSON. Both use the same entry keys and parse
+  error findings and read every key and each string value without whitespace.
+  Other `.lock` files are outside the lock rule.
 
 Each rule splits each string or build line at every character except Unicode letters,
 decimal digits, `.`, `_` and `-`. It reads the text as written and again with
@@ -1824,17 +1977,19 @@ Unrelated entries and empty documents do not affect the count.
 The finding points to the entry line in YAML and line 1 in JSON. A parse error in
 either format produces a finding, including a duplicate service key in one YAML map.
 
-The rule covers the root `Dockerfile` and `Makefile` and, at any depth under `docker/`,
-`Dockerfile` and `Dockerfile.<name>` with a nonempty name (including `Dockerfile.template`).
-It skips filenames ending in `.Dockerfile`, `.dockerignore`, `.bak`, `.backup`, `.orig`,
-`.rej`, `.old`, `.tmp`, `.swp` or `~`. In each covered file, the applicable rule reads each line
-except those whose first nonblank character is `#`. This includes host names in download addresses.
+At any depth under `docker/`, `vendor-name-in-docker-and-config-file` reads
+`Dockerfile`, `Dockerfile.<name>` and `<name>.Dockerfile` with a nonempty name.
+It reads a file matching both patterns, such as `Dockerfile.dev.Dockerfile`, once.
+It skips filenames ending in `.dockerignore`, `.bak`, `.backup`, `.orig`,
+`.rej`, `.old`, `.tmp`, `.swp` or `~`. In these Dockerfiles and the root `Dockerfile` and
+`Makefile`, the applicable rule reads each line except those whose first nonblank
+character is `#`. This includes host names in download addresses.
 Each line is a place. A name counts once per line. Its first matching line gets
 `<file>::text carries <vendor>`. Later matching lines append ` (occurrence 2)`,
 ` (occurrence 3)` and so on.
 
-The next stage covers Python and other source files under `docker/`, patches and
-README files. Neither rule reads them yet.
+The next stage covers Python and PHP source files under `docker/`, read with a
+parser of the language. These rules also skip patches and README files.
 
 ### `vendor-client-in-bundle-externals` (cinatra#7328, stage 2)
 
@@ -1863,6 +2018,40 @@ Each reported package has one key,
 **Stated limit.** Helper packages identified by neither source
 produce no finding.
 
+### `connector-short-name-in-core-address` (cinatra#7772)
+
+Core reads a connector's address from the registry or the connector's declaration.
+The gate reads every string and template in the vendor rules' product files that starts with one
+slash:
+
+| What stands in core | Example | Result |
+| --- | --- | --- |
+| A string in any place of the code | `open("/connectors/quill")` | finding |
+| A string as a JSX attribute | `<a href="/connectors/quill" />` | finding |
+| A string as a type | `type Link = "/connectors/quill"` | finding |
+| A string as a module name or as the argument of a loader | `require.resolve("/connectors/quill")` | finding |
+| The name as a whole path segment | `"/connectors/quill/setup"` | finding |
+| The name as a whole query value | `"/tools?tool=quill"` | finding |
+| A longer segment or value | `"/connectors/quill-pen"` | none |
+| The name as a query name | `"/tools?quill=on"` | none |
+| The name after `#` | `"/tools#/quill"` | none |
+| A text that starts with two slashes or with none | `"//host/quill"` | none |
+| A template with the name as a whole segment or value of its fixed parts | `` `/connectors/quill/${tab}` `` | finding |
+| A template with a substitution that touches the name | `` `/connectors/quill${tab}` `` | none |
+| A template that starts with a substitution | `` `${base}/connectors/quill` `` | not read |
+| JSX text | `<code>/connectors/quill</code>` | not read |
+
+A connector is a pinned package whose manifest says `cinatra.kind: "connector"`. Its names are what
+the same manifest declares: `cinatra.slug`, `cinatra.llmProvider.provider` and each of
+`cinatra.connectionKeys`. The spelling must be the same. A package name says neither that a package
+is a connector nor what it is called. An address that core serves itself is a finding too.
+A recorded place holds the complete address, with `${…}` for a substitution. Another address of the
+same connector is a new finding, and the recorded one is stale.
+
+The next stage covers templates that start with a substitution, JSX text, addresses put together from
+separate texts, addresses in JSON and Markdown, and a short name that no manifest declares, such as
+`a2a-server`.
+
 ### Retired word rules (cinatra#5060)
 
 The five `registry-word-in-core*` rules (host job names, host capability ids, capability id
@@ -1887,9 +2076,8 @@ string value in a JSON file is not read.
 
 A text scan reads what is written, so the border rules find a crossing through the
 thing that names a pack: a physical table prefix, a declared type id, a package name,
-a tool name. A duplicated declaration that keeps no such anchor — a bare value
-restated as a host constant — is indistinguishable from any other constant and is not
-caught; review carries that case. A name assembled at run time rather than written —
+a tool name or a vendor name. Review still has to catch a copied constant whose name
+and value carry no such clue. A name assembled at run time rather than written —
 `"ext_" + "cinatra_ai_" + suffix`, or a package name built by concatenation — is not a
 written name and is not caught; the rules read literals. A comment written inside a
 template expression is kept rather than masked, which can only ever report a crossing

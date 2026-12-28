@@ -99,7 +99,7 @@ export const ARTIFACT_KIND_DISPLAYS: Readonly<
     action: { name: "edit-email-body", outcome: "revision-saved" },
     states: ["error", "kind:artifact", "loading"],
     readiness:
-      "the email extension ships review renderers (the drafts review, the recipients review, the sender and the send confirmation) and no BODY display — the mail detail pane the drawing gives the body type is not in the tree, so nothing draws the sender block, the subject and the body under a rule",
+      "the mail detail pane is missing, so nothing draws the sender block, subject and body together",
   },
   "mixed-kind-display": {
     surface: "mixed-kind-display",

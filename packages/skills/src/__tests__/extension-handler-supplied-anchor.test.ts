@@ -1,3 +1,4 @@
+// red-first-expect: No "installSkillPackageFromGitHub" export is defined on the "../github" mock
 /**
  * cinatra#3204 criterion 16, the SKILL half — a supplied skill install resolves
  * its finalized store payload at the anchor the OPERATOR chose, not at the
@@ -20,7 +21,7 @@ const { verdaccioMock, matchMock, rebuildMock, githubMock, uninstallMock } = vi.
 
 vi.mock("server-only", () => ({}));
 vi.mock("../verdaccio", () => ({ installSkillPackageFromVerdaccio: verdaccioMock }));
-vi.mock("../github", () => ({ installSkillPackageFromGitHub: githubMock }));
+vi.mock("../github", () => ({ installSkillPackageFromRepository: githubMock }));
 vi.mock("../skills-store", () => ({ uninstallSkillPackage: uninstallMock }));
 vi.mock("../skill-packages", () => ({ rebuildSkillsCatalog: rebuildMock }));
 vi.mock("@/lib/agents-store", () => ({ matchAgentsToSkills: matchMock }));
