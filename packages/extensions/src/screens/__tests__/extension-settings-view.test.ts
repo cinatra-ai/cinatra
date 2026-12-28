@@ -27,7 +27,6 @@ describe("§V — narrow column + §II detail header (nothing top-right)", () =>
     expect(VIEW).toContain("rounded-[15px]");
     expect(VIEW).toContain("extensionKindEmblem");
   });
-  // red-first-expect: in the upright 24px title
   it("binds the human displayName (never the package slug) in the upright 24px title", () => {
     expect(VIEW).toMatch(
       /data-slot="extension-settings-name"\s+className="font-sans text-page-title-md font-semibold tracking-normal text-foreground"/,
