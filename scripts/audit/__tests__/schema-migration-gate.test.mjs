@@ -2024,12 +2024,19 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
 });
 
 test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", () => {
-  // Made-up text in the form of the schema file, with one local and one imported
-  // function. The real file may have a local helper or none.
+  // Made-up text in the form of the schema file: one local and one imported
+  // function are spread into the DDL region, one local function outside it.
+  // The real file may have a local helper or none.
   const content = [
     'import { leafQueries } from "@/lib/leaf-schema";',
     "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
     "  return [];",
+    "}",
+    "function outsideQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function buildOtherQueries(schemaName: string) {",
+    "  return [...outsideQueries(schemaName)];",
     "}",
     "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
     "  return [",
@@ -2042,9 +2049,10 @@ test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", (
   assert.deepEqual(helpers.map((h) => h.name), ["buildEmailCorrelationIndexQueries"]);
   for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
 
-  // The real file is read too: the helper this name comes from has left it.
-  const real = findLocalDdlHelpers(readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8"));
-  assert.ok(!real.some((h) => h.name === "buildEmailCorrelationIndexQueries"), "the retired helper is back in the real schema file");
+  // The text of the real file is read too, not what the gate finds in it: the
+  // helper this name comes from has left it, declaration and spread.
+  const real = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+  assert.ok(!real.includes("buildEmailCorrelationIndexQueries"), "the retired helper is back in the real schema file");
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
