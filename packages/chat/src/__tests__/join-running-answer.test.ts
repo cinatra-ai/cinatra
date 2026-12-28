@@ -68,10 +68,12 @@ describe("a joined answer", () => {
   });
 
   // red-first-pin: takes over as soon as it has come as far as the copy
-  it.each(["Hal.", "Half of it"])("takes over as soon as it has come as far as the copy: %s", (text) => {
+  it("takes over as soon as it has come as far as the copy", () => {
     joins();
-    expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost")], said("a1", text), "q1"))
-      .toEqual([asked("q1"), said("a1", text)]);
+    for (const text of ["Hal.", "Half of it"]) {
+      expect(join.placeJoinedAnswer([asked("q1"), said("a1", "Half", "lost")], said("a1", text), "q1"))
+        .toEqual([asked("q1"), said("a1", text)]);
+    }
   });
 });
 
