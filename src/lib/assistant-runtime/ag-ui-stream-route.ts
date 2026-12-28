@@ -187,7 +187,8 @@ export async function streamAgUiChatTurn(params: {
   producerAssistantUserId?: string | null;
   /**
    * What the page says about this answer (cinatra#7964): the message that will
-   * show it, and the message that it answers. Absent for a page from before these fields.
+   * show it, and the message that it answers. Both clients name them. A request that does
+   * not gets an answer that nobody can ask for again.
    */
   answer?: { messageId: string; promptMessageId?: string | null };
   /**

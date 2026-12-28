@@ -35,7 +35,7 @@ async function conversation(scalars: Record<string, unknown> = {}): Promise<stri
   return id;
 }
 
-/** One question of the page. `messageId` undefined: a page from before this change. */
+/** One question of the page. `messageId` undefined: a request that names no message. */
 function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal, at = route): Promise<Response> {
   return at.streamAgUiChatTurn({
     request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),

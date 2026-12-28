@@ -15,8 +15,7 @@ import "server-only";
  * answer that somebody closed cannot be opened again by a late writer.
  *
  * An answer without a slot takes no place: in a conversation with several
- * assistants, each gives its own at the same time. Rows from before these
- * columns have no slot and no lease, so they block nothing and nobody closes them.
+ * assistants, each gives its own at the same time.
  *
  * AN ANSWER WHOSE PAGE WENT AWAY gives up its place and goes on to its end. Its row
  * says `left` from then on, also after its end. So the next question starts at
