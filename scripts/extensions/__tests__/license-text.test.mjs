@@ -38,6 +38,25 @@ const SENTENCES = [
 const PARTS = APACHE.split(/^(?= {3}\d\. )/m);
 const without = (n) => PARTS.filter((_, i) => i !== n).join("");
 const swapped = [...PARTS.slice(0, 3), PARTS[4], PARTS[3], ...PARTS.slice(5)].join("");
+// The heading and the first words of each section, as the official text writes them.
+const HEADINGS = [
+  'Definitions. "License" shall mean',
+  "Grant of Copyright License. Subject to the terms",
+  "Grant of Patent License. Subject to the terms",
+  "Redistribution. You may reproduce",
+  "Submission of Contributions. Unless You explicitly state",
+  "Trademarks. This License does not grant",
+  "Disclaimer of Warranty. Unless required by applicable law",
+  "Limitation of Liability. In no event and under no legal theory",
+  "Accepting Warranty or Additional Liability. While redistributing",
+];
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+/** Each copy of `text` in which one word of `passage` is left out. */
+function withoutEachWord(text, passage) {
+  expect(text.split(passage)).toHaveLength(2);
+  const list = passage.split(" ");
+  return list.map((word, i) => [`${i} ${word}`, text.replace(passage, () => list.filter((_, n) => n !== i).join(" "))]);
+}
 const NOTICE = 'Licensed under the Apache License, Version 2.0 (the "License");\nyou may not use this file except in compliance with the License.\n';
 
 function found(license, files) {
@@ -70,10 +89,22 @@ describe("reported", () => {
     for (const sentence of SENTENCES) expect(found({ license: "MIT" }, { LICENSE: MIT.replace(sentence, "") }), sentence).toHaveLength(1);
   });
 
-  it("the text of MIT with a word of a sentence left out", () => {
-    for (const word of ["sublicense, ", "substantial ", "EXPRESS ", "TORT "]) {
-      expect(MIT).toContain(word);
-      expect(found({ license: "MIT" }, { LICENSE: MIT.replace(word, "") }).map((f) => f.rule), word).toEqual([RULE]);
+  it("the text of MIT without any one word of its sentences", () => {
+    // Who is not liable is free, so these words are not among them.
+    const passages = SENTENCES.map(oneLine).flatMap((sentence) => sentence.split(" THE AUTHORS OR COPYRIGHT HOLDERS "));
+    expect(passages).toHaveLength(5);
+    for (const passage of passages) {
+      for (const [word, text] of withoutEachWord(oneLine(MIT), passage)) {
+        expect(found({ license: "MIT" }, { LICENSE: text }).map((f) => f.rule), word).toEqual([RULE]);
+      }
+    }
+  });
+
+  it("the text of Apache-2.0 without any one of the first words of a section", () => {
+    for (const heading of HEADINGS) {
+      for (const [word, text] of withoutEachWord(oneLine(APACHE), heading)) {
+        expect(found({ license: "Apache-2.0" }, { LICENSE: text }).map((f) => f.rule), `${heading}: ${word}`).toEqual([RULE]);
+      }
     }
   });
 
@@ -90,11 +121,18 @@ describe("a text that is not plain is not judged", () => {
     ["a link", linked],
     ["a link with its address below", MIT.replace("this software", "this [software][1]")],
     ["the address of a link", MIT.replace("subject to", "\n\n[1]: #software\n\nsubject to")],
-    ["a character reference", MIT.replace("hereby", "here&shy;by")],
+    ["a named character reference", MIT.replace("hereby", "here&shy;by")],
+    ["a numbered character reference", MIT.replace("hereby", "&#104;ereby")],
     ["a backslash", MIT.replace("hereby", "here\\by")],
-    ["a hidden character", MIT.replace("hereby", "here\u00ADby")],
+    ["a soft hyphen", MIT.replace("hereby", "here\u00ADby")],
+    ["a mark of the byte order inside a word", MIT.replace("hereby", "here\uFEFFby")],
+    ["a joined letter", MIT.replace("FITNESS", "\uFB01tness")],
+    ["another hyphen", MIT.replace("hereby", "here\u2010by")],
+    ["a styled part", MIT.replace("this software", "this [software]{.example}")],
+    ["a footnote", MIT.replace("this software", "this software[^1]")],
     ["bytes of another encoding", MIT.replace("hereby", "here\uFFFDby")],
-    ["a word split at the end of a line", MIT.replace("hereby", "here-\nby")],
+    ["a word split before a mark of a comment", MIT.replace("hereby", "here-\n# by")],
+    ["the same with other line ends", MIT.replace("hereby", "here-\r# by")],
   ])("%s gives a hint and no refusal", (_, text) => {
     expect(text).not.toBe(MIT);
     const [first, ...rest] = found({ license: "MIT" }, { "LICENSE.md": text });
@@ -122,15 +160,45 @@ describe("accepted", () => {
 
   // red-first-pin: accepts the text with other line breaks, headings, emphasis and capitals
   it("accepts the text with other line breaks, headings, emphasis and capitals", () => {
-    expect(found({ license: "MIT" }, { "LICENSE.md": `# MIT\n\n${MIT.replace(/\n(?!\n)/g, " ").replace("hereby", "here**by**").replace('"AS IS"', "**“as is”**")}` })).toEqual([]);
+    expect(found({ license: "MIT" }, { "LICENSE.md": `# MIT\n\n${MIT.replace(/\n(?!\n)/g, " ").replace("hereby", "here**by**").replace("granted", "__gran__ted").replace("charge", "ch`arge`").replace("person", "per~~son~~").replace('"AS IS"', "**“as is”**")}` })).toEqual([]);
     expect(found({ license: "Apache-2.0" }, { "LICENSE.md": APACHE.replace(/^ +(\d\. [A-Z][A-Za-z ]+)\./gm, "## $1\n\n") })).toEqual([]);
   });
 
-  // red-first-pin: accepts the optional and the replaced words of the official text of MIT
-  it("accepts the optional and the replaced words of the official text of MIT", () => {
-    const text = MIT.replace("permission notice shall", "permission notice (including the next paragraph) shall").replace("AUTHORS OR COPYRIGHT HOLDERS", "EXAMPLE ORG");
-    expect(text).toContain("EXAMPLE ORG BE LIABLE");
-    expect(found({ license: "MIT" }, { LICENSE: text })).toEqual([]);
+  // red-first-pin: accepts the words that the official text of MIT marks as optional or replaceable
+  it("accepts the words that the official text of MIT marks as optional or replaceable", () => {
+    for (const [from, to] of [
+      ["permission notice shall", "permission notice (including the next paragraph) shall"],
+      ["THE\nAUTHORS OR COPYRIGHT HOLDERS", "EXAMPLE ORG"],
+      ["limitation the rights", "limitation on the rights"],
+      ["software and associated documentation files", "source file"],
+      ["SOFTWARE IS PROVIDED", "MATERIALS ARE PROVIDED"],
+    ]) {
+      const text = MIT.replace(from, to);
+      expect(text, to).not.toBe(MIT);
+      expect(found({ license: "MIT" }, { LICENSE: text }), to).toEqual([]);
+    }
+    const materials = MIT.replace("SOFTWARE IS", "MATERIALS ARE").replace(/Software/g, "Materials").replace(/SOFTWARE/g, "MATERIALS");
+    expect(materials).not.toMatch(/Software|SOFTWARE/);
+    expect(found({ license: "MIT" }, { LICENSE: materials })).toEqual([]);
+  });
+
+  // red-first-pin: accepts the equal spellings and a word split at the end of a line
+  it("accepts the equal spellings and a word split at the end of a line", () => {
+    for (const [from, to] of [
+      ["sublicense", "sub-license"], ["sublicense", "sub license"], ["sublicense", "sublicence"], ["MERCHANTABILITY", "MERCHANTIBILITY"],
+      ["NONINFRINGEMENT", "NON-INFRINGEMENT"], ["AS IS", "AS-IS"], ["and/or", "&/or"], ["hereby", "here-\nby"], ["hereby", "here- \r\n  by"],
+    ]) {
+      const text = MIT.replace(from, to);
+      expect(text, to).not.toBe(MIT);
+      expect(found({ license: "MIT" }, { LICENSE: text }), to).toEqual([]);
+    }
+    const apache = APACHE.replace("While redistributing", "Whilst redistributing").replace(/License/g, "Licence");
+    expect(found({ license: "Apache-2.0" }, { LICENSE: apache })).toEqual([]);
+  });
+
+  // red-first-pin: accepts the text of Apache-2.0 without its title and its numbers
+  it("accepts the text of Apache-2.0 without its title and its numbers", () => {
+    expect(found({ license: "Apache-2.0" }, { LICENSE: PARTS.slice(1).join("").replace(/^ {3}\d\. /gm, "") })).toEqual([]);
   });
 
   // red-first-pin: accepts a package whose second license file holds the text
