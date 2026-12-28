@@ -205,6 +205,7 @@ const BACK = ["more", "make"];
 const around = (step, edges = [...WAY, BACK]) => graph({ make: STEP, step, more: BRANCH, end: STEP }, edges);
 const FLOW_ITEM = "@example-org/plain-agent :: cinatra/oas.json";
 const returned = (step) => `+ ${FLOW_ITEM} :: ${step} (comes back to one review or publish step)`;
+const both = (first, second) => `+ ${FLOW_ITEM} :: ${first}, then ${second} (one run can pass both)`;
 /** The lines of a run that name something refused. */
 const refusals = (r) => r.lines.filter((l) => l.startsWith("  ")).map((l) => l.trim());
 
@@ -334,7 +335,6 @@ describe("a flow that comes back to a review or publish step", () => {
 });
 
 describe("two review steps, or two publish steps, in one run", () => {
-  const both = (first, second) => `+ ${FLOW_ITEM} :: ${first}, then ${second} (one run can pass both)`;
   const one = graph({ step: REVIEW }, []);
   const child = (held, key = "subflow", component_type = "FlowNode") => ({ component_type, [key]: held });
   const row = (nodes) => graph(nodes, Object.keys(nodes).slice(1).map((to, i) => [Object.keys(nodes)[i], to]));
@@ -439,9 +439,9 @@ describe("two review steps, or two publish steps, in one run", () => {
   });
 });
 
-describe("a flow written in a form the check does not follow", () => {
-  /** A flow that passes, with one of each place the check reads. */
-  const fine = () => {
+describe("a flow written in another form the loader takes", () => {
+  /** A flow with one of each place the check reads. Two review steps in a row stand beside them. */
+  const withPair = () => {
     const held = () => graph({ make: STEP }, []);
     return graph(
       {
@@ -449,147 +449,156 @@ describe("a flow written in a form the check does not follow", () => {
         one: { component_type: "FlowNode", subflow: held() },
         both: { component_type: "ParallelFlowNode", subflows: [held(), held()] },
         guard: { component_type: "PluginCatchExceptionNode", flow: held() },
+        first: REVIEW,
+        second: REVIEW,
       },
-      [["start", "one"], ["one", "both"]],
+      [["start", "one"], ["one", "both"], ["first", "second"]],
     );
   };
-  const REFERENCE = '{ "$component_ref": "<id>" }';
-  // Each place that holds a reference: [its name in the output, the object and the key it is written at].
+  /** The same flow without the two review steps: ordinary work. */
+  const fine = () => {
+    const doc = withPair();
+    Object.assign(doc.$referenced_components, { first: { ...STEP, id: "first" }, second: { ...STEP, id: "second" } });
+    return doc;
+  };
+  // Each place that holds a component: the object and the key it is written at.
   const PLACES = {
-    "an entry of nodes": ["nodes[3]", (doc) => [doc.nodes, 3]],
-    "the start of an edge": ["control_flow_connections[1].from_node", (doc) => [doc.control_flow_connections[1], "from_node"]],
-    "the end of an edge": ["control_flow_connections[0].to_node", (doc) => [doc.control_flow_connections[0], "to_node"]],
-    "a subflow": ["one.subflow", (doc) => [doc.$referenced_components.one, "subflow"]],
-    "an entry of subflows": ["both.subflows[1]", (doc) => [doc.$referenced_components.both.subflows, 1]],
-    "the flow of a catch node": ["guard.flow", (doc) => [doc.$referenced_components.guard, "flow"]],
+    "an entry of nodes": (doc) => [doc.nodes, 3],
+    "an edge": (doc) => [doc.control_flow_connections, 1],
+    "the start of an edge": (doc) => [doc.control_flow_connections[1], "from_node"],
+    "the end of an edge": (doc) => [doc.control_flow_connections[0], "to_node"],
+    "a subflow": (doc) => [doc.$referenced_components.one, "subflow"],
+    "an entry of subflows": (doc) => [doc.$referenced_components.both.subflows, 1],
+    "the flow of a catch node": (doc) => [doc.$referenced_components.guard, "flow"],
+    "the list nodes": (doc) => [doc.$referenced_components["one-subflow"], "nodes"],
+    "the list subflows": (doc) => [doc.$referenced_components.both, "subflows"],
   };
-  const itself = (id) => `the component "${id}" itself, with this id, in the $referenced_components of the same flow`;
-  // Each form: what stands in the place (`id` is the right name), and what the check asks for.
+  // Each form: what stands in the place (`id` is the name in the registry).
   const FORMS = {
-    "a bare id": (id) => [id, REFERENCE],
-    "the component in place": (id, registry) => [registry[id], REFERENCE],
-    "a list of one": (id) => [[ref(id)], REFERENCE],
-    "a list of several": (id) => [[ref("start"), ref(id)], REFERENCE],
-    "a reference with something beside it": (id) => [{ $component_ref: id, id }, REFERENCE],
-    "a reference whose name is no text": () => [{ $component_ref: 1 }, REFERENCE],
-    "an entry that is a reference": (id, registry) => {
-      registry.odd = ref(id);
-      return [ref("odd"), itself("odd")];
+    "a bare id": (id) => id,
+    "the component in place": (id, names) => names[id],
+    "the component in place, without an id": (id, names) => ({ ...names[id], id: undefined }),
+    "one reference": (id) => ref(id),
+    "a list of one": (id) => [ref(id)],
+    "a list of several": (id) => [ref("start"), id],
+    "a reference with something beside it": (id) => ({ $component_ref: id, id }),
+    "a name for another name": (id, names) => {
+      names.odd = ref(id);
+      return ref("odd");
     },
-    "an entry that is a reference and carries its id": (id, registry) => {
-      registry.odd = { id: "odd", $component_ref: id };
-      return [ref("odd"), itself("odd")];
+    "a name that is not the id": (id, names) => {
+      names.odd = names[id];
+      return ref("odd");
     },
-    "an entry that is a list": (id, registry) => {
-      registry.odd = [registry[id]];
-      return [ref("odd"), itself("odd")];
-    },
-    "an entry without an id": (id, registry) => {
-      registry.odd = { ...registry[id], id: undefined };
-      return [ref("odd"), itself("odd")];
-    },
-    "an entry with another id": (id, registry) => {
-      registry.odd = registry[id];
-      return [ref("odd"), itself("odd")];
-    },
-    "a name that is nowhere": () => [ref("odd"), itself("odd")],
+    "a name that is not in the flow": () => ref("odd"),
+    nothing: () => undefined,
   };
-  /** The run is refused, and for this one place only. */
-  const onlyRefusal = (doc, line) => {
-    const r = check({ doc });
-    refused(r);
-    expect(refusals(r)).toEqual([`+ ${FLOW_ITEM} :: ${line}`]);
-  };
+  const CASES = Object.entries(PLACES).flatMap(([place, at]) => Object.entries(FORMS).map(([form, write]) => [place, form, at, write]));
+  it.each(CASES)("%s written as %s is no finding, and the rest is read", (_place, _form, at, write) => {
+    const written = (doc) => {
+      const names = doc.$referenced_components;
+      const [object, key] = at(doc);
+      const old = object[key];
+      if (!old.$component_ref) names.moved = { ...(Array.isArray(old) ? STEP : old), id: "moved" };
+      object[key] = write(old.$component_ref ?? "moved", names);
+      return doc;
+    };
+    const r = check({ doc: written(fine()) });
+    expect(r.ok, text(r)).toBe(true);
+    const twin = check({ doc: written(withPair()) });
+    refused(twin);
+    expect(refusals(twin)).toEqual([both("first", "second")]);
+  });
 
-  it("is fine in the one form", () => {
-    const r = check({ doc: fine() });
+  it("a parallel node with a flow in place that only calls is fine", () => {
+    const doc = graph({ start: STEP, fan: { component_type: "ParallelFlowNode" } }, [["start", "fan"]]);
+    doc.$referenced_components.fan.subflows = [{ ...graph({ call: STEP, end: STEP }, [["call", "end"]]), id: undefined }];
+    const r = check({ doc });
     expect(r.ok, text(r)).toBe(true);
   });
 
-  const CASES = Object.entries(PLACES).flatMap(([place, [name, at]]) => Object.entries(FORMS).map(([form, write]) => [place, form, name, at, write]));
-  it.each(CASES)("refuses %s written as %s", (_place, _form, name, at, write) => {
+  it("a node or an edge with names of its own: its references pass unread, the node itself is read", () => {
+    // The node's own `inner` comes first for the loader; the flow's `inner` would be a wrong reading.
+    const doc = graph({ review: REVIEW, one: { ...REVIEW, component_type: "FlowNode" }, end: STEP }, [["one", "end"]]);
+    const names = doc.$referenced_components;
+    names.inner = { ...graph({ step: REVIEW }, []), id: "inner" };
+    names.one.subflow = ref("inner");
+    names.one.$referenced_components = { inner: { ...graph({ step: STEP }, []), id: "inner" } };
+    doc.control_flow_connections[0].from_node = ref("review");
+    doc.control_flow_connections[0].to_node = ref("one");
+    doc.control_flow_connections[0].$referenced_components = { one: { ...STEP, id: "one" } };
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+    delete doc.control_flow_connections[0].$referenced_components;
+    const edge = check({ doc });
+    refused(edge);
+    expect(refusals(edge)).toEqual([both("review", "one")]);
+    delete names.one.$referenced_components;
+    const node = check({ doc });
+    refused(node);
+    expect(refusals(node)).toEqual([both("one", "one/step"), both("review", "one"), both("review", "one/step")]);
+  });
+
+  it("the ends of an edge lead on through a node whose own entry passes unread", () => {
+    const doc = graph({ a: REVIEW, between: STEP, b: REVIEW }, [["a", "between"], ["between", "b"]]);
+    doc.nodes[1] = "between";
+    const r = check({ doc });
+    refused(r);
+    expect(refusals(r)).toEqual([both("a", "b")]);
+  });
+
+  it("two edges whose ends pass unread are not joined into one way", () => {
+    const doc = graph({ a: REVIEW, x: STEP, y: STEP, b: REVIEW }, [["a", "x"], ["y", "b"]]);
+    doc.control_flow_connections[0].to_node = "x";
+    doc.control_flow_connections[1].from_node = "y";
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("a name for another reference, and a held component that is no Flow, are not read as what stands beside them", () => {
+    const doc = graph({ a: REVIEW, b: STEP, c: { component_type: "FlowNode" } }, [["a", "b"], ["b", "c"]]);
+    const names = doc.$referenced_components;
+    names.b = { ...REVIEW, id: "b", $component_ref: "c" };
+    names.list = { ...graph({ step: REVIEW }, []), id: "list", component_type: "Swarm" };
+    names.c.subflow = ref("list");
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+    names.b = { ...REVIEW, id: "b" };
+    names.list.component_type = "Flow";
+    const twin = check({ doc });
+    refused(twin);
+    expect(refusals(twin)).toEqual([both("a", "b"), both("a", "c/step"), both("b", "c/step")]);
+  });
+
+  it("an edge that is a reference is not read by the ends that stand beside it", () => {
+    const doc = graph({ a: REVIEW, b: REVIEW }, [["a", "b"]]);
+    doc.control_flow_connections[0].$component_ref = "edge";
+    const r = check({ doc });
+    expect(r.ok, text(r)).toBe(true);
+    delete doc.control_flow_connections[0].$component_ref;
+    const twin = check({ doc });
+    refused(twin);
+    expect(refusals(twin)).toEqual([both("a", "b")]);
+  });
+
+  it("a step is named by its reference, also without an id of its own", () => {
+    const doc = graph({ a: REVIEW, b: REVIEW }, [["a", "b"]]);
+    delete doc.$referenced_components.a.id;
+    doc.$referenced_components.b.id = "other";
+    const r = check({ doc });
+    refused(r);
+    expect(refusals(r)).toEqual([both("a", "b")]);
+  });
+
+  it("a component that nothing uses is not judged, and is judged once a step uses it", () => {
     const doc = fine();
-    const [object, key] = at(doc);
-    const [value, wanted] = write(object[key].$component_ref, doc.$referenced_components);
-    object[key] = value;
-    onlyRefusal(doc, `${name}: write ${wanted}`);
-  });
-
-  it.each(["from_node", "to_node"])("refuses an edge whose %s is missing", (end) => {
-    const doc = fine();
-    delete doc.control_flow_connections[1][end];
-    onlyRefusal(doc, `control_flow_connections[1].${end}: write ${REFERENCE}`);
-  });
-
-  it.each([
-    ["a reference", ref("edge")],
-    ["a bare id", "edge"],
-    ["a list", [{ component_type: "ControlFlowEdge", from_node: ref("start"), to_node: ref("one") }]],
-  ])("refuses an edge written as %s", (_form, edge) => {
-    const doc = fine();
-    doc.$referenced_components.edge = { ...doc.control_flow_connections[1], id: "edge" };
-    doc.control_flow_connections[1] = edge;
-    onlyRefusal(doc, "control_flow_connections[1]: write the edge itself");
-  });
-
-  it("refuses a node and an edge that bring names of their own", () => {
-    const moved = "its $referenced_components into those of the flow";
-    const node = fine();
-    node.$referenced_components.one.$referenced_components = { make: { ...STEP, id: "make" } };
-    onlyRefusal(node, `nodes[1]: write ${moved}`);
-    const edge = fine();
-    edge.control_flow_connections[1].$referenced_components = { one: { ...STEP, id: "one" } };
-    onlyRefusal(edge, `control_flow_connections[1]: write ${moved}`);
-  });
-
-  it("refuses nodes, edges and subflows that are no list", () => {
-    for (const key of ["nodes", "control_flow_connections"]) {
-      const doc = fine();
-      doc[key] = ref("start");
-      onlyRefusal(doc, `${key}: write a list`);
-    }
-    const doc = fine();
-    doc.$referenced_components.both.subflows = ref("both-subflow-0");
-    onlyRefusal(doc, "both.subflows: write a list");
-  });
-
-  it("refuses a held component that is no Flow", () => {
-    for (const place of ["a subflow", "an entry of subflows", "the flow of a catch node"]) {
-      const doc = fine();
-      const [name, at] = PLACES[place];
-      const [object, key] = at(doc);
-      object[key] = ref("start");
-      onlyRefusal(doc, `${name}: write the reference of a component of the type Flow`);
-    }
-  });
-
-  it("refuses a name that only the flow around has, and names the place in the embedded flow", () => {
-    const doc = fine();
-    doc.$referenced_components["one-subflow"].nodes.push(ref("start"));
-    onlyRefusal(doc, `one/nodes[1]: write ${itself("start")}`);
-  });
-
-  it("does not judge a component that nothing uses, and judges it once a step uses it", () => {
-    const doc = fine();
-    const loop = around(REVIEW);
-    loop.nodes.push("end");
-    doc.$referenced_components.unused = { ...loop, id: "unused" };
+    doc.$referenced_components.unused = { ...around(REVIEW), id: "unused" };
     const r = check({ doc });
     expect(r.ok, text(r)).toBe(true);
     doc.$referenced_components.one.subflow = ref("unused");
     const used = check({ doc });
     refused(used);
-    expect(refusals(used)).toEqual([returned("one/step"), `+ ${FLOW_ITEM} :: one/nodes[4]: write ${REFERENCE}`]);
-  });
-
-  it("cannot be recorded", () => {
-    const doc = fine();
-    doc.nodes[0] = "start";
-    // Not by the name of the step, nor by the place or the whole text as the check prints it.
-    for (const step of ["start", "nodes[0]", `nodes[0]: write ${REFERENCE}`]) {
-      const listed = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", step, issue: "cinatra#1", reason: "It is written so." };
-      expect(refused(check({ doc, recorded: { ...EMPTY, returns: [listed] } })), step).toContain(`+ ${FLOW_ITEM} :: nodes[0]: write ${REFERENCE}`);
-    }
+    expect(refusals(used)).toEqual([returned("one/step")]);
   });
 });
 

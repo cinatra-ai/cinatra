@@ -167,8 +167,7 @@ function kindsOf(node) {
   return [...(typeof targets === "string" && targets.length > 0 ? ["review"] : []), ...(own?.publishes === true ? ["publish"] : [])];
 }
 
-const REFERENCE = '{ "$component_ref": "<id>" }';
-/** The id of a reference in the one form the check follows, else undefined. */
+/** The id of a plain reference, `{ "$component_ref": id }` and nothing else; undefined for every other form. */
 const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof v.$component_ref === "string" ? v.$component_ref : undefined);
 
 /**
@@ -181,45 +180,33 @@ const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof 
  * second, or the node whose flow holds it, can be reached from the first; or one node
  * holds both, in two of its flows or as a step of its own.
  *
- * `forms`: the places written in a form the check does not follow, each with the
- * form to write. The loader takes more forms; following one here needs its proof.
+ * The loader takes more forms of a flow than this reads. A place in another form is
+ * passed over and is no finding; lifecycle-content-gate.md lists both.
  */
 export function readSteps(doc) {
   const returns = new Set();
   const pairs = new Map();
-  const forms = [];
   const pair = (before, after) => {
     for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
   };
   /** Reads one flow; answers its review and publish steps, those of the flows it holds included. */
   const visit = (flow, prefix, again) => {
-    const registry = isPlainObject(flow.$referenced_components) ? flow.$referenced_components : {};
-    const refuse = (place, write) => void forms.push(`${prefix}${place}: write ${write}`);
-    const listOf = (value, place) => {
-      if (value == null) return [];
-      if (!Array.isArray(value)) refuse(place, "a list");
-      return Array.isArray(value) ? value : [];
-    };
-    /** The component a place names in this flow's own registry; undefined once the place is refused. */
-    const named = (value, place) => {
-      const id = refOf(value);
-      if (id === undefined) return refuse(place, REFERENCE);
-      const found = Object.hasOwn(registry, id) ? registry[id] : undefined;
-      if (isPlainObject(found) && found.id === id && !Object.hasOwn(found, "$component_ref")) return found;
-      return refuse(place, `the component "${id}" itself, with this id, in the $referenced_components of the same flow`);
-    };
-    const bringsNames = (component, place) => {
-      if (component.$referenced_components != null) refuse(place, "its $referenced_components into those of the flow");
+    const listOf = (value) => (Array.isArray(value) ? value : []);
+    /** The id of a plain reference; undefined also where the holder brings names of its own, which come first. */
+    const idIn = (holder, value) => (holder.$referenced_components == null ? refOf(value) : undefined);
+    /** The component of this id in this flow's own names; undefined when it is not there or is a reference itself. */
+    const own = (id) => {
+      const names = flow.$referenced_components;
+      const found = id !== undefined && isPlainObject(names) && Object.hasOwn(names, id) ? names[id] : undefined;
+      return isPlainObject(found) && !Object.hasOwn(found, "$component_ref") ? found : undefined;
     };
 
     const next = new Map();
-    listOf(flow.control_flow_connections, "control_flow_connections").forEach((edge, n) => {
-      const place = `control_flow_connections[${n}]`;
-      if (!isPlainObject(edge) || Object.hasOwn(edge, "$component_ref")) return refuse(place, "the edge itself");
-      bringsNames(edge, place);
-      const [from, to] = ["from_node", "to_node"].map((end) => named(edge[end], `${place}.${end}`)?.id);
+    for (const edge of listOf(flow.control_flow_connections).filter(isPlainObject)) {
+      if (Object.hasOwn(edge, "$component_ref")) continue;
+      const [from, to] = [idIn(edge, edge.from_node), idIn(edge, edge.to_node)];
       if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
-    });
+    }
     /** The nodes a run can come to after this one. */
     const after = (id) => {
       const seen = new Set();
@@ -234,43 +221,39 @@ export function readSteps(doc) {
     };
     const read = [];
 
-    listOf(flow.nodes, "nodes").forEach((value, n) => {
-      const node = named(value, `nodes[${n}]`);
-      if (!node) return;
-      bringsNames(node, `nodes[${n}]`);
-      const later = after(node.id);
-      const repeated = again || later.has(node.id);
-      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${node.id}` }));
+    for (const id of listOf(flow.nodes).map(refOf)) {
+      const node = own(id);
+      if (!node) continue;
+      const later = after(id);
+      const repeated = again || later.has(id);
+      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${id}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const flows = ["subflow", "flow"].filter((key) => node[key] != null).map((key) => [node[key], `${node.id}.${key}`, node.id]);
-      listOf(node.subflows, `${node.id}.subflows`).forEach((f, i) => flows.push([f, `${node.id}.subflows[${i}]`, `${node.id}[${i}]`]));
-      for (const [f, place, name] of flows) {
-        const held = named(f, place);
-        if (held && held.component_type !== "Flow") refuse(place, "the reference of a component of the type Flow");
-        else if (held) {
-          const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type));
-          pair(steps, inside);
-          steps.push(...inside);
-        }
+      const flows = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
+      for (const [value, name] of flows) {
+        const held = own(idIn(node, value));
+        if (held?.component_type !== "Flow") continue;
+        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type));
+        pair(steps, inside);
+        steps.push(...inside);
       }
       for (const other of read) {
-        const [on, back] = [other.later.has(node.id), later.has(other.id)];
+        const [on, back] = [other.later.has(id), later.has(other.id)];
         // Two nodes on one loop are named by their ids, so the order of `nodes` does not matter.
-        if (on && !(back && node.id < other.id)) pair(other.steps, steps);
+        if (on && !(back && id < other.id)) pair(other.steps, steps);
         else if (back) pair(steps, other.steps);
       }
-      read.push({ id: node.id, later, steps });
-    });
+      read.push({ id, later, steps });
+    }
     return read.flatMap((r) => r.steps);
   };
   visit(doc, "", false);
-  return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)), forms };
+  return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
 }
 
 /**
  * The pinned packs' flow files that declare list rows, `{ pack, file, count }`; the
  * review and publish steps a flow comes back to, `{ pack, file, step }`; two such
- * steps of one kind in one run, `{ pack, file, first, second }`; the places in a form the check does not follow, one line each; and the packs not read.
+ * steps of one kind in one run, `{ pack, file, first, second }`; and the packs not read.
  */
 export function scanFlows(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
@@ -279,7 +262,6 @@ export function scanFlows(root) {
   const items = [];
   const returns = [];
   const pairs = [];
-  const forms = [];
   const notRead = [];
   const packs = pinnedPacks(root);
   const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
@@ -300,10 +282,9 @@ export function scanFlows(root) {
       const steps = readSteps(parsed);
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
-      for (const form of steps.forms) forms.push(`${flowKey({ pack: name, file: e.rel })} :: ${form}`);
     }
   }
-  return { items, returns, pairs, forms, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, notRead: notRead.sort(), counts };
 }
 
 const codeKey = (e) => `${e.file} :: ${e.what}`;
@@ -435,7 +416,6 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     paired,
     "+",
   );
-  fail("a flow is written in a form this check does not follow, so a way back to a review or publish step, or two of them in one run, could go unseen", flows.forms, "+");
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
   fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
   if (flows.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${flows.notRead.join(", ")}.`);

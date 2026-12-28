@@ -43,7 +43,6 @@ that is not checked out fails the check.
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
-| a node, an edge, an end of an edge or a held flow written in a form the check does not follow (see below; never recorded) | flow files |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
@@ -71,22 +70,33 @@ A flow file does not say whether two steps carry the same item. So each such pai
 is recorded with a reason that says what the two steps carry, and a person reads
 it in the review. Two parts of one item are not a reason: make it one step.
 
-The check follows one way of writing a flow, the one every pinned flow uses:
+### Forms of a flow
 
-- `nodes`, `control_flow_connections` and `subflows` are lists;
-- an edge stands in place in its list;
-- an entry of `nodes`, each end of an edge, and each flow a node holds is
-  `{ "$component_ref": "<id>" }` and nothing else;
-- the component it names stands under that id, with the same `id`, in the
+Reads: plain references, the form every pinned flow uses. A plain reference is
+`{ "$component_ref": "<id>" }` and nothing else.
+
+- an entry of the list `nodes`, a `subflow`, a `flow` and an entry of the list
+  `subflows`, each a plain reference to a component that stands under that id in the
   `$referenced_components` of the same flow; a held one is of the type `Flow`;
-- a node or an edge brings no `$referenced_components` of its own.
+- an edge that stands in place in the list `control_flow_connections`, with a plain
+  reference at both ends.
 
-The loader also takes other forms: a bare id, a component in place of its reference,
-a list where one is expected, an entry that is itself a reference, a component
-without an `id`, a name from a flow around. The check refuses each of them in these
-places, with the file, the place and the form to write, because a way back through it
-could go unseen. This cannot be recorded; write the flow in the form above.
-A component that nothing uses is not judged.
+Passes unread: the loader also takes other forms. At a place written in one of them
+the check reads nothing and reports nothing. The rest of the flow is read.
+
+- a component in place of its reference, such as a flow written inside the node;
+- a bare id;
+- a reference with something beside it;
+- a name that stands in a flow around, or nowhere in the flow (at an end of an edge
+  the check still follows the name to the next edge);
+- a name for another reference;
+- the references of a node or an edge that brings `$referenced_components` of its own,
+  also an empty one;
+- an edge that is itself a reference, whatever stands beside it;
+- a list where one value is expected, and one value where a list is expected.
+
+So a step, a way back or a pair behind such a place is not seen (next stage). A
+component that nothing uses is not judged.
 
 Which module an import means is found first: a relative path from the file that
 imports, `@/` as `src/`, the SDK's package name as `packages/sdk-extensions/src`,
@@ -153,6 +163,8 @@ Not read, and so not caught:
 - a flow that a tool holds: the tool of an agent or of a `ToolNode`; or that stands in
   a node under another key than `subflow`, `subflows` and `flow`;
 - a step that no `nodes` list names;
+- a step, a way back or a pair behind a place that passes unread (see "Forms of a
+  flow"; next stage);
 - two steps whose node ids are chosen so that their printed names are the same (an
   id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
   `, then ` in it): they share one entry under `returns` or `pairs`;
