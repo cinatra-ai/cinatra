@@ -11,7 +11,8 @@ const resolveBoundTurnActor = vi.hoisted(() => vi.fn());
 const resolveProposalForReader = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync }));
 vi.mock("@cinatra-ai/agents/artifact-review-gate-store", () => ({ enforceReviewRunAccess }));
-vi.mock("@cinatra-ai/agents/publish-decision-actions", () => ({ enforcePublishDecisionAccess }));
+// By its file: the name in the package is new.
+vi.mock("../../../../packages/agents/src/publish-decision-actions", () => ({ enforcePublishDecisionAccess }));
 vi.mock("@cinatra-ai/agents/trigger-schedule-proposal-service", () => ({ resolveProposalForReader }));
 vi.mock("@/lib/lifecycle/bound-turn-actor", () => ({ resolveBoundTurnActor }));
 vi.mock("@/lib/wizard-manifest-registry", () => ({ getAllManifests: async () => [] }));

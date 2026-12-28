@@ -19,16 +19,22 @@ const versions = () =>
   runPostgresQueriesAsync.mock.calls.flatMap(([{ queries }]) =>
     queries.filter((q: { text: string }) => q.text.includes("AS changed FROM lane")).map((q: { values: unknown[] }) => q.values[2]));
 
-const add = () => {
+const add = (knownCards: string[] = []) => {
   expect(addWaitingMessage, "a message can wait").toBeTypeOf("function");
   return addWaitingMessage({
     ...lane, id: "m-1", content: { id: "m-1", content: "Hi" }, askedByUserId: "u-1", askedInOrgId: "org-1", assistant: null, behind: null,
-    knownCards: [],
+    knownCards,
   });
 };
 
 describe("a change of the waiting messages", () => {
   beforeEach(() => runPostgresQueriesAsync.mockReset());
+
+  it("stores the cards that the person had before the first message", async () => {
+    runPostgresQueriesAsync.mockResolvedValueOnce(state("7")).mockResolvedValueOnce(written(1));
+    expect(await add(["card-1"])).toBe("added");
+    expect(runPostgresQueriesAsync.mock.calls.at(-1)![0].queries.at(-1).values).toContain('["card-1"]');
+  });
 
   it("is decided again on what is there now, when somebody was faster", async () => {
     runPostgresQueriesAsync
