@@ -30,9 +30,9 @@ async function resolveActorRoleExtensionFromSession(): Promise<{
     const userId = session.user?.id ?? null;
     const orgId = session.session?.activeOrganizationId ?? null;
     const platformAdmin = isPlatformAdmin(session);
-    // Route through the canonical resolver. teamRoles is unavailable
-    // from public."teamMember" (no role column); the resolver degrades
-    // team-owned implicit grants to {read, team} — safe.
+    // Route through the canonical resolver. The stored team
+    // roles are not passed on here; without them a team-owned implicit
+    // grant is {read, team} — safe.
     const teamIds = userId && orgId
       ? (await readTeamsForUser(userId, orgId)).map((t) => t.id)
       : [];

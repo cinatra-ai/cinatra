@@ -1359,7 +1359,7 @@ export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
 };
 
-/** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
+/** Payload of a durable CRM pointer write (the crm-pointer-repair job). */
 export type CrmPointerWritePayload = {
   type: "account" | "contact";
   externalId: string;
