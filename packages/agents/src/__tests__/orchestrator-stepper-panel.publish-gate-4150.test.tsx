@@ -416,6 +416,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     if (state === "approved") {
       await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
     }
+    expect(publishStateMock, "The decision was read").toHaveBeenCalled();
     // red-first-expect: The box names the running step
     expect(titleOf(container), "The box names the running step").toBe(title);
     expect(container.textContent).toContain("Pause");
@@ -425,6 +426,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     runs("running");
     publishStateMock.mockImplementation(async () => (state === "none" ? { state } : { ...PENDING, state, deciderName: "Ana" }));
     const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
+    expect(publishStateMock, "The decision was read").toHaveBeenCalled();
     await act(async () => {
       fireEvent.click([...container.querySelectorAll("button")].find((b) => b.textContent === "Pause")!);
     });
@@ -435,27 +437,35 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     await waitFor(() => expect(titleOf(container), "The box of a paused run").toBe(title));
   });
 
-  it("an answer from before a further question that lands after the run went on brings no listed name back", async () => {
+  it("a read begun before a further question, whose answer lands after the run went on, brings no listed name back", async () => {
     runs("running");
     publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "approved", deciderName: "Ana" }));
     const { container, rerenderPanel } = await mountPanel({ initialStatus: "running", stepperSteps: [SETUP, DRAFT] });
-    await waitFor(() => expect(container.querySelector('[data-conformance-id="publish-card-approved"]')).not.toBeNull());
+    const card = () => container.querySelector('[data-conformance-id="publish-card-approved"]')?.textContent ?? "";
+    await waitFor(() => expect(card()).toContain("Ana"));
+    // The read begins while the run still works; the reads after it fail.
     let land: (() => void) | undefined;
-    publishStateMock.mockImplementationOnce(() => new Promise((done) => {
-      land = () => done({ ...PENDING, state: "approved", deciderName: "Ana" });
-    }));
     publishStateMock.mockImplementation(async () => {
       throw new Error("the card could not be read");
     });
+    publishStateMock.mockImplementationOnce(() => new Promise((done) => {
+      land = () => done({ ...PENDING, state: "approved", deciderName: "Ben" });
+    }));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(land, "The read has begun").toBeDefined();
     runs("pending_approval");
     await rerenderPanel();
-    expect(land).toBeDefined();
     runs("running");
     await rerenderPanel();
     // red-first-expect: The box after a further question
     expect(titleOf(container), "The box after a further question").toBe("Running");
+    expect(card()).toContain("Ana");
     await act(async () => land!());
-    expect(titleOf(container), "The box after a further question").toBe("Running");
+    // The late answer is taken: the card shows it, and the box still names no listed step.
+    await waitFor(() => expect(card(), "The late answer").toContain("Ben"));
+    expect(titleOf(container), "The box after the late answer").toBe("Running");
   });
 });
 
