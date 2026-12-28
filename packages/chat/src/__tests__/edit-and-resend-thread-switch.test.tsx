@@ -29,7 +29,7 @@
  */
 
 import React from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
@@ -120,13 +120,18 @@ vi.mock("../inline-agent-run-card", () => ({
 // guard sits on top of is the round-5 chain, and a stubbed chain would not have
 // the suspension point this suite exists for.
 const driveCalls: Array<{ threadId: string; messages: Array<{ role: string; content: string }> }> = [];
+/** What the assistant does with a dispatch. It returns at once unless an arm says otherwise. */
+let whileDriving: (request: { assistantId: string; signal: AbortSignal }) => Promise<void> = async () => {};
 vi.mock("../ag-ui-chat-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../ag-ui-chat-client")>();
   return {
     ...actual,
     ensureAssistantChatWireNegotiated: vi.fn(async () => true),
-    driveAssistantChatTurn: vi.fn(async (req: { threadId: string; messages: Array<{ role: string; content: string }> }) => {
+    driveAssistantChatTurn: vi.fn(async (req: {
+      threadId: string; messages: Array<{ role: string; content: string }>; assistantId: string; signal: AbortSignal;
+    }) => {
       driveCalls.push({ threadId: req.threadId, messages: req.messages });
+      await whileDriving(req);
     }),
   };
 });
@@ -287,6 +292,13 @@ function selectThread(threadId: string) {
     new CustomEvent("cinatra:chat:select", { detail: { threadId } }),
   );
 }
+
+// The page loads its list on demand. The first load compiles it, and that can take longer
+// than a wait of the first arm. So it is loaded before.
+beforeAll(async () => {
+  await import("../chat-messages-view");
+  await import("../chat-page");
+});
 
 beforeEach(() => {
   driveCalls.length = 0;
@@ -525,5 +537,32 @@ describe("the ended-uncommitted ledger does not cross a thread switch", () => {
       intentB?.removedMessageIds,
       "the edit on the switched-to thread asserted a turn that streamed in the thread the user left",
     ).toEqual(["b-u1", "b-a1"]);
+  });
+});
+
+describe("Stop on the page (cinatra#7964)", () => {
+  it("ends the reading, and tells the server which answer to stop", async () => {
+    const net = chatNetwork();
+    const view = await mountOnOriginThread();
+    let answering = "";
+    whileDriving = ({ assistantId, signal }) => {
+      answering = assistantId;
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    };
+    await editFirstUserTurn(view, "alpha question, rephrased");
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(0));
+    net.settle(0);
+    const button = await waitFor(() => {
+      const found = view.container.querySelector('button[aria-label="Stop generating"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.click(button);
+    whileDriving = async () => {};
+    const stops = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/stop"));
+    expect(stops.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [`/api/assistants/threads/${THREAD_A}/stop`, "POST", JSON.stringify({ answer: answering })],
+    ]);
+    await waitFor(() => expect(view.container.querySelector('button[aria-label="Stop generating"]')).toBeNull());
   });
 });

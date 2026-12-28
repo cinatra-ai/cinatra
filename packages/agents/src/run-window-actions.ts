@@ -51,6 +51,8 @@ export type RunWindowTurnOutcome =
       fills: RunWindowFillEntry[];
       /** True when the turn actually pressed a control of the bound card. */
       acted: boolean;
+      /** True when the answer was stopped; the screen then reads its state again. */
+      stopped?: boolean;
     }
   | { ok: false; reason: "denied" | "failed"; message: string };
 
@@ -89,6 +91,8 @@ export async function sendRunWindowTurn(input: {
   /** Files attached beside the message (cinatra#2934). Opaque refs, recorded
    *  with the person's own row so the waiting agent still gets them. */
   attachments?: readonly Record<string, unknown>[];
+  /** The page's own name for this message, to stop its answer (cinatra#7836). */
+  turnKey?: string;
 }): Promise<RunWindowTurnOutcome> {
   try {
     // Inside the try on purpose: a module that fails to load is a failure of
@@ -101,6 +105,7 @@ export async function sendRunWindowTurn(input: {
       entries: toEntries(result.entries),
       fills: result.fills.map((fill) => ({ ref: fill.ref, values: fill.values })),
       acted: result.acted,
+      stopped: result.stopped,
     };
   } catch (err) {
     // Read by NAME rather than by `instanceof`: the class lives behind the same
