@@ -343,21 +343,32 @@ describe("the look of each part, in the default theme and in the retro theme", (
   };
 
   /** Each retro rule of the tab in the style sheet, by its part. */
-  function retroRules() {
-    const css = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  function retroRules(source = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8")) {
+    const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
     const pack = '[data-theme="retro"] ';
     const rules: typeof RETRO = {};
     for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       for (const selector of selectors.split(",").map((part) => part.trim())) {
-        if (!selector.startsWith(`${pack}[data-slot="scope-`)) continue;
+        if (!selector.includes('[data-slot="scope-')) continue;
         const values = body.split(";").map((line) => line.trim()).filter(Boolean)
           .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]);
-        const part = selector.slice(pack.length);
+        // Another form of the pack condition stays whole, so it matches no key of RETRO.
+        const part = selector.startsWith(pack) ? selector.slice(pack.length) : selector;
         rules[part] = { ...rules[part], ...Object.fromEntries(values) };
       }
     }
     return rules;
   }
+
+  // The style sheet writes the pack condition in more than one form. A rule of
+  // the tab in any of them is read, so it cannot set a value past these tests.
+  it.each([
+    ':where([data-theme="retro"]) [data-slot="scope-name"]',
+    ':where([data-theme="retro"] [data-slot="scope-name"]).text-sm',
+    ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="scope-name"]',
+  ])("reads a retro rule written as %s", (selector) => {
+    expect(Object.values(retroRules(`${selector} {\n  font-size: 14px;\n}`))).toEqual([{ "font-size": "14px" }]);
+  });
 
   it("has every retro rule, and each one finds its part", () => {
     expect(retroRules()).toEqual(RETRO);
