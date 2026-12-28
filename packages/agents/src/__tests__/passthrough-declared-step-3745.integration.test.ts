@@ -1,4 +1,3 @@
-// red-first-expect: expected 403 to be 200
 /**
  * cinatra#3745 — A FLOW STEP CALLS A CONNECTOR'S TOOL WITHOUT A MODEL, ON A REAL DATABASE.
  *
@@ -6,7 +5,7 @@
  * agent's flow calls them from its own steps. The whole road is real: the passthrough route, the run and its bound
  * flow, the signed step proof, the publish check and its claim, the released decision, the argument check, the MCP
  * boundary and the single-use consumption. Doubles: the bridge token check, the actor builder (it reads the sign-in
- * tables), the artifact access check, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
+ * tables), the artifact access check, the revision reader, the audit writer, and the host's tool map, which holds only the made-up connector's registrations, recorded
  * by the host's own recording server.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
@@ -137,14 +136,23 @@ async function seedRun(flow = FLOW): Promise<Run> {
   return run;
 }
 
+type Revision = { artifactId: string; text: string; truncated?: boolean };
+const revisions = new Map<string, Revision>();
+const readRevisionText = vi.fn(async (input: { orgId: string; artifactId: string; representationRevisionId: string }) => {
+  const revision = revisions.get(input.representationRevisionId);
+  if (input.orgId !== ORG || !revision || revision.artifactId !== input.artifactId || revision.truncated) return null;
+  return { text: revision.text };
+});
+
 /** An item the run made, as the review row of the card shows it. */
-async function seedItem(runId: string): Promise<Array<{ artifactId: string; representationRevisionId: string }>> {
+async function seedItem(runId: string, cinatraCall: object = { fields: FIELDS }): Promise<Array<{ artifactId: string; representationRevisionId: string }>> {
   const [artifactId, revisionId, resourceId] = [`art-${randomUUID()}`, `rev-${randomUUID()}`, `res-${randomUUID()}`];
   await admin.query(`INSERT INTO ${S}."objects" (id, type, data, org_id) VALUES ($1, '@example/page:snapshot', '{}'::jsonb, $2)`, [artifactId, ORG]);
   await admin.query(`INSERT INTO ${S}."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
     VALUES ($1, $2, 'blob', $3, 'application/json', 1, NULL, '{}'::jsonb)`, [resourceId, ORG, `blob:${artifactId}`]);
   await admin.query(`INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
     VALUES ($1, $2, $3, $4, 1, 'file', $5)`, [revisionId, ORG, artifactId, resourceId, runId]);
+  revisions.set(revisionId, { artifactId, text: JSON.stringify({ cinatraCall }) });
   return [{ artifactId, representationRevisionId: revisionId }];
 }
 
@@ -152,7 +160,7 @@ async function seedItem(runId: string): Promise<Array<{ artifactId: string; repr
 async function card(run: Run, nodeId: string, over: { to?: "released" | "declined" | null; rows?: unknown; surfaced?: Record<string, unknown> } = {}) {
   const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId: run.id, nodeId, gateTaskId: `task-${randomUUID()}`,
     a2aContextId: run.ctx, declaredRows: (over.rows ?? ROWS) as never,
-    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: await seedItem(run.id), ...over.surfaced } });
+    surfacedValues: { site: "site-1", page: "7", fields: FIELDS, snapshot: over.surfaced?.snapshot ?? await seedItem(run.id), ...over.surfaced } });
   const to = over.to === undefined ? "released" : over.to;
   if (to) await decisions.decide(decision.id, { from: "parked", to, actor: "person-1" } as never);
   return decision.id;
@@ -214,6 +222,7 @@ beforeAll(async () => {
   type Seam = import("../artifact-review-gate-seam").ArtifactReviewGateSeam;
   const seam = (globalThis as { __cinatraArtifactReviewGateSeam?: Seam }).__cinatraArtifactReviewGateSeam!;
   seam.releaserMayReadArtifacts = async ({ orgId, userId }) => orgId === ORG && userId === "person-1";
+  seam.readRevisionText = readRevisionText;
   ({ POST } = await import("@/app/api/agents/passthrough/route"));
 }, 120_000);
 
@@ -221,7 +230,12 @@ afterAll(async () => {
   if (!HAS_DB) return;
   await endPublishDecisionSuite({ pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS ${S} CASCADE`, priorSchema: PRIOR_SCHEMA });
 });
-beforeEach(() => { h.calls.length = 0; h.fail = false; });
+beforeEach(() => {
+  h.calls.length = 0;
+  h.fail = false;
+  revisions.clear();
+  readRevisionText.mockClear();
+});
 
 describe.skipIf(!HAS_DB)("a tool declared \"read\"", () => {
   it("is served to the step of the running agent that calls it, and uses no decision", async () => {
@@ -355,18 +369,69 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       "passthrough_step_argument_not_shown");
   });
 
-  it("refuses a value the card did not show unless a code step read it beside a shown item", async () => {
-    for (const [id, over] of [
-      // From a model step, and from a step that echoes its input.
-      ["write_model", {}], ["write_echo", {}],
-      // No row of stored items, a row whose item the run did not make, and a text value with no row of its own.
-      ["write_page", { rows: ROWS.slice(0, 2) }],
-      ["write_page", { surfaced: { snapshot: [{ artifactId: "art-x", representationRevisionId: "rev-x" }] } }],
-    ] as const) {
-      const run = await seedRun();
-      const decision = await card(run, id, over);
-      await expectRefused(run, await call(run, { step: id, tool: "example_page_write", decision }), "passthrough_step_argument_not_shown");
+  it.each(["write_model", "write_echo"])("serves the approved value regardless of the source of %s", async (step) => {
+    const run = await seedRun();
+    const decision = await card(run, step);
+    const answer = await call(run, { step, tool: "example_page_write", decision });
+    // red-first-expect: a matching revision supplies the input regardless of its source
+    expect(answer.status, "a matching revision supplies the input regardless of its source").toBe(200);
+    expect(h.calls).toEqual([{ tool: "example_page_write", input: REACHED }]);
+    expect(readRevisionText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["different value", "cut off", "failed read", "match off the card"])("refuses an unsupported value (%s)", async (reason) => {
+    const run = await seedRun();
+    const snapshot = await seedItem(run.id);
+    const pin = snapshot[0]!;
+    const revision = revisions.get(pin.representationRevisionId)!;
+    if (reason === "cut off") revision.truncated = true;
+    else if (reason === "failed read") revisions.delete(pin.representationRevisionId);
+    else revision.text = JSON.stringify({ cinatraCall: { fields: { ...FIELDS, title: "Other" } } });
+    const extra = reason === "match off the card" ? await seedItem(run.id) : [];
+    const decision = await card(run, "write_page", { surfaced: { snapshot, extra } });
+    const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
+    // red-first-expect: only the complete revision on the card can supply fields
+    expect(answer.body.code, "only the complete revision on the card can supply fields").toBe("passthrough_step_argument_not_shown");
+    await expectRefused(run, answer, "passthrough_step_argument_not_shown");
+    expect(readRevisionText).toHaveBeenCalledExactlyOnceWith({ orgId: ORG, ...pin });
+  });
+
+  it("reads each shown revision once and can match after an unavailable item", async () => {
+    const run = await seedRun();
+    const [missing] = await seedItem(run.id);
+    const [matching] = await seedItem(run.id);
+    revisions.delete(missing!.representationRevisionId);
+    const decision = await card(run, "write_page", {
+      rows: [...ROWS, { label: "More", kind: "artifacts", input: "more" }],
+      surfaced: { snapshot: [missing], more: [missing, matching] },
+    });
+    const answer = await call(run, { step: "write_page", tool: "example_page_write", decision });
+    expect(answer.status).toBe(200);
+    // red-first-expect: each distinct shown revision is read once
+    expect(readRevisionText, "each distinct shown revision is read once").toHaveBeenCalledTimes(2);
+    expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...missing });
+    expect(readRevisionText).toHaveBeenCalledWith({ orgId: ORG, ...matching });
+  });
+
+  it("refuses undrawn fields without an items row or with an item from another run", async () => {
+    const run = await seedRun();
+    const other = await seedRun();
+    for (const over of [{ rows: ROWS.slice(0, 2) }, { surfaced: { snapshot: await seedItem(other.id) } }]) {
+      const decision = await card(run, "write_page", over);
+      await expectRefused(run, await call(run, { step: "write_page", tool: "example_page_write", decision }),
+        "passthrough_step_argument_not_shown");
     }
+    expect(readRevisionText).not.toHaveBeenCalled();
+  });
+
+  it("reads no revision when every input is drawn", async () => {
+    const run = await seedRun();
+    const decision = await card(run, "write_page", {
+      rows: [...ROWS, { label: "Fields", input: "fields" }], surfaced: { fields: "draft" },
+    });
+    const input = { ...SENT, fieldsJson: rendered("draft") };
+    expect((await call(run, { step: "write_page", tool: "example_page_write", decision, input })).status).toBe(200);
+    expect(readRevisionText).not.toHaveBeenCalled();
   });
 
   it("refuses an argument written in a form the host cannot read, and a tool the host would have to fill", async () => {
@@ -375,13 +440,16 @@ describe.skipIf(!HAS_DB)("a tool declared \"publishing\"", () => {
       "passthrough_step_argument_unreadable");
     await expectRefused(run, await call(run, { step: "write_bound", tool: "example_page_bound", decision: await card(run, "write_bound") }),
       "passthrough_step_declaration_refused");
-    const big = await card(run, "write_page", { surfaced: { fields: { id: 9007199254740993 } } });
+    const fields = { id: 9007199254740993 };
+    const big = await card(run, "write_page", { surfaced: { fields, snapshot: await seedItem(run.id, { fields }) } });
     await expectRefused(run, await call(run, { step: "write_page", tool: "example_page_write", decision: big }), "passthrough_step_argument_unreadable");
   });
 
   it("arguments the tool's schema refuses do not use the release", async () => {
     const run = await seedRun();
-    const decision = await card(run, "write_page", { rows: [ROWS[1], ROWS[2]], surfaced: { site: "" } });
+    const decision = await card(run, "write_page", { rows: [ROWS[1], ROWS[2]], surfaced: {
+      site: "", snapshot: await seedItem(run.id, { site: "", fields: FIELDS }),
+    } });
     await expectRefused(run, await call(run, { step: "write_page", tool: "example_page_write", decision, input: { ...SENT, site: "" } }),
       "passthrough_step_arguments_invalid");
   });

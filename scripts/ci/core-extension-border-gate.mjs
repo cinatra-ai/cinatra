@@ -288,6 +288,8 @@
 //
 // LOCAL FUNCTIONS (cinatra#7326): read the names of functions that a file does not export.
 //
+// PERMITTED VALUES (cinatra#7326): read the strings a schema or a top-level constant list permits.
+//
 // IMPORTS (cinatra#7326): the TypeScript compiler says which file an import names.
 //
 // COMMENTS ARE NOT CODE. Text scans use maskComments to preserve line numbers.
@@ -5879,6 +5881,7 @@ export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
+export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -5913,6 +5916,12 @@ function positionFinding({ rule, file, line, label, message, suffix = "" }, name
 // With a scheme or without one: `https://…`, `wss://…`, `//…`.
 const WEB_LINK_RE = /^(?:[a-z][a-z\d+.-]*:)?\/\//i;
 
+/** A plain string that can be a name: no whitespace and no web link. Else null. */
+function nameValue(node) {
+  const value = plainStringValue(node);
+  return value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value) ? value : null;
+}
+
 /** One finding for a constant's name and one for its value, whatever another rule reports there. */
 function moduleConstantFindings(file, sf, combined, baselineKeys) {
   const out = [];
@@ -5928,8 +5937,8 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
       }, names, baselineKeys));
     };
     add(`constant ${name}`, name);
-    const value = plainStringValue(init);
-    if (value !== null && !/\s/.test(value) && !WEB_LINK_RE.test(value)) add(`value of constant ${name}`, value);
+    const value = nameValue(init);
+    if (value !== null) add(`value of constant ${name}`, value);
   }
   return out;
 }
@@ -5975,6 +5984,75 @@ function localFunctionFindings(file, text, sf, combined, baselineKeys) {
   return out;
 }
 
+/** The members of a list as written: `[…]`, `new Set([…])` or `Object.freeze([…])`. */
+function listMembers(node) {
+  const n = unwrap(node);
+  if (!n) return [];
+  if (ts.isArrayLiteralExpression(n)) return n.elements;
+  const callee = ts.isNewExpression(n) || ts.isCallExpression(n) ? n.expression.getText() : "";
+  const holder = ts.isNewExpression(n) ? callee === "Set" : callee === "Object.freeze";
+  return holder ? listMembers(n.arguments?.[0]) : [];
+}
+
+const SCHEMA_DATA = new Set(["examples", "default", "const", "enum"]);
+const SCHEMA_PLACES = new Set(["items", "anyOf", "oneOf", "allOf"]);
+const SCHEMA_MAPS = new Set(["properties", "$defs"]);
+
+/** Is this object a JSON schema? It has a `type`, or it stands directly at a keyword that takes
+ *  schemas. Example data, a default, `const` and the members of an `enum` are data, not schemas. */
+function isJsonSchema(object) {
+  const holder = (node) => {
+    let n = node.parent;
+    while (ts.isArrayLiteralExpression(n) || unwrap(n) !== n) n = n.parent;
+    return ts.isPropertyAssignment(n) ? n : null;
+  };
+  // Under `properties` and `$defs` a key is a free name, no keyword.
+  const named = (property) => SCHEMA_MAPS.has(holder(property.parent)?.name.text);
+  for (let n = object.parent; n && !ts.isFunctionLike(n); n = n.parent) {
+    if (ts.isPropertyAssignment(n) && SCHEMA_DATA.has(n.name.text) && !named(n)) return false;
+  }
+  if (object.properties.some((p) => p.name?.text === "type")) return true;
+  const place = holder(object);
+  return place !== null && (SCHEMA_PLACES.has(place.name.text) || named(place));
+}
+
+/** One finding per name in a string that a schema or a top-level constant list permits. A schema that
+ *  takes its list by name is covered at the list. */
+function permittedValueFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const add = (place, node) => {
+    const value = nameValue(node);
+    const label = `${place} value ${value}`;
+    if (value === null || seen.has(label)) return;
+    seen.add(label);
+    const names = positionMatches(value, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_PERMITTED_VALUE_RULE, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      label, message: "core permits a value named after an outside vendor",
+    }, names, baselineKeys));
+  };
+  for (const { decl } of moduleLevelConsts(sf)) {
+    for (const member of listMembers(decl.initializer)) add(`list ${decl.name.text}`, member);
+  }
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length) {
+      let root = n.expression.expression;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+      if (ts.isIdentifier(root) && root.text === "z") {
+        const method = n.expression.name.text;
+        if (method === "literal" || method === "default") add("schema", n.arguments[0]);
+        if (method === "literal" || method === "enum") for (const member of listMembers(n.arguments[0])) add("schema", member);
+      }
+    } else if (ts.isPropertyAssignment(n) && n.name.text === "enum" && isJsonSchema(n.parent)) {
+      for (const member of listMembers(n.initializer)) add("schema", member);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
@@ -5982,6 +6060,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
+  out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -6393,6 +6472,7 @@ export const KNOWN_RULES = new Set([
   "vendor-named-module-import",
   "vendor-name-in-module-constant",
   "vendor-name-in-local-function",
+  "vendor-name-in-permitted-value",
   // cinatra#7328, stages 1 through 5.
   "vendor-name-in-stack-file",
   "vendor-client-in-bundle-externals",
