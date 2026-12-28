@@ -9782,6 +9782,11 @@ describe("core/extension border — more vendor name positions", () => {
     "packages/skills/src/repository-package-intake.ts::value of constant GITHUB_ROAD_HOST carries github",
     "src/lib/supplied-package-install.ts::value of constant ARCHIVE_HOST carries github",
   ].map((key) => `${CONSTANT}::${key}`);
+  // Core keeps skills in a chosen repository: the source of a skill, and the tool that installs one.
+  const permittedCalls = [
+    "packages/skills/src/skill-source.ts::argument github: of startsWith carries github",
+    "packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github",
+  ].map((key) => `${ARGUMENT}::${key}`);
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -9793,7 +9798,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !archiveHosts.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !archiveHosts.includes(key) && !permittedCalls.includes(key))).toEqual([]);
     }
   }, 120_000);
 

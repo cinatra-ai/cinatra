@@ -4032,12 +4032,12 @@
     {
       "rule": "vendor-name-in-call-argument",
       "key": "packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github",
-      "reason": "A call of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "The name of core's tool that installs skills from a repository. It stays in core: copying skills from and to a chosen repository is core's own function (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-call-argument",
       "key": "packages/skills/src/skill-source.ts::argument github: of startsWith carries github",
-      "reason": "A call of core's own client of one source host. It stood in core when this rule landed (cinatra#7326). cinatra#5069 removes it."
+      "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
     },
     {
       "rule": "vendor-name-in-call-argument",
