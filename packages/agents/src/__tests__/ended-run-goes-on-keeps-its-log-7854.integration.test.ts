@@ -45,17 +45,27 @@ vi.mock("../run-wait-notifier", async (orig) => ({
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
 
-/** Holds the next change of the expiry of this kind back, as a slow process does. */
-const slow = vi.hoisted(() => ({ next: null as "keep" | "expire" | null, go: null as (() => void) | null }));
+/** Holds the next change of the expiry of this kind back, as a slow process does. `landed` is the expiry it left. */
+const slow = vi.hoisted(() => ({
+  next: null as "keep" | "expire" | null,
+  go: null as (() => void) | null,
+  landed: null as number | null,
+  /** Every change that is done, in order. */
+  done: [] as string[],
+}));
 // The module itself, not the package: loading the package loads the run transition too, with the real functions.
 vi.mock("../../../a2a/src/event-log", async (orig) => {
   const actual = await orig<typeof import("../../../a2a/src/event-log")>();
   const held = (kind: "keep" | "expire", change: (runId: string) => Promise<void>) => async (runId: string) => {
-    if (slow.next === kind) {
+    const late = slow.next === kind;
+    if (late) {
       slow.next = null;
       await new Promise<void>((go) => (slow.go = go));
     }
     await change(runId);
+    // Read before the caller goes on, so before anything can correct it.
+    if (late) slow.landed = await redis.ttl(logKey(runId));
+    slow.done.push(`${kind} ${runId}`);
   };
   return { ...actual, keepRunStream: held("keep", actual.keepRunStream), expireRunStream: held("expire", actual.expireRunStream) };
 });
@@ -74,6 +84,16 @@ const waitForTtl = (runId: string, check: (ttl: number) => void) =>
 
 async function statusOf(runId: string) {
   return (await admin.query(`SELECT status FROM ${S}.agent_runs WHERE id = $1`, [runId])).rows[0].status;
+}
+
+/** Lets the change held back go, and waits until it has reached the store. */
+async function letGo(): Promise<number> {
+  slow.landed = null;
+  slow.go!();
+  return vi.waitFor(() => {
+    if (slow.landed === null) throw new Error("the change held back is not done");
+    return slow.landed;
+  }, { timeout: 3_000, interval: 5 });
 }
 
 /** A run that asked its question and then ended: its log has the expiry of an ended run. */
@@ -157,9 +177,10 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     slow.next = "keep";
     await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
     await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
-    slow.go!();
-    await new Promise((done) => setTimeout(done, 300));
-    expect(await redis.ttl(logKey(runId))).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(slow.done.filter((change) => change === `expire ${runId}`)).toHaveLength(2));
+    // The late change took the expiry away, and then it is set again.
+    expect(await letGo()).toBe(NO_EXPIRY);
+    await waitForTtl(runId, (ttl) => expect(ttl).toBeGreaterThan(0));
   });
 
   it("a run that goes on again is kept, also when the change of the stop before comes last", async () => {
@@ -169,9 +190,10 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     slow.next = "expire";
     await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
     await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
-    slow.go!();
-    await new Promise((done) => setTimeout(done, 300));
-    expect(await redis.ttl(logKey(runId))).toBe(NO_EXPIRY);
+    await vi.waitFor(() => expect(slow.done.filter((change) => change === `keep ${runId}`)).toHaveLength(2));
+    // The late change set the expiry, and then it is taken away again.
+    expect(await letGo()).toBeGreaterThan(0);
+    await waitForTtl(runId, (ttl) => expect(ttl).toBe(NO_EXPIRY));
   });
 
   it("Retry works when the log is gone already, and the new log has no expiry", async () => {
@@ -179,6 +201,7 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     await redis.del(logKey(runId));
     expect(await resetAgentRun({ runId })).toEqual({ ok: true });
     expect(await statusOf(runId)).toBe("pending_input");
+    await vi.waitFor(() => expect(slow.done).toContain(`keep ${runId}`));
     expect(await redis.ttl(logKey(runId))).toBe(NO_LOG);
     await log.xaddRunEvent(runId, QUESTION);
     expect(await redis.ttl(logKey(runId))).toBe(NO_EXPIRY);
