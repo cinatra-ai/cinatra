@@ -68,9 +68,9 @@ afterEach(() => {
 
 describe("registerArtifactExtensionSkillsForPackage — owning kinds", () => {
   it("registers a kind:artifact package's co-located bundle (pre-extraction)", async () => {
-    writePkg("pdf-artifact", "@cinatra-ai/pdf-artifact", "artifact", ["pdf-matcher"]);
-    registerColocatedMock.mockResolvedValue(["@cinatra-ai/pdf-artifact:pdf-matcher"]);
-    await expect(registerArtifactExtensionSkillsForPackage("@cinatra-ai/pdf-artifact")).resolves.toBe(1);
+    writePkg("paged-file-artifact", "@cinatra-ai/paged-file-artifact", "artifact", ["pdf-matcher"]);
+    registerColocatedMock.mockResolvedValue(["@cinatra-ai/paged-file-artifact:pdf-matcher"]);
+    await expect(registerArtifactExtensionSkillsForPackage("@cinatra-ai/paged-file-artifact")).resolves.toBe(1);
   });
 
   it("registers a kind:skill PROVIDER package (post-extraction) — the P1 this closes", async () => {
@@ -90,7 +90,7 @@ describe("registerArtifactExtensionSkillsForPackage — owning kinds", () => {
   });
 
   it("an unknown package name registers nothing (never throws)", async () => {
-    writePkg("pdf-artifact", "@cinatra-ai/pdf-artifact", "artifact", ["pdf-matcher"]);
+    writePkg("paged-file-artifact", "@cinatra-ai/paged-file-artifact", "artifact", ["pdf-matcher"]);
     await expect(registerArtifactExtensionSkillsForPackage("@cinatra-ai/nope")).resolves.toBe(0);
     expect(registerColocatedMock).not.toHaveBeenCalled();
   });

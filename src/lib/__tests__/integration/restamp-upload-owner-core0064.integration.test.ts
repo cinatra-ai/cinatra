@@ -65,7 +65,7 @@ async function seed(row: SeedRow): Promise<string> {
      VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)`,
     [
       id,
-      row.type ?? "@cinatra-ai/pdf-artifact:pdf",
+      row.type ?? "@example/paged-file-artifact:pdf",
       JSON.stringify(data),
       row.orgId,
       row.ownerLevel,

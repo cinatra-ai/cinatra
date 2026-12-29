@@ -12,12 +12,12 @@ import {
 //
 // The umbrella `${extension}:artifact` (#1824) is retired; a binding names the
 // EXACT declared type it materializes into (symmetric with cinatra.produces).
-// email-artifacts is the canonical MULTI-claim pack:
+// The fixture is a pack with SEVERAL claims:
 //   artifact-safe: email:body, email:sent-email, email:received-reply
 //   projection:none (NOT artifact-safe): email:recipient
 // ---------------------------------------------------------------------------
 
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 const EMAIL_ARTIFACT_SAFE = [
   "@cinatra-ai/email:body",
   "@cinatra-ai/email:sent-email",
@@ -133,7 +133,7 @@ describe("collectArtifactBindingsFromOasDocument — objectTypeId × produces ag
   });
 });
 
-describe("resolveArtifactBindingObjectType — the email-artifacts→email:body proof", () => {
+describe("resolveArtifactBindingObjectType — the letter-artifacts→email:body proof", () => {
   it("resolves an explicit binding objectTypeId to that declared type", () => {
     const r = resolveArtifactBindingObjectType({
       extension: EMAIL_EXT,
@@ -163,7 +163,7 @@ describe("resolveArtifactBindingObjectType — the email-artifacts→email:body 
 
   it("single-claim pack resolves from {extension} alone (fallback)", () => {
     const r = resolveArtifactBindingObjectType({
-      extension: "@cinatra-ai/linkedin-artifacts",
+      extension: "@example/social-note-artifacts",
       declaredArtifactSafeTypeIds: ["@cinatra-ai/linkedin:post-draft"],
     });
     expect(r).toEqual({
@@ -185,7 +185,7 @@ describe("resolveArtifactBindingObjectType — the email-artifacts→email:body 
 
   it("FAILS CLOSED when the extension declares no artifact-safe type", () => {
     const r = resolveArtifactBindingObjectType({
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       declaredArtifactSafeTypeIds: [],
     });
     expect(r.ok).toBe(false);

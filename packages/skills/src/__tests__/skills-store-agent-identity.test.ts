@@ -83,9 +83,9 @@ describe("deriveContextFromLegacy — agent vendor/name (cinatra#537)", () => {
   });
 
   it("keeps first-party agents resolving to vendor=cinatra-ai", () => {
-    const ctx = deriveContextFromLegacy("agent", "@cinatra-ai/author-agent", undefined, "pii-check");
+    const ctx = deriveContextFromLegacy("agent", "@cinatra-ai/flow-author-agent", undefined, "pii-check");
     expect(ctx.vendor).toBe("cinatra-ai");
-    expect(ctx.package).toBe("author-agent");
+    expect(ctx.package).toBe("flow-author-agent");
   });
 
   it("leaves vendor null for a flat slug with no vendor (no hyphen mis-split)", () => {

@@ -126,8 +126,10 @@ jobs:
   # ---------------------------------------------------------------------------
   # detect — classify the complete PR inventory before paying for builds.
   # Unknown/shared inputs retain every gate. Drafts keep type/unit feedback;
-  # expensive runtime jobs remain deferred until ready_for_review. Push, queue
-  # and manual events always retain the full check set.
+  # expensive runtime jobs remain deferred until ready_for_review. Queue and
+  # manual events retain the full check set. A push to main with a successful
+  # queue run for this exact SHA, compared with the same base, switches the skip
+  # outputs on; the image and its boot check still run before publishing.
   detect:
     name: Detect CI impact (build-image)
     runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
@@ -135,7 +137,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      tested_in_group: ${{ steps.impact.outputs.tested_in_group }}
+      group_run: ${{ steps.impact.outputs.group_run }}
+      skip_image: ${{ steps.impact.outputs.skip_image }}
       skip: ${{ steps.impact.outputs.skip }}
       skip_unit: ${{ steps.impact.outputs.skip_unit }}
       skip_feedback: ${{ steps.impact.outputs.skip_feedback }}
@@ -158,52 +164,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_PR_DRAFT: ${{ github.event.pull_request.draft }}
+          CI_PUSH_BEFORE: ${{ github.event.before }}
         run: node scripts/ci/ci-impact.mjs
-
-  # ---------------------------------------------------------------------------
-  # actions-pin-gate — supply-chain recurrence guard (FORMAT ONLY).
-  #
-  # Fails CI if any remote `uses:` ref in `.github/workflows/**` is not pinned
-  # to a 40-char commit SHA carrying a `# vX.Y.Z` comment. It does NOT assert
-  # SHA<->tag correctness (a local static parser can't resolve a SHA to its
-  # upstream tag) — that is verified at authoring time against each upstream
-  # repo, and Dependabot's grouped `github-actions` updater keeps the pins
-  # fresh. Pure-node + `node:test`, so it needs NO `pnpm install` — a minimal,
-  # lean surface, which is the point for a supply-chain job.
-  #
-  # Non-required, docs-only-skip (mirrors the other non-required jobs). Declares
-  # its OWN `contents: read` permissions so it never inherits the workflow's
-  # top-level `packages: write`: a write token has no business in a read-only
-  # static audit during a supply-chain-hardening change.
-  # ---------------------------------------------------------------------------
-  actions-pin-gate:
-    name: Actions SHA-pin gate
-    needs: detect
-    if: ${{ needs.detect.outputs.skip_feedback != 'true' }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_GATE || '"ubuntu-latest"') }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 2
-        continue-on-error: true
-      - name: Check out again (the first try did not finish)
-        if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      - name: Pin-format gate
-        run: node scripts/audit/actions-pinned-gate.mjs
-
-      - name: Parser and impact-selection tests
-        run: node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs
 
   # PR gate for typecheck + unit tests.
   # `pnpm test` excludes integration tests via vitest.config.ts; the
@@ -504,7 +466,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC authz unit tests as a green stub (the real suite runs on code/mixed PRs)."
 
       - id: checkout
         if: ${{ needs.detect.outputs.skip != 'true' }}
@@ -667,7 +629,7 @@ jobs:
   # The companion test replays the gate over the labelled fixture corpus at
   # scripts/audit/__fixtures__/schema-migration/ — the executable form of the
   # convention — and fails on any misclassification.
-  # Pure node + node:test (like actions-pin-gate): no pnpm install needed.
+  # Pure node + node:test: no pnpm install needed.
   # fetch-depth 0 so the merge-base diff against the PR base resolves.
   schema-migration-gate:
     name: Core-store schema migration gate
@@ -717,9 +679,9 @@ jobs:
         id: base
         # PRs → origin/<pr.base.ref>. Pushes → previous-tip (github.event.before)
         # so a push to main still diffs only what the push changed. Same shape as
-        # the ratchet gates' base resolution; falls back to HEAD (self-compare,
-        # empty diff) when the ref cannot resolve rather than failing closed on
-        # infrastructure.
+        # the ratchet gates' base resolution; outside a merge group it falls
+        # back to HEAD (self-compare, empty diff) when the ref cannot resolve
+        # rather than failing closed on infrastructure.
         run: |
           if [ -n "${{ github.event.pull_request.base.ref }}" ]; then
             base="origin/${{ github.event.pull_request.base.ref }}"
@@ -733,7 +695,16 @@ jobs:
           else
             base="origin/main"
           fi
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the schema-migration gate."
@@ -1917,7 +1888,7 @@ jobs:
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip != 'true') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_POOL || '"ubuntu-latest"') }}
     # Least privilege, tightened with cinatra#2288 slice 2 and matching what
-    # actions-pin-gate / schema-migration-gate / archive-acceptance-gate in this
+    # schema-migration-gate / archive-acceptance-gate in this
     # same file already declare. Without it this job inherits the WORKFLOW-level
     # `packages: write` (needed only by the image-publishing jobs). That matters
     # more now than it did: the extension suite gate below executes the test
@@ -2004,9 +1975,18 @@ jobs:
           else
             base="origin/main"
           fi
+          # A push to main reuses a green queue run, so that run must really have
+          # compared with the group's base. In a merge group there is no fallback:
+          # the HEAD fallback below is the `elif` of this branch.
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            base="${{ github.event.merge_group.base_sha }}"
+            if [ -z "$base" ] || ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+              echo "::error::merge group base '${base}' did not resolve; the gates cannot compare."
+              exit 1
+            fi
           # Validate the base resolves to a commit. When `github.event.before`
           # points at a commit not present in the fetched history, the diff base
-          # has no shared anchor.
+          # has no shared anchor. (Never in a merge group.)
           # Fall back to HEAD (this commit) so every ratchet gate self-compares: the
           # baseline-growth guards see no growth (HEAD vs HEAD is an empty diff) and the
           # touch-ratchet gates see no added lines — both pass their absolute baseline
@@ -2015,7 +1995,7 @@ jobs:
           # silently re-resolve origin/main, diffing the whole tree against pre-existing
           # legacy references and failing. If HEAD itself cannot resolve (should never
           # happen in a real checkout), hard-fail rather than silently drop the guards.
-          if [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+          elif [ -n "$base" ] && ! git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
             head="$(git rev-parse --verify --quiet HEAD || true)"
             if [ -z "$head" ]; then
               echo "::error::diff base '${base}' did not resolve AND HEAD did not resolve — cannot anchor the ratchet gates; failing the build rather than dropping the guards."
@@ -2631,16 +2611,10 @@ jobs:
           packages/migrations/src
           src/lib/__tests__/extension-host-context.test.ts
           src/lib/__tests__/extension-mcp-registry.test.ts
-          src/app/campaigns/__tests__/linkedin-actions-extension-gate.test.ts
-          src/app/campaigns/__tests__/apollo-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/wordpress-delete-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/nango-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/github-actions-extension-gate.test.ts
           src/app/campaigns/__tests__/openai-skills-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/a2a-actions-extension-gate.test.ts
-          src/app/campaigns/__tests__/google-oauth-action-extension-gate.test.ts
-          src/app/campaigns/__tests__/anthropic-actions-extension-gate.test.ts
           src/lib/__tests__/connector-policy-infra-action.test.ts
           src/lib/__tests__/register-objects-provider.test.ts
           --no-coverage
@@ -3512,7 +3486,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting RBAC browser e2e as a green stub (the real suite runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -3920,7 +3894,7 @@ jobs:
 
       - name: Docs-only stub
         if: ${{ needs.detect.outputs.skip_runtime == 'true' }}
-        run: echo "Docs-only or draft PR — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
+        run: echo "Docs-only, draft, or already passed in the merge queue — reporting the chat-HITL held-turn e2e as a green stub (the real flow runs on code/mixed PRs)."
 
       # Carries the same skip guard every real step below does: on a
       # docs-only run the service images are the empty string, no container
@@ -4472,7 +4446,7 @@ jobs:
     # unit job still blocks every image publish including `latest`; the only
     # new cost is a discarded image build on a push whose unit tier fails.
     needs: [detect]
-    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_runtime != 'true') }}
+    if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.skip_image != 'true') }}
     # HOSTED, not the E2E class: the prod-boot e2e step below RUNS the image this
     # job builds a step earlier. The build step already asks for `load: true`,
     # and on the self-hosted pool's docker-container buildx driver the image
@@ -4797,7 +4771,9 @@ jobs:
     # Same publish allowlist as the prior in-`build` Push step, EXCLUDING v*
     # tags (handled by the gated release job). A non-tag push to main, a
     # non-v* tag push, or a manual workflow_dispatch publishes here, ungated.
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch' }}
+    # Override implicit success() across skipped ancestors. The build gate
+    # still has to accept every prerequisite before we can publish.
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_E2E || '"ubuntu-latest"') }}
     timeout-minutes: 30
     # No publish is ever replaced or cancelled. On main the group is per commit

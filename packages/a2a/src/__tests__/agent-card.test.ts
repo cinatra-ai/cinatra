@@ -25,7 +25,7 @@ function makeTemplate(overrides: Partial<AgentTemplateRecord> & { hitlScreens?: 
     executionMode: "agentic",
     type: "leaf",
     taskSpec: null,
-    packageName: "@cinatra-ai/email-outreach-agent",
+    packageName: "@example/outreach-agent",
     packageVersion: "1.2.0",
     currentVersionId: null,
     createdAt: new Date("2026-01-01T00:00:00Z"),
@@ -92,7 +92,7 @@ describe("buildAgentCard", () => {
 
   it("Test 2: single template with all fields produces matching skill entry", () => {
     const template = makeTemplate({
-      hitlScreens: ["@cinatra-ai/email-delivery-agent:send-confirmation"],
+      hitlScreens: ["@example/letter-delivery-agent:send-confirmation"],
     });
     const versions = [makeVersion("1.0.0"), makeVersion("1.1.0"), makeVersion("1.2.0")];
 
@@ -108,8 +108,8 @@ describe("buildAgentCard", () => {
     expect(skill.description).toBe("Send outbound email campaigns");
     expect(skill.operativeVersion).toBe("1.2.0");
     expect(skill.supportedVersions).toEqual(["1.0.0", "1.1.0", "1.2.0"]);
-    expect(skill.hitlScreens).toEqual([{ id: "@cinatra-ai/email-delivery-agent:send-confirmation", schema: {} }]);
-    expect(skill.packageName).toBe("@cinatra-ai/email-outreach-agent");
+    expect(skill.hitlScreens).toEqual([{ id: "@example/letter-delivery-agent:send-confirmation", schema: {} }]);
+    expect(skill.packageName).toBe("@example/outreach-agent");
     expect(skill.inputModes).toEqual(["text"]);
     expect(skill.outputModes).toEqual(["text"]);
   });
@@ -208,7 +208,7 @@ describe("buildAgentCard", () => {
 
   it("Test 10: deterministic output — identical input → identical JSON.stringify", () => {
     const template = makeTemplate({
-      hitlScreens: ["@cinatra-ai/email-delivery-agent:send-confirmation"],
+      hitlScreens: ["@example/letter-delivery-agent:send-confirmation"],
     });
     const versions = [makeVersion("1.0.0"), makeVersion("1.2.0")];
     const input = {
