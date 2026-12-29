@@ -334,6 +334,7 @@
     "test:lifecycle-c-w2": "vitest run --config vitest/integration/3026.config.ts --no-coverage",
     "test:loopback-peer": "vitest run --config vitest/integration/loopback-peer.config.ts --no-coverage",
     "test:lifecycle-c-w3": "vitest run --config vitest/integration/3027.config.ts --no-coverage",
+    "test:outside-answer-save": "vitest run --config vitest/integration/7877.config.ts --no-coverage",
     "test:connection-use-for-call": "vitest run --config vitest/integration/7169.config.ts --no-coverage",
     "test:lifecycle-c-w4": "vitest run --config vitest/integration/3028.config.ts --no-coverage && pnpm test:typed-promotion-real-writer && pnpm test:connector-behaviour && pnpm test:connection-use-for-call",
     "test:lifecycle-c-w4-object-backed": "vitest run --config vitest/integration/3028.config.ts --no-coverage",

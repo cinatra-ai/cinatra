@@ -146,6 +146,9 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     // the mention flipped to handled + the reply turn appended
     const userMsg = written.messages?.find((m) => m.id === "m1");
     expect((userMsg?.mentionState as Record<string, string>)[ASSISTANT]).toBe("handled");
+    // The answer says whose it is and which message it answers (cinatra#7877).
+    // red-first-expect: to match object
+    expect(written.messages?.at(-1)).toMatchObject({ authorUserId: ASSISTANT, answerTo: userMsg?.id });
     expect(written.messages?.some((m) => m.role === "assistant" && m.content === "here you go")).toBe(true);
   });
 });

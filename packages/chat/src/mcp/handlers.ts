@@ -132,6 +132,7 @@ async function handleChatMentionReply(
     content: message,
     createdAt: new Date().toISOString(),
     authorUserId: actor.userId,
+    answerTo: messageId,
   };
   messages.push(replyMsg);
 
