@@ -31,6 +31,11 @@ export type CrmContact = {
   enrichmentStatus?: string | null;
   linkedinUrl?: string | null;
   twitterHandle?: string | null;
+  /**
+   * The contact's ids in other systems, by source name. Null clears an id, and a
+   * source that is not named stays as it is.
+   */
+  externalIds?: Readonly<Record<string, string | null>>;
 };
 
 export type CrmAccount = {
@@ -41,6 +46,11 @@ export type CrmAccount = {
   /** `inLists` array — list slugs the account belongs to */
   inLists?: string[];
   apolloOrganizationId?: string | null;
+  /**
+   * The account's ids in other systems, by source name. Null clears an id, and a
+   * source that is not named stays as it is.
+   */
+  externalIds?: Readonly<Record<string, string | null>>;
 };
 
 export type CrmList = {

@@ -23,7 +23,9 @@ import type {
   HostUsageEvent,
   HostEmailRoutingService,
   HostServiceUsageEvent,
+  CrmAccount,
   CrmConnector,
+  CrmContact,
   CrmPointerWritePayload,
   HostMcpPort,
   HostStoredFile,
@@ -34,6 +36,7 @@ import { TEST_AMBIENT_PORTS } from "../test-host-context";
 import { readFileSync } from "node:fs";
 
 const contractSource = readFileSync(new URL("../mcp-connector-contract.ts", import.meta.url), "utf8");
+const crmSource = readFileSync(new URL("../crm-connector-contract.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
 const servicesSource = readFileSync(new URL("../host-connector-services-contract.ts", import.meta.url), "utf8");
 
@@ -51,14 +54,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.26.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.33.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.26.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.33.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -117,7 +120,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.26.0");
+    expect(ctxAbi).toBe("2.33.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -371,6 +374,19 @@ describe("SDK ABI 2.2.0 foundation", () => {
     const optional: Expect<Equals<CrmConnector["describeWorkspace"], (() => Promise<{ workspaceId: string }>) | undefined>> = true;
     const payload: Expect<Equals<Pick<CrmPointerWritePayload, "providerId" | "workspaceId">, { providerId: string; workspaceId: string | null }>> = true;
     expect(optional && payload).toBe(true);
+  });
+
+  it("gives a contact and an account one optional map for their ids in other systems (additive 2.33.0 minor)", () => {
+    // cinatra#5121. A record without the map still satisfies the contract; null clears one id.
+    type Ids = Readonly<Record<string, string | null>> | undefined;
+    const contact: Expect<Equals<CrmContact["externalIds"], Ids>> = true;
+    const account: Expect<Equals<CrmAccount["externalIds"], Ids>> = true;
+    const without: [CrmContact, CrmAccount] = [{ id: "1", name: "Ada" }, { id: "2", name: "Example Ltd" }];
+    const patch: Parameters<CrmConnector["updateContact"]>[0]["patch"] = { externalIds: { "a-source": "x-1", "another-source": null } };
+    expect(contact && account).toBe(true);
+    expect(without.map((record) => record.externalIds)).toEqual([undefined, undefined]);
+    expect(patch.externalIds).toEqual({ "a-source": "x-1", "another-source": null });
+    expect(crmSource.match(/\n {2}externalIds\?: Readonly<Record<string, string \| null>>;/g)).toHaveLength(2);
   });
 
   it("declares readStoredFile as OPTIONAL on HostMcpPort (additive 2.21.0 minor)", async () => {
