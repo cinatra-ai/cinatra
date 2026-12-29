@@ -9,6 +9,13 @@
  * red-first-pin: a person's own call a person named in the request of another person has no role: their own request
  * red-first-pin: a person's own call a person named in the request of another person has no role: their chat
  * red-first-pin: what the organization role opens an administrator of another organization changes a workspace skill: false
+ * red-first-pin: the update of an installed agent keeps its own rule goes by the organization role that the request carries
+ * red-first-pin: the update of an installed agent keeps its own rule goes by the stored role when the request carries no role of the person there: none
+ * red-first-pin: the update of an installed agent keeps its own rule goes by the stored role when the request carries no role of the person there: one of another organization
+ * red-first-pin: the update of an installed agent keeps its own rule goes by the stored role when the request carries no role of the person there: one of another person
+ * red-first-pin: the update of an installed agent keeps its own rule goes by the stored role when the request carries no role of the person there: no request at all
+ * red-first-pin: the update of an installed agent keeps its own rule never answers yes while a read fails: teams
+ * red-first-pin: the update of an installed agent keeps its own rule never answers yes while a read fails: projects
  * red-first-pin: a read that fails leaves the project tools without any role: teams
  * red-first-pin: a read that fails leaves the project tools without any role: projects
  */
@@ -283,6 +290,50 @@ describe("what the organization role opens", () => {
     const change = () => requireResourceAccess(caller, skill, "manage");
     if (allowed) expect(change).not.toThrow();
     else expect(change).toThrow("Access denied.");
+  });
+});
+
+describe("the update of an installed agent keeps its own rule", () => {
+  const AGENT = {
+    packageName: "@studio/note-agent",
+    installedVersion: "1.0.0",
+    template: {
+      id: "t-note", orgId: "studio", ownerLevel: "organization", ownerId: "studio",
+      agentAuthPolicy: {
+        runListVisibility: ["org"], runDataVisibility: ["org"], runExecuteVisibility: ["org"], allowRunSharing: false,
+      },
+    },
+  };
+  const mayUpdate = async (id: string, frame: McpRequestContext | null = {}) => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { mayEditInstalledAgent } = await import("../../../packages/agents/src/mcp/agent-creation-update");
+    const ask = () => mayEditInstalledAgent({ userId: id } as never, "studio", AGENT as never);
+    return frame ? mcpRequestContextStorage.run({ userId: id, orgId: "studio", userIsCaller: true, ...frame }, ask) : ask();
+  };
+
+  it("goes by the organization role that the request carries", async () => {
+    expect(await mayUpdate("eve", { orgRole: "org_admin" })).toBe(true);
+    // Eve is stored as an administrator; her request carries a member.
+    expect(await mayUpdate("eve", { orgRole: "member" })).toBe(false);
+    expect(await mayUpdate("eve", { orgRole: "member", delegatedActor: inChat("eve") })).toBe(false);
+  });
+
+  it.each<[string, McpRequestContext | null]>([
+    ["none", {}],
+    ["one of another organization", { orgId: "office", orgRole: "member" }],
+    ["one of another person", { userId: "dan", orgRole: "member" }],
+    ["no request at all", null],
+  ])("goes by the stored role when the request carries no role of the person there: %s", async (_label, frame) => {
+    expect(await mayUpdate("eve", frame)).toBe(true);
+    expect(await mayUpdate("bea", frame && { ...frame, ...(frame.orgRole ? { orgRole: "org_admin" } : {}) })).toBe(false);
+  });
+
+  // The check asks for the organization role by itself, so an empty answer in
+  // place of the failure would let the administrator through.
+  it.each(["teams", "projects"])("never answers yes while a read fails: %s", async (failing) => {
+    expect(await mayUpdate("eve")).toBe(true);
+    db.failing = failing;
+    await expect(mayUpdate("eve")).rejects.toThrow();
   });
 });
 
