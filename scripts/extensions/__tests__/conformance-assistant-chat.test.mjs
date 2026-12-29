@@ -126,6 +126,7 @@ describe("the capability ids in the code", () => {
     ["another constant of the SDK", `import { MAIL_CAPABILITY_ID } from ${SDK};\nctx.capabilities.registerProvider(MAIL_CAPABILITY_ID, {});`],
     ["a name nothing declares", "ctx.capabilities.registerProvider(ID, {});"],
     ["a name imported from no written module", "import { ID } from from();\nctx.capabilities.registerProvider(ID, {});"],
+    ["another module's constant with a type of the same name before it", `type ID = string;\nimport { ${NAME} as ID } from "./ids";\nctx.capabilities.registerProvider(ID, {});`],
   ])("passes %s", (_, text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
     expect(judge(MODEL, { "src/a.ts": `${text}\n${FAULT}` })).toEqual([[PROVIDER, "src/a.ts"]]);
@@ -148,6 +149,11 @@ describe("the capability ids in the code", () => {
     ["the id in parentheses or with a type beside it", 'ctx.capabilities.registerProvider(("chat-user-context" as const), {});'],
     ["a name beside another declaration of the same spelling", `${DECL}function other(ID) { return ID; }\n${CALL}`],
     ["a computed method name, outside the method's parameters", `${DECL}const handlers = { [ctx.capabilities.registerProvider(ID, {})](ID) {} };`],
+    // The control of "a function's own name over a var of its body": without the name, the default reads the outer const.
+    ["a parameter's default, which does not see a var of the body", `${DECL}const f = function (v = ${CALL.slice(0, -1)}) { var ID; };`],
+    ["the SDK's constant with a type of the same name before it", `type ID = string;\nimport { ${NAME} as ID } from "@cinatra-ai/sdk-extensions/internal";\n${CALL}`],
+    ["the SDK's constant with an interface of the same name before it", `interface ID {}\nimport { ${NAME} as ID } from ${SDK};\n${CALL}`],
+    ["the SDK's constant with a type of the same name after it", `import { ${NAME} as ID } from ${SDK};\ntype ID = string;\n${CALL}`],
   ])("reads %s", (_, text) => {
     expect(judge(MODEL, { "src/register.ts": text })).toEqual([[PROVIDER, "src/register.ts"]]);
   });

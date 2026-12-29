@@ -2347,7 +2347,9 @@ function declarationReader(ts, sf) {
   const checker = ts.createProgram([sf.fileName], options, host).getTypeChecker();
   return (identifier) => {
     const symbol = checker.getSymbolAtLocation(identifier);
-    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+    // An import shares its name with a type or an interface of the file: the
+    // value the code reads is the import's, wherever the type stands.
+    return symbol?.valueDeclaration ?? symbol?.declarations?.find((node) => ts.isImportSpecifier(node)) ?? symbol?.declarations?.[0];
   };
 }
 
