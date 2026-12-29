@@ -759,7 +759,9 @@ files. The packages are those the two extension locks pin.
 | A plain string in such a list as the value of a property `producedTypes` | yes |
 | A plain string as the value of a property `source`, `source: "…"` | yes |
 | `source` with a choice or a fallback, `source: given ?? "…"` | no |
-| The same functions as a method in brackets, `roles["findAgentRole"](…)`, or under another name | no |
+| The same functions under another name, given by an import `{ findAgentRole as find }` or by a taken apart object `{ findAgentRole: find }` in the same file, each name in its own scope | yes |
+| The same functions under a name given in any other way, such as `const find = findAgentRole` or a renamed export of another file | no |
+| The same functions as a method in brackets, `roles["findAgentRole"](…)` | no |
 | A template type such as `` `agent-${string}` `` in one of these types | no |
 | The same functions with a name, a joined string or a template with a substitution | no |
 | The generated role list `src/lib/generated/agent-bindings.ts` | no, it is written from the packages' own claims |
@@ -776,14 +778,29 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around the string, the list or the
 | `agent-maple-notes-summary`, with further words | `maple-notes-agent` | yes |
 | `agent-maple`, a short name of two words and no other word | `maple-agent` | yes |
 | `agent-maple-summary`, a short name of two words and a further word | `maple-agent` | no, one ordinary word says too little |
-| `maple-notes`, without the kind | `maple-notes-agent` | no |
+| `maple-notes`, the short name without the word for its kind, in any order, and no other word: as a role, see below | `maple-notes-agent` | yes |
+| `maple-notes-summary`, without the kind and with a further word | `maple-notes-agent` | no, the words may be plain ones |
+| `maple-draft`, without an earlier word that is the same as the kind | `skill-maple-draft-skill` | no, only the last word is the kind |
+| `maple`, one word without the kind | `maple-agent` | no, one ordinary word says too little |
 | `skill-maple-draft`: a word that the short name holds twice has to stand once | `skill-maple-draft-skill` | yes |
 
 Each place that stood on main is recorded with the issue that removes it.
 
-Stated limits, because no product code uses these forms: a role without the kind; one of the functions
-under another name or as a method in brackets. Product code writes `source` with a choice or a fallback
-only for who acted (`source: actor.source ?? "route"`), never for a finding.
+A name without the kind is read where core names a role: in the five types, in a call of the first six
+functions, in a list whose name ends in `ROLES` and in `producedTypes`. It is not read in a property
+`source`, in a list whose name ends in `SOURCES` and in `restampLaneSource`. Such a value often says who
+acted or where something came from, and plain words such as `web-research` are right there. The source of
+a review finding is a member of one of the types, so it is read there.
+
+The word for the kind is the last word of the short name: `agent`, `assistant`, `connector`, `artifact`,
+`artifacts`, `skill` or `workflow`. Two of the package's own words have to be left without it, and
+the name has no other word: such words are plain ones too, as `source: "external-mcp-server-use"` in core
+shows, which is not named after a package `mcp-server-connector`.
+
+Stated limits: one of the functions as a method in brackets, or under a name given in another way than
+above; a name without the kind and with a further word, or of one word. No product code uses the first two
+forms. Product code writes `source` with a choice or a fallback only for who acted
+(`source: actor.source ?? "route"`), never for a finding.
 
 ### `unbounded-port-member` (cinatra#4872)
 
