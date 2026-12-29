@@ -1196,13 +1196,36 @@ describe("an install request for an extension that is already installed", () => 
     expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
   });
 
+  // The pipeline writes the requested version onto the version in use, so a copy
+  // beside it neither allows an install nor stands in for it.
   // red-first-expect: expected 'no refusal' to be
-  it("counts every version that is installed side by side, and names the one in use", async () => {
-    const both = () => [row("1.0.0", { isDefault: false }), row("2.0.0", { isDefault: true })];
-    rows = both();
-    expect(await refusalOf("connector", "3.0.0")).toBe(sentence("2.0.0", "3.0.0"));
-    rows = both();
-    expect(await refusalOf("connector", "1.0.0")).toBe("no refusal");
+  it.each([
+    ["a finished copy", {}],
+    ["a copy that never finished", { source: { type: "verdaccio", integrity: "dispatcher-install", version: "1.0.0" } }],
+    ["a copy that names no version", { version: "0.0.0", source: { type: "local", integrity: "sha512-real" } }],
+  ])("compares with the version in use when %s is installed beside it", async (_what, copy) => {
+    const inUse = row("2.0.0", { isDefault: true });
+    const beside = row("1.0.0", { isDefault: false, ...copy });
+    const orders = [[inUse, beside], [beside, inUse]];
+    for (const order of orders) {
+      for (const requested of ["3.0.0", "1.0.0"]) {
+        rows = structuredClone(order);
+        expect(await refusalOf("connector", requested)).toBe(sentence("2.0.0", requested));
+      }
+    }
+    for (const order of orders) {
+      rows = structuredClone(order);
+      expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+    }
+  });
+
+  // red-first-pin: tries the version in use again when it never finished, whatever stands beside it
+  it("tries the version in use again when it never finished, whatever stands beside it", async () => {
+    rows = [
+      row("1.0.0", { isDefault: false }),
+      row("2.0.0", { isDefault: true, source: { type: "verdaccio", integrity: "dispatcher-install", version: "2.0.0" } }),
+    ];
+    expect(await refusalOf("connector", "3.0.0")).toBe("no refusal");
   });
 
   // red-first-expect: expected 'no refusal' to be

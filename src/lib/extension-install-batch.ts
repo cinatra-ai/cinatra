@@ -1296,7 +1296,9 @@ export async function installExtensionWithDependencies(
     ? resolution.authorize.resolvedVersion
     : (input.version ?? "latest");
 
-  const runBatch = async (): Promise<BatchInstallResult> => {
+  // Plans and installs. What it returns reloads the agent runtime, tells the
+  // installer and gives the result; `run` below calls it after the lock.
+  const runBatch = async (): Promise<() => Promise<BatchInstallResult>> => {
     // #157: fire the SINGLE agent-runtime reload iff at least one agent member
     // was installed this run. Best-effort — a reload failure is logged, never
     // fatal (the durable DB + disk writes already succeeded). Called once at the
@@ -1416,10 +1418,10 @@ export async function installExtensionWithDependencies(
           : orgId;
 
     // 2. PLAN (+ pre-state capture + overlap guard + ledger begin) under the
-    //    GLOBAL lifecycle lock — then release it before installing members
-    //    (each member install takes its own per-package lock; holding the
-    //    global lock across full installs would serialize every unrelated
-    //    lifecycle op behind the batch).
+    //    GLOBAL lifecycle lock. A batch that UPDATES its root releases it before
+    //    the members run (each member takes it again with its own package lock).
+    //    A batch that INSTALLS its root already holds it, until it is finalized
+    //    or rolled back (see `run` below); taking it here is then a no-op.
     const planned = await deps.withGlobalLifecycleLock(async () => {
       const plan = await deps.plan({
         root: { packageName: input.packageName, version: rootVersion },
@@ -1587,23 +1589,25 @@ export async function installExtensionWithDependencies(
         // its own did not finish; the error leaves with the same list shape.
         throw recordRollbackIncomplete(err, mergeRollbackIncomplete(root.packageName, err, []));
       }
-      const runtimeWarnings = await maybeReloadAgentRuntime([root]);
-      await tellInstaller(runtimeWarnings);
       const rootEntry = { packageName: root.packageName, version: root.version };
-      return {
-        rootPackage: input.packageName,
-        // The PLANNED root version (dev "latest" already resolved concrete).
-        rootVersion: root.version,
-        installed: rootIsUpdate ? [] : [rootEntry],
-        // An in-place root update is surfaced under `updated`, mirroring the
-        // committed dedupe-upward result partition on the batched path.
-        updated: rootIsUpdate ? [rootEntry] : [],
-        // The ROOT is never a side-by-side member (root conflicts are the
-        // caller-chosen install/update flow).
-        installedSideBySide: [],
-        alreadyInstalled,
-        batchId: null,
-        ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
+      return async () => {
+        const runtimeWarnings = await maybeReloadAgentRuntime([root]);
+        await tellInstaller(runtimeWarnings);
+        return {
+          rootPackage: input.packageName,
+          // The PLANNED root version (dev "latest" already resolved concrete).
+          rootVersion: root.version,
+          installed: rootIsUpdate ? [] : [rootEntry],
+          // An in-place root update is surfaced under `updated`, mirroring the
+          // committed dedupe-upward result partition on the batched path.
+          updated: rootIsUpdate ? [rootEntry] : [],
+          // The ROOT is never a side-by-side member (root conflicts are the
+          // caller-chosen install/update flow).
+          installedSideBySide: [],
+          alreadyInstalled,
+          batchId: null,
+          ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
+        };
       };
     }
 
@@ -1909,32 +1913,34 @@ export async function installExtensionWithDependencies(
     // canonical single-shot reload. Fires ONCE for the whole batch iff an agent
     // member was installed this run; best-effort (durable writes already
     // landed). After `finalized` so a reload failure never un-finalizes a batch.
-    const runtimeWarnings = await maybeReloadAgentRuntime(installedThisBatch);
-    await tellInstaller(runtimeWarnings);
-    return {
-      rootPackage: input.packageName,
-      // The PLANNED root version — concrete on both paths (gatekept authorize
-      // pin, or the dev registry resolution).
-      rootVersion:
-        planned.plan.ordered.find((m) => m.packageName === input.packageName)?.version ??
-        rootVersion,
-      installed: installedThisBatch
-        .filter((m) => m.action === "install")
-        .map(({ packageName, version }) => ({ packageName, version })),
-      updated: installedThisBatch
-        .filter((m) => m.action === "update")
-        .map(({ packageName, version }) => ({ packageName, version })),
-      installedSideBySide: installedThisBatch
-        .filter((m) => m.action === "install-side-by-side")
-        .map(({ packageName, version }) => {
-          const evidence = planned.plan.ordered.find(
-            (pm) => pm.packageName === packageName,
-          )?.sideBySideEvidence?.detail;
-          return { packageName, version, ...(evidence ? { evidence } : {}) };
-        }),
-      alreadyInstalled,
-      batchId: batch.batchId,
-      ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
+    return async () => {
+      const runtimeWarnings = await maybeReloadAgentRuntime(installedThisBatch);
+      await tellInstaller(runtimeWarnings);
+      return {
+        rootPackage: input.packageName,
+        // The PLANNED root version — concrete on both paths (gatekept authorize
+        // pin, or the dev registry resolution).
+        rootVersion:
+          planned.plan.ordered.find((m) => m.packageName === input.packageName)?.version ??
+          rootVersion,
+        installed: installedThisBatch
+          .filter((m) => m.action === "install")
+          .map(({ packageName, version }) => ({ packageName, version })),
+        updated: installedThisBatch
+          .filter((m) => m.action === "update")
+          .map(({ packageName, version }) => ({ packageName, version })),
+        installedSideBySide: installedThisBatch
+          .filter((m) => m.action === "install-side-by-side")
+          .map(({ packageName, version }) => {
+            const evidence = planned.plan.ordered.find(
+              (pm) => pm.packageName === packageName,
+            )?.sideBySideEvidence?.detail;
+            return { packageName, version, ...(evidence ? { evidence } : {}) };
+          }),
+        alreadyInstalled,
+        batchId: batch.batchId,
+        ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
+      };
     };
 
     // -- 4. abort + inverse-order compensation -----------------------------
@@ -2103,6 +2109,23 @@ export async function installExtensionWithDependencies(
     }
   };
 
+  // cinatra#7404: a batch that INSTALLS its root holds the global lifecycle lock
+  // from planning until it is finalized or rolled back. The plan decides that the
+  // root is not installed at another version; were the lock released in between,
+  // another request could install the root, and this batch would update a shared
+  // dependency, which is never taken back, and then be refused at its root.
+  // Every member install takes this same lock and it is re-entrant, so nothing
+  // below waits for it. COST: another install, update or removal waits for the
+  // whole batch, not only for one member. LIMIT: the lock is per process. The
+  // runtime reload and the notice to the installer come after it.
+  const run = async (): Promise<BatchInstallResult> => {
+    const finish =
+      (input.rootAction ?? "install") === "install"
+        ? await deps.withGlobalLifecycleLock(runBatch)
+        : await runBatch();
+    return finish();
+  };
+
   // The WHOLE batch (planning + member installs) runs inside the grant
   // context on the gatekept path — `resolveGatekeptInstallConfig` derives
   // every read from the root grant; authorize ran exactly once (here or in
@@ -2123,14 +2146,14 @@ export async function installExtensionWithDependencies(
       // Already INSIDE the caller's context — run directly (re-entering with
       // the same object would be a harmless nest; skipping it keeps the
       // adopted context the single source of truth).
-      return runBatch();
+      return run();
     }
     return deps.withGrantContext(
       { rootPackageName: input.packageName, resolution, memberKinds: targetKinds },
-      runBatch,
+      run,
     );
   }
-  return runBatch();
+  return run();
 }
 
 // ---------------------------------------------------------------------------

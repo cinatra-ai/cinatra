@@ -197,7 +197,41 @@ function redactToken(value: string, token: string | null): string {
  * otherwise put the bearer token straight into `Error.message`. See
  * ./registry-auth.ts and tests/registry-error-redaction.test.ts.
  */
-const pacote = createRedactingPacote(pacoteImpl);
+const pacote = sayWhenTooLong(createRedactingPacote(pacoteImpl));
+
+/**
+ * The total time one read may take, from the request to the last byte. The
+ * library's own 5 minutes end a registry that is silent, but not one that keeps
+ * sending a few bytes, and an install holds the lifecycle lock while it reads
+ * (cinatra#7404). A download that needs longer than this fails.
+ */
+const REGISTRY_READ_LIMIT_MINUTES = 5;
+/** The signals this module made for that limit; a caller's own signal is not among them. */
+const readLimits = new WeakSet<AbortSignal>();
+
+/** Says plainly that the registry took too long when the total limit ended a read. */
+function sayWhenTooLong(impl: ReturnType<typeof createRedactingPacote>): ReturnType<typeof createRedactingPacote> {
+  const read = async <T>(spec: string, opts: Record<string, unknown> | undefined, run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (cause) {
+      const signal = opts?.signal;
+      if (!(signal instanceof AbortSignal) || !signal.aborted || !readLimits.has(signal)) throw cause;
+      throw Object.assign(
+        new Error(
+          `The registry took too long: reading ${spec} did not finish within ${REGISTRY_READ_LIMIT_MINUTES} minutes.`,
+          { cause },
+        ),
+        { code: "ETIMEDOUT" },
+      );
+    }
+  };
+  return {
+    packument: (spec, opts) => read(spec, opts, () => impl.packument(spec, opts)),
+    tarball: (spec, opts) => read(spec, opts, () => impl.tarball(spec, opts)),
+    extract: (spec, dest, opts) => read(spec, opts, () => impl.extract(spec, dest, opts)),
+  };
+}
 
 /**
  * Options for every pacote call in this module.
@@ -208,12 +242,22 @@ const pacote = createRedactingPacote(pacoteImpl);
  * this module send no Authorization header (#179). Pinned by
  * tests/registry-auth-options.test.ts (options shape) and
  * tests/registry-auth.integration.test.ts (live 401/200 proof).
+ *
+ * Make them for ONE read: without a signal of the caller they carry the total
+ * limit, which starts here.
  */
 function pacoteOptions(config: VerdaccioConfig, extra: Record<string, unknown> = {}) {
+  let signal = extra.signal;
+  if (signal === undefined) {
+    const limit = AbortSignal.timeout(REGISTRY_READ_LIMIT_MINUTES * 60_000);
+    readLimits.add(limit);
+    signal = limit;
+  }
   return {
     registry: ensureTrailingSlash(config.registryUrl),
     ...registryScopedAuthOptions(config.registryUrl, config.token),
     ...extra,
+    signal,
   };
 }
 

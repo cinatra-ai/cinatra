@@ -911,10 +911,14 @@ function recordedVersionOf(row: Pick<InstalledExtension, "version" | "source">):
 /**
  * cinatra#7404: an install never changes the version of an installed extension.
  * Update does that, with its check of the dependents. Refuses, naming the
- * installed version, when the package is live and finished at this anchor and
- * none of its rows there is at the requested version. Writes nothing.
+ * installed version, when the version in use at this anchor is finished and is
+ * not the requested one. Writes nothing.
  *
- * It lets pass: an install at the installed version (a connector is loaded
+ * The version in use is the DEFAULT row: the pipeline writes the requested
+ * version onto that row. A copy installed beside it neither allows an install
+ * nor stands in for it.
+ *
+ * It lets pass: an install at the version in use (a connector is loaded
  * again), an earlier attempt that never finished (the install retries it), a
  * package that is only archived, and a row that records no version.
  */
@@ -926,10 +930,12 @@ async function assertInstallKeepsVersion(
 ): Promise<void> {
   if (!version) return;
   const live = rowsAtAnchor(all, rowAnchor).filter((r) => r.status === "active" || r.status === "locked");
-  if (live.length === 0) return;
-  if (live.map(recordedVersionOf).some((v) => v === null || v === version)) return;
-  for (const row of live) if (await isNonFinalizedLiveRowAware(row)) return;
-  const installed = recordedVersionOf(live.find((r) => r.isDefault !== false) ?? live[0]!);
+  // At most one row per place is the default (a unique index); without one, any live row counts.
+  const inUse = live.find((r) => r.isDefault !== false) ?? live[0];
+  if (!inUse) return;
+  const installed = recordedVersionOf(inUse);
+  if (installed === null || installed === version) return;
+  if (await isNonFinalizedLiveRowAware(inUse)) return;
   throw new Error(
     `${packageName} ${installed} is installed. An install does not change the version; ` +
       `use Update to change it to ${version}.`,
