@@ -43,6 +43,7 @@
 // ---------------------------------------------------------------------------
 
 import { mapMembershipRoleToOrgRole, type McpOrgRole } from "./auth-plugins";
+import type { PersonOfCall } from "./request-context";
 import type { ServiceAccountActorIdentity } from "./service-accounts";
 
 export type ActorIdentityPool = {
@@ -514,6 +515,29 @@ export function resolvedUserIsCaller(input: {
   if (!resolvedUserId) return false;
   if (resolvedUserId === delegatedUserId || resolvedUserId === sessionUserId) return true;
   return bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId;
+}
+
+/**
+ * The person who makes this call, with the organization the call names for them, or
+ * null. There are two: the person of a session, and the subject of a verified token.
+ * Every other caller is none. The organization is the one of that session or token,
+ * never one that a development installation fills in.
+ */
+export function resolvePersonOfCall(input: {
+  isDelegated: boolean;
+  session: { user?: { id?: string | null } | null; session?: { activeOrganizationId?: string | null } | null } | null | undefined;
+  authHeader: string | null | undefined;
+  bearerSignatureVerified: boolean;
+  resolvedUserId: string | null;
+  /** The organization of the verified token, before a development fallback. */
+  composedOrgId: string | null;
+}): PersonOfCall | null {
+  const { isDelegated, session, authHeader, bearerSignatureVerified, resolvedUserId, composedOrgId } = input;
+  if (isDelegated) return null;
+  if (session?.user?.id) return { userId: session.user.id, organizationId: session.session?.activeOrganizationId || null };
+  return resolvedUserId && bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId
+    ? { userId: resolvedUserId, organizationId: composedOrgId }
+    : null;
 }
 
 // ---------------------------------------------------------------------------

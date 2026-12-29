@@ -204,6 +204,9 @@ export function shouldMintSessionOrgWriteAuthority(input: {
   return Boolean(userId && orgId && orgRole);
 }
 
+/** A person who calls for themselves, and the organization the call names for them. */
+export type PersonOfCall = { userId: string; organizationId: string | null };
+
 /**
  * Read by tool registries (e.g. chat registry, objects layer) to build the actor
  * context. Includes `runId`, `agentId`, `packageVersion`, and `agentSpecVersion`
@@ -236,6 +239,11 @@ export type McpRequestContext = {
    * registries that look a role up by user id state `member` for it.
    */
   userIsCaller?: boolean;
+  /**
+   * The person who makes this call, in their own session or with their own verified
+   * token. Absent or null for every other caller. Only the transport writes it.
+   */
+  personOfCall?: PersonOfCall | null;
   /**
    * The caller's role in the active organization (`orgId` above), resolved
    * ONCE at transport context-build time from the better-auth membership row
