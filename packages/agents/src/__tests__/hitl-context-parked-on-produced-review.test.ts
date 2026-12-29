@@ -65,7 +65,7 @@ vi.mock("lucide-react", () => {
   });
 });
 
-const CONTEXT_RENDERER = "@cinatra-ai/context-selection-agent:context-selector";
+const CONTEXT_RENDERER = "@example/maple-picker-agent:context-selector";
 
 /** The context question the run asked before it went to work, as its stored
  *  interrupt keeps it - answered, and still the latest interrupt on file. */
