@@ -198,6 +198,7 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import {
   anonymousFetchArgs,
+  FETCH_TIMEOUT_MS,
   compareFloorWithBase,
   FETCH_SWITCH_VAR,
   raisedCounts,
@@ -1427,10 +1428,10 @@ export function callerGaps(job, { headTime, commitTime, rulesAt, due }) {
 /**
  * The rule over the packs. Each pack carries `workflowsAtPin`, the result of readWorkflowFilesAtPin.
  * Returns `packs: [{ id, kind, sha, gaps, pin, ageDays, overdue }]` for every pack that could be judged (gaps
- * empty when it passes) and `unreadable: [{ id, kind, sha, reason }]`: a pack whose workflows were
+ * empty when it passes) and `unreadable: [{ id, kind, sha, reason, pin? }]`: a pack whose workflows were
  * not read, a file that does not parse as YAML or whose top level is not a mapping (even when
  * another file holds a caller), or — when no caller of the pack passes — a caller whose pinned
- * commit has no known date or whose shared rules cannot be read. Both sorted by id.
+ * commit has no known date or whose shared rules cannot be read (`pin` is then that commit). Both sorted by id.
  */
 export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due }) {
   const packs = [];
@@ -1478,7 +1479,7 @@ export function scanConformanceCallers(packages, { headTime, commitTime, rulesAt
     const best = ok.sort((a, b) => a.gaps.length - b.gaps.length || a.gaps.join().localeCompare(b.gaps.join()))[0];
     const error = judged.find((j) => j.error);
     if (error && (!best || best.gaps.length > 0)) {
-      unreadable.push({ ...base, reason: error.error });
+      unreadable.push({ ...base, pin: error.pin, reason: error.error });
       continue;
     }
     packs.push({ ...base, gaps: best.gaps, pin: best.pin, ageDays: best.ageDays, overdue: best.overdue, ...reasonOf(best) });
@@ -1516,14 +1517,26 @@ export function countCallerGaps(packs) {
   return totals;
 }
 
+/** The unreadable packs as `{ ids, pin?, reason }`: those that fail on one pinned commit of core for one reason together. */
+function unreadableByCause(unreadable) {
+  const causes = new Map();
+  for (const { id, pin, reason } of unreadable) {
+    const key = pin ? `${pin} ${reason}` : id;
+    if (!causes.has(key)) causes.set(key, { ids: [], pin, reason });
+    causes.get(key).ids.push(id);
+  }
+  return [...causes.values()];
+}
+
 const namedPacks = (ids) => `${ids.slice(0, MAX_NAMED).join(", ")}${ids.length > MAX_NAMED ? `, and ${ids.length - MAX_NAMED} more (the run's report names them all)` : ""}`;
 
 /**
  * The verdict of the rule against the recorded numbers (the object of parseConformanceCallerCounts).
  * Per property, a count over the judged packs higher than its number is a finding, and so is a lower
- * one (the number must be lowered). An unreadable pack is always a finding, and a number never
- * excuses it; while a pack is unreadable its gaps are unknown, so a count that looks lower is then not
- * reported (the unreadable pack already fails the rule).
+ * one (the number must be lowered). An unreadable pack is always a finding (one for all packs that
+ * pin the same unreadable commit of core, naming each), and a number never excuses it; while a pack
+ * is unreadable its gaps are unknown, so a count that looks lower is then not reported (the
+ * unreadable pack already fails the rule).
  */
 export function judgeConformanceCallers({ packages, recorded, headTime, commitTime, rulesAt, coreRules, ruleDays = RULE_DAYS }) {
   const findings = [];
@@ -1540,12 +1553,12 @@ export function judgeConformanceCallers({ packages, recorded, headTime, commitTi
     });
   }
   const { packs, unreadable } = scanConformanceCallers(packages, { headTime, commitTime, rulesAt, due });
-  for (const u of unreadable) {
+  for (const { ids, pin, reason } of unreadableByCause(unreadable)) {
     findings.push({
       kind: "caller-unreadable",
-      slug: u.id,
+      slug: pin ?? ids[0],
       message:
-        `${u.id}: the workflows of this pack at its pinned commit cannot be read: ${u.reason}. ` +
+        (pin ? `${reason}. ${ids.length} pack(s) pin it: ${ids.join(", ")}. ` : `${ids[0]}: the workflows of this pack at its pinned commit cannot be read: ${reason}. `) +
         `The rule cannot be judged, an unreadable pack never passes, and the recorded numbers do not excuse it.`,
     });
   }
@@ -1687,10 +1700,11 @@ export function checkConformanceCallerList({ repoRoot, env = process.env, fetch 
 /**
  * Fetch one commit of core by its id, one commit deep, from the remote `origin`, anonymously (no
  * credential helper, no askpass, every extra HTTP header reset: anonymousFetchArgs of
- * floor-base-guard). Two attempts of 30 seconds. FLOOR_BASE_FETCH=0 switches it off.
+ * floor-base-guard). Two attempts of `timeoutMs` (30 seconds) each. FLOOR_BASE_FETCH=0 switches it
+ * off.
  * `{ ok: true }` or `{ ok: false, reason }`; a remote address with a user part is never printed.
  */
-export function fetchCoreCommit({ repoRoot, sha, env = process.env }) {
+export function fetchCoreCommit({ repoRoot, sha, env = process.env, timeoutMs = FETCH_TIMEOUT_MS }) {
   if (env[FETCH_SWITCH_VAR] === "0") return { ok: false, reason: `fetching is switched off (${FETCH_SWITCH_VAR}=0)` };
   if (!FULL_COMMIT_RE.test(sha)) return { ok: false, reason: `"${sha}" is not a full commit` };
   let url;
@@ -1711,8 +1725,9 @@ export function fetchCoreCommit({ repoRoot, sha, env = process.env }) {
           env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
-          timeout: 30_000,
-          killSignal: "SIGKILL",
+          // At the limit git gets SIGTERM (the default) and removes its lock files. After a SIGKILL
+          // .git/shallow.lock stays, and every later fetch of this checkout fails on it.
+          timeout: timeoutMs,
         },
       );
       return { ok: true };
@@ -2500,7 +2515,7 @@ function printConformanceCallers(c, log = console.log) {
     if (p.gaps.length === 0) continue;
     log(`  - ${p.id} [${p.kind ?? "no kind"}] @ ${String(p.sha).slice(0, 12)} — ${p.gaps.join(", ")}${p.reason ? ` (${p.reason})` : ""}`);
   }
-  for (const u of c.unreadable) log(`  - ${u.id} — UNREADABLE: ${u.reason}`);
+  for (const { ids, reason } of unreadableByCause(c.unreadable)) log(`  - ${ids.join(", ")} — UNREADABLE: ${reason}`);
 }
 
 async function main() {

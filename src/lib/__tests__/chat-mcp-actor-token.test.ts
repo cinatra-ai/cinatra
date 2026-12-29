@@ -13,6 +13,7 @@
  *  - A fresh token verifies for the audience+issuer it was minted with
  *  - An expired token is rejected (the original failure mode)
  */
+import { createHmac } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
 const PUBLIC_BASE_URL = "https://cinatra-test.tailnet000.ts.net";
@@ -36,6 +37,7 @@ const ACTOR: ChatMcpActor = {
   userId: "u-test",
   orgId: "org-test",
   platformRole: "member",
+  assistant: "assistant-1",
 };
 
 const BEFORE_AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
@@ -194,5 +196,42 @@ describe("chat-mcp-actor-token prefix byte-stability", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// cinatra#7915 — the token names the assistant that answers the turn.
+// ---------------------------------------------------------------------------
+describe("chat-mcp-actor-token names the assistant of the turn (cinatra#7915)", () => {
+  const verify = (token: string) =>
+    verifyChatMcpActorToken({
+      authHeader: `Bearer ${token}`,
+      request: new Request(PUBLIC_MCP_URL),
+      expectedAudience: PUBLIC_MCP_URL,
+      expectedIssuer: PUBLIC_AUTH_URL,
+    });
+  /** The same token with other claims, signed with the server's own key. */
+  const resign = (change: Record<string, unknown>) => {
+    const [header, payload] = issueChatMcpActorToken(ACTOR).split(".");
+    const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), ...change };
+    const input = `${header}.${Buffer.from(JSON.stringify(claims), "utf8").toString("base64url")}`;
+    return `${input}.${createHmac("sha256", process.env.BETTER_AUTH_SECRET!).update(input).digest("base64url")}`;
+  };
+
+  it("carries the assistant as a signed claim", () => {
+    expect(verify(issueChatMcpActorToken({ ...ACTOR, assistant: "assistant-2" }))?.assistant).toBe("assistant-2");
+  });
+
+  it("refuses a token that names no assistant", () => {
+    expect(verify(resign({}))?.assistant).toBe("assistant-1");
+    for (const asst of [undefined, null, "", "  ", 7]) expect(verify(resign({ asst }))).toBeNull();
+  });
+
+  it("refuses a token whose assistant was changed without the key", () => {
+    const [header, payload, signature] = issueChatMcpActorToken(ACTOR).split(".");
+    const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString("utf8")), asst: "assistant-2" };
+    const changed = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
+    expect(verify(`${header}.${payload}.${signature}`)?.assistant).toBe("assistant-1");
+    expect(verify(`${header}.${changed}.${signature}`)).toBeNull();
   });
 });

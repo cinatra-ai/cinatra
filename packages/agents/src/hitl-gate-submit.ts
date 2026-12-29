@@ -1273,7 +1273,7 @@ export function readSchemaFieldGateForm(gate: {
   const required = reading.renderSchema.required as string[];
   // The facts first, read before anything is asked, then the generic form's order.
   const isFact = (name: string) => ownValue(ownValue(properties, name) as Record<string, unknown>, "readOnly") === true;
-  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const asked = [...reading.fields.filter((name) => required.includes(name)), ...reading.fields.filter((name) => !required.includes(name))];
   const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
   const fields: FormStepEntry[] = [];
   for (const name of order) {
