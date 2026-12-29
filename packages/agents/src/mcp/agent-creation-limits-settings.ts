@@ -2,6 +2,7 @@ import "server-only";
 
 import { countOpenAgentCreationRequestsByAuthor } from "@/lib/agent-creation-requests-store";
 import {
+  ConnectorConfigChangeNotRecordedError,
   ConnectorConfigChangeUnknownError,
   changeConnectorConfigWithRecord,
   readStoredConnectorConfig,
@@ -125,6 +126,9 @@ export async function writeAgentCreationLimits(input: {
     });
   } catch (err) {
     if (err instanceof ConnectorConfigChangeUnknownError) return { ok: false, unknown: true };
+    if (err instanceof ConnectorConfigChangeNotRecordedError) {
+      return { ok: false, error: "Nothing was saved: The change could not be recorded." };
+    }
     return { ok: false, error: `Nothing was saved: ${err instanceof Error ? err.message : String(err)}` };
   }
   return { ok: true, limits: next };

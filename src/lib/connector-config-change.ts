@@ -16,6 +16,9 @@ const NOT_RECORDED = "cinatra: change without its record";
 /** The answer to a write was lost: the database may have kept the change or not. */
 export class ConnectorConfigChangeUnknownError extends Error {}
 
+/** The record of the change was not written, so the database took the change back. */
+export class ConnectorConfigChangeNotRecordedError extends Error {}
+
 /**
  * The SQLSTATE classes (PostgreSQL, appendix A) that say for certain that a
  * statement was not kept: it was refused, or it was rolled back. Every other
@@ -40,10 +43,10 @@ function refusedByDatabase(error: unknown): boolean {
 }
 
 /** A setting's stored value, as text and as the object it has to be. */
-function parseStored(connectorId: string, raw: string): Record<string, unknown> {
+function parseStored(raw: string): Record<string, unknown> {
   const stored: unknown = JSON.parse(raw);
   if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
-    throw new Error(`the stored "${connectorId}" setting is not an object`);
+    throw new Error("the stored setting is not an object");
   }
   return stored as Record<string, unknown>;
 }
@@ -56,7 +59,7 @@ function parseStored(connectorId: string, raw: string): Record<string, unknown> 
  */
 export function readStoredConnectorConfig(connectorId: string): Record<string, unknown> {
   const raw = readRawMetadataStringInternal(`connector_config:${connectorId}`);
-  return raw === null ? {} : parseStored(connectorId, raw);
+  return raw === null ? {} : parseStored(raw);
 }
 
 /**
@@ -71,7 +74,8 @@ export function readStoredConnectorConfig(connectorId: string): Record<string, u
  * database takes the change back, and it is not tried again.
  *
  * Throws `ConnectorConfigChangeUnknownError` when the answer to the write is
- * lost; every other error means that nothing was changed.
+ * lost; every other error means that nothing was changed, and
+ * `ConnectorConfigChangeNotRecordedError` that its record was not written.
  *
  * Not for a connector with sealed fields: those are written by
  * `writeConnectorConfigToDatabase`, which seals them.
@@ -94,7 +98,7 @@ export function changeConnectorConfigWithRecord(
       writeMetadataValueIfAbsentInternal(cacheKey, {});
       continue;
     }
-    const { value, record } = change(parseStored(connectorId, raw));
+    const { value, record } = change(parseStored(raw));
     const insert = record("changed");
     const n = insert.values.length;
     let result: { rows: Array<Record<string, unknown>> } | undefined;
@@ -120,7 +124,9 @@ SELECT CASE WHEN changes = records THEN records::integer
       });
     } catch (error) {
       if (error instanceof Error && error.message.includes(NOT_RECORDED)) {
-        throw new Error(`The record of the change of "${connectorId}" was not written.`, { cause: error });
+        throw new ConnectorConfigChangeNotRecordedError(`The record of the change of "${connectorId}" was not written.`, {
+          cause: error,
+        });
       }
       if (refusedByDatabase(error)) throw error;
       forgetCachedConnectorConfig(connectorId);
@@ -131,5 +137,5 @@ SELECT CASE WHEN changes = records THEN records::integer
       return;
     }
   }
-  throw new Error(`The setting "${connectorId}" was changed by others at the same time; nothing was saved. Try again.`);
+  throw new Error("The setting was changed by others at the same time; nothing was saved. Try again.");
 }

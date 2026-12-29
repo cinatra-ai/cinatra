@@ -193,7 +193,7 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
       expect(await stored()).toBe(before);
       expect(answer).toEqual({
         ok: false,
-        error: 'Nothing was saved: The record of the change of "agent_creation" was not written.',
+        error: "Nothing was saved: The change could not be recorded.",
       });
       expect(await pg(`SELECT last_value::int AS tries, is_called FROM cinatra.uat6427_tries`)).toEqual([
         { tries: 1, is_called: true },
