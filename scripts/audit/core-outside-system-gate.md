@@ -214,7 +214,7 @@ path.
 | F | The text given to `startsWith`, `endsWith`, `includes`, `indexOf`, `lastIndexOf`, `split`, `replace` or `replaceAll` on an address. | `new URL(siteUrl).pathname.startsWith("/kites/")` | the same with `"/api/a2a"` |
 | G | Each text of an array, written there or kept in a `const`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
 | H | The text of a `case` in a `switch` over an address. | `switch (siteUrl) { case "/kites/view": }` | the same over `other` |
-| I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
+| I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
 
 In E to H the text is a literal, a template that starts with a text, a `+` chain
 that starts with a text, or a plain name of a `const` with a written text. In I a
@@ -223,6 +223,18 @@ path is each run of plain characters that starts with `/`: letters, digits, `_`,
 the run; a character that a quantifier follows is left out. A path that core
 serves passes. With `startsWith`, and in a regular expression right after `^`,
 the beginning of a route that core serves passes too.
+
+In a `RegExp` made from a template or a `+` chain, a part that is not the text of
+a `const` is unknown and ends the run. A segment between two `/` that is not
+written, such as an unknown part, `[^/]+`, `\d+` or a group without a `/`, ends
+none: `/kites/[^/]+/view` is the one path `/kites/${}/view`. A segment written
+only in part, such as `id-\d+`, ends the path. Behind a host (`//`), and in a
+written expression behind a bare first `/`, the text behind such a part is read
+anew.
+
+A comparison of an origin says nothing about a path and passes, also when the
+origin is kept under a name, as in `const at = new URL(siteUrl).origin`. A name
+that is given an origin anywhere in the file counts as one.
 
 A URL counts as an address also when the file compares its `origin` for equality
 with the origin of an address, such as

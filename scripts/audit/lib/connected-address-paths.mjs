@@ -84,6 +84,7 @@ const equality = (e) => ts.isBinaryExpression(e) && equalities.has(e.operatorTok
 function partOf(key, value) {
   const name = key && (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) ? key.text : undefined;
   if (fields.has(name)) return ADDRESS;
+  if (name === "origin") return value && { originOf: value };
   return otherParts.has(name) ? undefined : value;
 }
 
@@ -164,8 +165,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   }
 
   /** Every value that this file gives to a name. */
-  function valuesOf(symbol, decl) {
-    const assigned = [...(given.assigned.get(symbol) ?? []), ...(given.sameOrigin.get(symbol) ?? [])];
+  function valuesOf(symbol, decl, sameOrigin = given.sameOrigin.get(symbol) ?? []) {
+    const assigned = [...(given.assigned.get(symbol) ?? []), ...sameOrigin];
     if (ts.isParameter(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...passed(decl), ...assigned];
     if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...assigned];
     // const { base } = parseAddress(address)
@@ -191,6 +192,7 @@ function addressReader(sf, unwrap, keeping = joined) {
 
   function isAddress(expr) {
     if (expr === ADDRESS) return true;
+    if (expr?.originOf) return isAddress(expr.originOf);
     const e = unwrap(expr);
     if (!e) return false;
     if (ts.isIdentifier(e)) return fields.has(e.text) || followed(e);
@@ -216,6 +218,48 @@ function addressReader(sf, unwrap, keeping = joined) {
     return fields.has(property);
   }
 
+  /**
+   * Is the value an origin, written as one or under a name that is given one
+   * anywhere? An origin has no path. A comparison of origins gives a name no value.
+   */
+  function isOrigin(expr, names = new Set()) {
+    if (typeof expr === "symbol") return false;
+    if (expr?.originOf) return true;
+    const e = expr && bare(expr, unwrap);
+    if (!e) return false;
+    if (nameOf(e, unwrap) === "origin") return true;
+    if (valuesOnly(e)) return e.templateSpans.length === 1 && isOrigin(e.templateSpans[0].expression, names);
+    if (ts.isBinaryExpression(e)) {
+      if (e.operatorToken.kind === K.EqualsToken) return isOrigin(e.right, names); // a = b = origin
+      return [K.QuestionQuestionToken, K.BarBarToken].includes(e.operatorToken.kind) && isOrigin(e.left, names);
+    }
+    // `new URL(origin)` and a helper that keeps an address keep an origin too.
+    if (ts.isNewExpression(e)) {
+      const made = unwrap(e.expression);
+      return ts.isIdentifier(made) && made.text === "URL" && e.arguments?.length === 1 && isOrigin(e.arguments[0], names);
+    }
+    if (ts.isCallExpression(e)) {
+      const callee = unwrap(e.expression);
+      const method = nameOf(callee, unwrap);
+      const name = ts.isIdentifier(callee) ? callee.text : method;
+      // With a second argument a helper can add a path.
+      if (name && helper.test(name) && e.arguments.length === 1 && isOrigin(e.arguments[0], names)) return true;
+      return joined.methods.has(method) && isOrigin(callee.expression, names);
+    }
+    if (!ts.isIdentifier(e)) return false;
+    if (!checker) collect();
+    const symbol = symbolOf(e);
+    const decl = symbol?.valueDeclaration;
+    if (!decl || names.has(decl)) return false;
+    names.add(decl);
+    // `const { origin } = url` and `function f({ origin })`.
+    if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent)) {
+      const key = decl.propertyName ?? decl.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteralLike(key)) && key.text === "origin") return true;
+    }
+    return valuesOf(symbol, decl, []).some((value) => isOrigin(value, names));
+  }
+
   /** The value that a `const` of this file gives to a plain name. */
   function constantValue(expr) {
     const e = unwrap(expr);
@@ -230,6 +274,7 @@ function addressReader(sf, unwrap, keeping = joined) {
       seen = new Set();
       return isAddress(expr);
     },
+    isOrigin,
     constantValue,
     constantText: (expr) => literal(constantValue(expr)),
   };
@@ -272,31 +317,87 @@ function readPath(parts, joined) {
   if (first && !first.startsWith(marker)) return path.replaceAll(marker, "${}");
 }
 
+// In the source of a regular expression: a part of its text that is not known.
+const UNKNOWN = "\u0000";
+
+// The text a token of a regular expression stands for, if it is a plain character.
+const plainText = (token) => (/^(?:\\[/.~_-]|\[\\?\/\]|[A-Za-z0-9/_~%-])$/.test(token) ? token.replace(/[\\[\]]/g, "") : "");
+const quantifier = /^[?*+{]/;
+
+/**
+ * Where the text goes on behind a segment that is not written: the index of the
+ * `/` after classes, escapes such as `\d`, `.`, groups without a `/` and unknown
+ * parts, each with its quantifiers. Otherwise nothing.
+ */
+function behindSegment(tokens, from) {
+  let i = from;
+  for (; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === UNKNOWN || token === "." || /^\\[dwsDWS]$/.test(token) || (token.startsWith("[") && token.length > 1 && !plainText(token))) continue;
+    if (i > from && quantifier.test(token)) continue;
+    if (token !== "(") break;
+    for (let depth = 0; i < tokens.length; i++) {
+      if (plainText(tokens[i]) === "/") return;
+      if (tokens[i] === "(") depth += 1;
+      else if (tokens[i] === ")" && --depth === 0) break;
+    }
+  }
+  return i > from && plainText(tokens[i] ?? "") === "/" ? i : undefined;
+}
+
 // The literal paths a regular expression names: each run of plain characters that
 // starts with "/". `beginning` says that the run stands right after `^`.
 function regexPaths(source) {
   const found = [];
+  let parts = []; // the earlier runs of one path, each with an unknown segment behind it
   let run = "";
   let beginning = false;
   let anchor = false;
-  const end = () => {
-    if (run.startsWith("/")) found.push({ text: run, beginning });
+  // `open`: an unknown part follows the run, as a substitution follows a text.
+  const end = (open = false) => {
+    if ((parts[0] ?? run).startsWith("/")) found.push({ parts: open ? [...parts, run, {}] : [...parts, run], beginning });
+    parts = [];
     run = "";
   };
-  for (const token of source.match(/\\.|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[\s\S]/g) ?? []) {
-    const plain = /^(?:\\[/.~_-]|\[\\?\/\]|[A-Za-z0-9/_~%-])$/.test(token) ? token.replace(/[\\[\]]/g, "") : "";
+  const tokens = source.match(/\\.|\[(?:\\.|[^\]\\])*\]|\{\d+(?:,\d*)?\}|[\s\S]/g) ?? [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const plain = plainText(token);
     if (plain) {
-      if (!run) beginning = anchor;
+      if (!run && !parts.length) beginning = anchor;
       run += plain;
     } else {
-      // A quantifier applies to the character before it, which need not be there.
-      if (/^[?*+{]/.test(token)) run = run.slice(0, -1);
-      end();
+      // `/a/[^/]+/b` and `/a/${id}/b` are each one path. A host is no path, so what
+      // stands behind it is read anew. Behind a bare first `/` only a part of a text
+      // is taken for a segment: `.*` there can take any number of them.
+      const joins = run.endsWith("/") && !(parts[0] ?? run).startsWith("//") &&
+        (run !== "/" || parts.length > 0 || token === UNKNOWN);
+      const next = joins ? behindSegment(tokens, i) : undefined;
+      if (next !== undefined) {
+        parts.push(run, {});
+        run = "";
+        i = next - 1;
+      } else {
+        // A quantifier applies to the character before it, which need not be there.
+        if (quantifier.test(token)) run = run.slice(0, -1);
+        end(token === UNKNOWN);
+      }
     }
     anchor = token === "^";
   }
   end();
   return found;
+}
+
+/** The text a `RegExp` is made from: written whole, a template or a `+` chain. */
+function madeFrom(expr, unwrap, constantValue) {
+  const e = constantValue(expr) ?? expr;
+  const written = literal(e);
+  if (written !== undefined) return written;
+  const constantText = (part) => literal(constantValue(part));
+  const flat = (x) => (addition(x) ? [...flat(unwrap(x.left)), ...flat(unwrap(x.right))] : pieces(x, constantText));
+  if (!ts.isTemplateExpression(e) && !addition(e)) return;
+  return flat(e).map((part) => (typeof part === "string" ? part : UNKNOWN)).join("");
 }
 
 /** The source of a regular expression written there, built with `RegExp` or kept in a `const`. */
@@ -307,7 +408,7 @@ function regexSource(expr, unwrap, constantValue) {
   if (e.kind === K.RegularExpressionLiteral) return e.text.slice(1, e.text.lastIndexOf("/"));
   if ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && e.expression.text === "RegExp") {
     const first = e.arguments?.[0] && unwrap(e.arguments[0]);
-    return literal(first) ?? (first && literal(constantValue(first)));
+    return first && madeFrom(first, unwrap, constantValue);
   }
 }
 
@@ -392,7 +493,7 @@ function tablePaths(n, unwrap) {
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
   const { savedAddress, constantText, constantValue } = addressReader(sf, unwrap);
-  const comparedAddress = addressReader(sf, unwrap, compared).savedAddress;
+  const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
   const read = (e) => pieces(e, constantText);
   /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
   function afterAddress(parts) {
@@ -411,7 +512,7 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     // What starts with `//` names a host, as in `https://www.`, and no path.
     const pathOf = (parts) => (typeof parts[0] === "string" && parts[0].startsWith("//") ? undefined : readPath(parts, true));
     if ("regex" in against) {
-      return regexPaths(against.regex).map(({ text, beginning }) => [pathOf([text]), beginning]);
+      return regexPaths(against.regex).map(({ parts, beginning }) => [pathOf(parts), beginning]);
     }
     const parts = operands(unwrap(against.text), unwrap, new WeakSet()).flatMap(read);
     return [[pathOf(parts), against.beginning]];
@@ -421,8 +522,7 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
       for (const [path, beginning] of comparedPaths(against)) {
         // The path comes first: most comparisons name none, and then no address is followed.
         // An origin has no path, so comparing it says nothing about one.
-        const origin = () => nameOf(bare(value, unwrap), unwrap) === "origin";
-        if (path && !(beginning && serves(path, true)) && !origin() && comparedAddress(value)) report(n, path);
+        if (path && !(beginning && serves(path, true)) && !isOrigin(value) && comparedAddress(value)) report(n, path);
       }
     }
     for (const [text, name, path] of tablePaths(n, unwrap)) if (!serves(path, true)) report(text, path, name);

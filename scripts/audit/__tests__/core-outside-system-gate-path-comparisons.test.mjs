@@ -18,6 +18,7 @@ function check(source) {
     },
     "src/app/api/flight/route.ts": "",
     "src/app/api/kites/[id]/route.ts": "",
+    "src/app/api/kites/[id]/edit/route.ts": "",
     "src/read.ts": source,
   };
   const fixture = makeFloorRepo({ base: tree, head: tree });
@@ -148,3 +149,114 @@ describe("a URL with the origin of a saved address", () => {
     expect(found(check(read(guard)))).toEqual([]);
   });
 });
+
+describe("a regular expression made from a template or a joined text", () => {
+  it.each([
+    ["a template", "return new RegExp(`^/kites/${other}`).test(siteUrl);", "/kites/${}"],
+    ["a joined text", 'return new RegExp("^/kites/" + other).test(siteUrl);', "/kites/${}"],
+    ["without new", "return RegExp(`/kites/view/${other}`).exec(siteUrl);", "/kites/view/${}"],
+    ["a template kept in a const", "const pattern = `^/kites/${other}`; return new RegExp(pattern).test(siteUrl);", "/kites/${}"],
+    ["the expression kept in a const", 'const re = new RegExp("^/kites/" + other); return re.test(siteUrl);', "/kites/${}"],
+    ["given to match", "return siteUrl.match(new RegExp(`/kites/${other}`));", "/kites/${}"],
+    ["a path behind an unknown part", "return new RegExp(`${other}/kites/view`).test(siteUrl);", "/kites/view"],
+    ["a const inside the template", 'const BASE = "/kites"; return new RegExp(`^${BASE}/view`).test(siteUrl);', "/kites/view"],
+  ])("%s fails", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+
+  it.each([
+    ["core's own route with a part", "return new RegExp(`^/api/kites/${other}`).test(siteUrl);"],
+    ["unknown parts only", "return new RegExp(`^${other}$`).test(siteUrl);"],
+    ["a part inside a segment", "return new RegExp(`${other}kites/view`).test(siteUrl);"],
+    ["another value", "return new RegExp(`^/kites/${siteUrl}`).test(other);"],
+    ["core's route with a part in the middle", "return new RegExp(`^/api/kites/${other}/edit$`).test(siteUrl);"],
+    ["the same, escaped and joined", "return new RegExp('^/api/kites/' + escape(other) + '/edit$').test(siteUrl);"],
+    ["the same, written there", "return /^\\/api\\/kites\\/[^/]+\\/edit$/.test(siteUrl);"],
+    ["the same with groups", "return /^\\/api\\/kites\\/(?<id>\\d+)\\/edit$/.test(siteUrl);"],
+    ["the same with a choice", "return /^\\/api\\/kites\\/(?:red|blue)\\/edit\\/?$/.test(siteUrl);"],
+    ["an unknown first segment", "return new RegExp(`^/${other}/view$`).test(siteUrl);"],
+  ])("%s passes", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it.each([
+    ["a template", "return new RegExp(`^/kites/${other}/view$`).test(siteUrl);", "/kites/${}/view"],
+    ["written there", "return /^\\/kites\\/[^/]+\\/view$/.test(siteUrl);", "/kites/${}/view"],
+    ["two parts", "return new RegExp(`/kites/${other}/${other}/view`).test(siteUrl);", "/kites/${}/${}/view"],
+  ])("a path with a part in the middle is one path: %s", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+
+  it.each([
+    ["behind a host", "return /^https?:\\/\\/[^/]+\\/kites\\/view/.test(siteUrl);", "/kites/view"],
+    ["behind a host that is a part", "return new RegExp(`^https?://${other}/kites/view`).test(siteUrl);", "/kites/view"],
+    ["taken away behind a host", "return siteUrl.replace(/^https?:\\/\\/[^/]+\\/kites\\//, \"\");", "/kites/"],
+    ["behind any text", "return /^\\/.*\\/kites\\/view$/.test(siteUrl);", "/kites/view"],
+    ["behind any first segment", "return /^\\/[^/]+\\/kites\\/view$/.test(siteUrl);", "/kites/view"],
+  ])("a path is read anew %s", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+
+  it.each([
+    ["core's route behind a host", "return /^https?:\\/\\/[^/]+\\/api\\/flight/.test(siteUrl);"],
+    ["core's route with a part behind a host", "return /^https?:\\/\\/[^/]+\\/api\\/kites\\/[^/]+\\/edit$/.test(siteUrl);"],
+    ["core's route with any text in the middle", "return /^\\/api\\/kites\\/.*\\/edit$/.test(siteUrl);"],
+  ])("%s passes", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it("two segments that are not written, one behind the other, stay in one path", () => {
+    expect(paths("return /^\\/kites\\/[^/]+\\/[^/]+\\/view$/.test(siteUrl);")).toEqual(["/kites/${}/${}/view"]);
+  });
+
+  it.each([
+    ["two choices", "return /\\/api\\/flight|\\/kites\\/view/.test(siteUrl);", "/kites/view"],
+    ["an optional path behind", "return /\\/api\\/flight\\/(?:x\\/y)?\\/kites\\//.test(siteUrl);", "/kites/"],
+  ])("%s are not joined", (_, body, path) => {
+    expect(paths(body)).toContain(path);
+  });
+});
+
+describe("an origin kept under a name", () => {
+  it("a helper that joins an origin and a path name gives no origin", () => {
+    const body = 'const at = resolveUrl(new URL(siteUrl).origin, new URL(siteUrl).pathname); return at.includes("/kites/");';
+    expect(paths(body)).toEqual(["/kites/"]);
+  });
+
+  const origin = "new URL(siteUrl).origin";
+  it.each([
+    ["a const", `const at = ${origin}; return at.includes("/kites/");`],
+    ["compared as a whole", `const at = ${origin}; return at === "/kites/view";`],
+    ["taken out of the URL", 'const { origin } = new URL(siteUrl); return origin.includes("/kites/");'],
+    ["taken out under another name", 'const { origin: at } = new URL(siteUrl); return at.includes("/kites/");'],
+    ["taken out by an assignment", 'let at = ""; ({ origin: at } = new URL(siteUrl)); return at.includes("/kites/");'],
+    ["a name of a name", `const first = ${origin}; const at = first.toLowerCase(); return at.startsWith("/kites/");`],
+    ["a template of the origin", `const at = \`\${${origin}}\`; return at.includes("/kites/");`],
+    ["with a default", `const at = ${origin} ?? ""; return at.includes("/kites/");`],
+    ["with another scheme", `const at = ${origin}.replace(/^https:/, "wss:"); return at.includes("/kites/");`],
+    ["under a regular expression", `const at = ${origin}; return /\\/kites\\//.test(at);`],
+    ["a case", `const at = ${origin}; switch (at) { case "/kites/view": return 1; }`],
+    ["a list", `const at = ${origin}; return ["/kites/view"].includes(at);`],
+    ["given again from the address", 'let at = siteUrl; at = new URL(at).origin; return at.includes("/kites/");'],
+    ["through a helper", `const at = normalizeUrl(${origin}); return at.includes("/kites/");`],
+    ["through String", `const at = String(${origin}); return at.includes("/kites/");`],
+    ["made a URL again", `const at = new URL(${origin}); return at.href.includes("/kites/");`],
+    ["given to two names", `let at = ""; let first = ""; first = at = ${origin}; return first.includes("/kites/");`],
+  ])("%s passes", (_, body) => {
+    expect(paths(body)).toEqual([]);
+  });
+
+  it("an origin handed to a function of the file passes", () => {
+    const outside = 'function reads(at) { return at.includes("/kites/"); }';
+    expect(found(check(`${outside}\nfunction open(siteUrl) { return reads(${origin}); }`))).toEqual([]);
+  });
+
+  it.each([
+    ["an origin with the path name behind it", `const at = ${origin} + new URL(siteUrl).pathname; return at === "/kites/view";`, "/kites/view"],
+    ["the path name under a name", 'const at = new URL(siteUrl).pathname; return at.startsWith("/kites/");', "/kites/"],
+    ["a URL that only shares the origin", `const pasted = other; if (pasted.origin !== ${origin}) return null; return pasted.includes("/kites/");`, "/kites/"],
+  ])("%s still fails", (_, body, path) => {
+    expect(paths(body)).toEqual([path]);
+  });
+});
+
