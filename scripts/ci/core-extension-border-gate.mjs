@@ -3708,7 +3708,9 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
   const readArguments = (n) => {
     const picks = isPickingUtility(n);
     const taker = n.typeName ?? n.expression ?? n.tagName ?? n.tag ?? n.exprName ?? n.qualifier ?? n.argument;
-    const ownTag = () => !namesConnection(ts.isImportTypeNode(n) ? n.argument : taker) && !namesConnection(taker) && (isOwnTagOperand(taker.right ?? taker) || n.typeArguments.some(isTagType));
+    // The exception goes first: what takes the argument and every argument beside it name no connector and no connection.
+    const beside = [taker, ...n.typeArguments, ...(ts.isImportTypeNode(n) ? [n.argument] : [])];
+    const ownTag = () => !beside.some(namesConnection) && (isOwnTagOperand(taker.right ?? taker) || n.typeArguments.some(isTagType));
     n.typeArguments.forEach((type, i) => {
       if ((picks && i === 1) || literalTypeValue(type) === null || (readTags === "connection" && ownTag())) return;
       read(type, taker.getText(sf), n, "type argument");
