@@ -1626,6 +1626,28 @@ export type LlmProviderSurface = {
     model: string; inputPerMillion?: number; outputPerMillion?: number;
     cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
   }>;
+  /**
+   * KEY FROM THE ENVIRONMENT (ABI 2.30.0, cinatra#5114). OPTIONAL: stores this
+   * key as the provider's connection if none is stored yet. The host calls it
+   * at boot, outside a request and without a signed-in person.
+   *
+   *  - `"stored"`: no key was stored; this one now is.
+   *  - `"kept"`: a key was stored already. Nothing was written, neither the key
+   *    nor the ids. A stored key that cannot be read (it does not decrypt)
+   *    counts as stored: the environment never replaces it silently.
+   *  - `"replaced"`: a key was stored and `replace` was true; this one took its
+   *    place. Only an operator's explicit setting makes the host pass `replace`.
+   *
+   * An id that is not given leaves the stored one as it is. The connector seals
+   * the key at rest as it does for a key saved in the interface. It throws when
+   * the write fails; neither the error nor a log line may contain the key.
+   */
+  storeEnvironmentKey?(input: {
+    apiKey: string;
+    projectId?: string;
+    organizationId?: string;
+    replace?: boolean;
+  }): Promise<"stored" | "replaced" | "kept">;
 };
 
 /**

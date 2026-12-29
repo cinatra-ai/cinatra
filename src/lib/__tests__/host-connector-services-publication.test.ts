@@ -583,7 +583,6 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
   });
 
-  // red-first-expect: instead of rejecting
   it("no connector can start a content edit: the published service refuses every call (cinatra#7789)", async () => {
     const service = resolveSingle<HostContentEditorDispatchService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch);
     const call = { agentUrl: "http://localhost/agents/example", payload: {}, timeoutMs: 1 };
@@ -1943,10 +1942,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.24.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.30.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.24.0");
+    expect(seen.abiVersion).toBe("2.30.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
