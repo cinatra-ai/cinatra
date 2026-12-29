@@ -11,10 +11,11 @@ import "server-only";
 //
 // It applies the #1057 `agent_configuration_needs` lifecycle to runs: a run
 // that parks on a GENUINE human gate mints ONE durable, actionable notification
-// to its initiator, and the row is HARD-DELETED the moment the wait resolves
-// (resume / terminal). Keyed on a stable per-run `dedupeKey`, so a repeated
-// enter collapses to one row (ON CONFLICT DO NOTHING) and the clear is an
-// idempotent delete-by-key.
+// to its initiator and, when the wait is for a review or a confirmation card, ONE to
+// each co-owner (cinatra#6437; any other wait is the initiator's alone), and the rows are
+// HARD-DELETED the moment the wait resolves (resume / terminal). Keyed on a stable
+// per-run `dedupeKey`, so a repeated enter collapses to one row per person (ON
+// CONFLICT DO NOTHING) and the clear is an idempotent delete-by-key.
 //
 // Which-status-is-a-human-wait is decided by the SEAM CLASSIFIER, not here: the
 // emit only fires for a real gate (every `pending_approval`, plus the ONE
@@ -48,6 +49,8 @@ import "server-only";
 // the notifier methods), so they are trivially unit-testable.
 
 import type {
+  AgentRunRecord,
+  HitlContext,
   RunHumanWaitReason,
   RunWaitNotifier,
 } from "@cinatra-ai/agents";
@@ -56,7 +59,6 @@ import type {
 // unit-testable and pulls no agents service graph onto a cold import.
 import {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
   type RunWaitInterruptDescriptor,
   type RunWaitInterruptKind,
 } from "@cinatra-ai/agents/run-surface-status";
@@ -345,6 +347,51 @@ function isRunWaitStatus(status: string | undefined): boolean {
 }
 
 /**
+ * Tell ONE owner of a run (cinatra#6437). Whether the person may still open the run
+ * is asked by the insert itself (`buildRunOwnerNotificationFence`), so whoever has
+ * been removed by then gets no row. A failed write is logged: it stops neither the
+ * next person's notification nor the run.
+ */
+async function tellRunOwner(
+  owner: { runId: string; userId: string; asStarter: boolean; status?: "pending_approval" | "pending_input" },
+  input: NotificationInput,
+): Promise<void> {
+  try {
+    const { buildRunOwnerNotificationFence } = await import("@cinatra-ai/agents/run-wait-notifier");
+    const { createNotificationForUserAsync } = await import("@cinatra-ai/notifications/server");
+    const fence = buildRunOwnerNotificationFence({ schema: appSchemaName(), ...owner });
+    await createNotificationForUserAsync(owner.userId, input, {
+      fence: { values: fence.values, precondition: fence.guard },
+    });
+  } catch (err) {
+    console.warn(
+      "[run-awaiting-human] could not notify one owner of the run:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/** The co-owners to tell beside the starter, who is told on their own: none unless
+ *  the run waits for a decision. Names whom to ask about only; `tellRunOwner` decides. A failed
+ *  read is logged and names none. */
+async function readOtherOwnerIds(
+  run: AgentRunRecord,
+  context: HitlContext | null,
+): Promise<string[]> {
+  try {
+    const { resolveRunCoOwnerUserIds, runWaitsForDecision } = await import("@cinatra-ai/agents");
+    if (!(await runWaitsForDecision(run, context))) return [];
+    return (await resolveRunCoOwnerUserIds(run.id)).filter((userId) => userId !== run.runBy);
+  } catch (err) {
+    console.warn(
+      "[run-awaiting-human] could not read the run's co-owners to notify:",
+      err instanceof Error ? err.message : err,
+    );
+    return [];
+  }
+}
+
+/**
  * The host `RunWaitNotifier` implementation injected at boot. Emit-on-enter /
  * clear-on-leave, both best-effort.
  *
@@ -363,9 +410,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       // `runBy` (the initiator) + `title` to address + name the notification.
       const { readAgentRunById } = await import("@cinatra-ai/agents");
       const run = await readAgentRunById(runId);
-      const userId = run?.runBy;
-      // No initiator (system-/trigger-launched run) → no one to notify.
-      if (!userId) return;
+      if (!run) return;
       // Pre-insert fast-path guard: `transitionRunStatus` awaits this enter
       // dispatch AFTER committing the status CAS, so a concurrent resume/stop
       // may have already committed its leave. If the run is no longer parked on
@@ -390,6 +435,9 @@ export const runWaitNotifier: RunWaitNotifier = {
               .then(() => deriveRunHitlContext(run))
               .catch(() => null)
           : null;
+      const otherOwnerIds = reason === "pending_approval" ? await readOtherOwnerIds(run, derived) : [];
+      // No initiator (system-/trigger-launched run) and no co-owner to tell → no one to notify.
+      if (!run.runBy && otherOwnerIds.length === 0) return;
       // THE RUN'S OWN MOMENT RIDES ALONG (cinatra#2928). The row in hand states
       // which lifecycle moment it is waiting at, so the discriminator reads
       // that instead of re-deriving it from the shape of the pause. The derived
@@ -399,58 +447,49 @@ export const runWaitNotifier: RunWaitNotifier = {
         derived === null && run.lifecycleMoment == null
           ? null
           : { ...(derived ?? {}), lifecycleMoment: run.lifecycleMoment ?? null };
-      const { resolveAgentRunHref, createNotificationForRecipient } =
-        await import("@cinatra-ai/notifications/server");
+      const { resolveAgentRunHref } = await import("@cinatra-ai/notifications/server");
       // Canonical run deep-link (templateId → packageName). Undefined for an
       // unresolvable run → a still-durable but link-less notification.
       const runHref = await resolveAgentRunHref({ runId });
-      // WHERE THIS NOTIFICATION LANDS (cinatra#2729).
+      // WHERE THIS NOTIFICATION LANDS (cinatra#2729, cinatra#7540).
       //
-      // A run started in a conversation plays its whole lifecycle there, so
-      // "needs your input" has to return the reader to that conversation and
-      // its live card; the run page is a second copy of the same gate. ONLY the
-      // input wait lands there — an approval gate is a review, and the run page
-      // is where a review is taken.
+      // A run started in a conversation plays its whole lifecycle there: its run
+      // card shows every step that stops the run for the starter's answer. So
+      // the status alone decides, not the kind of the step, which is recorded
+      // only after this notification went out. The kind decides the wording. A
+      // `pending_input` wait is resumed on the run page and keeps that link.
       //
       // Best-effort, like every other refinement on this path: no resolvable
       // conversation (a run started outside chat, a turn not yet persisted, a
-      // store that cannot answer) keeps the run page, the pre-existing
-      // destination.
-      //
-      // The classification is DERIVED here and never stated by the caller: every
-      // caller of this seam is `transitionRunStatus`, which knows only that a
-      // status changed. The one wait that states its own flavour — the
-      // recommendation hold, which carries no interrupt to derive from — enters
-      // through `onEnterRecommendationHold` below instead (cinatra#2838 dropped the
-      // unused caller-supplied field from this seam).
-      //
-      // AND THE REVIEW LANDS THERE TOO (cinatra#2930, epic #2926 W3). The plan
-      // states the destination for both in one sentence — "the notification
-      // links to the conversation the run was started from — for the review as
-      // for a question — and to the run page otherwise" — so the predicate is
-      // `waitNotificationLandsInConversation`, which asks WHERE, while
-      // `classifyRunWaitInterrupt` goes on answering WHAT THE COPY IS. A review
-      // is still an approval in every word the reader sees; only the link moves.
+      // store that cannot answer) keeps the run page. Whether the conversation
+      // can still be opened is not asked here, for no kind of step. The lookup asks
+      // it for a run that was confirmed on a schedule card.
       let href = runHref;
-      if (waitNotificationLandsInConversation(interrupt)) {
+      if (reason === "pending_approval") {
         const { findChatConversationPathForAgentRun } = await import(
-          "@/lib/assistant-thread-store"
+          "@/lib/agent-run-conversation-path"
         );
         const conversationHref = await Promise.resolve()
           .then(() => findChatConversationPathForAgentRun(runId))
           .catch(() => null);
         if (conversationHref) href = conversationHref;
       }
-      await createNotificationForRecipient(
-        { kind: "user", userId },
-        buildRunAwaitingHumanNotificationInput({
-          runId,
-          reason,
-          runTitle: run.title,
-          href,
-          interrupt,
-        }),
-      );
+      const wait = { runId, reason, runTitle: run.title };
+      if (run.runBy) {
+        await tellRunOwner(
+          { runId, userId: run.runBy, asStarter: true, status: reason },
+          buildRunAwaitingHumanNotificationInput({ ...wait, href, interrupt }),
+        );
+      }
+      // A co-owner lands on the run page: the conversation is the starter's own. And
+      // reads the approval copy: a co-owner is told of a decision only, while
+      // `interrupt` may still describe a question answered before it.
+      for (const userId of otherOwnerIds) {
+        await tellRunOwner(
+          { runId, userId, asStarter: false, status: reason },
+          buildRunAwaitingHumanNotificationInput({ ...wait, href: runHref }),
+        );
+      }
     } catch (err) {
       console.warn(
         "[run-awaiting-human] could not emit notification:",
@@ -668,7 +707,7 @@ export const runWaitNotifier: RunWaitNotifier = {
       // destination an unanswered input field gets. Best-effort: no resolvable
       // conversation keeps the run page, the pre-existing destination.
       const { findChatConversationPathForAgentRun } = await import(
-        "@/lib/assistant-thread-store"
+        "@/lib/agent-run-conversation-path"
       );
       const conversationHref = await Promise.resolve()
         .then(() => findChatConversationPathForAgentRun(runId))
@@ -772,25 +811,19 @@ export const runWaitNotifier: RunWaitNotifier = {
   async onLeaveHumanWait({ runId }) {
     try {
       await import("@/lib/notifications-host");
-      const { readAgentRunById } = await import("@cinatra-ai/agents");
-      const run = await readAgentRunById(runId);
-      const userId = run?.runBy;
-      // The row was written to the initiator; a null initiator means none was
-      // ever written, so there is nothing to clear.
-      if (!userId) return;
-      // Unconditional clear-by-key: the run left a wait state, so its
-      // run-awaiting-human row (if any) is resolved and must go. Idempotent — a
+      // Unconditional clear-by-key, for everyone who was told (cinatra#6437): the
+      // run left a wait state, so its run-awaiting-human rows (if any) are resolved
+      // and must go, that of a person who is no longer an owner too. Idempotent — a
       // no-op when no row exists (an unflagged `pending_input` reason never
       // minted one). NOT status-conditioned: the status column cannot tell a
       // human `pending_input` from an overloaded one, so re-deriving "still
       // waiting?" here would mishandle the overload; the seam classifier already
       // owns that decision. Same primitive as the #1057 config-needs clear.
       // cinatra#2882 — async seam; see onAutoGateResolved above.
-      const { deleteNotificationsByDedupeKeyForUserAsync } = await import(
+      const { deleteNotificationsByDedupeKeyForEveryoneAsync } = await import(
         "@cinatra-ai/notifications/server"
       );
-      await deleteNotificationsByDedupeKeyForUserAsync({
-        userId,
+      await deleteNotificationsByDedupeKeyForEveryoneAsync({
         dedupeKey: runAwaitingHumanDedupeKey(runId),
       });
     } catch (err) {
@@ -846,16 +879,11 @@ export const runWaitNotifier: RunWaitNotifier = {
       // detail the notification.
       const { readAgentRunById } = await import("@cinatra-ai/agents");
       const run = await readAgentRunById(runId);
-      const userId = run?.runBy;
-      // No initiator (system-/trigger-launched run) -> no one to notify. The
-      // stale awaiting-human row (if any) was written to the SAME initiator
-      // check in onEnterHumanWait, so there is nothing to clear either.
-      if (!userId) return;
+      if (!run) return;
       const {
         resolveAgentRunHref,
-        createNotificationForRecipient,
         // cinatra#2882 — async seam; see onAutoGateResolved above.
-        deleteNotificationsByDedupeKeyForUserAsync,
+        deleteNotificationsByDedupeKeyForEveryoneAsync,
       } = await import("@cinatra-ai/notifications/server");
       // Clear the resolved (now-stale) awaiting-human row FIRST — same
       // idempotent delete-by-key primitive as onLeaveHumanWait — so a reader
@@ -863,20 +891,24 @@ export const runWaitNotifier: RunWaitNotifier = {
       // this module: an insert-then-swallowed-delete-error still leaves the
       // durable failure row behind (the awaiting-human row is a delete-only
       // key that a future onEnterHumanWait call would collide on anyway).
-      await deleteNotificationsByDedupeKeyForUserAsync({
-        userId,
+      const told = await deleteNotificationsByDedupeKeyForEveryoneAsync({
         dedupeKey: runAwaitingHumanDedupeKey(runId),
       });
+      // The starter as before, and each co-owner whose row was just taken away
+      // (cinatra#6437).
+      const otherOwnerIds = told.filter((userId) => userId !== run.runBy);
+      if (!run.runBy && otherOwnerIds.length === 0) return;
       const href = await resolveAgentRunHref({ runId });
-      await createNotificationForRecipient(
-        { kind: "user", userId },
-        buildRunFailedNotificationInput({
-          runId,
-          runTitle: run.title,
-          href,
-          error: run.error,
-        }),
-      );
+      const input = buildRunFailedNotificationInput({
+        runId,
+        runTitle: run.title,
+        href,
+        error: run.error,
+      });
+      if (run.runBy) await tellRunOwner({ runId, userId: run.runBy, asStarter: true }, input);
+      for (const userId of otherOwnerIds) {
+        await tellRunOwner({ runId, userId, asStarter: false }, input);
+      }
     } catch (err) {
       console.warn(
         "[run-awaiting-human] could not emit run-failure notification:",

@@ -217,12 +217,20 @@ async function guardPageSkillWrite(
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
 ) {
-  const { buildPrivateSkillUnchangedGuard, PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
+  if ((await pageSkillKeyFor(packageName)) !== (read.agentId ?? "")) throw new Error(PRIVATE_SKILL_CHANGED);
+  return guardPrivateSkillWrite(ownerUserId, read);
+}
+
+async function guardPrivateSkillWrite(
+  ownerUserId: string,
+  read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+) {
+  const { buildPrivateSkillUnchangedGuard } = await import("./skill-packages");
   const { postgresSchema } = await import("@/lib/database");
-  const agentId = read.agentId ?? "";
-  if ((await pageSkillKeyFor(packageName)) !== agentId) throw new Error(PRIVATE_SKILL_CHANGED);
   return buildPrivateSkillUnchangedGuard(postgresSchema, {
-    id: read.id, ownerUserId, agentId, name: read.name, content: read.content,
+    id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
+    description: read.description,
   });
 }
 
@@ -230,9 +238,10 @@ async function guardPageSkillWrite(
 async function isReadByItsOwnerOnly(
   skill: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
   ownerUserId: string,
+  packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
 ) {
   const { readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
-  const policy = resolveEffectiveSkillAccessPolicy(skill, (await readSkillsCatalogSnapshot()).skillPackages ?? []);
+  const policy = resolveEffectiveSkillAccessPolicy(skill, packages ?? (await readSkillsCatalogSnapshot()).skillPackages ?? []);
   if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return false;
   if (skill.level !== "personal" || (skill.scope && skill.scope !== ownerUserId)) return false;
   return (await readSkillCoOwners(skill.id)).every((row) => row.userId === ownerUserId);
@@ -625,17 +634,55 @@ export async function createOrUpdateChatCaptureSkill(input: {
     throw new Error("createOrUpdateChatCaptureSkill: instruction is required.");
   }
 
+  const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
+    await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
-  const existingSkills = await listCustomSkills(ownerUserId);
-  const existing = existingSkills.find((skill) => skill.id === skillId) ?? null;
-  // Owner guard (defense-in-depth — the id embeds the owner hash, but a
-  // catalog row is authoritative): never amend a row owned by someone else.
-  if (existing && existing.ownerUserId && existing.ownerUserId !== ownerUserId) {
-    throw new Error(
-      `createOrUpdateChatCaptureSkill: skill ${skillId} is not owned by ${ownerUserId}.`,
-    );
+  const { skills, skillPackages } = await readSkillsCatalogSnapshot();
+  const existing = skills.find((skill) => skill.id === skillId);
+  const shared = !!existing && (
+    existing.ownerUserId !== ownerUserId ||
+    !(await isReadByItsOwnerOnly(existing, ownerUserId, skillPackages))
+  );
+  if (shared) return null;
+
+  const guardWrite = async () => existing
+    ? guardPrivateSkillWrite(ownerUserId, existing)
+    : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
+  const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
+  try {
+    await runSkillGuard(await guardWrite());
+  } catch (err) {
+    if (guardRefused(err)) return null;
+    throw err;
   }
 
+  const { content, description } = await distillChatCaptureSkill(instruction, input.provenance, existing);
+  const name = existing?.name ?? CHAT_CAPTURE_SKILL_NAME;
+  const skillContent = syncSkillContentName(content, name);
+  try {
+    return await retryWhileSkillCatalogMoves(() => upsertSkill({
+      type: "personal",
+      packageName: "Custom Skills",
+      skillId,
+      ownerUserId,
+      name,
+      description,
+      content: skillContent,
+      revisionSource: "chat-capture",
+      ownerOnly: !existing,
+      guardWrite,
+    }));
+  } catch (err) {
+    if (guardRefused(err)) return null;
+    throw err;
+  }
+}
+
+async function distillChatCaptureSkill(
+  instruction: string,
+  provenance: { threadId: string; turnId: string },
+  existing?: Pick<import("./skills-store").PersistedSkill, "description" | "content">,
+) {
   const outputSchema = {
     type: "object",
     additionalProperties: false,
@@ -663,7 +710,7 @@ export async function createOrUpdateChatCaptureSkill(input: {
     "New durable instruction to merge:",
     instruction,
     "",
-    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${input.provenance.threadId}, turn ${input.provenance.turnId}.`,
+    `Provenance (record under a final "## Provenance" section as a bullet, appending to any existing bullets): captured from chat thread ${provenance.threadId}, turn ${provenance.turnId}.`,
   ].join("\n");
 
   // PURPOSE POLICY: exact-default (llm-purpose-policy.ts, purpose
@@ -709,14 +756,5 @@ export async function createOrUpdateChatCaptureSkill(input: {
     existing?.description ||
     "Durable personal instructions captured from chat conversations.";
 
-  return upsertSkill({
-    type: "personal",
-    packageName: "Custom Skills",
-    skillId,
-    ownerUserId,
-    name: existing?.name ?? CHAT_CAPTURE_SKILL_NAME,
-    description,
-    content: syncSkillContentName(content, existing?.name ?? CHAT_CAPTURE_SKILL_NAME),
-    revisionSource: "chat-capture",
-  });
+  return { content, description };
 }

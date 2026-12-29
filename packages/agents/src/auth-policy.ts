@@ -18,8 +18,8 @@
  */
 import "server-only";
 
-import { can, AuthzError, POLICY_VERSION, logAuditEvent } from "@/lib/authz";
-import type { ActorContext, Permission, ResourceRef, AuditEventInput } from "@/lib/authz";
+import { can, AuthzError, POLICY_VERSION } from "@/lib/authz";
+import type { ActorContext, Permission, ResourceRef } from "@/lib/authz";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -30,8 +30,9 @@ import {
   readProjectGrantsForUser,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
-import { getAuthSession, isPlatformAdmin, resolveOrgRoleForUser } from "@/lib/auth-session";
+import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { ownRolesCountIn, resolveCallerPlatformRole } from "./frame-role-hints";
 // OBO scope-ceiling helpers (pure zero-dep subpath — never the heavy facade).
 //  - `resourceWithinCeiling` + `CeilingResource`: facet form used by the skills
 //    gate (`requireResourceAccess`, #1052) AND the agent-template rows
@@ -542,8 +543,13 @@ function skillResourceToCeilingFacets(
 }
 
 /**
- * Async adapter: resolves teamIds and projectIds from the DB, then delegates
- * to buildActorContextFromPrimitive.
+ * Async adapter: resolves the caller's teams, team roles and project grants from
+ * the DB, then delegates to buildActorContextFromPrimitive.
+ *
+ * A person's own call takes them from the one place the pages use
+ * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
+ * with a bounded token gets the memberships without team roles. A failed read of
+ * the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -557,38 +563,21 @@ export async function actorContextFromMcpRequest(
   orgId?: string | null,
 ): Promise<ActorContext> {
   let teamIds: string[] | undefined;
+  let teamRoles: ActorContext["teamRoles"];
   let projectGrants: ProjectGrant[] | undefined;
 
   if (actor.userId && orgId) {
-    const teams = await readTeamsForUser(actor.userId, orgId);
-    teamIds = teams.map((t) => t.id);
-    // Route through the canonical resolver
-    // (owned ∪ accessed, role-by-authority, active-org-anchored). teamRoles
-    // is unavailable from public."teamMember" (no role column; verified
-    // better-auth-db.ts:93) — missing teamRoles degrades a team-owned
-    // implicit grant to {read, team} which is safe (never over-grants) and
-    // preserves the binary projectIds back-compat.
-    projectGrants = await readProjectGrantsForUser(actor.userId, orgId, {
-      teamIds,
-    });
+    if (ownRolesCountIn(orgId, actor)) {
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+    } else {
+      teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
+      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+    }
   }
 
-  // Populate platformRole from the Better Auth session so admin users are
-  // not silently denied on the MCP path. Without this, the kernel's
-  // `platform_admin` check inside requireResourceAccess always evaluates
-  // false because actor.platformRole was never set.
-  // Use the same comma-split pattern as resolveIsPlatformAdminFromSession()
-  // in packages/agent-builder/src/mcp/handlers.ts.
-  let platformRole: "platform_admin" | "member" | undefined;
-  try {
-    const session = await getAuthSession();
-    if (session) {
-      platformRole = isPlatformAdmin(session) ? "platform_admin" : "member";
-    }
-  } catch {
-    // Session lookup failure: leave platformRole undefined.
-    // The kernel will still deny system-level resources without admin role.
-  }
+  // The caller's own platform role: without it the kernel's `platform_admin`
+  // check inside requireResourceAccess never passes for an administrator.
+  const platformRole = await resolveCallerPlatformRole(actor);
 
   // Use the orgRole carried natively on the MCP request context (resolved
   // once at transport context-build time) instead of re-resolving the
@@ -618,6 +607,7 @@ export async function actorContextFromMcpRequest(
   // buildActorContextFromPrimitive (single derivation).
   const built = buildActorContextFromPrimitive(actor, orgId, {
     teamIds,
+    ...(teamRoles ? { teamRoles } : {}),
     projectGrants,
     platformRole,
     orgRole,
@@ -1391,31 +1381,9 @@ export async function checkConnectorAccess(
   }
 }
 
-// ---------------------------------------------------------------------------
-// agent_get read authorization
-// ---------------------------------------------------------------------------
-/**
- * Cross-org read gate for the `agent_get` MCP handler. `agent_get` returns a
- * FULL agent template (including its agentAuthPolicy + input schemas); without
- * this gate any authenticated MCP caller who knows (or guesses) a template id
- * could read any template across orgs. Mirrors the org-scoped sibling read
- * paths (agent_list / agent_run_get):
- *   - a non-admin with no active org is denied BEFORE any store read;
- *   - a non-admin may only read a template in their active org — a cross-org row
- *     is 404-hidden (returns the same "Template not found" as a genuine miss, so
- *     a cross-org template's existence is not disclosed) and the denied read is
- *     audited;
- *   - a platform admin may read across orgs (consistent with agent_list's admin
- *     path); a legacy null-org template is denied to non-admins (fail-closed).
- *
- * `organizationId` / `isAdmin` are resolved by the caller from the server-only,
- * unforgeable actor envelope (falling back to the Better Auth session) — never
- * caller-supplied tool input. Returns the template on success, or an `{ error }`
- * envelope on denial/miss (the handler forwards either verbatim).
- */
 /**
  * Facet-based agent-run OBO scope-ceiling test for an agent-template row
- * (W2/#1051) — shared by `agent_get` (authorizeAgentTemplateRead) and the
+ * (W2/#1051) — shared by `agent_get`, the version tools and the
  * `agent_list` per-row filter. Returns `true` when no ceiling applies (a
  * non-OBO caller: `oboCeiling` undefined). Agent templates carry no project
  * refinement, so a project-anchored ceiling (a `{project,P}` element under
@@ -1442,65 +1410,6 @@ export function agentTemplateWithinOboCeiling(
     },
     oboCeiling,
   );
-}
-
-export async function authorizeAgentTemplateRead(
-  actor:
-    | { userId?: string; actorType?: string; source?: string; oboCeiling?: OboCeilingChain }
-    | undefined,
-  templateId: string,
-  organizationId: string | undefined,
-  isAdmin: boolean,
-): Promise<unknown> {
-  if (!organizationId && !isAdmin) {
-    return { error: "Active organization required." };
-  }
-  // Dynamic import avoids a static cycle with ../store (which type-imports this
-  // module); ../store is already reachable via the handlers hub, so gating here
-  // adds no new module to any route's reachable first-party graph.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
-  if (!template) return { error: `Template not found: ${templateId}` };
-  if (!isAdmin && (template as { orgId?: string | null }).orgId !== organizationId) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
-  // agent-template rows within its anchored scope, checked before the row is
-  // returned (and after the org-tenant guard above). Fires only for
-  // agent-run-OBO actors (`actor.oboCeiling` present); a null anchor normalizes
-  // to the organization tier (deny narrower agents, per the derive convention).
-  // Denials are surfaced as the same 404-equivalent "not found" as the
-  // cross-org guard so a confined agent cannot enumerate template ids.
-  if (
-    actor?.oboCeiling &&
-    !agentTemplateWithinOboCeiling(
-      actor.oboCeiling,
-      template as { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
-    )
-  ) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  return template;
 }
 
 // ---------------------------------------------------------------------------
@@ -1574,7 +1483,9 @@ export type AgentTemplateScopeDenyReason =
   /** project scope, actor holds no grant on the owning project. */
   | "not_project_member"
   /** organization scope, actor is not a member of the owning org. */
-  | "not_org_member";
+  | "not_org_member"
+  /** The access a person set on the agent does not name the actor (./agent-start-access). */
+  | "not_in_access_setting";
 
 /** How an allowed decision was reached (audit/diagnostic detail). */
 export type AgentTemplateScopeGrant =
@@ -1624,6 +1535,9 @@ export type AgentTemplateScopeDecision =
 export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
   "You can't start this agent. Nothing was started.";
 
+/** What a person without a membership in the organization reads when a start is refused. */
+export const AGENT_START_NO_AUTHORITY = "no run-creation authority for this organization";
+
 /**
  * The person-facing sentence for a thrown start refusal, or null when the
  * failure is not one.
@@ -1635,9 +1549,13 @@ export const AGENT_TEMPLATE_SCOPE_START_REFUSAL =
  *
  * Anything that is NOT a scope denial answers null: a transport or store fault
  * is not a decision, and this function may not invent a reason for one.
+ *
+ * A person who is not a member of the organization has no authority to create a
+ * run there (`verifySessionAuthority`): that is a decision too, known by its name.
  */
 export function agentStartRefusalSentence(err: unknown): string | null {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const { code, name } = (err as { code?: unknown; name?: unknown } | null | undefined) ?? {};
+  if (name === "OrgWriteAuthorityError") return AGENT_START_NO_AUTHORITY;
   return code === "AGENT_TEMPLATE_SCOPE_DENIED" ? AGENT_TEMPLATE_SCOPE_START_REFUSAL : null;
 }
 

@@ -20,7 +20,6 @@
  * binding, so the gate must read it or the pinned fleet reddens on a package
  * that is correct.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, it, expect } from "vitest";
@@ -29,8 +28,9 @@ import {
   ARTIFACT_PRODUCES_ENFORCEMENT,
   evaluateProducesMaterializationContract,
 } from "../verdaccio/package-contract";
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
-const ARTIFACT = "@cinatra-ai/blog-post-artifact";
+const ARTIFACT = "@example/field-note-artifact";
 
 function boundOas(extension = ARTIFACT): Record<string, unknown> {
   return {
@@ -121,7 +121,7 @@ describe("lifecycle D W6 — ratchet R3, the adoption gate blocks", () => {
   // declaration it cannot say WHICH entry it reaches, so it resolves neither.
   it("a required authoring-emit claim resolves NOTHING for a multi-entry declaration", () => {
     const findings = evaluateProducesMaterializationContract({
-      produces: [ARTIFACT, "@cinatra-ai/blog-idea-artifact"],
+      produces: [ARTIFACT, "@example/topic-idea-artifact"],
       oasDoc: unboundOas(),
       consumes: [{ primitive: "artifact_authoring_emit", requirement: "required" }],
     });
@@ -143,7 +143,7 @@ describe("lifecycle D W6 — ratchet R3, the adoption gate blocks", () => {
       type: "string",
       cinatra: {
         artifact: {
-          extension: "@cinatra-ai/blog-idea-artifact",
+          extension: "@example/topic-idea-artifact",
           contentFrom: "draft",
           declaredMime: "text/markdown",
           titleFrom: "title",
@@ -152,7 +152,7 @@ describe("lifecycle D W6 — ratchet R3, the adoption gate blocks", () => {
     });
     expect(
       evaluateProducesMaterializationContract({
-        produces: [ARTIFACT, "@cinatra-ai/blog-idea-artifact"],
+        produces: [ARTIFACT, "@example/topic-idea-artifact"],
         oasDoc: oas as unknown as Record<string, unknown>,
       }),
     ).toHaveLength(0);
@@ -169,7 +169,7 @@ describe("lifecycle D W6 — ratchet R3, the adoption gate blocks", () => {
 // The fleet AS PINNED — the real surface.
 // ---------------------------------------------------------------------------
 
-const extensionsRoot = path.resolve(__dirname, "../../../../extensions/cinatra-ai");
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
 
 type PinnedAgent = {
   packageName: string;
@@ -180,24 +180,14 @@ type PinnedAgent = {
 
 function readPinnedProducers(): PinnedAgent[] {
   const out: PinnedAgent[] = [];
-  if (!fs.existsSync(extensionsRoot)) return out;
-  for (const slug of fs.readdirSync(extensionsRoot).sort()) {
-    const pkgPath = path.join(extensionsRoot, slug, "package.json");
-    const oasPath = path.join(extensionsRoot, slug, "cinatra", "oas.json");
-    if (!fs.existsSync(pkgPath) || !fs.existsSync(oasPath)) continue;
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oasDoc: Record<string, unknown>, pkg: Record<string, unknown>) => {
     const cinatra = (pkg.cinatra ?? {}) as Record<string, unknown>;
     const produces = Array.isArray(cinatra.produces)
       ? (cinatra.produces as Array<{ extension?: unknown }>)
           .map((e) => e?.extension)
           .filter((e): e is string => typeof e === "string")
       : [];
-    if (produces.length === 0) continue;
+    if (produces.length === 0) return;
     const consumes = Array.isArray(cinatra.consumes)
       ? (cinatra.consumes as Array<{ primitive?: unknown; requirement?: unknown }>)
           .filter(
@@ -206,48 +196,23 @@ function readPinnedProducers(): PinnedAgent[] {
           )
       : [];
     out.push({
-      packageName: String(pkg.name ?? slug),
+      packageName,
       produces,
       consumes,
-      oasDoc: JSON.parse(fs.readFileSync(oasPath, "utf8")) as Record<string, unknown>,
+      oasDoc,
     });
-  }
+  });
   return out;
 }
 
 describe("lifecycle D W6 — the fleet as pinned passes the blocking gate", () => {
   const producers = readPinnedProducers();
 
-  // Convergence finding 4 — a producing package that LOSES its declaration, or
-  // a tree that was never synced, would silently drop out of the read and leave
-  // the assertion below true over an empty set. The known pinned producers are
-  // named, so a hollowed read fails instead of passing.
-  // The LinkedIn PUBLISHER left this list at its own pin: it declares
-  // `produces: []` now, because it writes the published address onto the
-  // artifact the LinkedIn writer authored (through `objects_update`) instead of
-  // producing an artifact of its own. It is therefore not a producer to read
-  // here, and naming it would make this guard fail on a truthful tree.
-  // The LinkedIn WRITER takes its place, so the guard keeps naming a LinkedIn
-  // producer: it is what authors the post-draft artifact, and its own pin (which
-  // this leg does not move) declares that produces entry.
-  const EXPECTED_PINNED_PRODUCERS = [
-    "@cinatra-ai/blog-draft-writer-agent",
-    "@cinatra-ai/blog-idea-generator-agent",
-    "@cinatra-ai/blog-linkedin-writer-agent",
-    "@cinatra-ai/blog-pipeline-agent",
-    "@cinatra-ai/email-drafting-agent",
-    "@cinatra-ai/email-follow-up-agent",
-    "@cinatra-ai/media-transcript-agent",
-  ];
-
+  // An empty read would leave the assertion below true over nothing, so at
+  // least one producer has to be read. Which agent declares what is proven in
+  // the repository of that agent; core names none of them.
   it("the pinned tree is materialized (run the dev-extension sync before this suite)", () => {
-    expect(fs.existsSync(extensionsRoot)).toBe(true);
     expect(producers.length).toBeGreaterThan(0);
-  });
-
-  it("every known pinned producer is actually read (the read is not hollow)", () => {
-    const read = new Set(producers.map((p) => p.packageName));
-    expect(EXPECTED_PINNED_PRODUCERS.filter((n) => !read.has(n))).toEqual([]);
   });
 
   it("no pinned producer carries a declaration the gate refuses", () => {

@@ -62,7 +62,7 @@ import {
 } from "../run-recommendation-chip-row";
 
 const RUN_ID = "run-3047-all-clear";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 const HOLD_REF = "hold-ref-3047";
 
 const CANDIDATES = [

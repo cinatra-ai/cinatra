@@ -141,9 +141,9 @@ const {
       installed: vi.fn<(id: string) => Promise<unknown>>(async (id) => ({ id, body: `SKILL-TEXT(${id}@live)` })),
       revision: vi.fn<(id: string, rev: string) => unknown>((id, rev) => ({ content: `SKILL-TEXT(${id}@${rev})` })),
       catalog: vi.fn<() => Promise<{ skills: unknown[] }>>(async () => ({ skills: [] })),
-      mount: vi.fn<(input: { mountedSkills: Array<{ id: string; pinnedBody?: string }> }) => unknown>(() => null),
-      // Set below to the real read, which needs the module loader.
-      pinnedBody: vi.fn<(id: string, rev: string | null | undefined) => string | null>(() => null),
+      mount: vi.fn<(input: { mountedSkills: Array<{ id: string; pinned?: { body: string; files: ReadonlyMap<string, Buffer> } }> }) => unknown>(() => null),
+      // cinatra#6966: the stored files of a revision; null when the store keeps none.
+      files: vi.fn<(id: string, rev: string) => { files: Array<{ path: string; bytes: Buffer }> } | null>(() => ({ files: [] })),
     },
     skillLedger: { exposure: vi.fn(), drops: vi.fn() },
   };
@@ -155,20 +155,18 @@ const {
 
 vi.mock("server-only", () => ({}));
 
-vi.mock("@cinatra-ai/llm", () => ({
+vi.mock("@cinatra-ai/llm", async () => ({
+  // cinatra#6800: the REAL text delivery and the REAL reads of a chosen revision
+  // (they drop on budget and throw on an unreadable pin). Only their leaf reads
+  // are doubled: the catalog row and the revision store.
+  ...(await vi.importActual<typeof import("../../../../../packages/llm/src/tools/skills")>(
+    "../../../../../packages/llm/src/tools/skills",
+  )),
   runResolvedSkillAwareDeterministicLlmTask: runResolvedSkillAwareDeterministicLlmTaskMock,
   resolveProviderAdapter: resolveProviderAdapterMock,
   resolveConfiguredLlmRuntime: resolveConfiguredLlmRuntimeMock,
   getLlmMcpCredentials: getLlmMcpCredentialsMock,
   createLocalSkillShellTool: skillReads.mount,
-  // cinatra#6800: the REAL text delivery and the REAL pinned-revision read (they
-  // drop on budget and throw on an unreadable pin). Only their leaf reads are
-  // doubled: the catalog row and the revision store.
-  deliverInjectedSkillsInline: async (input: unknown) =>
-    (await vi.importActual<typeof import("../../../../../packages/llm/src/tools/skills")>(
-      "../../../../../packages/llm/src/tools/skills",
-    )).deliverInjectedSkillsInline(input as never),
-  readPinnedSkillBody: skillReads.pinnedBody,
   // Real predicate shape: only base gpt-5 / gpt-5-mini lack hosted shell.
   openAiModelSupportsShell: (modelId: string) => modelId !== "gpt-5" && modelId !== "gpt-5-mini",
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {
@@ -235,6 +233,12 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   readSkillLifecycleStates: (ids: string[]) => ({ ok: true, states: new Map(ids.map((id) => [id, "active"])) }),
   readSkillActiveRevisionFromDatabase: () => ({ activeRevisionId: "rev-head" }),
   readSkillRevisionContentForRollback: skillReads.revision,
+}));
+
+// cinatra#6966: the store read the route hands to every delivery of a chosen skill.
+vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/skill-bundle-store")>()),
+  readRevisionBundleFromDatabase: skillReads.files,
 }));
 
 vi.mock("@/lib/agents-store", () => ({
@@ -967,6 +971,158 @@ describe("/api/llm-bridge media-input branch: a declared failure ends the step f
     nativeFetchSpy?.mockRestore();
   });
 
+  describe.each([
+    ["a web address the provider reads", "https://media.example.com/watch?v=abc", "generate"],
+    ["an uploaded file", "https://example.com/clip.mp3", "generateFromMediaFile"],
+  ] as const)("the declared outputs: %s", (road, url, method) => {
+    const T = { type: "string" };
+    const step = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({
+      type: "object", properties, required, additionalProperties: false,
+    });
+    const OPEN = step({ text: T, metadata: { type: "object" } });
+
+    async function answerOf(text: string, extra: Record<string, unknown>) {
+      if (method === "generateFromMediaFile") {
+        nativeFetchSpy?.mockImplementation(async () => streamingResponse([512], { "content-type": "audio/mpeg" }));
+      }
+      adapterMock[method].mockResolvedValueOnce(modelResult(text));
+      const res = await POST(mediaReq(url, extra));
+      return { status: res.status, body: await res.json() };
+    }
+    const stopped = (reason: string) => ({
+      status: 422,
+      body: {
+        error: "The step's answer does not hold its declared outputs",
+        code: "STEP_OUTPUT_MISMATCH",
+        message: `The step stopped: ${reason}.`,
+      },
+    });
+
+    // red-first-expect: to deeply equal
+    it.each([
+      ["one text", { output_schema: step({ text: T }) }],
+      ["several outputs", { output_schema: step({ text: T, language: T }) }],
+      ["an open output", { open_output_schema: OPEN }],
+    ])("stops on an empty answer: %s", async (_step, extra) => {
+      expect(await answerOf("  \n", extra)).toEqual(stopped("the model gave an empty answer"));
+    });
+
+    // red-first-expect: to deeply equal
+    it.each([
+      ["plain words", "hello"],
+      ["another field", '{"text":"hello"}'],
+      ["a list", '["transcript"]'],
+    ])("stops when the model's own answer holds none of the outputs: %s", async (_answer, text) => {
+      expect(await answerOf(text, { output_schema: step({ transcript: T, language: T }) })).toEqual(
+        stopped("its answer holds none of the declared outputs transcript, language"),
+      );
+    });
+
+    // red-first-expect: to deeply equal
+    it("stops when the answer is nested too deep, after a failure the step declares", async () => {
+      const deep = `"other":${"[".repeat(10_000)}${"]".repeat(10_000)}`;
+      const schema = { output_schema: step({ transcript: T, language: T }) };
+      for (const text of [`{${deep}}`, `{"transcript":"hello",${deep}}`]) {
+        expect(await answerOf(text, schema)).toEqual(stopped("its answer is nested deeper than 100 levels"));
+      }
+      const failure = FAILURE_ANSWER.replace(/\}\s*$/, `,${deep}}`);
+      for (const text of [failure, `\`\`\`json\n${failure}\n\`\`\``, `Here it is: ${failure}`]) {
+        for (const extra of [schema, { open_output_schema: OPEN }]) {
+          expect(await answerOf(text, extra)).toEqual({ status: 422, body: FAILURE_RESPONSE });
+        }
+      }
+    });
+
+    // red-first-expect: to deeply equal
+    it("stops when plain words answer a step that declares more than one text", async () => {
+      expect(await answerOf("hello", { output_schema: step({ text: T, language: T }) })).toEqual(
+        stopped("its answer holds none of the declared outputs text, language"),
+      );
+    });
+
+    // red-first-expect: to deeply equal
+    it("hands on the outputs the model answered, also when one of several is left out", async () => {
+      const schema = { output_schema: step({ transcript: T, language: T }) };
+      const both = { transcript: "hello", language: "en" };
+      expect(await answerOf(JSON.stringify(both), schema)).toEqual({ status: 200, body: both });
+      expect(await answerOf('{"transcript":"hello"}', schema)).toEqual({ status: 200, body: { transcript: "hello" } });
+      expect(await answerOf(`\`\`\`json\n${JSON.stringify(both)}\n\`\`\``, schema)).toEqual({ status: 200, body: both });
+    });
+
+    // red-first-pin: hands on any words for a step that declares one text: a web address the provider reads
+    // red-first-pin: hands on any words for a step that declares one text: an uploaded file
+    it(`hands on any words for a step that declares one text: ${road}`, async () => {
+      for (const text of ["hello", "42", '{"a":1}']) {
+        expect(await answerOf(text, { output_schema: step({ text: T }) })).toEqual({ status: 200, body: { text } });
+      }
+    });
+
+    // Every kind of step with every kind of answer. `words` go on under `text`.
+    const WHOLE = { text: "hello", metadata: { speakers: 2 } };
+    const fenced = (json: string) => `\`\`\`json\n${json}\n\`\`\``;
+    const ANSWERS = {
+      "plain words": "hello",
+      "nothing": "",
+      "its outputs in a code fence": fenced(JSON.stringify(WHOLE)),
+      "a declared failure": FAILURE_ANSWER,
+      "a declared failure in a code fence": fenced(FAILURE_ANSWER),
+    };
+    const failure = { status: 422, body: FAILURE_RESPONSE };
+    const words = (answer: keyof typeof ANSWERS) => ({ status: 200, body: { text: ANSWERS[answer] } });
+    const anyWords = {
+      "plain words": words("plain words"),
+      "nothing": words("nothing"),
+      "its outputs in a code fence": words("its outputs in a code fence"),
+      "a declared failure": failure,
+      "a declared failure in a code fence": words("a declared failure in a code fence"),
+    };
+    const empty = stopped("the model gave an empty answer");
+    const itsOutputs = { "nothing": empty, "its outputs in a code fence": { status: 200, body: WHOLE }, "a declared failure": failure, "a declared failure in a code fence": failure };
+    const STEPS: Array<[string, Record<string, unknown>, Record<keyof typeof ANSWERS, unknown>]> = [
+      ["no schema", {}, anyWords],
+      ["a closed schema that requires nothing", { output_schema: step({ text: T, metadata: T }, []) }, anyWords],
+      ["an open schema that requires nothing", { open_output_schema: step({ text: T, metadata: { type: "object" } }, []) }, anyWords],
+      ["one required text", { output_schema: step({ text: T }) }, { ...anyWords, "nothing": empty }],
+      ["a closed schema that requires outputs", { output_schema: step({ text: T, metadata: T }) }, {
+        ...itsOutputs, "plain words": stopped("its answer holds none of the declared outputs text, metadata"),
+      }],
+      ["an open schema that requires outputs", { open_output_schema: OPEN }, {
+        ...itsOutputs, "plain words": stopped("its answer is not a JSON object with the declared outputs text, metadata"),
+      }],
+    ];
+    // red-first-expect: to deeply equal
+    it.each(
+      STEPS.flatMap(([name, extra, expected]) =>
+        (Object.keys(ANSWERS) as Array<keyof typeof ANSWERS>).map((answer) => ({ name, extra, answer, expected: expected[answer] })),
+      ),
+    )("$name, answered with $answer", async ({ name, extra, answer, expected }) => {
+      expect(await answerOf(ANSWERS[answer], extra)).toEqual(expected);
+      const { system } = adapterMock[method].mock.calls.at(-1)![0] as { system?: string };
+      expect(system?.includes("It follows this JSON Schema") ?? false).toBe(name === "an open schema that requires outputs");
+    });
+
+    // red-first-expect: to deeply equal
+    it("checks a step with an open output output by output, and tells the model its outputs", async () => {
+      expect(await answerOf("hello", { open_output_schema: OPEN })).toEqual(
+        stopped("its answer is not a JSON object with the declared outputs text, metadata"),
+      );
+      expect(await answerOf('{"text":"hello"}', { open_output_schema: OPEN })).toEqual(
+        stopped("its answer does not fit the declared outputs: metadata is missing"),
+      );
+      const whole = { text: "hello", metadata: { speakers: 2 } };
+      expect(await answerOf(JSON.stringify({ ...whole, other: 1 }), { open_output_schema: OPEN })).toEqual({ status: 200, body: whole });
+      const { system } = adapterMock[method].mock.calls.at(-1)![0] as { system: string };
+      expect(system).toContain(`holds every property the schema requires: ${JSON.stringify(OPEN)}`);
+    });
+
+    // red-first-pin: a failure the step declares comes before the check of its outputs: a web address the provider reads
+    // red-first-pin: a failure the step declares comes before the check of its outputs: an uploaded file
+    it(`a failure the step declares comes before the check of its outputs: ${road}`, async () => {
+      const schema = { output_schema: step({ text: T, language: T }) };
+      expect(await answerOf(FAILURE_ANSWER, schema)).toEqual({ status: 422, body: FAILURE_RESPONSE });
+    });
+  });
+
   it("NATIVE-URL-PATH: answers 422 STEP_DECLARED_FAILURE on an unlisted error.code", async () => {
     adapterMock.generate.mockResolvedValueOnce(modelResult(FAILURE_ANSWER));
     const res = await POST(mediaReq("https://media.example.com/watch?v=abc"));
@@ -1563,11 +1719,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   ];
 
   let fetchSpy: ReturnType<typeof vi.spyOn>;
-  beforeEach(async () => {
-    const { readPinnedSkillBody } = await vi.importActual<
-      typeof import("../../../../../packages/llm/src/tools/skills")
-    >("../../../../../packages/llm/src/tools/skills");
-    skillReads.pinnedBody.mockImplementation(readPinnedSkillBody);
+  beforeEach(() => {
     fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       streamingResponse([64], { "content-type": "audio/mpeg" }),
     );
@@ -1745,8 +1897,78 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
   it("text road: the own skill is mounted at the revision the run chose", async () => {
     skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
     const { mounted, injected } = await textStep();
-    expect(mounted).toMatchObject({ id: OWN, pinnedBody: `SKILL-TEXT(${OWN}@rev-3)` });
+    expect(mounted).toMatchObject({ id: OWN, pinned: { body: `SKILL-TEXT(${OWN}@rev-3)` } });
     expect(injected).toEqual([]);
+  });
+
+  // cinatra#6966: a chosen skill comes with the files of the revision its SKILL.md is of.
+  const GUIDE = "references/guide.md";
+  const CHOSEN_OWN = "@example-org/made-up-skill:own-6966";
+  /** The own skill's folder on disk, already at a later revision than the one the run may choose. */
+  const LATER_SKILL_PATH = path.join(path.dirname(SKILL_FIXTURE_PATH), "later-revision", "SKILL.md");
+  /** The run chose rev-3 of the own skill; the store keeps these files for it. */
+  function chooseOwn(files: Array<{ path: string; bytes: Buffer }> | null) {
+    skillReads.catalog.mockResolvedValue({ skills: [{ id: CHOSEN_OWN, sourcePath: LATER_SKILL_PATH }] });
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN_OWN, skillRevisionId: "rev-3" }]);
+    skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
+    skillReads.files.mockReturnValueOnce(files && { files });
+  }
+  const chosenGuide = () => [{ path: GUIDE, bytes: Buffer.from("FILE-TEXT-CHOSEN") }];
+
+  it.each(ROADS)("$road: the own skill's reference file is the chosen revision's, not the one on disk", async ({ url, call }) => {
+    chooseOwn(chosenGuide());
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(200);
+    const system = systemOf(call());
+    expect(system).toContain("CHOSEN-ROUTER");
+    expect(system).toContain("FILE-TEXT-CHOSEN");
+    expect(system).not.toContain("FILE-TEXT-LATER");
+    expect(skillReads.files).toHaveBeenCalledWith(CHOSEN_OWN, "rev-3");
+  });
+
+  it.each(ROADS)("$road: a chosen own skill whose stored files are missing stops the step and says so", async ({ url, call }) => {
+    chooseOwn(null);
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { detail: string }).detail).toContain("the store keeps no files for it");
+    expect(call()).not.toHaveBeenCalled();
+  });
+
+  it.each(ROADS)("$road: an injected chosen skill's reference file is the chosen revision's", async ({ url, call }) => {
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
+    skillReads.revision.mockReturnValueOnce({ content: `CHOSEN-ROUTER, read \`${GUIDE}\`` });
+    skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
+    expect((await post(url)).status).toBe(200);
+    expect(systemOf(call())).toContain("FILE-TEXT-CHOSEN");
+  });
+
+  // red-first-pin: 'URL the provider reads itself': an own skill that was not chosen keeps the reference file on disk
+  // red-first-pin: 'uploaded file': an own skill that was not chosen keeps the reference file on disk
+  it.each(ROADS)("$road: an own skill that was not chosen keeps the reference file on disk", async ({ url, call }) => {
+    const res = await post(url, { skill_source_path: LATER_SKILL_PATH });
+    expect(res.status).toBe(200);
+    expect(systemOf(call())).toContain("FILE-TEXT-LATER");
+  });
+
+  it("text road: the own skill is mounted with the chosen revision's files, and the model call gets the same read", async () => {
+    skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
+    skillReads.files.mockReturnValueOnce({ files: chosenGuide() });
+    const { mounted } = await textStep();
+    expect(mounted.pinned?.files.get(GUIDE)?.toString("utf8")).toBe("FILE-TEXT-CHOSEN");
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0]![0]).toMatchObject({
+      readSkillRevisionFiles: skillReads.files,
+    });
+  });
+
+  it("text road: a chosen own skill whose stored files are missing stops the step and says so", async () => {
+    skillReads.chosen.mockReturnValue([{ skillId: OWN, skillRevisionId: "rev-3" }]);
+    skillReads.files.mockReturnValueOnce(null);
+    const req = makeReq({ user: "write", agent_id: AGENT, skill_source_path: SKILL_FIXTURE_PATH });
+    req.headers.set("x-cinatra-run-token", "raw-run-token");
+    const res = await POST(req);
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { detail: string }).detail).toContain("the store keeps no files for it");
+    expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
   });
 
   it("text road: an own skill the catalog knows under another id is mounted under that id and not injected again", async () => {

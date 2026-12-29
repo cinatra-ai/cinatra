@@ -4,9 +4,7 @@ Agent authors declare only ``metadata.cinatra.contextSlots``; the loader
 injects the canonical 8-node context-resolution subflow at mount time from
 the single in-repo template (``context_subflow_template.json``) that versions
 together with the server routes it calls (/api/context-resolve,
-/api/context-finalize) and the server-side verifier
-(src/lib/artifacts/context-attestation.ts — the declaration re-anchor keys
-off the SAME deterministic id grammar rendered here).
+/api/context-finalize).
 
 Replaces the hand-copied per-agent subflow (``context-<slotId>-subflow`` +
 the ``author-placed-context-resolution-for-<slotId>`` marker FlowNode) whose
@@ -34,11 +32,8 @@ Fail posture (converged with Codex, 2026-07-10):
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
 
-All ids follow the EXISTING grammar (``context-<slotId>-subflow``,
-``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime attestation
-minter signs the executing ApiCallStep's OWN id, and the server re-anchors
-that id either to the legacy marker structure or — for declaration-only
-specs on the run-token path — to this grammar + the declaration.
+The runtime signs the executing ApiCallStep's id. The server checks its
+marker in the flow stored for the run.
 """
 
 from __future__ import annotations

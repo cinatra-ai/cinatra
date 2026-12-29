@@ -34,7 +34,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { REPO_ROOT, ScannerError, checkFloor, isCoreTestPath, listCoreTestFiles } from "./core-pack-pin-gate.mjs";
-import { PULL_REQUEST_BASE_VAR, compareFloorWithBase, raisedCounts, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { PULL_REQUEST_BASE_VAR, compareFloorWithBase, introducesList, raisedCounts } from "./lib/floor-base-guard.mjs";
 import { createPathReader } from "./lib/static-path-values.mjs";
 import { isGeneratedFile } from "../extensions/generated-readings.mjs";
 
@@ -154,9 +154,7 @@ export function checkBaseGuard({ root = REPO_ROOT, env = process.env, headFloor 
     repoRoot: root,
     env,
   });
-  if (result.status !== "unreadable" || !result.ref || readFileAtBase(root, result.ref, BASELINE_REL).ok) return result;
-  const gateAtBase = readFileAtBase(root, result.ref, GATE_REL);
-  if (gateAtBase.ok || !/is not on the base/.test(gateAtBase.reason)) return result;
+  if (result.status !== "unreadable" || !result.ref || !introducesList(root, result.ref, { list: BASELINE_REL, script: GATE_REL })) return result;
   return {
     status: "introducing",
     ok: true,

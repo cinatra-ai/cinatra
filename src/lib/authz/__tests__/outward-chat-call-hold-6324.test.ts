@@ -16,6 +16,7 @@
 import "server-only";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const park = vi.hoisted(() => ({
@@ -203,7 +204,10 @@ describe("the chat hold of an outward tool call", () => {
     expect(park.fn).not.toHaveBeenCalled();
   });
 
-  it("names no tool: the hold's own code carries no tool name and reads no name list", () => {
+  it("names no tool: the hold's own code carries no tool name and reads no name list", async () => {
+    const list = pathToFileURL(path.join(__dirname, "../../../..", "scripts/audit/lib/outward-effect-tool-names.mjs")).href;
+    const { OUTWARD_EFFECT_TOOL_NAMES } = (await import(list)) as { OUTWARD_EFFECT_TOOL_NAMES: ReadonlySet<string> };
+    expect(OUTWARD_EFFECT_TOOL_NAMES.size).toBeGreaterThan(0);
     const source = readFileSync(path.join(__dirname, "..", "mcp-boundary.ts"), "utf8");
     const start = source.indexOf("// The chat hold of an outward tool call (cinatra#6324).");
     const end = source.indexOf("\ntype PackageJobAgentRun = ");
@@ -212,7 +216,7 @@ describe("the chat hold of an outward tool call", () => {
     const hold = source.slice(start, end);
     expect(hold).not.toContain("OUTWARD_EFFECT_TOOL_NAMES");
     expect(hold).not.toContain("NEVER_ADMITTED_ON_RUN_FRAME");
-    for (const name of boundary.OUTWARD_EFFECT_TOOL_NAMES) expect(hold).not.toContain(name);
+    for (const name of OUTWARD_EFFECT_TOOL_NAMES) expect(hold).not.toContain(name);
   });
 
   // Review finding 1: the release is bound to the registration the call was

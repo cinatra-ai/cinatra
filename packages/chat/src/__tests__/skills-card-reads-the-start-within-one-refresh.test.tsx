@@ -63,7 +63,7 @@ if (
 }
 
 const RUN_ID = "3062b1c2-d3e4-4f5a-8b6c-7d8e9f0a1b2c";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 /** ONE REFRESH of the run row — the watch's brisk interval, the same 2 s the
  *  run panel polls a queued or running run at — plus the card's one resolve. */
@@ -148,7 +148,7 @@ function dispatchTurn(): UiMessage[] {
 
 const CANDIDATES = [
   {
-    skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+    skillId: "@example/article-writing-skill:blog-writing",
     skillRevisionId: "blog-writing@0.4.2",
     name: "Blog writing",
     vendorName: "Cinatra",

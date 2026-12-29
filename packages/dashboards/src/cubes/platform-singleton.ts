@@ -131,7 +131,7 @@ function getPool(): Pool {
 
 /**
  * Build the BUNDLED `RegisteredCube` list keyed by host cube id. These are the
- * host-owned cubes whose SQL + tenant predicate runtime aliases reuse. Kept as
+ * host-owned cubes whose SQL + access predicate runtime aliases reuse. Kept as
  * a map so the runtime-cube registry can resolve a FROM-allowlisted base cube
  * by id (`agent_runs`, `projects`, `teams`, `organizations`) to alias from.
  */

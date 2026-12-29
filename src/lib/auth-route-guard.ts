@@ -301,11 +301,11 @@ function isAssistantThreadByIdPath(pathname: string) {
 //   · the BARE uuid — `packages/agents/src/actions.ts`,
 //     `packages/agents/src/a2a-actions.ts`,
 //     `packages/agents/src/mcp/agent-tools-registry.ts`;
-//   · `run_<uuid>` — `src/lib/project-dispatch.ts` and the two mint sites in
+//   · `run_<uuid>` — the two mint sites in
 //     `src/lib/host-content-editor-dispatch.ts`.
 //
-// A matcher that admitted only the bare form would leave every project-dispatch
-// and content-editor run answering the widget with the 307 this entry exists to
+// A matcher that admitted only the bare form would leave every
+// content-editor run answering the widget with the 307 this entry exists to
 // remove — the defect would survive for exactly the runs a customer's site is
 // most likely to reference.
 //
@@ -336,13 +336,6 @@ const AGENT_RUN_BY_ID_PATH =
 function isAgentRunByIdPath(pathname: string) {
   return AGENT_RUN_BY_ID_PATH.test(pathname);
 }
-
-const SETUP_PATH_PREFIXES = [
-  "/setup",
-  "/configuration/llm/initial-setup",
-  "/configuration/llm/openai",
-  "/configuration/apps/openai",
-];
 
 function isPublicPath(pathname: string, method: string) {
   if (pathname.startsWith("/_next")) {
@@ -427,10 +420,6 @@ function isPublicPath(pathname: string, method: string) {
   }
 
   return PUBLIC_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-}
-
-function isSetupPath(pathname: string) {
-  return SETUP_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 // cinatra#1221 S5 Lane B §7 — apply the per-request `frame-ancestors` CSP to the

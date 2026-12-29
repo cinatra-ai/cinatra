@@ -47,6 +47,7 @@ export const GENERATED_EXTENSION_SHORT_NAMES_BY_KIND: Readonly<Record<string, re
     "cms-snapshot-artifact",
     "competitive-analysis-artifact",
     "contract-artifact",
+    "crm-artifacts",
     "dashboard-artifact",
     "document-artifact",
     "drupal-artifacts",

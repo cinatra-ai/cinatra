@@ -14,7 +14,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 // the executor makes (from the parked input), the audit sink and the
 // classification of the invented nesting tool. The tool name is the real
 // `agent_creation_request_edit`, with its real classification and chat
-// carve-out; its declaration is the one `outward: {}` (ACTS_OUTWARD) gives.
+// carve-out; its declaration is `outward: {}`.
 //
 // Before the hold exists the outward call is not held, so the first call of
 // each case resolves where the test expects it to be refused:
@@ -256,6 +256,7 @@ describe("a held chat call, end to end in one process", () => {
   it.each([
     ["returned", { structuredContent: { code: "review_blocked", error: "Step 2 has no text." } }, "review_blocked"],
     ["marked isError", { isError: true, content: [{ type: "text", text: "Step 2 has no text." }] }, "tool_refused"],
+    ["marked isError with a code in its words", { isError: true, content: [{ type: "text", text: "{\"code\":\"review_blocked\",\"error\":\"Step 2 has no text.\"}" }] }, "review_blocked"],
   ])("does not report a confirmed call as executed when the tool refuses it (%s), and the next turn is told why", async (_label, answer, code) => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { id: "acr_6" }))).rejects.toThrow(
       /^pending_confirmation: /,

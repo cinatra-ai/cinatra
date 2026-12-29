@@ -35,7 +35,12 @@ import {
   shapeArtifactPageCaptureInput,
   type ShapedArtifactPageCaptureInput,
 } from "@/lib/artifact-page-capture-shaper";
-import { shapeObjectsUpdateInput } from "./objects-update-seam";
+import {
+  isObjectsVersionConflict,
+  OBJECTS_VERSION_CONFLICT_CODE,
+  OBJECTS_VERSION_CONFLICT_TEXT,
+  shapeObjectsUpdateInput,
+} from "./objects-update-seam";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -127,7 +132,7 @@ const ALLOWED_TOOLS = new Set([
   // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
   // does not draft a new agent: it starts the agent that holds the
   // `agent-author` role as a run, and that run's last flow step posts its
-  // draft here. The tool is on the outward-effect list, so the step is a
+  // draft here. The tool's registration states that it acts outward, so the step is a
   // PUBLISHING step: it is served only under the person's released publish
   // decision for it (the run's publish card), with arguments the host rebuilds
   // from the card's released values (any other argument is refused), and the
@@ -199,7 +204,8 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
     // injected (= the run's own id); keep it as a defensive fallback so a
     // future re-introduction of an un-injected source can't regress
     // trigger_config_set's Zod `runId: z.string().min(1)` to `too_small`.
-    const rawRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
+    const body: { runId?: unknown } & Record<string, unknown> = raw;
+    const rawRunId = typeof body.runId === "string" ? body.runId.trim() : "";
     const runId = rawRunId.length > 0 ? rawRunId : agentRunId.trim();
     const userResponse = typeof raw.userResponse === "string" ? raw.userResponse : "";
     let parsed: Record<string, unknown> = {};
@@ -487,6 +493,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // confines that role to the agent's anchored scope.
       ...(membershipOrgRole ? { orgRole: membershipOrgRole } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      // cinatra#6464: an object this call saves is the run's own agent's, so its
+      // row keeps the origin a save of the run's model step over MCP keeps
+      // (`agent`), and the graph projector takes it. Only a call whose
+      // executing step and source verified above is one; the call's own `source`,
+      // its authority and its audit rows stay as they are.
+      ...(verifiedExecutedSource ? { storedSource: "agent" as const } : {}),
     };
   } catch (err) {
     // cinatra#4223: a fixed sentence for every error, never the exception's
@@ -529,9 +541,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
-    if (publishCallClaim) {
-      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
-      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+    // Whether the tool sends is what its own registration states (cinatra#6473). A connector's tool that a flow step
+    // calls uses its release on its own road (callDeclaredStepPrimitive below), so it is not read here.
+    if (publishCallClaim && declaredStep === null) {
+      const { readStatesOutward } = await import("@/lib/extension-self-mcp");
+      if (await readStatesOutward(tool)) {
         if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
           spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
@@ -1067,6 +1081,16 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     if ((err as { code?: unknown } | null)?.code === "publish_call_in_flight") {
       return NextResponse.json(
         { error: "A publishing call of this run is in flight; try again once it has ended.", code: "publish_call_in_flight" },
+        { status: 409 },
+      );
+    }
+    // cinatra#6392: objects_update refused a stale expectedVersion (the row
+    // changed since the step read it, for example another run claimed it).
+    // Nothing was written. A conflict, answered with a sentence the person
+    // can read, never the primitive's own text.
+    if (isObjectsVersionConflict(err)) {
+      return NextResponse.json(
+        { error: OBJECTS_VERSION_CONFLICT_TEXT, code: OBJECTS_VERSION_CONFLICT_CODE },
         { status: 409 },
       );
     }

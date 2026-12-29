@@ -891,6 +891,15 @@ async function readPlannedToolIdentity(
   });
 }
 
+/** The object that a tool wrote into its words, else the words. */
+function parsedOrWords(words: string): unknown {
+  try {
+    return JSON.parse(words);
+  } catch {
+    return words;
+  }
+}
+
 /** Run the confirmed call with its parked arguments. */
 async function invokeHeldToolCall(
   host: HostPrimitives,
@@ -898,10 +907,18 @@ async function invokeHeldToolCall(
 ): Promise<unknown> {
   return inFrame(input, async () => {
     let isError = false;
-    const answer = await host.callHostPrimitive(input.toolName, input.args, {
-      actor: input.actor,
-      onErrorAnswer: () => { isError = true; },
-    });
+    let answer: unknown;
+    try {
+      answer = await host.callHostPrimitive(input.toolName, input.args, {
+        actor: input.actor,
+        onErrorAnswer: () => { isError = true; },
+      });
+    } catch (err) {
+      // An answer marked `isError` in words only arrives as a thrown error
+      // with those words (cinatra#7117): it is read as the answer it was.
+      if (!isError || !(err instanceof Error)) throw err;
+      answer = parsedOrWords(err.message);
+    }
     if (isError) throw new ToolErrorAnswer(answer);
     return answer;
   });

@@ -76,7 +76,7 @@ import { readAgentsForSkillMatching } from "@/lib/agents-store";
 // google-oauth-connection module graph.
 import { requireResourceAccess, actorContextFromMcpRequest, buildSkillResourceRef } from "@cinatra-ai/agents/auth-policy";
 import { AuthzError } from "@/lib/authz";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { getAuthSession } from "@/lib/auth-session";
 
 // Owner-only fragment schema. ownerUserId is optional everywhere; the actor's
 // principalId fills it in when absent. Exported first so introspecting callers
@@ -134,15 +134,6 @@ async function resolveOrgIdFromSession(
   }
 }
 
-async function resolveIsPlatformAdminFromSession(): Promise<boolean> {
-  try {
-    const session = await getAuthSession();
-    return session ? isPlatformAdmin(session) : false;
-  } catch {
-    return false;
-  }
-}
-
 export const skillIdSchema = z.object({
   skillId: z.string().min(1),
   ownerUserId: z.string().optional(),
@@ -166,7 +157,7 @@ export const deleteSkillSchema = z.object({
   skillId: z.string().min(1),
 });
 
-export const installFromGitHubSchema = z.object({
+export const installFromRepositorySchema = z.object({
   repoRef: z.string().min(1).describe("GitHub owner/repo (e.g. 'acme/my-skills')"),
   connectionId: z.string().optional(),
   // cinatra#2092 (S5) — EXPLICIT upload consent for a NONINTERACTIVE install.
@@ -476,8 +467,8 @@ export function createSkillsPrimitiveHandlers() {
       // GitHub-hosted skill content.
       await requireAdminActor(request.actor as PrimitiveActorContext);
       const { repoRef, connectionId, consentToAnthropicUpload } =
-        installFromGitHubSchema.parse(request.input);
-      const { installSkillPackageFromGitHub } = await import("../github");
+        installFromRepositorySchema.parse(request.input);
+      const { installSkillPackageFromRepository } = await import("../github");
       // cinatra#2092 (S5): snapshot BEFORE the install so the consent closure is
       // exactly what this install produced (root + transitive skill extensions).
       const { snapshotSkillPackageIds } = await import(
@@ -486,7 +477,7 @@ export function createSkillsPrimitiveHandlers() {
       const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
       const { result, uploadConsent } = await withGlobalExtensionLifecycleLock(async () => {
         const packageIdsBeforeInstall = snapshotSkillPackageIds();
-        const result = await installSkillPackageFromGitHub(repoRef, connectionId);
+        const result = await installSkillPackageFromRepository(repoRef, connectionId);
 
         // Explicit lifecycle rebuild (cinatra#1364): merge the newly-installed
         // package into the catalog NOW instead of on some later implicit read.

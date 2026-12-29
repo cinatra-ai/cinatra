@@ -120,6 +120,8 @@ vi.mock("@cinatra-ai/llm", () => ({
 }));
 
 import { runAssistantTurn } from "../runtime";
+import { issueChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
+import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
 import { resolveChatExternalMcpTools, resolveBoundDefaultAdapter } from "@cinatra-ai/llm";
 import {
   buildCinatraAssistantRuntimeConfig,
@@ -303,6 +305,17 @@ describe("the self-MCP toolbox pins native_mcp on the stream input (cinatra#2776
 describe("runAssistantTurn honours the runtime config (parameterization is real)", () => {
   beforeEach(() => {
     capturedStreamInput = null;
+  });
+
+  it("the token of the turn names the assistant of the config, in both chats (cinatra#7915)", async () => {
+    const cfg = { ...buildCinatraAssistantRuntimeConfig(), assistant: "assistant-9" };
+    await runAssistantTurn(cfg, makeArgs(vi.fn()));
+    expect(vi.mocked(issueChatMcpActorToken).mock.lastCall?.[0]).toMatchObject({ userId: "u1", assistant: "assistant-9" });
+    await runAssistantTurn(cfg, {
+      ...makeArgs(vi.fn()),
+      widgetPrincipal: { kind: "public_site_widget", userId: "u1", orgId: "o1", assistantHandle: "wordpress" },
+    } as never);
+    expect(vi.mocked(issueWidgetMcpActorToken).mock.lastCall?.[0]).toMatchObject({ kind: "wordpress", assistant: "assistant-9" });
   });
 
   it("a non-default maxToolRounds flows through to stream.maxSteps", async () => {

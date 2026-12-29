@@ -6,6 +6,7 @@
 // cinatra#5500: the nango pin moves to the commit that registers its connection-service setup step.
 // cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
 // cinatra#5317: they move again to the commits that declare their connection keys and setup pages.
+// cinatra#4520: the linkedin pin moves to the commit whose publish says whether the post went out.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -25,14 +26,19 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 describe("connector pins for the Community Management change (cinatra#4248)", () => {
   it("pins nango-connector in the required lock to its merged commit", () => {
     // cinatra#4517: this commit ships the vendor's own logo.
+    // cinatra#7095: and it keeps each person's saved connection.
+    // cinatra#5067: and it ships the connect window.
+    // cinatra#4526: and it never deletes an integration to create it again.
+    // cinatra#5114: and a late save does not overwrite a newer change.
+    // cinatra#7324: and a new A2A server connection can be saved.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "21ff318b0c8d72f6057e36837a61e0ef7f0fb1b3",
+      "d2ccbf0d99df5c08385a36d80a56cacb8dac6855",
     );
   });
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "b570a95afdbf41aad9db167d5921c1c88616cdd1",
+      "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3",
     );
   });
 
@@ -40,5 +46,23 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
       "1e424234f4aa303a8f3b602751674d3d79edfa1f",
     );
+  });
+});
+
+describe("Nango server image pin", () => {
+  it("keeps exactly one matching image line in docker-compose.yml", () => {
+    // cinatra#7324: The connector's recorded auth kind names were read from
+    // this image (version 0.71.4). This test does not compare the names themselves.
+    const recordedLine =
+      "image: nangohq/nango-server:hosted@sha256:d37c3d60d5114658865ade5e1dc243e0bf994c27e9938935386dc9174d7c43f7";
+    const imageLines = readFileSync(resolve(REPO_ROOT, "docker-compose.yml"), "utf8")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("image: nangohq/nango-server"));
+
+    expect(
+      imageLines,
+      "Check the list of auth kind names the nango-connector sends against the new image's auth kinds, then change the recorded line in this test.",
+    ).toEqual([recordedLine]);
   });
 });

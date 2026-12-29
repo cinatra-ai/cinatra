@@ -47,8 +47,8 @@ vi.mock("@/lib/objects/effective-identity", () => ({
   }),
 }));
 
-const IDEA = "@cinatra-ai/blog-idea-artifact";
-const POST = "@cinatra-ai/blog-post-artifact";
+const IDEA = "@example/topic-idea-artifact";
+const POST = "@example/field-note-artifact";
 // The SINGLE reading's answer: the row presents IDEA (tier 2), POST stays a chip.
 const READING = {
   presentation: {
