@@ -584,6 +584,7 @@ export function folderTree(pkgDir) {
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
     size: (rel) => statSync(join(pkgDir, rel)).size,
+    readBytes: (rel) => readFileSync(join(pkgDir, rel)),
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
     locate: (raw) => placeInFolder(pkgDir, raw),
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
