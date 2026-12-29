@@ -381,7 +381,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
       // loop's system dispatch authority, handed in. It mints no authority.
       "packages/agents/src/run-dead-sender-sweep.ts",
-      "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
       "src/lib/agent-run-enqueue.ts",
@@ -1607,20 +1606,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     orgIdExtractor:
       "none at the store boundary (thread- and run-scoped UPDATE; the caller authorizes the thread)",
     storageReferences: ["assistant_turns"],
-    cascadeOwnership: "inert-history",
-    importBanned: true,
-    allowedImporters: [],
-  },
-
-  {
-    // cinatra#7964. The version of a conversation. A STATEMENT BUILDER: it must
-    // fail in the SAME transaction as the save that it refuses.
-    module: "src/lib/thread-write-version.ts",
-    exportName: "buildThreadWriteVersionQuery",
-    capability: "content.write",
-    orgIdExtractor:
-      "none at the builder boundary (thread-scoped UPDATE, composed into the transaction of the save that authorized the thread)",
-    storageReferences: ["assistant_threads"],
     cascadeOwnership: "inert-history",
     importBanned: true,
     allowedImporters: [],

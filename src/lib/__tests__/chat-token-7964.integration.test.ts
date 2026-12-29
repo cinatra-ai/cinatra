@@ -25,7 +25,7 @@ const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
 const SCHEMA = `t7964e_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const THREADS = `"${SCHEMA}"."assistant_threads"`;
 const MCP_URL = "http://localhost:3000/api/mcp";
-const PERSON = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member" } as const;
+const PERSON = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member", assistant: "assistant-1" } as const;
 
 describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
   let db: Client;
@@ -84,7 +84,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     const id = threadId ?? `t-${randomUUID()}`;
     if (!threadId) await db.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
     const claim = await store.claimAnswer({
-      threadId: id, assistantUserId: null, messageId: randomUUID(), promptMessageId: null, slot: store.CONVERSATION_SLOT,
+      threadId: id, checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: randomUUID(), promptMessageId: null, slot: store.CONVERSATION_SLOT,
     });
     if (claim.kind !== "started") throw new Error(`expected a new answer, got ${claim.kind}`);
     const token = tokens.issueChatMcpActorToken(PERSON, { audience: MCP_URL, turnRunId: claim.runId });

@@ -29,6 +29,9 @@ let route: Route;
 /** The same code, loaded a second time: it knows nothing of what the first one runs. */
 let otherServer: Route;
 
+/** The owner that the endpoint checked before. */
+const MINE = { ownerUserId: "u-1", teamId: null };
+
 async function conversation(scalars: Record<string, unknown> = {}): Promise<string> {
   const id = `t-${randomUUID()}`;
   await db.query(`INSERT INTO ${THREADS} (id, owner_user_id, scalars) VALUES ($1, 'u-1', $2)`, [id, JSON.stringify(scalars)]);
@@ -39,7 +42,7 @@ async function conversation(scalars: Record<string, unknown> = {}): Promise<stri
 function ask(threadId: string, runProducer: Producer, messageId?: string, signal?: AbortSignal, at = route): Promise<Response> {
   return at.streamAgUiChatTurn({
     request: new Request("https://app.test/api/assistants/chat", { method: "POST", signal }),
-    threadId, mirrorOrgId: null, needsStructuredRow: false, userId: "u-1", isAdmin: false,
+    threadId, mirrorOrgId: null, needsStructuredRow: false, checked: MINE, userId: "u-1", isAdmin: false,
     container: { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null },
     runProducer,
     ...(messageId ? { answer: { messageId, promptMessageId: messageId.replace("m", "p") } } : {}),
@@ -160,6 +163,32 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(b).toBe(a);
     expect(again.asked()).toBe(0);
     expect(await turns(threadId)).toHaveLength(1);
+  });
+
+  it("does not call a long answer complete for a page that comes after its beginning was dropped from the log", async () => {
+    const threadId = await conversation();
+    const speaks: Producer = async (send) => {
+      for (let word = 0; word < 1_300; word += 1) send("text", { content: `${word} ` });
+      send("done", {});
+    };
+    // The page that read from the beginning has all of it, and a good end.
+    const first = await (await ask(threadId, speaks, "m-1")).text();
+    expect([first.match(/TEXT_MESSAGE_CONTENT/g)?.length, first.includes("RUN_FINISHED")]).toEqual([1_300, true]);
+    const second = await (await ask(threadId, held("no").producer, "m-1")).text();
+    expect(second.match(/TEXT_MESSAGE_CONTENT/g)!.length).toBeLessThan(1_300);
+    expect([second.includes("RUN_FINISHED"), second.includes("RUN_ERROR")]).toEqual([false, true]);
+
+    // A page that has a part of it gets the good end only when the log still keeps all that follows.
+    const { readAnswerLog } = await import("@/lib/assistant-runtime/answer-log");
+    const ids = [...first.matchAll(/^id: (.+)$/gm)].map(([, id]) => id!);
+    const goesOnAfter = async (fromId: string) => {
+      const types: string[] = [];
+      const [turn] = await turns(threadId);
+      for await (const { event } of readAnswerLog(turn!.run_id!, { fromId, signal: AbortSignal.timeout(5_000) })) types.push(event.type);
+      return types.includes("RUN_FINISHED");
+    };
+    expect(await goesOnAfter(ids[1]!)).toBe(false);
+    expect(await goesOnAfter(ids.at(-10)!)).toBe(true);
   });
 
   it("lets an answer go on after its page went away, keeps its card, and answers the next question at once", async () => {
@@ -345,7 +374,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
       ran.push(name);
     };
     const answer = await startAnswer({
-      threadId, assistantUserId: null, messageId: "m-1", promptMessageId: "p-1",
+      threadId, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId: "m-1", promptMessageId: "p-1",
       produce: async (send, signal, _identity, beforeTool) => {
         send("text", { content: "Before the pause" });
         await tool("before the pause", beforeTool);
@@ -374,6 +403,20 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await delay(50);
     await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
     expect((await waiting).status).toBe(404);
+    page.abort();
+  });
+
+  it("answers 404 when the conversation has another owner after the question waited", async () => {
+    const threadId = await conversation();
+    const page = new AbortController();
+    await ask(threadId, held("The first answer").producer, "m-1", page.signal);
+    const next = held("no");
+    const waiting = ask(threadId, next.producer, "m-2");
+    await delay(50);
+    await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
+    await db.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-2')`, [threadId]);
+    expect((await waiting).status).toBe(404);
+    expect([next.asked(), await turns(threadId)]).toEqual([0, []]);
     page.abort();
   });
 

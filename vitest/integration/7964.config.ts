@@ -7,9 +7,9 @@ import { defineConfig } from "vitest/config";
 // WHY A SEPARATE CONFIG. The root config excludes `**/*.integration.test.ts`.
 // What this tier proves cannot be proven with a stand-in: that a partial unique
 // index lets exactly one of many claims win, that a lease that ran out is closed
-// by the next claim and a renewed one is not, that a refused save rolls back
-// everything it wrote, and that the migration runs up, down and up again on a
-// database with rows in it.
+// by the next claim and a renewed one is not, that a claim writes only into the
+// conversation that was checked, and that the migration runs up, down and up again
+// on a database with rows in it.
 //
 // Point it at a scratch Postgres and a scratch Redis:
 //   SUPABASE_DB_URL='<your scratch-database DSN>' REDIS_URL='<your scratch Redis>' \

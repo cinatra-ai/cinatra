@@ -56,7 +56,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
 
 import { GET } from "../route";
 import { issueWidgetChatResumeToken } from "@/lib/widget-chat-resume-token";
-import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
+import { issueWidgetMcpActorToken, verifyWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
 
 // The mcp-obo token mint reads the MCP credentials; stub them so the cross-type
 // reject fixture can be minted.
@@ -81,6 +81,7 @@ function req(
 }
 
 async function* oneTerminalEvent() {
+  yield { id: "1-0", event: { type: "RUN_STARTED", threadId: "th1", runId: RUN } };
   yield { id: "7-0", event: { type: "RUN_FINISHED", threadId: "th1", runId: RUN } };
 }
 
@@ -250,7 +251,17 @@ describe("resume seam — chat-token / cross-type REJECT (option A, not B)", () 
       jti: "turn-nonce",
       parentJti: "cwu-row-1",
       turnRunId: RUN,
+      assistant: "assistant-1",
     });
+    // It is a token the MCP verifier accepts, its assistant included: the
+    // refusal below is about the kind of token.
+    const accepted = verifyWidgetMcpActorToken({
+      authHeader: `Bearer ${mcp}`,
+      request: new Request("https://cinatra-test.example/api/mcp"),
+      expectedAudience: "https://cinatra-test.example/api/mcp",
+      expectedIssuer: "https://cinatra-test.example/api/auth",
+    });
+    expect(accepted?.assistant).toBe("assistant-1");
     const res = await GET(...req(RUN, { authHeader: `Bearer ${mcp}` }));
     expect(res.status).toBe(401);
     expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();

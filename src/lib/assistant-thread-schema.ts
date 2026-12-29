@@ -248,10 +248,6 @@ export function assistantThreadSchemaQueries(schemaName: string): { text: string
       ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz,
       ADD COLUMN IF NOT EXISTS stop_requested_at timestamptz,
       ADD COLUMN IF NOT EXISTS end_reason text` },
-    { text: `ALTER TABLE "${s}"."assistant_threads"
-      ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
-      ADD COLUMN IF NOT EXISTS last_writer_id text,
-      ADD COLUMN IF NOT EXISTS last_writer_seq bigint` },
     { text: `DO $$
       BEGIN
         ${addConstraintIfAbsentSql(schemaName, "assistant_turns", "assistant_turns_end_reason_check", `CHECK (end_reason IS NULL OR end_reason IN ('done', 'stopped', 'error', 'lost', 'left'))`)}

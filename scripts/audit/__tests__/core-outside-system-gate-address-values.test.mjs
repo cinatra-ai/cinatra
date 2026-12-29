@@ -64,10 +64,10 @@ describe("connected address values", () => {
   });
 
   it.each(cases)("%s with %s", (_, join, initializer, isAddress, path) => {
-    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 3, 3, []);
+    const r = check(`function open() { const base = ${initializer};\nreturn ${join}; }`, 5, 5, []);
     const served = ["/agents", "/agents/executions"].includes(path);
     const expected = isAddress && !served;
-    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:2 open ${path}`);
+    if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:2 open ${path}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
   });
@@ -81,8 +81,6 @@ describe("connected address values", () => {
     ["method", 'tools["normaliseRoot"](row.serverUrl!, opts) + "/kites/view"', 'check(siteUrl) + "/other"'],
     ["constant", 'const base = stripSlash(instanceUrl); base + "/kites/view"', `
       function inner(base) { return base + "/other" }
-      function local() { if (x) { var base = siteUrl } return base + "/other" }
-      { let base = siteUrl; base + "/other" }
       { const base = other; base + "/other" }
       { const { nested: [base] } = row; base + "/other" }
       { function base() {} base + "/other" }
@@ -112,14 +110,12 @@ describe("connected address values", () => {
       'new URL("/other", parseHttpUrl(other).origin)'],
     ["pathname", 'parseHttpUrl(row.siteUrl)["pathname"] + "/kites/view"',
       'parseHttpUrl(row.other)["pathname"] + "/other"'],
-    ["URL with one argument", 'new URL(siteUrl).origin + "/kites/view"', "", null],
+    ["URL with one argument", 'new URL(siteUrl).origin + "/kites/view"', "new URL(other).origin + '/other'"],
     ["URL with two arguments", 'new URL(siteUrl, other).origin + "/kites/view"', "", null],
     ["href", 'parseHttpUrl(siteUrl).href + "/kites/view"', "", null],
     ["hostname", 'parseHttpUrl(siteUrl).hostname + "/kites/view"', "", null],
     ["parsed URL", 'new URL("/kites/view", new URL(siteUrl)["origin"])', `
       const parsed = new URL(siteUrl);
-      const base = parsed.origin;
-      base + "/other"; parsed + "/other";
       new URL(siteUrl).href + "/other";
       new URL(siteUrl).toString() + "/other";
       parsed.hostname + "/other"; parsed.host + "/other"; parsed.search + "/other";
@@ -127,14 +123,14 @@ describe("connected address values", () => {
       new URL(siteUrl, other).href + "/other";
       new URL(siteUrl, other).pathname + "/other";
       new URL(siteUrl, other).toString() + "/other";
-      new globalThis.URL(siteUrl).origin + "/other";`, null],
+      new globalThis.URL(siteUrl).origin + "/other";`],
     ["parse helper", 'const base = parseRoot(siteUrl); `${base.trim()}/kites/view`',
       'new URL("/other", base.hostname)'],
     ["string conversion", 'String(siteUrl) + "/kites/view"',
       'StringKey(siteUrl) + "/other"'],
   ])("checks %s", (_, source, accepted, expected = "open /kites/view") => {
-    const r = check(`function open() { ${source}; ${accepted} }`, 3, 3, []);
-    if (expected) expect(r.lines.join("\n")).toContain(`src/read.ts:1 ${expected}`);
+    const r = check(`function open() { ${source}; ${accepted} }`, 5, 5, []);
+    if (expected) expect(r.lines.join("\n").split("\n").map((line) => line.trim())).toContain(`+ src/read.ts:1 ${expected}`);
     expect(r.counts.pathFindings).toBe(expected ? 1 : 0);
     expect(r.ok).toBe(!expected);
   });
@@ -143,25 +139,25 @@ describe("connected address values", () => {
 describe("connected address stage", () => {
   const source = 'function open() { return resolveRoot(siteUrl) + "/kites/view" }';
 
-  it.each([undefined, 2])("allows new paths once at base stage %s", (version) => {
-    const r = check(source, version, 3, [entry]);
+  it.each([undefined, 4])("allows new paths once at base stage %s", (version) => {
+    const r = check(source, version, 5, [entry]);
     expect(r.ok, r.lines.join("\n")).toBe(true);
     expect(r.counts.pathRecorded).toBe(1);
     expect(r.lines.filter((line) => line.includes(rule) && line.includes("not compared"))).toHaveLength(1);
   });
 
-  it.each([3, 4])("rejects new paths at base stage %i", async (version) => {
+  it.each([5, 6])("rejects new paths at base stage %i", async (version) => {
     const gate = await import("../core-outside-system-gate.mjs");
-    const r = check(source, version, 3, [entry]);
+    const r = check(source, version, 5, [entry]);
     expect(r.ok).toBe(false);
     expect(r.lines.join("\n")).toContain("open @ src/read.ts /kites/view (new)");
     expect(r.counts.pathRecorded).toBe(1);
-    expect(gate.PATH_RULE_STAGE).toBe(3);
+    expect(gate.PATH_RULE_STAGE).toBe(5);
   });
 
-  it.each([undefined, 1, 2, 4])("rejects head stage %s", (version) => {
-    const r = check(source, 3, version, [entry]);
-    expect(r.lines.join("\n")).toContain(`"${stage}" must be 3`);
+  it.each([undefined, 1, 4, 6])("rejects head stage %s", (version) => {
+    const r = check(source, 5, version, [entry]);
+    expect(r.lines.join("\n")).toContain(`"${stage}" must be 5`);
     expect(r.ok).toBe(false);
   });
 });

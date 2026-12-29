@@ -25,7 +25,7 @@ type Produce = Parameters<typeof startAnswer>[0]["produce"];
 async function run(produce: Produce) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
+    threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   return answer;
@@ -136,7 +136,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "taken", runId: "r-other" });
     const produce = vi.fn();
     const answer = await startAnswer({
-      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
+      threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
     });
     expect(answer).toEqual({ kind: "taken", runId: "r-other" });
     expect(produce).not.toHaveBeenCalled();

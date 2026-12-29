@@ -41,7 +41,7 @@ function makeQuery(answers: {
 }
 
 const row = (patch: Record<string, unknown> = {}) => ({
-  agent_package_name: "@cinatra-ai/web-scrape-agent",
+  agent_package_name: "@example/page-scrape-agent",
   skill_id: "@x/y:z",
   // The scope tuple (cinatra#2813 S1). A caller with no scope of its own writes
   // the WORKSPACE tier, which is exactly what package-global assignment meant.
@@ -59,7 +59,7 @@ describe("insertAssignedSkill — lock ordering", () => {
   it("takes the per-agent ADVISORY LOCK before it counts or inserts", async () => {
     const { query, calls } = makeQuery({ count: 0, inserted: [row()] });
     await insertAssignedSkill(
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
       { query },
     );
     const kinds = calls.map((c) =>
@@ -79,7 +79,7 @@ describe("insertAssignedSkill — lock ordering", () => {
   it("namespaces the advisory-lock key so it cannot collide with another subsystem", async () => {
     const { query, calls } = makeQuery({ count: 0, inserted: [row()] });
     await insertAssignedSkill(
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
       { query },
     );
     // ONE composed key, built by the shared scope module, so the skills store
@@ -87,7 +87,7 @@ describe("insertAssignedSkill — lock ordering", () => {
     expect(calls[0]!.text).toContain("pg_advisory_xact_lock(hashtextextended($1, 0))");
     const key = String(calls[0]!.values[0]);
     expect(key).toContain("agent_assigned_skills");
-    expect(key).toContain("@cinatra-ai/web-scrape-agent");
+    expect(key).toContain("@example/page-scrape-agent");
     expect(key).toContain("workspace");
   });
 
@@ -146,7 +146,7 @@ describe("insertAssignedSkill — the cap", () => {
   it("an ALREADY-ASSIGNED pair short-circuits BEFORE the cap check (no slot consumed)", async () => {
     const { query, calls } = makeQuery({ existing: [row({ position: 2 })], count: 99 });
     const out = await insertAssignedSkill(
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:z", createdBy: "admin_1" },
       { query },
     );
     expect(out).toMatchObject({ outcome: "already_assigned" });
@@ -215,12 +215,12 @@ describe("readAssignedSkillsForAgentPackage", () => {
       calls.push({ text, values: values ? [...values] : [] });
       return [row({ position: 1 }), row({ skill_id: "@x/y:w", position: 2 })] as never;
     };
-    const out = await readAssignedSkillsForAgentPackage("@cinatra-ai/web-scrape-agent", { query });
+    const out = await readAssignedSkillsForAgentPackage("@example/page-scrape-agent", { query });
     expect(out.map((r) => r.position)).toEqual([1, 2]);
     // The package-wide read spans every scope, so the order must be total
     // across scopes as well as within one.
     expect(calls[0]!.text).toContain('ORDER BY scope_kind ASC, scope_id ASC, "position" ASC');
-    expect(calls[0]!.values).toEqual(["@cinatra-ai/web-scrape-agent"]);
+    expect(calls[0]!.values).toEqual(["@example/page-scrape-agent"]);
     for (const forbidden of ["owner_type", "owner_id", "organization_id", "created_by = "]) {
       expect(calls[0]!.text).not.toContain(forbidden);
     }
@@ -231,7 +231,7 @@ describe("readAssignedSkillsForAgentPackage", () => {
       [row({ position: "7", created_at: new Date("2026-08-03T10:00:00.000Z") })] as never;
     const [out] = await readAssignedSkillsForAgentPackage("@a/b", { query });
     expect(out).toEqual({
-      agentPackageName: "@cinatra-ai/web-scrape-agent",
+      agentPackageName: "@example/page-scrape-agent",
       skillId: "@x/y:z",
       scopeKind: "workspace",
       scopeId: "__workspace__",
@@ -309,8 +309,8 @@ describe("deleteAssignedSkillsForSkillIds — the SKILL-side sweep", () => {
     const query: AssignedSkillsQuery = async (text, values) => {
       calls.push({ text, values: values ? [...values] : [] });
       return [
-        { agent_package_name: "@cinatra-ai/web-scrape-agent", skill_id: "@x/y:a" },
-        { agent_package_name: "@cinatra-ai/blog-pipeline-agent", skill_id: "@x/y:b" },
+        { agent_package_name: "@example/page-scrape-agent", skill_id: "@x/y:a" },
+        { agent_package_name: "@example/story-pipeline-agent", skill_id: "@x/y:b" },
       ] as never;
     };
     const out = await deleteAssignedSkillsForSkillIds(["@x/y:a", "@x/y:b"], { query });
@@ -323,8 +323,8 @@ describe("deleteAssignedSkillsForSkillIds — the SKILL-side sweep", () => {
     expect(calls[0]!.text).toContain("RETURNING agent_package_name, skill_id");
     expect(calls[0]!.values).toEqual([["@x/y:a", "@x/y:b"]]);
     expect(out.removed).toEqual([
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:a" },
-      { agentPackageName: "@cinatra-ai/blog-pipeline-agent", skillId: "@x/y:b" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:a" },
+      { agentPackageName: "@example/story-pipeline-agent", skillId: "@x/y:b" },
     ]);
   });
 
@@ -366,13 +366,13 @@ describe("deleteAssignedSkillsForAgentPackage — the AGENT-side sweep", () => {
       calls.push({ text, values: values ? [...values] : [] });
       return [{ skill_id: "@x/y:a" }, { skill_id: "@x/y:b" }] as never;
     };
-    const out = await deleteAssignedSkillsForAgentPackage("@cinatra-ai/web-scrape-agent", { query });
+    const out = await deleteAssignedSkillsForAgentPackage("@example/page-scrape-agent", { query });
 
     expect(calls[0]!.text).toContain("WHERE agent_package_name = $1 RETURNING skill_id");
-    expect(calls[0]!.values).toEqual(["@cinatra-ai/web-scrape-agent"]);
+    expect(calls[0]!.values).toEqual(["@example/page-scrape-agent"]);
     expect(out.removed).toEqual([
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:a" },
-      { agentPackageName: "@cinatra-ai/web-scrape-agent", skillId: "@x/y:b" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:a" },
+      { agentPackageName: "@example/page-scrape-agent", skillId: "@x/y:b" },
     ]);
   });
 

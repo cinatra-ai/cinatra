@@ -1,7 +1,8 @@
 import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { type AnswerProducer, missingEnd, READER_WAITS_MS, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
+import { readAnswerLog } from "@/lib/assistant-runtime/answer-log";
+import { type AnswerProducer, missingEnd, readFromElsewhere, startAnswer } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -14,7 +15,6 @@ import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
-import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
 import { WIDGET_CHAT_RESUME_TOKEN_HEADER } from "@/lib/widget-chat-resume-token";
 
 // ---------------------------------------------------------------------------
@@ -54,8 +54,12 @@ const ANSWER_RUNNING_CODE = "answer-running";
  *  `done` event, and surfaces a throw as a terminal RUN_ERROR. */
 export type AgUiChatRunProducer = AnswerProducer;
 
+/** Whose conversation the caller was allowed to write in. The claim of the answer
+ *  checks it again (cinatra#7964). */
+type CheckedOwner = { ownerUserId: string | null; teamId: string | null };
+
 export type ThreadAuthorization =
-  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
+  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean; checked: CheckedOwner }
   | { ok: false; status: number; error: string };
 
 /** Authorize the caller against the thread's PERSISTED ownership axes (the
@@ -80,6 +84,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: sessionOrgId,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     if (legacy.teamId) {
@@ -93,6 +98,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: null,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     // Legacy unowned thread — grandfathered writable (save-route parity).
@@ -100,6 +106,7 @@ export function authorizeThreadForTurn(params: {
       ok: true,
       mirrorOrgId: null,
       needsStructuredRow: getAssistantThread(threadId) === null,
+      checked: legacy,
     };
   }
 
@@ -114,12 +121,12 @@ export function authorizeThreadForTurn(params: {
     if (!isAdmin && structured.ownerUserId !== callerId) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
-    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
+    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false, checked: structured };
   }
 
   // Absent everywhere — a brand-new /chat-initiated personal thread; the
   // caller claims it.
-  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
+  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true, checked: { ownerUserId: callerId, teamId: null } };
 }
 
 /**
@@ -138,6 +145,7 @@ export async function streamAgUiChatTurn(params: {
   /** From the caller's `authorizeThreadForTurn` result. */
   mirrorOrgId: string | null;
   needsStructuredRow: boolean;
+  checked: CheckedOwner;
   /**
    * The SERVER-RESOLVED container this turn's thread is homed in
    * (cinatra#2650) — the thread's `assistant_package` (+ optional instance
@@ -226,7 +234,9 @@ export async function streamAgUiChatTurn(params: {
   // as part of its atomic INSERT (no separate write to fail, no window), and
   // every other path falls through to ONE conditional set-once bind below.
   let createdHere = false;
+  let { checked } = params;
   if (needsStructuredRow) {
+    checked = { ownerUserId: userId, teamId: null };
     try {
       createAssistantThread({
         id: threadId,
@@ -254,6 +264,7 @@ export async function streamAgUiChatTurn(params: {
       if (!isAdmin && winner.ownerUserId !== userId) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
       }
+      checked = winner;
     }
   }
   if (!createdHere) {
@@ -290,6 +301,8 @@ export async function streamAgUiChatTurn(params: {
   try {
     answer = await startAnswer({
       threadId,
+      checked,
+      askedBy: userId,
       assistantUserId: params.producerAssistantUserId ?? null,
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
@@ -302,7 +315,7 @@ export async function streamAgUiChatTurn(params: {
     throw err;
   }
   if (answer.kind === "gone") {
-    // Deleted since the check above, or while the claim waited for its turn.
+    // Deleted, or no longer the checked one, since the check or while the claim waited.
     return Response.json({ error: "Not Found" }, { status: 404 });
   }
   if (answer.kind === "taken") {
@@ -388,10 +401,7 @@ export async function streamAgUiChatTurn(params: {
         // delivery are decoupled, so a subscriber starting after the first
         // appends still replays the full turn. Frames carry the Redis entry
         // id as SSE `id:` (the S1 resume cursor).
-        for await (const { id, event } of subscribeToAgUiEventsWithId(runId, {
-          signal: tailAbort.signal,
-          inactivityTimeoutMs: READER_WAITS_MS,
-        })) {
+        for await (const { id, event } of readAnswerLog(runId, { signal: tailAbort.signal })) {
           if (closed) break;
           sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
           const frame = id
@@ -402,7 +412,7 @@ export async function streamAgUiChatTurn(params: {
           } catch {
             break; // consumer went away; cancel()/onAbort tell the run
           }
-          // subscribeToAgUiEventsWithId returns after a terminal event.
+          // readAnswerLog returns after a terminal event.
         }
       } catch (err) {
         console.error(
@@ -410,14 +420,16 @@ export async function streamAgUiChatTurn(params: {
           err instanceof Error ? err.message : err,
         );
       }
+      // However the reading ended, this request is no reader of the answer any more.
+      tailAbort.abort();
 
       // The run writes the end of its answer itself. This response waits for it,
       // so that a page that saw the end finds it stored.
       try {
         if (answer.kind === "started") await answer.ended;
         if (!sawEnd && !closed) {
-          // The log is missing its end, so deliver one directly to THIS
-          // consumer before closing (a resume would see an incomplete log).
+          // The reading had no end, or not all of the answer, so deliver an end
+          // directly to THIS consumer before closing.
           try {
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, runId))}\n\n`));
           } catch {

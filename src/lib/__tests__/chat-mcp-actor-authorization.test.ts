@@ -19,7 +19,7 @@ import { issueChatMcpActorToken, verifyChatMcpActorToken, type ChatMcpActor } fr
 const { resolveChatDelegatedActorForTransport } = (await import("../chat-mcp-actor-authorization")
   .catch(() => ({}))) as typeof import("../chat-mcp-actor-authorization");
 
-const PERSON: ChatMcpActor = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member" };
+const PERSON: ChatMcpActor = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member", assistant: "assistant-1" };
 const present = (token: string) => ({
   authHeader: `Bearer ${token}`,
   request: new Request(MCP_URL),

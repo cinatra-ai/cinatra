@@ -44,6 +44,10 @@ const bindThreadContainerIfUnbound = vi.fn();
 let silentForMs = 0;
 /** The last event does not come to the reader. */
 let lastEventIsLost = false;
+/** How the reading of the log breaks. */
+let breaks: (() => void) | null = null;
+const readAgain = vi.fn();
+const stopReading = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -97,8 +101,8 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
   checkAnswer: async () => "go-on",
   endAnswer: (...a: unknown[]) => endAnswer(...a),
-  readAgain: vi.fn(async () => ({ lease: "lease-1", alive: true })),
-  stopReading: vi.fn(async () => {}),
+  readAgain: (...a: unknown[]) => readAgain(...a),
+  stopReading: (...a: unknown[]) => stopReading(...a),
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -119,6 +123,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string, options: { signal: AbortSignal; inactivityTimeoutMs?: number }) {
     if (silentForMs >= (options.inactivityTimeoutMs ?? 120_000)) return;
+    if (breaks) return breaks();
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -166,6 +171,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   silentForMs = 0;
   lastEventIsLost = false;
+  breaks = null;
+  readAgain.mockResolvedValue({ lease: "lease-1", alive: true });
+  stopReading.mockResolvedValue(undefined);
   getAuthSession.mockResolvedValue(sessionFor("user-1", "org-1"));
   requireActorContext.mockResolvedValue({ actorType: "human", source: "route", userId: "user-1" });
   isPlatformAdmin.mockReturnValue(false);
@@ -511,6 +519,28 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
 describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7964)", () => {
   const question = { threadId: "th1", messages: [{ role: "user", content: "hi" }] };
   const answer = { messageId: "m-2", promptMessageId: "m-1" };
+  const joined = { kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" };
+  /** What the log of an answer from before holds. */
+  const log = (...types: string[]) => { for (const type of types) xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type }]); };
+
+  it("never calls an answer complete whose log has lost its beginning", async () => {
+    claimAnswer.mockResolvedValue(joined);
+    log("TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED");
+    const body = await readSse(await POST(chatReq({ ...question, answer })));
+    expect(body.match(/"type":"[A-Z_]+"/g)).toEqual(['"type":"TEXT_MESSAGE_CONTENT"', '"type":"TEXT_MESSAGE_END"', '"type":"RUN_ERROR"']);
+  });
+
+  it.each<[string, () => void]>([
+    ["breaks", () => { throw new Error("the log cannot be read"); }],
+    ["ends early", () => {}],
+  ])("does not count as a reader any more when its reading %s", async (_name, how) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    claimAnswer.mockResolvedValue(joined);
+    breaks = how;
+    expect(await readSse(await POST(chatReq({ ...question, answer })))).toContain('"type":"RUN_ERROR"');
+    await vi.waitFor(() => expect(stopReading.mock.calls, "it says that it reads no more").toEqual([["run-1", "reader-1"]]));
+    vi.mocked(console.error).mockRestore();
+  });
 
   it("asks for the answer under the page's own names, and always for the place of the conversation", async () => {
     await readSse(await POST(chatReq({ ...question, answer })));
@@ -518,6 +548,30 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     // Whether several assistants answer here is said by the stored conversation. A page cannot say it.
     expect((await POST(chatReq({ ...question, answer: { ...answer, several: true } }))).status).toBe(400);
     expect(claimAnswer).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, { ownerUserId: string | null; teamId: string | null } | null, { ownerUserId: string | null; teamId: string | null }]>([
+    ["of the caller", { ownerUserId: "user-1", teamId: null }, { ownerUserId: "user-1", teamId: null }],
+    ["of a team", { ownerUserId: null, teamId: "team-9" }, { ownerUserId: null, teamId: "team-9" }],
+    ["without an owner", { ownerUserId: null, teamId: null }, { ownerUserId: null, teamId: null }],
+    ["that is new", null, { ownerUserId: "user-1", teamId: null }],
+  ])("tells the claim whose conversation was checked, and who asks: one %s", async (_name, stored, checked) => {
+    readChatThreadOwnershipById.mockReturnValue(stored);
+    getAssistantThread.mockReturnValue(stored);
+    isActorTeamMemberForChat.mockReturnValue(true);
+    await readSse(await POST(chatReq({ ...question, answer })));
+    expect(claimAnswer.mock.calls.map(([asked]) => [asked.checked, asked.askedBy])).toEqual([[checked, "user-1"]]);
+  });
+
+  it("tells the claim whose conversation was checked when another request made it first", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    const first = { ownerUserId: "someone-else", teamId: null };
+    createAssistantThread.mockImplementation(() => {
+      getAssistantThread.mockReturnValue(first);
+      throw new Error("duplicate key");
+    });
+    await readSse(await POST(chatReq({ ...question, answer })));
+    expect(claimAnswer.mock.calls.map(([asked]) => asked.checked)).toEqual([first]);
   });
 
   it("409s while another answer runs, with a code and its run, and asks no assistant", async () => {
@@ -531,7 +585,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
 
   it("gives the stored log to a message that was asked before, and asks no assistant", async () => {
     claimAnswer.mockResolvedValue({ kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" });
-    xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
+    log("RUN_STARTED", "RUN_FINISHED");
     const res = await POST(chatReq({ ...question, answer }));
     expect(res.status).toBe(200);
     expect(await readSse(res)).toContain('"type":"RUN_FINISHED"');
@@ -557,7 +611,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     ["asked for before", { kind: "joined", runId: "run-1", turnId: "turn-1", reader: "reader-1" }],
   ])("shows the whole answer also when it says nothing for three minutes: %s", async (_name, claim) => {
     claimAnswer.mockResolvedValue(claim);
-    if (claim.kind === "joined") xaddRunEvent.mock.calls.push(["run-1", { channel: "ag-ui", type: "RUN_FINISHED" }]);
+    if (claim.kind === "joined") log("RUN_STARTED", "RUN_FINISHED");
     silentForMs = 180_000;
     const body = await readSse(await POST(chatReq({ ...question, answer })));
     expect(body).toContain('"type":"RUN_FINISHED"');

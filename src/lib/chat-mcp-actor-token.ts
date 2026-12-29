@@ -45,6 +45,12 @@ export type ChatMcpActor = {
   userId: string;
   orgId: string | null;
   platformRole: ChatMcpPlatformRole;
+  /**
+   * The assistant that answers the turn (cinatra#7915), as the server names it
+   * (`AssistantRuntimeConfig.assistant`). REQUIRED and FAIL-CLOSED: a token
+   * without it is refused.
+   */
+  assistant: string;
 };
 
 type ChatMcpActorTokenClaims = {
@@ -52,6 +58,7 @@ type ChatMcpActorTokenClaims = {
   sub: string;
   org: string | null;
   prole: ChatMcpPlatformRole;
+  asst: string; // the assistant that answers the turn — REQUIRED (cinatra#7915)
   scope: "mcp:connect";
   /** The run of the answer that this token was made for (cinatra#7964). */
   run?: string;
@@ -189,6 +196,7 @@ export function issueChatMcpActorToken(
     sub: input.userId,
     org: input.orgId,
     prole: input.platformRole,
+    asst: input.assistant,
     scope: TOKEN_SCOPE,
     ...(options.turnRunId !== undefined ? { run: options.turnRunId } : {}),
     aud: audience,
@@ -271,6 +279,7 @@ export function verifyChatMcpActorToken(input: {
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (!(typeof payload.org === "string" || payload.org === null)) return null;
     if (!isPlatformRole(payload.prole)) return null;
+    if (typeof payload.asst !== "string" || payload.asst.trim().length === 0) return null;
     // A run that is there but names nothing is a defect, and not the token of a box.
     if (payload.run !== undefined && (typeof payload.run !== "string" || !payload.run)) return null;
     // Exact aud + iss binding to THIS request's canonical
@@ -303,6 +312,7 @@ export function verifyChatMcpActorToken(input: {
       userId: payload.sub,
       orgId: payload.org,
       platformRole: payload.prole,
+      assistant: payload.asst,
       ...(payload.run !== undefined ? { turnRunId: payload.run } : {}),
     };
   } catch {

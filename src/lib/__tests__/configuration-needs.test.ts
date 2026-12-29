@@ -16,7 +16,7 @@ function row(over: Partial<ConnectorReadinessRow> & { packageName: string }): Co
     slug,
     displayName: slug,
     connected: false,
-    settingsHref: `/connectors/cinatra-ai/${slug}/setup`,
+    settingsHref: `/connectors/example/${slug}/setup`,
     required: true,
     ...over,
   };
@@ -27,16 +27,16 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: false }),
-        row({ packageName: "@cinatra-ai/gmail-connector", connected: false }),
+        row({ packageName: "@example/contact-source-connector", connected: false }),
+        row({ packageName: "@example/mailbox-connector", connected: false }),
       ],
     });
 
     expect(summary.hasConnectors).toBe(true);
     expect(summary.allConfigured).toBe(false);
     expect(summary.needs.map((n) => n.packageName)).toEqual([
-      "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/gmail-connector",
+      "@example/contact-source-connector",
+      "@example/mailbox-connector",
     ]);
   });
 
@@ -44,22 +44,22 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: true }),
-        row({ packageName: "@cinatra-ai/gmail-connector", connected: false }),
+        row({ packageName: "@example/contact-source-connector", connected: true }),
+        row({ packageName: "@example/mailbox-connector", connected: false }),
       ],
     });
 
     expect(summary.hasConnectors).toBe(true);
     expect(summary.allConfigured).toBe(false);
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/gmail-connector"]);
+    expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/mailbox-connector"]);
   });
 
   it("agent with 2 required connectors, 2 configured → nothing to surface (allConfigured)", () => {
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: true }),
-        row({ packageName: "@cinatra-ai/gmail-connector", connected: true }),
+        row({ packageName: "@example/contact-source-connector", connected: true }),
+        row({ packageName: "@example/mailbox-connector", connected: true }),
       ],
     });
 
@@ -72,7 +72,7 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
     for (const rootKind of ["connector", "skill", "artifact", "workflow"] as const) {
       const summary = summarizeConfigurationNeeds({
         rootKind,
-        connectors: [row({ packageName: "@cinatra-ai/apollo-connector", connected: false })],
+        connectors: [row({ packageName: "@example/contact-source-connector", connected: false })],
       });
       expect(summary.hasConnectors).toBe(false);
       expect(summary.allConfigured).toBe(true);
@@ -83,7 +83,7 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
   it("an undefined root kind produces nothing", () => {
     const summary = summarizeConfigurationNeeds({
       rootKind: undefined,
-      connectors: [row({ packageName: "@cinatra-ai/apollo-connector", connected: false })],
+      connectors: [row({ packageName: "@example/contact-source-connector", connected: false })],
     });
     expect(summary.hasConnectors).toBe(false);
     expect(summary.allConfigured).toBe(true);
@@ -94,8 +94,8 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: false, required: false }),
-        row({ packageName: "@cinatra-ai/gmail-connector", connected: false, required: false }),
+        row({ packageName: "@example/contact-source-connector", connected: false, required: false }),
+        row({ packageName: "@example/mailbox-connector", connected: false, required: false }),
       ],
     });
     // No REQUIRED connector at all → out of scope entirely.
@@ -108,12 +108,12 @@ describe("summarizeConfigurationNeeds — scope narrowing (agent + required conn
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: false, required: true }),
-        row({ packageName: "@cinatra-ai/gmail-connector", connected: false, required: false }),
+        row({ packageName: "@example/contact-source-connector", connected: false, required: true }),
+        row({ packageName: "@example/mailbox-connector", connected: false, required: false }),
       ],
     });
     expect(summary.hasConnectors).toBe(true);
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/apollo-connector"]);
+    expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/contact-source-connector"]);
   });
 
   it("an agent that touched no connectors reports hasConnectors=false", () => {
@@ -129,15 +129,15 @@ describe("summarizeConfigurationNeeds — ordering + shape", () => {
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        row({ packageName: "@cinatra-ai/social-media-connector" }),
-        row({ packageName: "@cinatra-ai/linkedin-oauth-connector" }),
-        row({ packageName: "@cinatra-ai/apollo-connector" }),
+        row({ packageName: "@example/note-post-connector" }),
+        row({ packageName: "@example/note-login-connector" }),
+        row({ packageName: "@example/contact-source-connector" }),
       ],
     });
     expect(summary.needs.map((n) => n.packageName)).toEqual([
-      "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/linkedin-oauth-connector",
-      "@cinatra-ai/social-media-connector",
+      "@example/contact-source-connector",
+      "@example/note-login-connector",
+      "@example/note-post-connector",
     ]);
   });
 
@@ -146,7 +146,7 @@ describe("summarizeConfigurationNeeds — ordering + shape", () => {
       rootKind: "agent",
       connectors: [
         row({
-          packageName: "@cinatra-ai/linkedin-oauth-connector",
+          packageName: "@example/note-login-connector",
           displayName: "LinkedIn",
           connected: false,
         }),
@@ -154,14 +154,14 @@ describe("summarizeConfigurationNeeds — ordering + shape", () => {
     });
     expect(summary.needs[0].displayName).toBe("LinkedIn");
     expect(summary.needs[0].settingsHref).toBe(
-      "/connectors/cinatra-ai/linkedin-oauth-connector/setup",
+      "/connectors/example/note-login-connector/setup",
     );
   });
 
   it("carries a null settingsHref through unchanged (unresolved deep-link)", () => {
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
-      connectors: [row({ packageName: "@cinatra-ai/mystery-connector", settingsHref: null })],
+      connectors: [row({ packageName: "@example/mystery-connector", settingsHref: null })],
     });
     expect(summary.needs[0].settingsHref).toBeNull();
   });
@@ -176,22 +176,22 @@ describe("summarizeConfigurationNeeds — per-connector-authoritative (no foldin
     const summary = summarizeConfigurationNeeds({
       rootKind: "agent",
       connectors: [
-        // linkedin-connector's OWN probe reports connected (its probe reflects
+        // social-note-connector's OWN probe reports connected (its probe reflects
         // the real chained end-state) — it must NOT be surfaced...
-        row({ packageName: "@cinatra-ai/linkedin-connector", connected: true }),
+        row({ packageName: "@example/social-note-connector", connected: true }),
         // ...while a sibling required connector is unconfigured.
-        row({ packageName: "@cinatra-ai/apollo-connector", connected: false }),
+        row({ packageName: "@example/contact-source-connector", connected: false }),
       ],
     });
 
     // The connected connector is NOT re-surfaced because a sibling is
     // unconfigured — its own probe is authoritative.
     expect(summary.needs.map((n) => n.packageName)).not.toContain(
-      "@cinatra-ai/linkedin-connector",
+      "@example/social-note-connector",
     );
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/apollo-connector"]);
+    expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/contact-source-connector"]);
     expect(summary.needs[0].settingsHref).toBe(
-      "/connectors/cinatra-ai/apollo-connector/setup",
+      "/connectors/example/contact-source-connector/setup",
     );
   });
 });

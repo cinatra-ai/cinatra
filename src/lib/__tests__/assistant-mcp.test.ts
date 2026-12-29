@@ -521,6 +521,8 @@ describe("assistant_send", () => {
       expect.objectContaining({ threadId: "thread-new", assistantUserId: CINATRA_ID, slot: "conversation", withQuestion: true }),
     );
     expect(mocks.endAnswer).toHaveBeenCalledWith({ runId: "run-1", reason: "done", content: null });
+    // The claim checks the owner again, so it is told what was checked, and for whom.
+    expect(mocks.claimAnswer.mock.calls[0]![0]).toMatchObject({ checked: mocks.createAssistantThread.mock.results[0]!.value, askedBy: USER });
     // Durable trail: user_message then final_message on the SAME run stream.
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toEqual(["user_message", "final_message"]);
@@ -596,6 +598,7 @@ describe("assistant_send", () => {
     mocks.getAssistantThread.mockReturnValue(thread());
     mocks.listAssistantTurns.mockReturnValue([
       { id: "t2", threadId: "thread-1", runId: "run-old", assistantUserId: CINATRA_ID, role: "assistant", status: "completed", createdAt: "", updatedAt: "" },
+      { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", status: "running", createdAt: "", updatedAt: "" },
     ]);
     let replies = (_events: never[]): void => {};
     waitFor(new Promise((resolve) => { replies = resolve; }));
@@ -642,6 +645,7 @@ describe("assistant_send", () => {
     mocks.listAssistantTurns.mockReturnValue([
       { id: "t1", threadId: "thread-1", runId: null, assistantUserId: null, role: "user", status: "completed", createdAt: "", updatedAt: "" },
       { id: "t2", threadId: "thread-1", runId: "run-old", assistantUserId: CINATRA_ID, role: "assistant", status: "completed", createdAt: "", updatedAt: "" },
+      { id: "turn-2", threadId: "thread-1", runId: "run-1", assistantUserId: CINATRA_ID, role: "assistant", status: "running", createdAt: "", updatedAt: "" },
     ]);
     mocks.readRecentRunEventsReverse.mockResolvedValue([
       { id: "2-1", event: { channel: "assistant-mcp", type: "final_message", content: "old answer" } },
@@ -682,6 +686,20 @@ describe("assistant_send", () => {
     await call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "follow-up" }, memberFrame);
     const args = mocks.runAssistantTurn.mock.calls[0][1] as { messages: Array<{ content: string }> };
     expect(args.messages.map((message) => message.content)).toEqual(["old question", "old answer", "follow-up"]);
+  });
+
+  it("reads no history of a conversation that is not the claimed one any more (cinatra#7964)", async () => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    // The turn of this answer went away with its conversation.
+    mocks.listAssistantTurns.mockReturnValue([
+      { id: "t9", threadId: "thread-1", runId: "run-9", assistantUserId: null, role: "assistant", status: "completed", createdAt: "", updatedAt: "" },
+    ]);
+    mocks.readRecentRunEventsReverse.mockResolvedValue([
+      { id: "1-1", event: { channel: "assistant-mcp", type: "user_message", content: "of somebody else" } },
+    ]);
+    await call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "follow-up" }, memberFrame);
+    const args = mocks.runAssistantTurn.mock.calls[0][1] as { messages: Array<{ content: string }> };
+    expect(args.messages.map((message) => message.content)).toEqual(["follow-up"]);
   });
 
   it("closes its answer before it says the end, and renews nothing after it (cinatra#7964)", async () => {
