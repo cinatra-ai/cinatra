@@ -157,12 +157,16 @@ vi.mock("../auth-policy", async (importOriginal) => ({
     principalId: actor.userId,
     principalType: "User",
     organizationId: orgId,
+    orgRole: people.orgRoles.get(actor.userId ?? ""),
     teamIds: people.teams.get(actor.userId ?? "") ?? [],
     projectIds: [],
   })),
 }));
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: vi.fn(async (_orgId: string, userId: string) => people.orgRoles.get(userId)),
+  // The author of a stored proposal, read when it is installed.
+  resolveActorGrantsForUserInOrg: vi.fn(async (userId: string) => ({
+    orgRole: people.orgRoles.get(userId), teamIds: people.teams.get(userId) ?? [], projectGrants: [],
+  })),
 }));
 vi.mock("@/lib/authz/role-grant-store", () => ({
   readRoleGrantsForUser: vi.fn(async (userId: string) => people.grants.get(userId) ?? []),
