@@ -526,6 +526,8 @@ const CHANGES_THE_SITE = {
   "its written-out name on a variable that may be absent": [`${ADMIN}export async function f() {\n  const hooks = resolveWordPressInstanceAdmin()?.webhookSubscriptions;\n  await hooks?.["remove"](${SITE}, "1");\n}\n`, REMOVE],
   "the member taken in a parameter": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ register: add }: WordPressInstanceAdminClient["webhookSubscriptions"]) => add(${SITE}, { target_url: "x" });\n`, REGISTER],
   "the member taken in a parameter that may be absent": [`${ADMIN}import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ remove }: WordPressInstanceAdminClient["webhookSubscriptions"] | undefined = requireWordPressInstanceAdmin().webhookSubscriptions) => remove(${SITE}, "1");\n`, REMOVE],
+  "the member taken by a computed text name": [`${ADMIN}export async function f() {\n  const { ["register"]: add } = requireWordPressInstanceAdmin().webhookSubscriptions;\n  await add(${SITE}, { target_url: "x" });\n}\n`, REGISTER],
+  "the member taken by a computed text name in backticks, in a parameter": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ [\`remove\`]: drop }: WordPressInstanceAdminClient["webhookSubscriptions"]) => drop(${SITE}, "1");\n`, REMOVE],
   "the member given to another function": [`${ADMIN}export const f = (each: (send: unknown) => void) => each(requireWordPressInstanceAdmin().webhookSubscriptions.register);\n`, REGISTER],
   "a client that another file hands over": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = (client: WordPressInstanceAdminClient) => client.webhookSubscriptions.remove(${SITE}, "1");\n`, REMOVE],
   "the service core offers to connectors": [`import type { HostWordPressMcpService } from "@cinatra-ai/sdk-extensions";\nexport const f = (site: Pick<HostWordPressMcpService, "webhookSubscriptions">) => site.webhookSubscriptions.register(${SITE}, { target_url: "x" });\n`, REGISTER],
@@ -544,6 +546,30 @@ it("18 what manages the connection passes, and so does a function of core's own 
     "src/lib/c.ts": `const own = { webhookSubscriptions: { register: (id: string) => id, remove: (id: string) => id } };\nconst { register } = own.webhookSubscriptions;\nexport const f = () => [register("1"), own.webhookSubscriptions.remove("1")];\n`,
     "src/lib/d.ts": `import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport type Register = WordPressInstanceAdminClient["webhookSubscriptions"]["register"];\n`,
   })).toEqual([]);
+}, 120_000);
+
+const HOOKS = `${ADMIN}import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\ntype Hooks = WordPressInstanceAdminClient["webhookSubscriptions"];\n`;
+
+it("18 another member taken by a computed text name passes, and so does the member of an object of core's own", () => {
+  expect(found({
+    "src/lib/a.ts": `${HOOKS}export async function f() {\n  const { ["list"]: all } = requireWordPressInstanceAdmin().webhookSubscriptions;\n  return all(${SITE});\n}\n`,
+    "src/lib/b.ts": `const own = { register: (id: string) => id };\nconst { ["register"]: add } = own;\nexport const f = () => add("1");\n`,
+  })).toEqual([]);
+}, 120_000);
+
+it("18 a parameter taken apart in a type or in a declaration without a body is no use", () => {
+  const r = check({
+    "src/lib/a.ts": `${HOOKS}export type Send = ({ register }: Hooks) => void;\nexport type Make = new ({ remove: drop }: Hooks) => object;\n`,
+    "src/lib/b.ts": `${HOOKS}export interface Sender {\n  run({ ["register"]: add }: Hooks): void;\n  each: ({ webhookSubscriptions: { remove } }: WordPressInstanceAdminClient) => void;\n}\n`,
+    "src/lib/c.ts": `${HOOKS}export declare function send({ register }: Hooks): void;\nexport abstract class Sender {\n  abstract run({ remove }: Hooks): void;\n}\n`,
+  });
+  expect(r.ok, text(r)).toBe(true);
+}, 120_000);
+
+it("17 beside such a type, the function that takes the parameter apart counts once", () => {
+  const r = check({ [FILE]: `${HOOKS}type Send = ({ register }: Hooks) => unknown;\nexport const f: Send = ({ register }) => register(${SITE}, { target_url: "x" });\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(r.lines.filter((l) => l.startsWith("  + "))).toEqual([`  + ${FILE} ${REGISTER}`]);
 }, 120_000);
 
 // As core does it for the connector: the service it offers calls the client with what the connector gave.

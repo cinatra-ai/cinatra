@@ -138,6 +138,19 @@ const inCore = (rel) => /^(src|packages)\//.test(rel) && !rel.includes("node_mod
 export const isCoreFile = (rel) =>
   inCore(rel) && /\.tsx?$/.test(rel) && !/(^|\/)(__tests__|tests|__fixtures__|fixtures|e2e)\//.test(rel) && !/\.(test|spec)\.tsx?$/.test(rel);
 
+/** The written-out name under which a pattern takes a property: `{ b }`, `{ "b": c }` or `{ ["b"]: c }`. */
+const nameInPattern = ({ propertyName, name }) => {
+  const at = propertyName ?? name;
+  if (!ts.isComputedPropertyName(at)) return at.text;
+  return ts.isStringLiteralLike(at.expression) ? at.expression.text : undefined;
+};
+
+/** True in a parameter of a function type, or of a declaration without a body: nothing runs there. */
+const inSignatureOnly = (n) => {
+  const parameter = ts.findAncestor(n, ts.isParameter);
+  return parameter !== undefined && !parameter.parent.body;
+};
+
 /** The outermost of `await x`, `(x)` and `x as T` around an expression. */
 const around = (n) => (ts.isAwaitExpression(n.parent) || ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) ? around(n.parent) : n);
 
@@ -241,13 +254,13 @@ export function scan(repoRoot = REPO_ROOT) {
   const memberNames = new Set([...memberAt.values()].map((member) => member.split(".").pop()));
   // An object that may be absent has the member too.
   const propertyOf = (node, name) => checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(node)), name);
-  /** The property that `a.b`, `a["b"]` or `const { b } = a` takes out of its object, when a watched member has that name. */
+  /** The property that `a.b`, `a["b"]`, `const { b } = a` or `const { ["b"]: c } = a` takes out of its object, when a watched member has that name. */
   const propertyTaken = (n) => {
     if (ts.isPropertyAccessExpression(n)) return memberNames.has(n.name.text) ? checker.getSymbolAtLocation(n.name) : undefined;
     if (ts.isElementAccessExpression(n)) return ts.isStringLiteralLike(n.argumentExpression) && memberNames.has(n.argumentExpression.text) ? propertyOf(n.expression, n.argumentExpression.text) : undefined;
     if (!ts.isBindingElement(n) || !ts.isObjectBindingPattern(n.parent) || n.dotDotDotToken) return undefined;
-    const name = (n.propertyName ?? n.name).text;
-    return memberNames.has(name) ? propertyOf(n.parent, name) : undefined;
+    const name = nameInPattern(n);
+    return memberNames.has(name) && !inSignatureOnly(n) ? propertyOf(n.parent, name) : undefined;
   };
 
   const isContract = (name) => !Object.hasOwn(WRITERS, name);
