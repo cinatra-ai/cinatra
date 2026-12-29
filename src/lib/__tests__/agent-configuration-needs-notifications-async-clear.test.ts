@@ -63,8 +63,8 @@ function gated(pkg: string, display: string): GatedAgent {
 }
 
 /** An existing bell entry for `agent`, in the shape the reconciler reads. */
-function existingEntry(agent: GatedAgent): Record<string, unknown> {
-  const input = buildConfigurationNeedsNotificationInput(agent);
+function existingEntry(agent: GatedAgent, organizationId = "org-1"): Record<string, unknown> {
+  const input = buildConfigurationNeedsNotificationInput(agent, organizationId);
   return {
     id: agent.agentPackageName,
     title: input.title,
@@ -96,6 +96,26 @@ afterEach(() => {
 });
 
 describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
+  it("one organization's page leaves the entry of the other organization alone #7883", async () => {
+    // The same agent in two organizations of one person; only org-2 shares an account.
+    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent");
+    const entries = [existingEntry(agent, "org-1"), existingEntry(agent, "org-2")];
+    listNotificationsByDedupeKeyPrefixForUser.mockImplementation(({ dedupeKeyPrefix }) =>
+      entries.filter((entry) => String(entry.dedupeKey).startsWith(dedupeKeyPrefix)),
+    );
+
+    await syncAgentConfigurationNeedsNotifications({ userId: "user-a", organizationId: "org-2", gatedAgents: [] });
+
+    expect(deleteNotificationsByDedupeKeyForUserAsync.mock.calls).toEqual([
+      [{ userId: "user-a", dedupeKey: "agent-config-needs:org-2:@cinatra-ai/sales-agent" }],
+    ]);
+    // org-1 still needs its own account: its page finds the entry and writes no second one.
+    await syncAgentConfigurationNeedsNotifications({ userId: "user-a", organizationId: "org-1", gatedAgents: [agent] });
+    expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledTimes(1);
+    expect(createNotificationForRecipient).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("clears a now-runnable agent's entry through the ASYNC seam", async () => {
     const wasGated = gated("@cinatra-ai/sales-agent", "Sales Agent");
     listNotificationsByDedupeKeyPrefixForUser.mockReturnValue([
@@ -105,13 +125,14 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
     // Nothing is gated any more, so the existing entry must be cleared.
     await syncAgentConfigurationNeedsNotifications({
       userId: "user-a",
+      organizationId: "org-1",
       gatedAgents: [],
     });
 
     expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledTimes(1);
     expect(deleteNotificationsByDedupeKeyForUserAsync).toHaveBeenCalledWith({
       userId: "user-a",
-      dedupeKey: configurationNeedsDedupeKey("@cinatra-ai/sales-agent"),
+      dedupeKey: configurationNeedsDedupeKey("@cinatra-ai/sales-agent", "org-1"),
     });
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
@@ -127,7 +148,7 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
       gated(`@cinatra-ai/${n}-agent`, `${n} Agent`),
     );
     listNotificationsByDedupeKeyPrefixForUser.mockReturnValue(
-      agents.map(existingEntry),
+      agents.map((agent) => existingEntry(agent)),
     );
 
     const timerFiredAfterClears: number[] = [];
@@ -143,6 +164,7 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
 
     await syncAgentConfigurationNeedsNotifications({
       userId: "user-a",
+      organizationId: "org-1",
       gatedAgents: [],
     });
 
@@ -191,6 +213,7 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
 
     await syncAgentConfigurationNeedsNotifications({
       userId: "user-a",
+      organizationId: "org-1",
       gatedAgents: [changed],
     });
 

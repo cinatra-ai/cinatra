@@ -136,7 +136,7 @@ export function listNotificationsForUser(userId: string): NotificationRecord[] {
  * List EVERY notification for a user whose `dedupe_key` starts with a given
  * prefix — UNCAPPED (no 200-newest window) so a caller reconciling an
  * auto-managed, keyed notification family (e.g. the agent configuration-needs
- * entries, dedupeKey `agent-config-needs:<pkg>`) always sees the COMPLETE set,
+ * entries, dedupeKey `agent-config-needs:<org>:<pkg>`) always sees the COMPLETE set,
  * even for a user with thousands of older notifications. Without this the paged
  * `listNotificationsForUser` could hide a stale entry past the window, so it
  * would never be cleared when its condition resolves.

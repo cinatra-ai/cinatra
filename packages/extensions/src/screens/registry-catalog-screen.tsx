@@ -224,6 +224,7 @@ export async function RegistryCatalogScreen({
     });
     await syncAgentConfigurationNeedsNotifications({
       userId: session.user?.id ?? null,
+      organizationId: scope.organizationId,
       gatedAgents,
     });
   }

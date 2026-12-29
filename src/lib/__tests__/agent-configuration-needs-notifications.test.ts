@@ -27,6 +27,8 @@ function connector(name: string) {
   };
 }
 
+const ORG = "org-1";
+
 function gated(pkg: string, display: string, connectors: string[]): GatedAgent {
   return {
     agentPackageName: pkg,
@@ -41,7 +43,7 @@ function gated(pkg: string, display: string, connectors: string[]): GatedAgent {
  * from `buildConfigurationNeedsNotificationInput`.
  */
 function existingEntry(agent: GatedAgent, id = agent.agentPackageName): AppNotification {
-  const input = buildConfigurationNeedsNotificationInput(agent);
+  const input = buildConfigurationNeedsNotificationInput(agent, ORG);
   return {
     id,
     title: input.title,
@@ -57,6 +59,7 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
   it('titles the entry `Set up connections for "<displayName>":`', () => {
     const input = buildConfigurationNeedsNotificationInput(
       gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]),
+      ORG,
     );
     expect(input.title).toBe('Set up connections for "Sales Agent":');
     expect(input.kind).toBe("warning");
@@ -68,6 +71,7 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
         "@example/contact-source-connector",
         "@example/social-note-connector",
       ]),
+      ORG,
     );
     const meta = (input.metadata as { configurationNeeds: unknown })
       .configurationNeeds as {
@@ -97,13 +101,14 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
   });
 
   it("keys the entry on a stable per-agent dedupeKey", () => {
-    expect(configurationNeedsDedupeKey("@cinatra-ai/sales-agent")).toBe(
-      "agent-config-needs:@cinatra-ai/sales-agent",
+    expect(configurationNeedsDedupeKey("@cinatra-ai/sales-agent", ORG)).toBe(
+      "agent-config-needs:org-1:@cinatra-ai/sales-agent",
     );
     const input = buildConfigurationNeedsNotificationInput(
       gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]),
+      ORG,
     );
-    expect(input.dedupeKey).toBe("agent-config-needs:@cinatra-ai/sales-agent");
+    expect(input.dedupeKey).toBe("agent-config-needs:org-1:@cinatra-ai/sales-agent");
   });
 });
 
@@ -113,6 +118,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"])],
         existing: [],
+        organizationId: ORG,
       });
     expect(toClearDedupeKeys).toEqual([]);
     expect(toCreateInputs).toHaveLength(1);
@@ -125,6 +131,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [agent],
         existing: [existingEntry(agent)],
+        organizationId: ORG,
       });
     expect(toCreateInputs).toEqual([]);
     expect(toClearDedupeKeys).toEqual([]);
@@ -136,9 +143,10 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [], // every required connection now configured
         existing: [existingEntry(agent)],
+        organizationId: ORG,
       });
     expect(toCreateInputs).toEqual([]);
-    expect(toClearDedupeKeys).toEqual(["agent-config-needs:@cinatra-ai/sales-agent"]);
+    expect(toClearDedupeKeys).toEqual(["agent-config-needs:org-1:@cinatra-ai/sales-agent"]);
   });
 
   it("RECREATES on content change: one of two connectors configured → clear stale + create accurate", () => {
@@ -151,8 +159,9 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [after],
         existing: [existingEntry(before)],
+        organizationId: ORG,
       });
-    expect(toClearDedupeKeys).toEqual(["agent-config-needs:@cinatra-ai/sales-agent"]);
+    expect(toClearDedupeKeys).toEqual(["agent-config-needs:org-1:@cinatra-ai/sales-agent"]);
     expect(toCreateInputs).toHaveLength(1);
     const meta = (toCreateInputs[0]!.metadata as { configurationNeeds: { connectors: unknown[] } })
       .configurationNeeds;
@@ -166,11 +175,12 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [a, b],
         existing: [],
+        organizationId: ORG,
       });
     expect(toClearDedupeKeys).toEqual([]);
     expect(toCreateInputs.map((i) => i.dedupeKey).sort()).toEqual([
-      "agent-config-needs:@cinatra-ai/sales-agent",
-      "agent-config-needs:@cinatra-ai/support-agent",
+      "agent-config-needs:org-1:@cinatra-ai/sales-agent",
+      "agent-config-needs:org-1:@cinatra-ai/support-agent",
     ]);
   });
 
@@ -182,10 +192,11 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [stays, created],
         existing: [existingEntry(stays), existingEntry(cleared)],
+        organizationId: ORG,
       });
-    expect(toClearDedupeKeys).toEqual(["agent-config-needs:@cinatra-ai/b-agent"]);
+    expect(toClearDedupeKeys).toEqual(["agent-config-needs:org-1:@cinatra-ai/b-agent"]);
     expect(toCreateInputs.map((i) => i.dedupeKey)).toEqual([
-      "agent-config-needs:@cinatra-ai/c-agent",
+      "agent-config-needs:org-1:@cinatra-ai/c-agent",
     ]);
   });
 
@@ -193,7 +204,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
     // A non-agent (or an agent with all required connectors configured) never
     // reaches the gated set — the caller derives an empty `gatedAgents`.
     const { toCreateInputs, toClearDedupeKeys } =
-      reconcileConfigurationNeedsNotifications({ gatedAgents: [], existing: [] });
+      reconcileConfigurationNeedsNotifications({ gatedAgents: [], existing: [], organizationId: ORG });
     expect(toCreateInputs).toEqual([]);
     expect(toClearDedupeKeys).toEqual([]);
   });
@@ -213,6 +224,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [agent],
         existing: [jobRow],
+        organizationId: ORG,
       });
     // The job row is neither cleared nor counted as an existing config entry.
     expect(toClearDedupeKeys).toEqual([]);

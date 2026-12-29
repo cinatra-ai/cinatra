@@ -79,7 +79,7 @@ const BELL_CONFIG_NEEDS_FIXTURE = buildConfigurationNeedsNotificationInput({
       settingsHref: "/connectors/cinatra-ai/pro-network/setup",
     },
   ],
-});
+}, null);
 const BELL_CONFIG_NEEDS_CONNECTORS = (
   BELL_CONFIG_NEEDS_FIXTURE.metadata as {
     configurationNeeds: {

@@ -57,15 +57,22 @@ export type GatedAgent = {
 };
 
 /**
- * dedupeKey prefix shared by EVERY agent config-needs entry. The reconciler
- * reads the complete family by this prefix (uncapped) so a stale entry can
- * never hide past the paged notifications window.
+ * dedupeKey prefix shared by EVERY agent config-needs entry of one organization.
+ * The same agent can be installed in two organizations of a person, and an account
+ * that is shared in one covers it only there (cinatra#7883), so each organization
+ * has entries of its own. The reconciler reads the complete family by this prefix
+ * (uncapped) so a stale entry can never hide past the paged notifications window.
  */
-export const CONFIGURATION_NEEDS_DEDUPE_PREFIX = "agent-config-needs:";
+export function configurationNeedsDedupePrefix(organizationId: string | null): string {
+  return `agent-config-needs:${organizationId ?? ""}:`;
+}
 
 /** Stable per-user idempotency key for one agent's config-needs entry. */
-export function configurationNeedsDedupeKey(agentPackageName: string): string {
-  return `${CONFIGURATION_NEEDS_DEDUPE_PREFIX}${agentPackageName}`;
+export function configurationNeedsDedupeKey(
+  agentPackageName: string,
+  organizationId: string | null,
+): string {
+  return `${configurationNeedsDedupePrefix(organizationId)}${agentPackageName}`;
 }
 
 /**
@@ -89,12 +96,13 @@ function configurationNeedsBody(agent: GatedAgent): string {
  */
 export function buildConfigurationNeedsNotificationInput(
   agent: GatedAgent,
+  organizationId: string | null,
 ): NotificationInput {
   return {
     title: `Set up connections for "${agent.agentDisplayName}":`,
     body: configurationNeedsBody(agent),
     kind: "warning",
-    dedupeKey: configurationNeedsDedupeKey(agent.agentPackageName),
+    dedupeKey: configurationNeedsDedupeKey(agent.agentPackageName, organizationId),
     metadata: {
       category: AGENT_CONFIGURATION_NEEDS_CATEGORY,
       configurationNeeds: {
@@ -133,7 +141,7 @@ export type ReconcileConfigurationNeedsResult = {
 
 /**
  * PURE lifecycle decision. Given the agents currently GATED and the user's
- * EXISTING config-needs notification rows, decide which entries to create and
+ * EXISTING config-needs notification rows of one organization, decide which entries to create and
  * which to clear:
  *
  *   - a gated agent with NO existing entry (or an existing entry whose connector
@@ -148,7 +156,9 @@ export type ReconcileConfigurationNeedsResult = {
 export function reconcileConfigurationNeedsNotifications(input: {
   gatedAgents: readonly GatedAgent[];
   existing: readonly AppNotification[];
+  organizationId: string | null;
 }): ReconcileConfigurationNeedsResult {
+  const { organizationId } = input;
   // Signatures keyed by dedupeKey for the currently-gated set.
   const gatedByKey = new Map<
     string,
@@ -156,7 +166,7 @@ export function reconcileConfigurationNeedsNotifications(input: {
   >();
   for (const agent of input.gatedAgents) {
     if (agent.connectors.length === 0) continue; // not actually gated
-    const key = configurationNeedsDedupeKey(agent.agentPackageName);
+    const key = configurationNeedsDedupeKey(agent.agentPackageName, organizationId);
     gatedByKey.set(key, { agent, signature: connectorSignature(agent.connectors) });
   }
 
@@ -166,7 +176,7 @@ export function reconcileConfigurationNeedsNotifications(input: {
     if (!isConfigurationNeedsNotification(n)) continue;
     const meta = getConfigurationNeedsMetadata(n);
     if (!meta) continue;
-    const key = configurationNeedsDedupeKey(meta.agentPackageName);
+    const key = configurationNeedsDedupeKey(meta.agentPackageName, organizationId);
     existingByKey.set(key, connectorSignature(meta.connectors));
   }
 
@@ -185,7 +195,7 @@ export function reconcileConfigurationNeedsNotifications(input: {
     // Create when there is no existing entry, or the existing one is stale
     // (its content-changed row is being cleared above and re-inserted here).
     if (existingSig === undefined || existingSig !== signature) {
-      toCreateInputs.push(buildConfigurationNeedsNotificationInput(agent));
+      toCreateInputs.push(buildConfigurationNeedsNotificationInput(agent, organizationId));
     }
   }
 
@@ -201,8 +211,10 @@ export function reconcileConfigurationNeedsNotifications(input: {
 export async function syncAgentConfigurationNeedsNotifications(input: {
   userId: string | null | undefined;
   gatedAgents: readonly GatedAgent[];
+  /** The organization whose installed agents were looked at; entries of another stay. */
+  organizationId: string | null;
 }): Promise<void> {
-  const { userId } = input;
+  const { userId, organizationId } = input;
   if (!userId) return;
   try {
     // Register the host adapters (postgres concerns) before the first
@@ -232,12 +244,13 @@ export async function syncAgentConfigurationNeedsNotifications(input: {
     // rows are used directly as the (structurally compatible) AppNotification set.
     const existing = listNotificationsByDedupeKeyPrefixForUser({
       userId,
-      dedupeKeyPrefix: CONFIGURATION_NEEDS_DEDUPE_PREFIX,
+      dedupeKeyPrefix: configurationNeedsDedupePrefix(organizationId),
     }) as unknown as AppNotification[];
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: input.gatedAgents,
         existing,
+        organizationId,
       });
 
     // Clear first so a content-changed entry's slot is free before re-insert.

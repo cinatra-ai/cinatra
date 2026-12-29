@@ -130,10 +130,11 @@ async function account(org: string, owner: string, sharedWith?: "everybody" | st
 }
 
 const CASES = {
-  "an own account": { starts: true, accounts: (org: string, me: string) => account(org, me) },
-  "one shared account": { starts: true, accounts: async (org: string) => account(org, await makePerson(org), "everybody") },
+  "an own account": { starts: true, page: true, accounts: (org: string, me: string) => account(org, me) },
+  "one shared account": { starts: true, page: true, accounts: async (org: string) => account(org, await makePerson(org), "everybody") },
   "several shared accounts": {
     starts: false,
+    page: "AmbiguousSharedConnectionError",
     accounts: async (org: string) => {
       await account(org, await makePerson(org), "everybody");
       await account(org, await makePerson(org), "everybody");
@@ -141,9 +142,10 @@ const CASES = {
   },
   "an account shared with somebody else": {
     starts: false,
+    page: false,
     accounts: async (org: string) => account(org, await makePerson(org), await makePerson(org)),
   },
-  "no account": { starts: false, accounts: async () => undefined },
+  "no account": { starts: false, page: false, accounts: async () => undefined },
 } as const;
 
 /** An organization of its own, with a person, their agent that needs LinkedIn, and the accounts. */
@@ -239,7 +241,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!hasDb)("every way to start accepts the connection the run would use (cinatra#7883)", () => {
-  it.each(Object.entries(CASES))("%s #7883", async (_name, { starts, accounts }) => {
+  it.each(Object.entries(CASES))("%s #7883", async (_name, { starts, page, accounts }) => {
     const s = await scene(accounts);
 
     expect(await s.oneTime()).toEqual({ started: starts, status: starts ? "queued" : "armed" });
@@ -256,11 +258,16 @@ describe.skipIf(!hasDb)("every way to start accepts the connection the run would
     // Asking is no use of a connection: it leaves no refusal behind.
     expect(await s.refusals()).toBe(0);
 
-    // The start on the page of the agent gives the same answer.
-    const { hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
+    // The start on the page of the agent gives the same answer. Several accounts are
+    // refused by name; any other error is a failure of the test.
+    const { AmbiguousSharedConnectionError, hasRequiredConnectorConnectionForUse } = await import("@/lib/connection-use-gate");
     const { buildActorContextFromRun } = await import("@/lib/authz/build-actor-context-from-run");
     const actor = await buildActorContextFromRun({ id: "page", runBy: s.me, orgId: s.org });
-    expect(await hasRequiredConnectorConnectionForUse({ packageId: LINKEDIN, actor }).catch(() => false)).toBe(starts);
+    const answer = await hasRequiredConnectorConnectionForUse({ packageId: LINKEDIN, actor }).catch((error: unknown) => {
+      if (error instanceof AmbiguousSharedConnectionError) return "AmbiguousSharedConnectionError";
+      throw error;
+    });
+    expect(answer).toBe(page);
   }, 60_000);
 
   it("a shared account that cannot be read is not reported as missing #7883", async () => {
