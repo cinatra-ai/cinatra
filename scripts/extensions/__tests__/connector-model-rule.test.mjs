@@ -193,6 +193,12 @@ describe("a connector that uses what a declared model provider names", () => {
     expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
   });
 
+  it("is refused with an address whose slashes are escaped, and a provider that writes its own so is fine", () => {
+    const escaped = 'export const BASE = "https:\\/\\/api.spark.example\\/v1";\n';
+    expect(beside(connector(escaped))).toEqual([HOST]);
+    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": escaped }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
+  });
+
   it("passes when the connector declares a model provider itself", () => {
     const own = (block) => beside(connector(SUMMARY + REQUEST + SERVICE, { block, manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } }));
     expect(own({ llmProvider })).toEqual([]);

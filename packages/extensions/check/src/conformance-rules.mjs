@@ -2281,9 +2281,9 @@ export function connectorSkillFindings(pkg, files) {
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
 // pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
-// `*.spec.*`, `__tests__/`, `tests/`, `test/`). The parser is needed only for a
-// file that spells a library or a service or, where hosts are read, holds an
-// address; such a file that does not parse is an error.
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
+// stand together every one of these files is parsed; in one package alone only a
+// file that spells a service. One of them that does not parse is an error.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2304,9 +2304,10 @@ export function connectorSkillFindings(pkg, files) {
 // `import x = require()`, `createRequire`, an alias in the dependencies; a host written without its
 // scheme, with a blank in it, or put together from parts; an address in JSON or
 // another field of the manifest; code of a bundled package, of an unpublished file
-// outside `src/` that other code loads, or of a file that `main`, `bin` or `browser`
-// names and `files` leaves out; a service id taken from a constant of the SDK.
-// LIMITS: a library, a service or an address spelled with an escape in its string; every address in a provider's code counts as its host, also one that
+// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
+// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
+// LIMITS: in one package alone, a service spelled with an escape in its string;
+// every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
 // declares a model provider and is none.
@@ -2326,9 +2327,6 @@ function modelRuleFiles(pkg, files) {
   const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || published(rel)));
   return [...new Set(read)].sort();
 }
-
-/** The start of an address in a text. */
-const ADDRESS_START = /(?:https?|wss?):\/\//i;
 
 /** The host of `text` when it is an address as a whole, or undefined. */
 function addressHostOf(text) {
@@ -2401,10 +2399,8 @@ export function connectorModelFindings(pkg, files, readText, facts) {
       if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  const spellings = [...libraries, ...MODEL_SERVICES];
-  // An address can write its host in more than one form (letter case, a name that is not plain ASCII), so any address is parsed,
-  // also when the providers name no host: a file that does not parse is an error there, never a pass.
-  const mayUse = (text) => spellings.some((spelling) => text.includes(spelling)) || (together && ADDRESS_START.test(text));
+  // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
+  const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
     if (!mayUse(text)) continue;
