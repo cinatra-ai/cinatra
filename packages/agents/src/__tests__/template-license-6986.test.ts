@@ -66,7 +66,7 @@ async function writeSource(manifest: Record<string, unknown>, files: Record<stri
   return dir;
 }
 
-function publish(packageName: string | null = PKG) {
+function publish(packageName: string | null = PKG, extra: { license?: string } = {}) {
   const template = {
     id: "tpl-lantern", orgId: "org-lantern", name: "Lantern courier agent", description: "Carries lantern notes.",
     sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
@@ -77,7 +77,7 @@ function publish(packageName: string | null = PKG) {
   const version = { id: "v1", templateId: "tpl-lantern", versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {}, createdAt: new Date() };
   return publishAgentPackage(
     {
-      template: template as never, version: version as never, semver: "1.2.0", title: "Lantern courier", changelog: null,
+      ...extra, template: template as never, version: version as never, semver: "1.2.0", title: "Lantern courier", changelog: null,
       riskLevel: "low", toolAccess: [], hasApprovalGates: false,
     },
     { registryUrl, uiUrl: registryUrl, token: "fixture-token", packageScope: "@lantern-ns" } as never,
@@ -105,7 +105,7 @@ async function refused(reason: RegExp) {
 const PLAIN = ["README.md", "cinatra", "package.json"];
 
 describe("cinatra#6986: the license name of a package published from a stored template", () => {
-  it.each(["MIT", "Apache-2.0", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause"])("sends %s and no license file", async (license) => {
+  it.each(["MIT", "Apache-2.0", "apache-2.0", "mIt AND (IsC OR bSd-3-cLaUsE)", "MIT OR Apache-2.0", "(MIT AND ISC) OR BSD-3-Clause"])("sends %s and no license file", async (license) => {
     await writeSource({ license }, { LICENSE: "Lantern terms." });
     await publish();
     const got = await received();
@@ -122,8 +122,15 @@ describe("cinatra#6986: the license name of a package published from a stored te
     await prepare();
     await publish(name);
     const got = await received();
-    expect(got.license).toBeUndefined();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
     expect(got.files).toEqual(PLAIN);
+  });
+
+  it("ignores a license supplied by the caller", async () => {
+    await writeSource({});
+    await publish(PKG, { license: "MIT" });
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
   });
 
   it("publishes as before beside an old folder of the same short name", async () => {
@@ -169,6 +176,7 @@ describe("cinatra#6986: the license name of a package published from a stored te
     ["MIT WITH Classpath-exception-2.0"],
     [" ".repeat(300) + "MIT"],
     [{ type: "MIT" }],
+    [{ toString: null }],
     [["MIT"]],
     [42],
   ])("refuses the license %j", async (license) => {

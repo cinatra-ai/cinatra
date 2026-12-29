@@ -24,7 +24,6 @@ export function publishedSdkAbiRange(stated: unknown): string {
 }
 
 export type BuildAgentPackageInput = {
-  license?: string;
   template: AgentTemplateRecord;
   version: AgentVersionRecord;
   semver: string;
@@ -405,6 +404,7 @@ function buildReadme(
 export function buildAgentPackageFiles(
   input: BuildAgentPackageInput,
   config: VerdaccioConfig,
+  license?: string,
 ): AgentPackageFiles {
   const title = input.title.trim() || input.template.name;
   const description = input.description?.trim() || input.template.description || null;
@@ -420,7 +420,7 @@ export function buildAgentPackageFiles(
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
-    ...(input.license !== undefined ? { license: input.license } : {}),
+    ...(license !== undefined ? { license } : {}),
     description,
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {

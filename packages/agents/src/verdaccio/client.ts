@@ -55,7 +55,7 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = Omit<BuildAgentPackageInput, "license">;
+export type PublishAgentPackageInput = BuildAgentPackageInput;
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -443,8 +443,9 @@ export async function isVersionPublished(
 const TEMPLATE_LICENSE_REFUSAL =
   "This license cannot be published from a stored template yet. State an open-source SPDX identifier without copyleft terms, such as MIT.";
 
-/** The licenses a publish from a stored template carries: every identifier of the entry stands here. */
-const TEMPLATE_LICENSE_IDS = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense"]);
+const TEMPLATE_LICENSE_IDS = new Set(
+  ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense"].map((id) => id.toLowerCase()),
+);
 
 /**
  * The license name a publish from a stored template carries (cinatra#6986): the `license` entry of the package.json
@@ -473,13 +474,17 @@ async function templateLicense(name: string | null | undefined): Promise<string 
   if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
   const license = manifest?.license;
   if (license === undefined || license === null || license === "") return undefined;
-  // A well-formed expression of listed identifiers joined by AND or OR; every other entry is refused.
-  const verdict = typeof license === "string" && /^[A-Za-z0-9.+() -]{1,255}$/.test(license) ? judgeLicenseEntry(license) : null;
-  const ids = (String(license).match(/[^ ()]+/g) ?? []).filter((word) => word !== "AND" && word !== "OR");
-  if (!verdict?.ok || verdict.class !== "open-source" || !ids.every((id) => TEMPLATE_LICENSE_IDS.has(id))) {
+  if (typeof license !== "string" || !/^[A-Za-z0-9.+() -]{1,255}$/.test(license)) {
     throw new Error(TEMPLATE_LICENSE_REFUSAL);
   }
-  return license as string;
+  const verdict = judgeLicenseEntry(license);
+  if (!verdict.ok || verdict.class !== "open-source") throw new Error(TEMPLATE_LICENSE_REFUSAL);
+  for (const token of license.match(/[^ ()]+/g) ?? []) {
+    if (token !== "AND" && token !== "OR" && !TEMPLATE_LICENSE_IDS.has(token.toLowerCase())) {
+      throw new Error(TEMPLATE_LICENSE_REFUSAL);
+    }
+  }
+  return license;
 }
 
 export async function publishAgentPackage(
@@ -504,7 +509,7 @@ export async function publishAgentPackage(
   }
 
   const license = await templateLicense(input.template.packageName);
-  if (license !== undefined) packageFiles = buildAgentPackageFiles({ ...input, license }, resolvedConfig);
+  if (license !== undefined) packageFiles = buildAgentPackageFiles(input, resolvedConfig, license);
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
