@@ -205,10 +205,11 @@ export async function planAllocationForGate(
       // An override slot's resolver keeps only its narrowest tier, which
       // would drop an artifact a person assigned from a broader one before
       // the planner sees it. The planner applies the override itself, after
-      // the assigned layer is placed first, so a slot that carries an
-      // assignment hands it the whole pool.
+      // the assigned layer is placed first, so it gets the whole pool once an
+      // assignment stands on any slot: one that stands on another slot can be
+      // all that this slot's narrowest tier holds.
       const resolverSlot: AgentContextSlot =
-        assignedOrder && slot.resolutionMode === "override"
+        assigned.size > 0 && slot.resolutionMode === "override"
           ? { ...slot, resolutionMode: "accumulate" }
           : slot;
       const candidates: PlannerCandidate[] = await resolveCandidates({
