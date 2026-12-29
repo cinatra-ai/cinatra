@@ -37,6 +37,11 @@ vi.mock("../publish-decision-actions", () => access);
 const names = vi.hoisted(() => ({ readDeciderName: vi.fn() }));
 vi.mock("@/lib/lifecycle/lifecycle-settled-outcome", () => names);
 
+const proven = vi.hoisted(() => ({ readProvenPublishDecisionSubject: vi.fn() }));
+vi.mock("../publish-decision-island-subject", () => proven);
+const pinned = vi.hoisted(() => ({ readPinnedTargetHeaders: vi.fn() }));
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => pinned);
+
 import * as core from "../publish-decision-card-core";
 import {
   publishDecisionCardStateForRun,
@@ -372,8 +377,47 @@ describe("the artifacts row (C1b)", () => {
     if (state.state !== "pending") throw new Error("expected a pending card");
     expect(state.rows).toEqual([
       { label: "Title", value: "About us" },
-      { kind: "artifacts", label: "Proposed page", ref: null, islandSrc: null },
+      { kind: "artifacts", label: "Proposed page", ref: null, islandSrc: null, headers: null },
     ]);
+  });
+
+  it("names the row's items only after they are proven for this reader, before and after the answer", async () => {
+    const headers = ["Draft", "Second draft"].map((title, i) => ({ title, typeLabel: "Page", objectType: "page", revisionId: `rev-${i + 1}`, facts: [] }));
+    pinned.readPinnedTargetHeaders.mockResolvedValue({ headers, complete: true });
+    // The third: answered between the two readings of the decision. Each asks for the live reading.
+    for (const [status, decided] of [["parked", false], ["released", true], ["parked", true]] as const) {
+      proven.readProvenPublishDecisionSubject.mockResolvedValue({ targets: TARGETS, decided });
+      decisions.readLatestDecisionForRun.mockResolvedValue(
+        decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status, decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
+      );
+      const state = await read();
+      if (state.state === "none") throw new Error("expected a card");
+      // red-first-expect: the headers of the proven items
+      expect((state.rows[0] as { headers?: unknown }).headers, "the headers of the proven items").toEqual(headers);
+      expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(expect.objectContaining({ runId: "run-1", decisionId: "d1", input: "page" }));
+      expect(pinned.readPinnedTargetHeaders).toHaveBeenLastCalledWith(TARGETS, expect.objectContaining({ orgId: "org-1" }), false);
+    }
+    proven.readProvenPublishDecisionSubject.mockResolvedValue(null);
+    pinned.readPinnedTargetHeaders.mockClear();
+    const refused = await read();
+    if (refused.state === "none") throw new Error("expected a card");
+    expect((refused.rows[0] as { headers?: unknown }).headers).toBeNull();
+    expect(pinned.readPinnedTargetHeaders).not.toHaveBeenCalled();
+  });
+
+  it("each items row names its own items", async () => {
+    const targetsOf = (input: string) => [{ artifactId: `art-${input}`, representationRevisionId: `rev-${input}` }];
+    const declaredRows = ["page", "mail"].map((input) => ({ kind: "artifacts", label: `Proposed ${input}`, input }));
+    proven.readProvenPublishDecisionSubject.mockImplementation(async ({ input }: { input: string }) => ({ targets: targetsOf(input), decided: false }));
+    pinned.readPinnedTargetHeaders.mockImplementation(async ([target]: { artifactId: string; representationRevisionId: string }[]) => ({
+      headers: [{ title: target!.artifactId, typeLabel: "Item", objectType: "item", revisionId: target!.representationRevisionId, facts: [] }], complete: true,
+    }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows, surfacedValues: { page: targetsOf("page"), mail: targetsOf("mail") } }));
+    const state = await read();
+    if (state.state === "none") throw new Error("expected a card");
+    // red-first-expect: each row with its own item
+    expect(state.rows.map((row) => [row.label, (row as { headers?: { title: string }[] }).headers?.map((header) => header.title)]), "each row with its own item")
+      .toEqual([["Proposed page", ["art-page"]], ["Proposed mail", ["art-mail"]]]);
   });
 
   it("a row whose input the stop did not surface is dropped, as every kind is", async () => {
