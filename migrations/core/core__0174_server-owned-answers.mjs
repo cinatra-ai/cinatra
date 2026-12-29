@@ -33,8 +33,18 @@
 // WHY `destructive` IN THE FRAGMENT. migrations/README.md counts a unique index
 // and a CHECK on an existing table as such. Nothing is removed or rewritten.
 //
-// The application waits for the table until `up` is done. It adds the same columns itself
-// when it starts, and `up` then finds everything done.
+// LOCK WAIT. As core__0142: `up` runs outside a transaction and sets
+// lock_timeout = SERVER_OWNED_ANSWERS_LOCK_TIMEOUT_MS on its session first and resets
+// it last, so a statement that waits behind a long transaction fails (55P03) instead of
+// queueing the application's statements behind it. The migration then stops with no
+// ledger row, and the next run replays it. What a statement before the failed one added
+// stays, and the replay skips it.
+//
+// LOCKS. No lock outlives its own statement. The column add changes only the catalog.
+// The check and the three indexes each read the table once, and saves wait meanwhile.
+//
+// The application adds the same columns itself when it starts, and `up` then finds
+// everything done.
 //
 // DOWN drops only what `up` added: leases and end reasons. No message and no text of an
 // answer is in these columns.
@@ -86,9 +96,17 @@ export const serverOwnedAnswersDownSql = [
     DROP COLUMN IF EXISTS message_id`,
 ];
 
-/** @param {Pick<import("node-pg-migrate").MigrationBuilder, "sql">} pgm */
+/** The longest wait for the lock `up` takes (LOCK WAIT above), in ms. */
+export const SERVER_OWNED_ANSWERS_LOCK_TIMEOUT_MS = 5_000;
+
+/** @param {Pick<import("node-pg-migrate").MigrationBuilder, "sql" | "noTransaction">} pgm */
 export function up(pgm) {
+  // One autocommit statement each; the lock_timeout is the session's, so it
+  // binds each statement between the SET and the RESET.
+  pgm.noTransaction();
+  pgm.sql(`SET lock_timeout = ${SERVER_OWNED_ANSWERS_LOCK_TIMEOUT_MS}`);
   for (const statement of serverOwnedAnswersUpSql) pgm.sql(statement);
+  pgm.sql("RESET lock_timeout");
 }
 
 /** @param {Pick<import("node-pg-migrate").MigrationBuilder, "sql">} pgm */
