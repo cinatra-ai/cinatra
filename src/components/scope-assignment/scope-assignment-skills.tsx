@@ -22,7 +22,8 @@
 import { useState, useTransition } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { StatusPill, type StatusPillStatus } from "@/components/ui/status-pill";
@@ -288,13 +289,13 @@ export function ScopeAssignmentSkills({
       ) : null}
 
       {failures.length > 0 ? (
-        <Alert variant="destructive" data-testid="scope-skills-error">
+        <StatusAlert tone="destructive" data-testid="scope-skills-error">
           <AlertDescription>
             {failures.map((failure) => (
               <p key={failure.skillId}>{failure.message}</p>
             ))}
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : null}
     </div>
   );
