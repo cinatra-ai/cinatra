@@ -1,11 +1,12 @@
 /**
  * Which person the MCP transport states as the maker of a call (cinatra#7169). A tool
- * reads it from the request context while the call runs, behind the real mount.
+ * reads it from the request context while the call runs, behind the real mount and the
+ * real decision on whether the call may run.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-const db = vi.hoisted(() => ({ memberships: ["org-token"] as string[] }));
+const db = vi.hoisted(() => ({ memberships: ["org-token"] as string[], isMember: true }));
 vi.mock("@/lib/better-auth-db", async (original) => ({
   ...(await original<typeof import("@/lib/better-auth-db")>()),
   betterAuthPool: {
@@ -13,6 +14,7 @@ vi.mock("@/lib/better-auth-db", async (original) => ({
       if (sql.includes(`role = 'admin'`)) return { rows: [{ id: "person-admin", userId: "person-admin", orgId: "org-admin" }] };
       if (sql.includes("FROM public.organization")) return { rows: [{ id: "org-oldest" }] };
       if (sql.includes(`SELECT "organizationId" FROM public."member"`)) return { rows: db.memberships.map((organizationId) => ({ organizationId })) };
+      if (sql.includes(`FROM public."member" WHERE "organizationId" = $1 AND "userId" = $2`)) return { rows: db.isMember ? [{ one: 1 }] : [] };
       return { rows: [{ one: 1 }] };
     },
   },
@@ -37,11 +39,6 @@ vi.mock("../../../../../packages/mcp-server/src/llm-credentials", async (origina
   getTrustedTokenOrigins: () => ["http://localhost"],
 }));
 vi.mock("../../../../../packages/mcp-server/node_modules/@better-auth/oauth-provider/dist/client-resource.mjs", () => ({ oauthProviderResourceClient: () => ({}) }));
-// Whether the tool may run is not asked here: only who the transport says is calling.
-vi.mock("@/lib/authz/mcp-boundary", async (original) => ({
-  ...(await original<object>()),
-  enforceMcpBoundary: async () => ({ allowed: true }),
-}));
 vi.mock("../../../../../packages/mcp-server/src/delegated-chat-admission", async (original) => ({
   ...(await original<object>()),
   evaluateDelegatedChatAdmission: () => ({ allowed: true, admittedClass: "read" }),
@@ -56,14 +53,14 @@ const token = (claims: object) => ["{}", JSON.stringify(claims), "s"].map((part)
 const PERSON_TOKEN = token({ sub: "person-1", azp: "client-1" });
 const MACHINE_TOKEN = token({ azp: "machine" });
 
-async function contextOfCall(input: { bearer?: string; session?: object | null; delegated?: Partial<DelegatedMcpActor> }) {
+async function callTool(input: { bearer?: string; session?: object | null; delegated?: Partial<DelegatedMcpActor> }) {
   const seen: unknown[] = [];
   const mount = createMcpServerMount({
     auth: {} as never,
     getSession: async () => (input.session ?? null) as never,
     verifyDelegatedActorToken: async () => (input.delegated ?? null) as never,
     registerCapabilities: (srv) => {
-      srv.registerTool("who_calls", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
+      srv.registerTool("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
         const store = mcpRequestContextStorage.getStore();
         seen.push({ personOfCall: store?.personOfCall, orgId: store?.orgId });
         return { content: [{ type: "text", text: "ok" }] };
@@ -78,16 +75,22 @@ async function contextOfCall(input: { bearer?: string; session?: object | null; 
       "mcp-protocol-version": "2025-11-25",
       ...(input.bearer ? { authorization: `Bearer ${input.bearer}` } : {}),
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "who_calls", arguments: {} } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agent_compile", arguments: {} } }),
   }));
   expect(response.status, await response.clone().text()).toBe(200);
-  expect(seen, await response.clone().text()).toHaveLength(1);
+  return { seen, text: await response.text() };
+}
+
+async function contextOfCall(input: Parameters<typeof callTool>[0]) {
+  const { seen, text } = await callTool(input);
+  expect(seen, text).toHaveLength(1);
   return seen[0] as { personOfCall: unknown; orgId: unknown };
 }
 
 beforeEach(() => {
   bypass.active = false;
   db.memberships = ["org-token"];
+  db.isMember = true;
   vi.stubEnv("A2A_DEV_BYPASS", "true");
   return () => vi.unstubAllEnvs();
 });
@@ -99,6 +102,24 @@ describe("the person of a call", () => {
     // red-first-expect: to deeply equal
     expect((await contextOfCall({ bearer: PERSON_TOKEN, session: session("org-session") })).personOfCall)
       .toEqual({ userId: "person-2", organizationId: "org-session" });
+  });
+
+  it("gives the request the organization of the session too, so the call may run without a development fallback", async () => {
+    vi.stubEnv("A2A_DEV_BYPASS", "");
+    // red-first-expect: to have a length of 1
+    expect(await contextOfCall({ bearer: PERSON_TOKEN, session: session("org-session") }))
+      .toEqual({ personOfCall: { userId: "person-2", organizationId: "org-session" }, orgId: "org-session" });
+  });
+
+  it("does not take an organization of the session that the person has left", async () => {
+    db.isMember = false;
+    // red-first-expect: to deeply equal
+    expect(await contextOfCall({ bearer: PERSON_TOKEN, session: session("org-session") }))
+      .toEqual({ personOfCall: { userId: "person-2", organizationId: null }, orgId: "org-oldest" });
+    vi.stubEnv("A2A_DEV_BYPASS", "");
+    const refused = await callTool({ bearer: PERSON_TOKEN, session: session("org-session") });
+    expect(refused.seen).toEqual([]);
+    expect(refused.text).toContain("not_org_member");
   });
 
   it("is the subject of a verified token, with their only organization", async () => {
@@ -119,7 +140,7 @@ describe("the person of a call", () => {
   it.each<[string, Parameters<typeof contextOfCall>[0], boolean]>([
     ["a service account", { bearer: MACHINE_TOKEN }, false],
     ["the local operator without a credential of a person", {}, true],
-    ["a token that was not verified", { bearer: PERSON_TOKEN }, true],
+    ["a token that was not verified, also when it names the first administrator", { bearer: token({ sub: "person-admin", azp: "client-1" }) }, true],
     ["a delegated chat", { bearer: "delegated", delegated: { ...delegated, delegation: "chat" } }, false],
     ["a delegated run, also beside a session", {
       bearer: "delegated", session: session("org-session"),

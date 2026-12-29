@@ -518,6 +518,21 @@ export function resolvedUserIsCaller(input: {
 }
 
 /**
+ * The active organization of a session, while its person is a member of it, or null.
+ * The request and the person of the call both take it from here. A session can outlive a
+ * membership, and a request that names an organization counts as one of its member.
+ */
+export async function resolveSessionOrganization(input: {
+  session: { user?: { id?: string | null } | null; session?: { activeOrganizationId?: string | null } | null } | null | undefined;
+  pool: ActorIdentityPool;
+}): Promise<string | null> {
+  const userId = input.session?.user?.id;
+  const orgId = input.session?.session?.activeOrganizationId;
+  if (!userId || !orgId) return null;
+  return (await orgMembershipExists({ orgId, userId, pool: input.pool })) ? orgId : null;
+}
+
+/**
  * The person who makes this call, with the organization the call names for them, or
  * null. There are two: the person of a session, and the subject of a verified token.
  * Every other caller is none. The organization is the one of that session or token,
@@ -525,19 +540,17 @@ export function resolvedUserIsCaller(input: {
  */
 export function resolvePersonOfCall(input: {
   isDelegated: boolean;
-  session: { user?: { id?: string | null } | null; session?: { activeOrganizationId?: string | null } | null } | null | undefined;
+  sessionUserId: string | null | undefined;
   authHeader: string | null | undefined;
   bearerSignatureVerified: boolean;
   resolvedUserId: string | null;
-  /** The organization of the verified token, before a development fallback. */
+  /** The organization of the session or the verified token, before a development fallback. */
   composedOrgId: string | null;
 }): PersonOfCall | null {
-  const { isDelegated, session, authHeader, bearerSignatureVerified, resolvedUserId, composedOrgId } = input;
-  if (isDelegated) return null;
-  if (session?.user?.id) return { userId: session.user.id, organizationId: session.session?.activeOrganizationId || null };
-  return resolvedUserId && bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId
-    ? { userId: resolvedUserId, organizationId: composedOrgId }
-    : null;
+  const { isDelegated, sessionUserId, authHeader, bearerSignatureVerified, resolvedUserId, composedOrgId } = input;
+  if (isDelegated || !resolvedUserId) return null;
+  const isOwnCall = resolvedUserId === sessionUserId || (bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId);
+  return isOwnCall ? { userId: resolvedUserId, organizationId: composedOrgId } : null;
 }
 
 // ---------------------------------------------------------------------------
