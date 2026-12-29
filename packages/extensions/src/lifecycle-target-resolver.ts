@@ -68,6 +68,7 @@ import type {
 } from "./canonical-types";
 import {
   applyInstallRowPrecedence,
+  defaultInstallRows,
   isStaticBundleAnchorSource,
 } from "./static-bundle-anchor";
 
@@ -1239,6 +1240,20 @@ export function lifecycleRowAnchor(row: InstalledExtension): {
     ownerId: row.ownerId,
     organizationId: row.organizationId,
   };
+}
+
+/** The place an update or a reinstall works at, or null when no row this actor may
+ *  address names one. The default row names it. Where no default is left, a copy
+ *  still tells the place, so that the missing default comes back there and not in
+ *  the actor's own scope (cinatra#8353). */
+export function resolveInstallPlace(
+  rows: readonly InstalledExtension[],
+  actor: Actor,
+  selector?: LifecycleRowSelector | null,
+): ReturnType<typeof lifecycleRowAnchor> | null {
+  const byDefault = resolveLifecycleScope(defaultInstallRows(rows), actor, selector);
+  const resolution = byDefault.ok ? byDefault : resolveLifecycleScope(rows, actor, selector);
+  return resolution.ok ? lifecycleRowAnchor(resolution.row) : null;
 }
 
 // cinatra#2698 (rework): `normalizeLifecycleRowSelector` is GONE — it had grown

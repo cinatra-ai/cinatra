@@ -587,3 +587,37 @@ describe.skipIf(!HAS_DB)("cinatra#2802 — the connector ceiling round-trips the
     ).toBe(true);
   });
 });
+
+describe.skipIf(!HAS_DB)("cinatra#8353 — a copy beside the default row", () => {
+  const place = { ownerLevel: "organization" as const, ownerId: ORG_A, organizationId: ORG_A };
+  const put = async (version: string, isDefault: boolean) => {
+    const id = `iext_${randomUUID().slice(0, 12)}`;
+    await lifecycle.installExtensionManifest(
+      {
+        id,
+        packageName: PKG,
+        ...place,
+        kind: "artifact",
+        version,
+        isDefault,
+        source: source(PKG, version),
+        requiredInProd: false,
+        dependencies: [],
+        manifestHash: null,
+      } as never,
+      { actor: { source: "dispatcher", userId: "u-8353" }, reason: "cinatra#8353 fixture" },
+    );
+    return id;
+  };
+
+  it("the identity read passes over a copy, and the place holds each version once", async () => {
+    const identity = { ...place, packageName: PKG };
+    const copy = await put("0.9.0", false);
+    expect(await canonicalStore.readInstalledExtensionByIdentity(identity)).toBeNull();
+    // Why a missing default cannot be added at the version of a copy.
+    await expect(put("0.9.0", true)).rejects.toThrow();
+    expect(await rawRowById(copy)).toMatchObject({ version: "0.9.0", is_default: false });
+    const def = await put("1.0.0", true);
+    expect((await canonicalStore.readInstalledExtensionByIdentity(identity))?.id).toBe(def);
+  });
+});

@@ -38,6 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { defaultInstallRows } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -96,6 +97,7 @@ export function resolveLiveInstalledVersionForCas(
     ownerLevel?: string;
     status: string;
     version?: string;
+    isDefault?: boolean;
     source?: unknown;
   }[],
   scope: string | null,
@@ -106,7 +108,7 @@ export function resolveLiveInstalledVersionForCas(
    *  sitting at the same scope (and vice versa). */
   ownerLevel?: string,
 ): string | null {
-  const live = rows.filter(
+  const live = defaultInstallRows(rows).filter(
     (r) =>
       (r.organizationId ?? null) === scope &&
       (ownerLevel === undefined || r.ownerLevel === undefined || r.ownerLevel === ownerLevel) &&
@@ -857,16 +859,13 @@ async function readRowsAndAnchorForUpdate(
 ): Promise<{ rows: InstalledExtension[] | null; anchor: InstallRowOwnership | null }> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
-      "./lifecycle-target-resolver"
-    );
+    const { resolveInstallPlace } = await import("./lifecycle-target-resolver");
     // ONE read, SHARED with the expected-version CAS below it (which used to
     // make its own) — so the auto-update path's read count is unchanged, and a
     // manual update pays one extra canonical read on a path that is already
     // holding the per-package install lock and about to read again.
     const rows = await readInstalledExtensionsByPackageName(packageName);
-    const resolution = resolveLifecycleScope(rows, actor, selector);
-    return { rows, anchor: resolution.ok ? lifecycleRowAnchor(resolution.row) : null };
+    return { rows, anchor: resolveInstallPlace(rows, actor, selector) };
   } catch {
     // The canonical read is the dispatcher's own concern one step later
     // (syncCanonicalManifestInstall re-reads and fails loud for the
@@ -971,35 +970,48 @@ async function syncCanonicalManifestInstall(
     assertNoWorkspaceSupersession(packageName, all, rowAnchor);
   }
 
+  // Operate on the rows at THIS install's ROW IDENTITY only — the pipeline +
+  // the workflow saga both resolve the single row at that identity, so the
+  // dispatcher must ensure/retry/roll back the row at the SAME identity (a
+  // different org's row is unrelated to this install).
+  //
+  // cinatra#2698 (S4, change 1): at the ORG-NULL scope the identity is the
+  // ANCHOR, not the org alone. A product-installed WORKSPACE row and a
+  // bundled PLATFORM anchor can coexist there for one package — the DB's
+  // org-NULL identity index keys on `owner_level`, so it permits exactly
+  // that — and an org-only filter matched BOTH: the archived-row
+  // re-activation below would flip a stranger's row, and
+  // `existing.find(live)` would hand the update pipeline whichever row came
+  // first.
+  const atPlace = all.filter((r) => {
+    if ((r.organizationId ?? null) !== orgId) return false;
+    // An ORGANIZATION scope carries exactly one tier (the org identity index
+    // keys on the organization), so the org filter alone IS the identity
+    // there — left untouched, byte-identical. The tier only discriminates at
+    // the org-NULL scope. A row that carries no tier at all (a partial
+    // projection) falls back to matching, so this can never make an existing
+    // row invisible and cause a duplicate install.
+    if (orgId !== null) return true;
+    return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
+  });
+  // Only the default row is worked on (cinatra#8353). Where it is missing, it is
+  // created below, unless a copy holds the requested version: the store keeps a
+  // version once for each place. Outside the try/catch for the reason given above.
+  const existing = defaultInstallRows(atPlace);
+  const newVersion = ref.version || "0.0.0";
+  if (existing.length === 0 && atPlace.some((r) => r.version === newVersion)) {
+    throw new Error(
+      `${packageName} ${newVersion} is already here as a copy beside the default version, and the ` +
+        `default version is missing. A version can be here only once, so it cannot be added as the ` +
+        `default. Nothing was changed; choose another version.`,
+    );
+  }
+
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
       "./lifecycle-primitive"
     );
     const { isPackageRequiredInProd } = await import("./required-in-prod");
-    // Operate on the rows at THIS install's ROW IDENTITY only — the pipeline +
-    // the workflow saga both resolve the single row at that identity, so the
-    // dispatcher must ensure/retry/roll back the row at the SAME identity (a
-    // different org's row is unrelated to this install).
-    //
-    // cinatra#2698 (S4, change 1): at the ORG-NULL scope the identity is the
-    // ANCHOR, not the org alone. A product-installed WORKSPACE row and a
-    // bundled PLATFORM anchor can coexist there for one package — the DB's
-    // org-NULL identity index keys on `owner_level`, so it permits exactly
-    // that — and an org-only filter matched BOTH: the archived-row
-    // re-activation below would flip a stranger's row, and
-    // `existing.find(live)` would hand the update pipeline whichever row came
-    // first.
-    const existing = all.filter((r) => {
-      if ((r.organizationId ?? null) !== orgId) return false;
-      // An ORGANIZATION scope carries exactly one tier (the org identity index
-      // keys on the organization), so the org filter alone IS the identity
-      // there — left untouched, byte-identical. The tier only discriminates at
-      // the org-NULL scope. A row that carries no tier at all (a partial
-      // projection) falls back to matching, so this can never make an existing
-      // row invisible and cause a duplicate install.
-      if (orgId !== null) return true;
-      return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
-    });
     if (replaceInstalledRowId !== undefined) {
       // cinatra#5567: the person confirmed the replacement of THIS installation.
       // Another one, or none, is not what was confirmed.

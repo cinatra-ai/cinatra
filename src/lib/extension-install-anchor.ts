@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ExtensionKind } from "@cinatra-ai/extensions/canonical-types";
 import { isWorkspaceAnchoredRow } from "@cinatra-ai/extensions/canonical-types";
-import { applyInstallRowPrecedence } from "@cinatra-ai/extensions/static-bundle-anchor";
+import { applyInstallRowPrecedence, defaultInstallRows } from "@cinatra-ai/extensions/static-bundle-anchor";
 
 // The TRUSTED install-record resolver — closes the runtime-loader loop.
 //
@@ -250,7 +250,7 @@ export function pickExactOrgActiveRow<
     (r) => (r.status === "active" || r.status === "locked") && (r.organizationId ?? null) === orgId,
   );
   const ranked = applyInstallRowPrecedence(matching);
-  const defaults = ranked.filter((r) => r.isDefault !== false);
+  const defaults = defaultInstallRows(ranked);
   return defaults.length === 1 ? defaults[0] : null;
 }
 
@@ -310,7 +310,7 @@ export function pickSingleLiveRowAcrossOrgs<
   // Same exact-one-default rule as pickSingleActiveRow (cinatra#1040 S3): a
   // non-default side-by-side version row must not un-anchor (or replace) the
   // default at boot; zero live defaults stays fail-closed.
-  const defaults = ranked.filter((r) => r.isDefault !== false);
+  const defaults = defaultInstallRows(ranked);
   return defaults.length === 1 ? defaults[0] : null;
 }
 
@@ -353,7 +353,7 @@ export function pickSingleWorkspaceAnchoredActiveRow<
         organizationId: r.organizationId ?? null,
       }),
   );
-  const defaults = matching.filter((r) => r.isDefault !== false);
+  const defaults = defaultInstallRows(matching);
   return defaults.length === 1 ? defaults[0] : null;
 }
 

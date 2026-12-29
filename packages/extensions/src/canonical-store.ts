@@ -27,6 +27,7 @@ import type {
   VersionConstraint,
 } from "./canonical-types";
 import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
+import { defaultInstallRows } from "./static-bundle-anchor";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -417,6 +418,9 @@ export async function readInstalledExtensionById(id: string): Promise<InstalledE
   return rows[0] ? hydrateSingleRow(db, rows[0]) : null;
 }
 
+/** The DEFAULT row of an identity, or null. The callers use it as the row of an
+ *  install (what was there before, who gets access, what an undo removes), so a
+ *  copy beside it is never the answer (cinatra#8353). */
 export async function readInstalledExtensionByIdentity(
   identity: CanonicalIdentity,
 ): Promise<InstalledExtension | null> {
@@ -435,9 +439,9 @@ export async function readInstalledExtensionByIdentity(
         eq(installedExtensionTable.ownerId, ownerId),
         eq(installedExtensionTable.packageName, identity.packageName),
       ),
-    )
-    .limit(1);
-  return rows[0] ? hydrateSingleRow(db, rows[0]) : null;
+    );
+  const [row] = defaultInstallRows(rows);
+  return row ? hydrateSingleRow(db, row) : null;
 }
 
 export async function readInstalledExtensionsByPackageName(

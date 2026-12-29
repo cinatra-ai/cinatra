@@ -817,6 +817,47 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     expect(r.reason).toContain("register-threw:live-only-boom");
   });
 
+  const COPY_OP = { installOpId: "copy-op", phase: "finalized", digest: "copy-digest", ofCopy: true };
+
+  it("an install beside a finished copy is no update of it: the copy is not handed over as the replaced version (cinatra#8353)", async () => {
+    const calls: string[] = [];
+    const finalized: string[] = [];
+    const deps = updateBaseDeps({
+      readInstallOp: async () => COPY_OP,
+      finalizeInstallOp: async (id) => void finalized.push(id),
+      activateInProcess: async () => (calls.push("fresh"), { activated: false, reason: "register-threw" }),
+      activateUpdateWithRollback: async () => (calls.push("update"), { activated: false, rolledBack: true }),
+    });
+    const r = await installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps);
+    expect(calls).toEqual(["fresh"]);
+    expect(r).toMatchObject({ installed: true, activated: false, reason: "register-threw" });
+    expect(r.rolledBack).toBeUndefined();
+    expect(finalized).toHaveLength(1);
+    expect(finalized).not.toContain("copy-op");
+  });
+
+  it("an install beside a finished copy that fails before the finalize gives the shared grants back as they were (cinatra#8353)", async () => {
+    const grant = { orgId: null, status: "approved", approvedPorts: ["settings"], requestedPortsHash: "copy-hash", approvedBy: "u1" };
+    const restored: unknown[] = [];
+    const deps = updateBaseDeps({
+      readInstallOp: async () => COPY_OP,
+      readGrantForScope: async () => grant as never,
+      restoreGrant: async (g) => void restored.push(g),
+      readWidgetAuthTokenKeys: async () => ["acme.key"],
+      readOwnershipGrant: async () => ({ status: "approved", manifestBindingHash: "h", approvedBy: "u1" }) as never,
+      restoreOwnershipGrant: async (g) => void restored.push(g),
+      revokeOwnershipGrant: async () => void restored.push("revoked"),
+      recordProvenance: async () => { throw new Error("no write"); },
+    });
+    await expect(
+      installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps),
+    ).rejects.toThrow("no write");
+    expect(restored).toEqual([
+      { packageName: "@cinatra-ai/foo", orgId: null, tokenConfigKey: "acme.key", status: "approved", manifestBindingHash: "h", approvedBy: "u1" },
+      { packageName: "@cinatra-ai/foo", orgId: null, status: "approved", approvedPorts: ["settings"], requestedPortsHash: "copy-hash", approvedBy: "u1" },
+    ]);
+  });
+
   it("UPDATE with a GOOD new digest → activated:true, NOT rolledBack", async () => {
     const deps = updateBaseDeps({
       activateUpdateWithRollback: async () => ({ activated: true }),
@@ -1130,6 +1171,16 @@ describe("installExtensionFromRegistry — HOST-COMPAT GATE (cinatra.sdkAbiRange
       installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "1.0.0", orgId: null }, deps),
     ).rejects.toThrow(/refused/);
     expect(calls.gc).toEqual([]);
+  });
+
+  it.each(["new-digest", "copy-digest"])("beside a finished copy at %s: refused as an install, and only files the copy does not use are removed (cinatra#8353)", async (digest) => {
+    const { deps, calls } = compatDeps(HOST_INCOMPATIBLE_RANGE, {
+      readInstallOp: async () => ({ installOpId: "copy-op", phase: "finalized", digest, ofCopy: true }),
+    });
+    await expect(
+      installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps),
+    ).rejects.toThrow(/install of @cinatra-ai\/foo@2\.0\.0 refused/);
+    expect(calls.gc).toEqual(digest === "new-digest" ? [] : ["/store/foo/new-digest"]);
   });
 
   it("binds the RESOLVED version (not a dist-tag) into the refusal message", async () => {

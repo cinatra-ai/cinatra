@@ -37,6 +37,7 @@
 //     gate that consumes the persisted row.
 import "server-only";
 
+import { defaultInstallRows } from "./static-bundle-anchor";
 import type { ExtensionDependency, VersionConstraint } from "./canonical-types";
 import {
   DEPENDENCY_EDGE_TYPES,
@@ -322,11 +323,11 @@ export type CanonicalEdgeTarget = {
  * caller's finalize seam against the pre-resolved targets.
  *
  * Org scoping: when `organizationId` is provided (`null` = platform scope)
- * only the rows at that exact scope are targeted; when it is UNDEFINED every
- * live row for the package is targeted — the agent tree installer does not
- * carry org identity today, and the edges are a fact of the (package,
- * version) manifest, so refreshing every live row is strictly better than
- * leaving any at `[]`. ZERO live rows is the legitimate no-op (a direct agent
+ * only the row at that exact scope is targeted; when it is UNDEFINED the live
+ * default row of every scope is targeted — the agent tree installer does not
+ * carry org identity today. A copy beside the default is never targeted: the
+ * edges are a fact of the (package, version) manifest, and a copy has a version
+ * of its own (cinatra#8353). ZERO live rows is the legitimate no-op (a direct agent
  * install that never went through the dispatcher has no canonical row).
  */
 export async function resolveLiveCanonicalEdgeTargets(input: {
@@ -335,7 +336,7 @@ export async function resolveLiveCanonicalEdgeTargets(input: {
 }): Promise<CanonicalEdgeTarget[]> {
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const rows = await readInstalledExtensionsByPackageName(input.packageName);
-  return rows
+  return defaultInstallRows(rows)
     .filter(
       (r) =>
         (r.status === "active" || r.status === "locked") &&

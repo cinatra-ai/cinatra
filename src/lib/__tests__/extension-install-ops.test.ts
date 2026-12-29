@@ -77,7 +77,10 @@ function makeFakeDeps(): { deps: InstallOpsDeps; rows: () => Array<Record<string
       // versionless anchor / latest read: finalized first, then the LEGACY
       // '0.0.0' namespace first among finalized (cinatra#1040 S3), then newest.
       const pkg = v[0] as string;
-      const matching = store.filter((r) => orgMatch(r, pkg, sqlOrgNull, v[1]));
+      const defaultOnly = /AND version = '0\.0\.0' AND/.test(text);
+      const matching = store.filter(
+        (r) => orgMatch(r, pkg, sqlOrgNull, v[1]) && (!defaultOnly || r.version === "0.0.0"),
+      );
       if (matching.length === 0) return [] as T[];
       const fins = matching
         .filter((r) => r.phase === "finalized")
@@ -222,6 +225,16 @@ describe("extension-install-ops journal store", () => {
     expect(await readInstallOp("@cinatra-ai/foo", "org1", deps)).toMatchObject({ phase:"finalized" });
   });
 
+  it("readInstallOp says when the op is a copy's; the default's op goes first (cinatra#8353)", async () => {
+    const { deps } = makeFakeDeps();
+    await beginInstallOp({ installOpId: "copy", packageName: "@cinatra-ai/foo", orgId: null, version: "0.9.0", digest: "c" }, deps);
+    await finalizeInstallOp("copy", deps);
+    expect(await readInstallOp("@cinatra-ai/foo", null, deps)).toEqual({ phase: "finalized", installOpId: "copy", digest: "c", ofCopy: true });
+    await beginInstallOp({ installOpId: "default", packageName: "@cinatra-ai/foo", orgId: null, digest: "d" }, deps);
+    await finalizeInstallOp("default", deps);
+    expect(await readInstallOp("@cinatra-ai/foo", null, deps)).toEqual({ phase: "finalized", installOpId: "default", digest: "d" });
+  });
+
   it("readInstallOp returns null when no journal row exists", async () => {
     const { deps } = makeFakeDeps();
     expect(await readInstallOp("@cinatra-ai/missing", null, deps)).toBeNull();
@@ -265,6 +278,15 @@ describe("extension-install-ops journal store", () => {
       await failInstallOp("op1", deps);
       await advanceInstallOpPhase({ installOpId: "op1", phase: "rolled_back" }, deps);
       expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("rolled_back");
+    });
+
+    it("a finished copy does not make the default finished (cinatra#8353)", async () => {
+      const { deps } = makeFakeDeps();
+      await beginInstallOp({ installOpId: "copy", packageName: "@cinatra-ai/foo", orgId: null, version: "0.9.0" }, deps);
+      await finalizeInstallOp("copy", deps);
+      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBeNull();
+      await beginInstallOp({ installOpId: "default", packageName: "@cinatra-ai/foo", orgId: null }, deps);
+      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("materialized");
     });
 
     it("returns null when no journal row exists at all", async () => {

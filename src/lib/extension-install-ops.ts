@@ -505,7 +505,7 @@ export async function readInstallOp(
   packageName: string,
   orgId: string | null,
   deps?: InstallOpsDeps,
-): Promise<{ phase: InstallOpPhase; installOpId: string; digest: string | null } | null> {
+): Promise<{ phase: InstallOpPhase; installOpId: string; digest: string | null; ofCopy?: true } | null> {
   const { query, schema } = await resolveDeps(deps);
   const table = qualifiedTable(schema);
   const { clause, value } = orgClause(orgId, 2);
@@ -528,7 +528,13 @@ export async function readInstallOp(
   );
   const row = rows[0] ?? null;
   return row
-    ? { phase: row.phase as InstallOpPhase, installOpId: row.install_op_id, digest: row.digest }
+    ? {
+        phase: row.phase as InstallOpPhase,
+        installOpId: row.install_op_id,
+        digest: row.digest,
+        // Another namespace than the default's: the op of a copy beside it.
+        ...(row.version === "0.0.0" ? {} : { ofCopy: true as const }),
+      }
     : null;
 }
 
@@ -565,7 +571,7 @@ export async function readInstallOpForVersion(
 }
 
 /**
- * Read the NON-FINALIZED-WINDOW signal for a (package, org), or null when there
+ * Read the NON-FINALIZED-WINDOW signal of the DEFAULT row of a (package, org), or null when there
  * is NO journal row at all (cinatra#158). This is the basis of
  * `isNonFinalizedLiveRowAware` (via `readExtensionInstallOpPhase`) — it answers
  * "is the live canonical row's install non-finalized / non-anchorable?". Distinct
@@ -591,11 +597,11 @@ export async function readLatestInstallOpPhase(
   const { clause, value } = orgClause(orgId, 2);
   const values: unknown[] = [packageName];
   if (value !== null) values.push(value);
-  // Finalized-wins, else latest attempt — identical ordering to readInstallOp so
-  // "finalized exists ⇒ healthy" holds; the difference is the consumer's intent.
+  // Finalized-wins, else latest attempt: "finalized exists ⇒ healthy". Only the
+  // default's own namespace: a finished copy does not make the default finished.
   const rows = await query<InstallOpRow>(
     `SELECT ${SELECT_COLUMNS} FROM ${table}
-      WHERE package_name = $1 AND ${clause}
+      WHERE package_name = $1 AND version = '0.0.0' AND ${clause}
       ORDER BY (phase = 'finalized') DESC, updated_at DESC, started_at DESC
       LIMIT 1`,
     values,

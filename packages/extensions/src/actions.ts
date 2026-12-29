@@ -598,14 +598,8 @@ async function resolveRowAnchorForLifecycle(
 ): Promise<InstallRowOwnership | null> {
   try {
     const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import(
-      "./lifecycle-target-resolver"
-    );
-    const resolution = resolveLifecycleScope(
-      await readInstalledExtensionsByPackageName(packageName),
-      actor,
-    );
-    return resolution.ok ? lifecycleRowAnchor(resolution.row) : null;
+    const { resolveInstallPlace } = await import("./lifecycle-target-resolver");
+    return resolveInstallPlace(await readInstalledExtensionsByPackageName(packageName), actor);
   } catch {
     return null;
   }

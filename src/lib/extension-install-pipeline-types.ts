@@ -201,8 +201,10 @@ export type InstallPipelineDeps = {
    * its original `installOpId` + `digest`, then re-advance to `finalized`) and keep
    * the previously-working install boot-anchorable. Optional so existing unit tests
    * can omit it (then no restore runs); the default factory wires the journal read.
+   * `ofCopy`: the op belongs to a version beside the default. Its files are in use,
+   * but it is not the install this one replaces.
    */
-  readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string; digest: string | null } | null>;
+  readInstallOp: (packageName: string, orgId: string | null) => Promise<{ installOpId: string; phase: string; digest: string | null; ofCopy?: boolean } | null>;
   /**
    * Durable-rollback-first: capture the CURRENT canonical source/provenance
    * for the (package, org) BEFORE `recordProvenance` (sourceSwitch) overwrites it. On

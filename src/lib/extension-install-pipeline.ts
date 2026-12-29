@@ -509,20 +509,20 @@ async function runInstallPipelineCore(
   const declaredTokenKeys = deps.readWidgetAuthTokenKeys ? await deps.readWidgetAuthTokenKeys(mat.storeDir) : [];
   const widgetMetadataClaims = deps.readWidgetStreamMetadataClaims ? await deps.readWidgetStreamMetadataClaims(mat.storeDir) : [];
 
-  // Read the CURRENT (package, org) journal op EARLY — read-only. Two consumers:
-  // (1) the HOST-COMPAT GATE's GC guard just below (a same-version re-install
-  // materializes to the SAME digest/dir as the LIVE install — GC'ing it on
-  // refusal would destroy the working install's store dir), and (2) the
-  // journal-compensation capture before `beginInstallOp` overwrites the single
-  // (package, org) row (see the capture comment further down).
-  const priorOp = await deps.readInstallOp?.(input.packageName, input.orgId);
+  // Read the CURRENT (package, org) journal op EARLY — read-only. `inForceOp` is
+  // the GC guard below (a same-version re-install materializes to the SAME dir as
+  // the LIVE install — GC'ing it on refusal would destroy it) and says whether the
+  // grants, which all versions of a package share, are in use. `priorOp` is the
+  // install this one replaces: never a copy beside the default (cinatra#8353).
+  const inForceOp = await deps.readInstallOp?.(input.packageName, input.orgId);
+  const priorOp = inForceOp?.ofCopy ? null : inForceOp;
 
   // FAIL-SAFE same-digest guard, defined ONCE for every seam that may GC the
   // just-materialized dir on a refusal.
   //
   // A LEGACY finalized op recorded no digest (`digest: null`). On a same-bytes
   // re-install of such a package the just-materialized dir IS the live dir, so a
-  // strict `priorOp.digest === mat.digest` comparison reads FALSE and would GC a
+  // strict `inForceOp.digest === mat.digest` comparison reads FALSE and would GC a
   // working install. An undeterminable prior digest is therefore treated as LIVE:
   // this never GCs when it cannot prove the dir is disposable. Over-keeping a dir
   // is recovered by a later retry's store gate; over-deleting one is not.
@@ -531,8 +531,8 @@ async function runInstallPipelineCore(
   // of "is this dir disposable" is exactly how one of them ends up deleting a
   // live install.
   const materializedDirIsLive = (): boolean =>
-    priorOp?.phase === "finalized" &&
-    (priorOp.digest == null || priorOp.digest === mat.digest);
+    inForceOp?.phase === "finalized" &&
+    (inForceOp.digest == null || inForceOp.digest === mat.digest);
 
   // HOST-COMPAT GATE — the extension → host/SDK half of the compatibility
   // contract. The materialized (SRI-verified) manifest's `cinatra.sdkAbiRange`
@@ -551,7 +551,7 @@ async function runInstallPipelineCore(
   if (deps.readDeclaredCompat) {
     const declared = await deps.readDeclaredCompat(mat.storeDir);
     if (!evaluateHostSdkCompat(declared.sdkAbiRange).compatible) {
-      const isLiveDigest = priorOp?.phase === "finalized" && priorOp.digest === mat.digest;
+      const isLiveDigest = inForceOp?.phase === "finalized" && inForceOp.digest === mat.digest;
       if (deps.gcStoreDir && !isLiveDigest) {
         try {
           await deps.gcStoreDir(mat.storeDir);
@@ -625,7 +625,7 @@ async function runInstallPipelineCore(
     try {
       dependencyEdges = await deps.readDependencyEdges(mat.storeDir);
     } catch (err) {
-      const isLiveDigest = priorOp?.phase === "finalized" && priorOp.digest === mat.digest;
+      const isLiveDigest = inForceOp?.phase === "finalized" && inForceOp.digest === mat.digest;
       if (deps.gcStoreDir && !isLiveDigest) {
         try {
           await deps.gcStoreDir(mat.storeDir);
@@ -645,7 +645,7 @@ async function runInstallPipelineCore(
   const accessDeclaration = await readAccessDeclarationInertly(
     deps,
     mat.storeDir,
-    priorOp?.phase === "finalized" && priorOp.digest === mat.digest,
+    inForceOp?.phase === "finalized" && inForceOp.digest === mat.digest,
   );
 
   // ASSISTANT PRE-FINALIZE GATE (cinatra#1874 W1) — same EARLY placement +
@@ -667,7 +667,7 @@ async function runInstallPipelineCore(
     storeDir: mat.storeDir,
     orgId: input.orgId,
     packageName: input.packageName,
-    isLiveDigest: () => priorOp?.phase === "finalized" && priorOp.digest === mat.digest,
+    isLiveDigest: () => inForceOp?.phase === "finalized" && inForceOp.digest === mat.digest,
   });
 
   // SKILL-PACKAGING PRE-FINALIZE GATE (cinatra#2089, epic #2086 S2) — same EARLY
@@ -691,7 +691,7 @@ async function runInstallPipelineCore(
     storeDir: mat.storeDir,
     packageName: input.packageName,
     // FAIL-SAFE same-digest guard. The sibling seams compare
-    // `priorOp.digest === mat.digest`, which reads FALSE for a LEGACY finalized
+    // `inForceOp.digest === mat.digest`, which reads FALSE for a LEGACY finalized
     // op that recorded no digest (`digest: null`) — and on a same-bytes
     // re-install of such a package the just-materialized dir IS the live dir, so
     // GC'ing it would delete a working install. This gate therefore treats an
@@ -968,9 +968,10 @@ async function runInstallPipelineCore(
   // install captures null/none and never takes the rollback path.
   const isUpdate = priorOp?.phase === "finalized";
   const priorSource = isUpdate ? (await deps.readCurrentSource?.(input.packageName, input.orgId)) ?? null : null;
-  const priorGrant = isUpdate ? (await deps.readGrantForScope?.(input.packageName, input.orgId)) ?? null : null;
+  const grantsInUse = inForceOp?.phase === "finalized";
+  const priorGrant = grantsInUse ? (await deps.readGrantForScope?.(input.packageName, input.orgId)) ?? null : null;
   // Prior ownership + widget-metadata grants (per declared claim) for durable rollback of a failed update.
-  const priorOwnershipGrants = await capturePriorOwnershipGrants(deps, { isUpdate, packageName: input.packageName, orgId: input.orgId, declaredTokenKeys, widgetMetadataClaims });
+  const priorOwnershipGrants = await capturePriorOwnershipGrants(deps, { isUpdate: grantsInUse, packageName: input.packageName, orgId: input.orgId, declaredTokenKeys, widgetMetadataClaims });
   // (d) the prior canonical row's persisted dependency EDGES (#180) — the NEW
   // manifest's edges land at the finalize seam below, so a failed update must
   // restore these on BOTH unwind paths or every closure gate reads the failed
@@ -1208,29 +1209,29 @@ async function runInstallPipelineCore(
           reason: e instanceof Error ? e.message : String(e),
         }),
     });
-    if (isUpdate) {
-      // ALSO restore the OLD host-port grant — `recordRequestedGrant`/`approveGrant`
-      // may have reset/re-approved it against the new ports before the throw.
-      if (priorGrant && deps.restoreGrant) {
-        try {
-          await deps.restoreGrant({
-            packageName: input.packageName,
-            orgId: input.orgId,
-            status: priorGrant.status as "pending" | "approved" | "revoked",
-            approvedPorts: priorGrant.approvedPorts,
-            requestedPortsHash: priorGrant.requestedPortsHash,
-            approvedBy: priorGrant.approvedBy ?? null,
-          });
-        } catch (restoreErr) {
-          emitDurableRestoreFailure(deps, {
-            packageName: input.packageName,
-            orgId: input.orgId,
-            step: "grant",
-            scope: "pre-finalize",
-            reason: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
-          });
-        }
+    // ALSO restore the OLD host-port grant — `recordRequestedGrant`/`approveGrant`
+    // may have reset/re-approved it against the new ports before the throw.
+    if (priorGrant && deps.restoreGrant) {
+      try {
+        await deps.restoreGrant({
+          packageName: input.packageName,
+          orgId: input.orgId,
+          status: priorGrant.status as "pending" | "approved" | "revoked",
+          approvedPorts: priorGrant.approvedPorts,
+          requestedPortsHash: priorGrant.requestedPortsHash,
+          approvedBy: priorGrant.approvedBy ?? null,
+        });
+      } catch (restoreErr) {
+        emitDurableRestoreFailure(deps, {
+          packageName: input.packageName,
+          orgId: input.orgId,
+          step: "grant",
+          scope: "pre-finalize",
+          reason: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+        });
       }
+    }
+    if (isUpdate) {
       // RESTORE THE OLD RECORDED WIDGET-AUTH TOKEN KEYS **BEFORE** the provenance
       // restore below (owner ruling 2026-07-23, codex round-2). Re-pinning the OLD
       // provenance makes the OLD digest anchorable again (its finalized journal op
