@@ -183,6 +183,17 @@ vi.mock("../run-transition", async (orig) => ({
   bindDispatchAnswer,
 }));
 
+// The publish hold that a waived review reads before it sends: no decision is open.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  readLatestDecisionForRun: async () => null,
+}));
+// Its resume gets the client double of this suite; the send is the real one.
+vi.mock("../review-task-actions", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  prepareWayflowResume: async () => ({ client: { sendTask }, metadata: {}, messageId: "message-1" }),
+}));
+
 import { failRunOnWayflowDispatchError, handleFirstDispatchTaskState, handleResumedLegTaskState, handleWayflowTaskState, runAgentBuilderExecutionJob } from "../execution";
 
 const RUN_ID = "run-3745";
@@ -994,4 +1005,40 @@ describe("cinatra#6469 - an answer from before a retry", () => {
       expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "failed"]]);
       expect(vi.mocked(publishAgUiEvent).mock.calls.filter(([, event]) => (event as { type: string }).type === "RUN_ERROR")).toHaveLength(times);
     });
+
+  // cinatra#5961: the repair of a stopped run reads this end; no later answer of the leg records it.
+  describe("a run that was stopped at a review that the policy waives", () => {
+    const atTheStep = (status: string) =>
+      makeRun({ status, a2aTaskId: "task-late", a2aContextId: "ctx-late", inputParams: { notes: [{ artifactId: "note-1", representationRevisionId: "note-1-rev-1" }] } });
+    const seam = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
+    beforeEach(() => {
+      bindTemplate({ ...makeTemplate(), approvalPolicy: { steps: [{ stepNumber: 1, nodeType: "input_message", requiresApproval: true,
+        hitlOwnedBy: "self", xRenderer: "@example-org/notes-agent:review", artifactReviewTargetsInput: "notes" }] } });
+      seam.__cinatraArtifactReviewGateSeam = {
+        decideDeclaredReview: async () => ({ review: false, waived: true, reason: "waived" }),
+        emit: async () => ({ ok: true }), emitFamily: async () => ({ ok: true }), readGate: async () => null, listGates: async () => [] };
+    });
+    afterEach(() => { delete seam.__cinatraArtifactReviewGateSeam; });
+
+    it.each([
+      ["before the resume", () => storeMock.readAgentRunById.mockResolvedValue(atTheStep("stopped")), 0],
+      ["after the credential", () => storeMock.readAgentRunById
+        .mockResolvedValueOnce(atTheStep("running")).mockResolvedValue(atTheStep("stopped")), 0],
+      ["while the flow worked on the resume", () => {
+        storeMock.readAgentRunById.mockResolvedValue(atTheStep("running"));
+        bindResumeLeg.mockResolvedValueOnce(false);
+      }, 1],
+    ])("%s: the end of the leg this dispatch started is recorded", async (_when, stop, sent) => {
+      stop();
+      sendTask.mockResolvedValueOnce({ ...(answered("completed") as object), id: "task-next" } as never);
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: atTheStep("running") as never, fromStatus: "running", task: answered("input-required"),
+        authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0, reviewWaiver: { executionAttemptId: "attempt-1" } });
+
+      expect(sendTask).toHaveBeenCalledTimes(sent);
+      expect(moves().filter(([, , to]) => to === "completed")).toEqual([]);
+      expect(recordLegEnded.mock.calls).toEqual([[{ runId: RUN_ID, orgId: "org-1", leg: 7 }, { orgId: "org-1" }]]);
+      sendTask.mockReset().mockImplementation(async () => { throw new Error("sent (test stop)"); });
+    });
+  });
 });

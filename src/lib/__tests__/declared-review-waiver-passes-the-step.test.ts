@@ -47,8 +47,7 @@ import {
 import type { PolicyBound } from "@/lib/lifecycle/lifecycle-policy";
 import { planPerArtifactReviewGates } from "@/lib/artifacts/artifact-review-target";
 
-const { onInterruptSpy, sendTaskSpy, getTaskSpy, bindResumeLegToTaskSpy, recordLegEndedSpy } = vi.hoisted(() => ({
-  recordLegEndedSpy: vi.fn(async () => undefined),
+const { onInterruptSpy, sendTaskSpy, getTaskSpy, bindResumeLegToTaskSpy } = vi.hoisted(() => ({
   onInterruptSpy: vi.fn(),
   sendTaskSpy: vi.fn(),
   getTaskSpy: vi.fn(),
@@ -159,8 +158,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => {
 // The resumed leg is bound to this step and attempt; the run row is a double.
 vi.mock("../../../packages/agents/src/run-transition", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
-  return {
-    ...actual, bindResumeLegToTask: bindResumeLegToTaskSpy, bindDispatchAnswer: async () => true, recordExecutionLegEnded: recordLegEndedSpy };
+  return { ...actual, bindResumeLegToTask: bindResumeLegToTaskSpy };
 });
 import { mintResumeRunTokenMetadata } from "../../../packages/agents/src/wayflow-run-token-carrier";
 
@@ -285,10 +283,7 @@ const FLOW_DONE = {
   history: [],
 };
 
-async function runToTheReviewStep(
-  inputParams: Record<string, unknown> = { notes: NOTES },
-  dispatch: { leg?: number; attemptGeneration?: number } = {},
-) {
+async function runToTheReviewStep(inputParams: Record<string, unknown> = { notes: NOTES }) {
   const run = makeRun(inputParams);
   // The worker's first dispatch, as it calls the handler: with the attempt it bound.
   await handleFirstDispatchTaskState({
@@ -298,7 +293,6 @@ async function runToTheReviewStep(
     fromStatus: "running",
     task: REVIEW_PAUSE,
     reviewWaiver: { executionAttemptId: "attempt-1" },
-    ...dispatch,
   });
 }
 
@@ -426,22 +420,6 @@ describe("a review waived on the lifecycle screen passes a declared review step 
 
     expect(sendTaskSpy).not.toHaveBeenCalled();
     expect(completedCalls()).toEqual([]);
-  });
-
-  // cinatra#5961: the repair of a stopped run reads this end; no later answer of the leg records it.
-  it.each([
-    ["before the resume", () => storeMock.readAgentRunById.mockResolvedValue({ ...RUNNING_AT_THE_STEP, status: "stopped" }), 0],
-    ["after the credential", () => storeMock.readAgentRunById
-      .mockResolvedValueOnce(RUNNING_AT_THE_STEP).mockResolvedValue({ ...RUNNING_AT_THE_STEP, status: "stopped" }), 0],
-    ["while the flow worked on the resume", () => bindResumeLegToTaskSpy.mockResolvedValueOnce(false), 1],
-  ])("waived, but the run was stopped %s: the end of the leg this dispatch started is recorded", async (_when, stop, sent) => {
-    orgBound = "forbidden";
-    stop();
-    await runToTheReviewStep(undefined, { leg: 7, attemptGeneration: 0 });
-
-    expect(sendTaskSpy).toHaveBeenCalledTimes(sent);
-    expect(completedCalls()).toEqual([]);
-    expect(recordLegEndedSpy.mock.calls).toEqual([[{ runId: "run-made-up", orgId: "org-made-up", leg: 7 }, TEST_AUTHORITY]]);
   });
 
   it("waived: the resume delivery's replay of a recorded answer at the waived step stops the run at the human gate, as before the waiver", async () => {
