@@ -7,7 +7,6 @@ import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz
 import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
 import { compileWorkflow } from "../compiler";
 import {
-  AGENT_RUN_TIMEOUT_MAX_SECONDS,
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
   resolveWayflowUrl,
@@ -24,14 +23,10 @@ import {
   readAgentRunMessages,
   appendAgentRunMessage,
   type AgentRunStatus,
-  updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  setAgentTemplatePackageName,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -43,8 +38,9 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
-import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
+import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
+import { startKeyFlow } from "../run-start-creation-preflight";
+import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
@@ -69,6 +65,7 @@ import {
   originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
+  resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -141,7 +138,7 @@ import {
 import { assertNotReservedAgentPackageName } from "../reserved-workspace-slugs";
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across bundle /
- *  module-mock boundaries (the site-level pattern `project-dispatch.ts` uses
+ *  module-mock boundaries (the site-level pattern `agent-executor.ts` uses
  *  for OBO_CEILING_DISJOINT_CODE). */
 const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
@@ -238,9 +235,9 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn, START_REFUSAL } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
@@ -723,51 +720,14 @@ async function handleAgentBuilderSave(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRun(
-  request: PrimitiveRequest<{
-    templateId?: string;
-    packageName?: string;
-    inputParams?: string;
-    timeoutSeconds?: number;
-    idempotencyKey?: string;
-    startAt?: string;
-  }>,
+  request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
-
-  // XOR templateId/packageName. Either identifies the
-  // same template, but accepting both silently risks running the wrong agent
-  // if they disagree, and lets clients learn a sloppy contract if they agree.
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  // Every rule that needs no store read, before any store read.
+  const read = readAgentRunInput(request.input, request.actor?.userId);
+  if ("error" in read) return read;
+  const inputParamsParsed = read.inputParams;
   const hasTemplateId = typeof templateId === "string" && templateId.length > 0;
-  const hasPackageName = typeof packageName === "string" && packageName.length > 0;
-  if (hasTemplateId && hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  if (!hasTemplateId && !hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
-  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
-
-  let inputParamsParsed: Record<string, unknown> = {};
-  if (inputParams && typeof inputParams === "string") {
-    try {
-      inputParamsParsed = JSON.parse(inputParams) as Record<string, unknown>;
-    } catch {
-      return { error: "inputParams must be a valid JSON string." };
-    }
-  }
-
-  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
-  if (
-    timeoutSeconds !== undefined &&
-    (!Number.isInteger(timeoutSeconds) ||
-      timeoutSeconds < 1 ||
-      timeoutSeconds > AGENT_RUN_TIMEOUT_MAX_SECONDS)
-) {
-    return {
-      error: `timeoutSeconds must be an integer between 1 and ${AGENT_RUN_TIMEOUT_MAX_SECONDS} (24h).`,
-    };
-  }
 
   const runId = randomUUID();
 
@@ -819,7 +779,7 @@ async function handleAgentBuilderRun(
       }
     }
   }
-  if (!template) return { error: `Template not found: ${identifierForError}` };
+  if (!template) return { code: START_REFUSAL.unavailable, error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
   const resolvedTemplateId = template.id;
 
@@ -827,7 +787,7 @@ async function handleAgentBuilderRun(
   const actor = request.actor as PrimitiveActorContext;
   const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
-    if (notRunnable) return notRunnable;
+    if (notRunnable) return { ...notRunnable, code: START_REFUSAL.notInstalled };
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
     const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
     if (notConfigured) return notConfigured;
@@ -858,7 +818,15 @@ async function handleAgentBuilderRun(
     });
   if (!start.allowed) {
     auditStart("denied");
-    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+    return { ...authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`), code: START_REFUSAL.unavailable };
+  }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
   }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
@@ -877,7 +845,7 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    if ("error" in laterProject) return laterProject;
+    if ("error" in laterProject) return { ...laterProject, code: START_REFUSAL.unavailable };
   }
   // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
   const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
@@ -912,9 +880,9 @@ async function handleAgentBuilderRun(
           primitiveName: "agent_run",
         },
 );
-    } catch {
-      // requireAccess throws AuthzError + already emitted audit event.
-      return { error: "Missing project_access grant for project context." };
+    } catch (err) {
+      const error = "Missing project_access grant for project context.";
+      return err instanceof AuthzError ? { error, code: START_REFUSAL.project } : { error };
     }
   }
 
@@ -928,7 +896,11 @@ async function handleAgentBuilderRun(
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
     readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
-    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+    denial: (err, id) => {
+      if (!(err instanceof AuthzError)) return null;
+      emitReadDenialAudit(actor, id);
+      return { ...authzErrorToResponse(err, "Run access denied."), code: START_REFUSAL.unreadable };
+    },
   });
   if (idempotencyKey !== undefined) {
     let startedByRunId: string | null = null;
@@ -1155,9 +1127,8 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const { readAgent } = await import("../agent-version-access");
+    return await readAgent(request.actor as PrimitiveActorContext, templateId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -1494,30 +1465,18 @@ async function handleAgentBuilderUpdate(
   if (executionProvider !== undefined) patch.executionProvider = executionProvider;
   if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
 
-  // packageName is handled separately — setAgentTemplatePackageName guards immutability.
+  // packageName is no field to change; a caller who may change the agent is told so.
   const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
 
   if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
 
   try {
-    // set packageName only when null; reject if already set.
-    if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
-      if (current.packageName) {
-        return {
-          error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
-        };
-      }
-      await setAgentTemplatePackageName(templateId, packageName!);
-    }
-
-    if (Object.keys(patch).length === 0) {
-      return { templateId, updated: true };
-    }
-
-    const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
-    if (!updated) return { error: `Template not found: ${templateId}` };
+    // The decision, the change and its version are one transaction.
+    const { updateAgentAsCaller } = await import("../agent-change");
+    const result = await updateAgentAsCaller(
+      request.actor as PrimitiveActorContext, templateId, patch, hasPackageName ? packageName : undefined);
+    if ("error" in result) return result;
+    const { updated } = result;
 
     // Mirror the create path — re-save the updated
     // template through the Objects Layer so Graphiti reflects the latest state.
@@ -1548,12 +1507,6 @@ async function handleAgentBuilderUpdate(
       // eslint-disable-next-line no-console
       console.warn("[agents] objectsClient.save failed in handleAgentBuilderUpdate:", err);
     }
-
-    await createAgentTemplateVersionIfChanged(updated, {
-      createdBy: request.actor?.userId ?? null,
-      // No changelogLine — autoChangelog will derive one based on bumpType
-      // No bumpTypeOverride — determineBumpType will classify the change
-    });
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -2266,8 +2219,10 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const { readAgentAsCaller } = await import("../agent-version-access");
+    const read = await readAgentAsCaller(request.actor as PrimitiveActorContext, templateId);
+    if ("error" in read) return read;
+    const template = read.done;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2286,8 +2241,7 @@ async function handleAgentBuilderExport(
       };
     }
 
-    const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    const resolved = resolveAgentOasPathForPackage(template.packageName);
     if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {
@@ -2393,11 +2347,18 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  return readVersions(actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2388,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2433,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),
@@ -4288,8 +4241,8 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4299,8 +4252,8 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
-    cronExpression: request.input.cronExpression,
+    scheduledAt: request.input.scheduledAt ?? undefined,
+    cronExpression: request.input.cronExpression ?? undefined,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };

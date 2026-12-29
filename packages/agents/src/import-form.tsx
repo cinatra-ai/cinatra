@@ -40,6 +40,7 @@ import {
   DropzoneTrigger,
   InfiniteProgress,
   useDropzone,
+  type FileStatus,
 } from "@/components/ui/dropzone";
 import { toast } from "@/lib/cinatra-toast";
 
@@ -90,6 +91,45 @@ async function readSuppliedArchiveFile(file: File): Promise<SuppliedPreview> {
     fileName: file.name,
     zipBase64: bytesToBase64(new Uint8Array(buf)),
   };
+}
+
+/**
+ * The row of one chosen file. /design-fixtures draws this same component, so
+ * the row is seen there without choosing a file. It needs a `Dropzone` around it.
+ */
+export function ImportFileRow({ file }: { file: FileStatus<unknown, unknown> }) {
+  return (
+    <DropzoneFileListItem
+      file={file}
+      className="gap-0 rounded-none bg-transparent p-0"
+    >
+      <div data-corner="box" className="soft-panel flex flex-col gap-3 rounded-xl p-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <DropzoneRemoveFile
+              type="button"
+              aria-label="Remove file"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
+            >
+              <Trash2Icon className="h-3.5 w-3.5" />
+            </DropzoneRemoveFile>
+          </div>
+        </div>
+        <InfiniteProgress status={file.status} aria-label={file.fileName} />
+        {/* NO inline message here, by the design spec's own rule
+            (Extensions §I.1: "Errors are a toast, never inline"). The
+            drop handler has already sent the refusal to the toast
+            surface; a card that repeats it draws the same sentence twice
+            and puts one of the two copies exactly where the drawing says
+            an error never goes. The card carries the file and its
+            progress — what it IS, not why it failed. */}
+      </div>
+    </DropzoneFileListItem>
+  );
 }
 
 export type ImportAgentFormProps = {
@@ -230,35 +270,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
 
         <DropzoneFileList className="flex flex-col gap-3 mt-2">
           {dropzone.fileStatuses.map((file) => (
-            <DropzoneFileListItem
-              key={file.id}
-              file={file}
-              className="soft-panel flex flex-col gap-3 rounded-card p-4"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <p className="truncate text-sm font-medium text-foreground">{file.fileName}</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <DropzoneRemoveFile
-                    type="button"
-                    aria-label="Remove file"
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-muted"
-                  >
-                    <Trash2Icon className="h-3.5 w-3.5" />
-                  </DropzoneRemoveFile>
-                </div>
-              </div>
-              <InfiniteProgress status={file.status} />
-              {/* NO inline message here, by the design spec's own rule
-                  (Extensions §I.1: "Errors are a toast, never inline"). The
-                  drop handler has already sent the refusal to the toast
-                  surface; a card that repeats it draws the same sentence twice
-                  and puts one of the two copies exactly where the drawing says
-                  an error never goes. The card carries the file and its
-                  progress — what it IS, not why it failed. */}
-            </DropzoneFileListItem>
+            <ImportFileRow key={file.id} file={file} />
           ))}
         </DropzoneFileList>
       </Dropzone>

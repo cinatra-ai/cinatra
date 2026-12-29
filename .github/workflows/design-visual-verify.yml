@@ -60,9 +60,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
@@ -468,7 +468,15 @@ jobs:
             echo "REDIS_URL=redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}"
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Check out again (the first try did not finish)
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
 
       # The plan the `select` job published, downloaded rather than recomputed.
       # Re-running the selector here would take a SECOND decision — bound to

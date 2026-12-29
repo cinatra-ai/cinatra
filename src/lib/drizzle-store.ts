@@ -518,8 +518,8 @@ END $$` },
       END $$;` },
 
     // Connection identity (cinatra#950/#951): one row per saved external
-    // connection, OWNED by its creator (owner_user_id NOT NULL by contract —
-    // the core__0014 backfill resolves legacy owners, aborting over NULL).
+    // connection, OWNED by its creator (owner_user_id NOT NULL by contract:
+    // a row without an owner is never written).
     // The legacy Nango blob (metadata 'connector_config:nango_connections')
     // stays the TOKEN VAULT; the GRANT is a per-connection row in the
     // polymorphic extension_access_policy (the _v3 bump above), never a
@@ -1346,25 +1346,6 @@ END $$`,
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
     // Nullable server receipt: legacy captures remain unconfirmed, with no backfill.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS dispatch_receipt jsonb` },
-    // agent_run_test_sends: per-action idempotency + crash ledger for the run-scoped
-    // test-delivery send primitive (#1625, DESIGN-V3 contract (4)). TWIN of
-    // migrations/core/core__0067 — the two DDLs MUST stay identical.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (
-      id text PRIMARY KEY,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      submission_id text NOT NULL,
-      seq integer NOT NULL,
-      status text NOT NULL DEFAULT 'sending',
-      recipient_email text,
-      selected_draft_ids jsonb NOT NULL,
-      result_json jsonb,
-      claimed_at timestamptz NOT NULL DEFAULT now(),
-      lease_expires_at timestamptz NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_test_sends_run_id_submission_id_uniq ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id, submission_id)` },
-    { text: `CREATE INDEX IF NOT EXISTS agent_run_test_sends_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id)` },
     // agent_run_output_derivations: transactional outbox for the produces-scoped
     // capture of an unbound agent run's final output (cinatra#1893, epic #1883
     // A5). ONE row per non-empty WayFlow terminal-success run, written ATOMICALLY
@@ -1429,31 +1410,6 @@ END $$`,
       PRIMARY KEY (run_id, node_id)
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_trigger_waits_expected_release_at_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_trigger_waits" (expected_release_at) WHERE expected_release_at IS NOT NULL` },
-    // email_send_events: append-only ledger of every
-    // delivery attempt. Keyed by (org_id, recipient_email_normalized, ...)
-    // so recipient selection can filter out contacts emailed recently
-    // in any campaign. The caller supplies cooldownDays, defaulting to 30.
-    // Status enum: attempted (started), sent (delivered), skipped (filtered
-    // by cooldown or dev-mode redirect), failed (provider error), replied
-    // (reply received within cooldown window). idempotency_key UNIQUE
-    // prevents twin-fire writes from the send executor.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."email_send_events" (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      org_id text NOT NULL,
-      agent_package_name text NOT NULL,
-      agent_template_id text NOT NULL,
-      campaign_id text,
-      channel text NOT NULL DEFAULT 'email',
-      recipient_email_normalized text NOT NULL,
-      contact_id text,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      status text NOT NULL CHECK (status IN ('attempted','sent','skipped','failed','replied')),
-      provider_send_id text,
-      idempotency_key text UNIQUE,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_cooldown_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (org_id, recipient_email_normalized, created_at DESC)` },
-    { text: `CREATE INDEX IF NOT EXISTS email_send_events_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."email_send_events" (run_id, created_at DESC)` },
     // agent_run_skills_used: per-run snapshot of which
     // skills were actually invoked. Snapshot at run start (skills_installed_
     // resolve_for_agent populates the row set with invocation_count=0); the

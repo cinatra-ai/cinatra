@@ -12,13 +12,13 @@ import {
 //   - verdaccio-installed system skill
 //   - an unresolved/orphan package
 const agentOwned = {
-  packageName: "@cinatra-ai/blog-linkedin-writer-agent",
-  packageId: "custom:cinatra-ai-blog-linkedin-writer-agent",
-  packageSlug: "blog-linkedin-writer-agent",
+  packageName: "@cinatra-ai/note-writer-agent",
+  packageId: "custom:cinatra-ai-note-writer-agent",
+  packageSlug: "note-writer-agent",
 };
 const artifactOwned = {
-  packageName: "@cinatra-ai/marketing-strategy-artifact",
-  packageId: "custom:cinatra-ai-marketing-strategy-artifact",
+  packageName: "@cinatra-ai/plan-outline-artifact",
+  packageId: "custom:cinatra-ai-plan-outline-artifact",
 };
 const githubSystem = {
   packageName: "coreyhaines31-marketingskills",
@@ -32,9 +32,9 @@ const verdaccioInstalled = {
 describe("resolveSkillOwnerPackageCandidates", () => {
   it("emits npm-scoped, slugified, and packageId-stripped candidates (normalization drift coverage)", () => {
     const c = resolveSkillOwnerPackageCandidates(agentOwned);
-    expect(c).toContain("@cinatra-ai/blog-linkedin-writer-agent"); // raw
-    expect(c).toContain("cinatra-ai-blog-linkedin-writer-agent"); // slug(name) AND stripPrefix(packageId)
-    expect(c).toContain("blog-linkedin-writer-agent"); // packageSlug
+    expect(c).toContain("@cinatra-ai/note-writer-agent"); // raw
+    expect(c).toContain("cinatra-ai-note-writer-agent"); // slug(name) AND stripPrefix(packageId)
+    expect(c).toContain("note-writer-agent"); // packageSlug
   });
 
   it("strips the packageId install-source/owner prefix (incl. verdaccio:/zip:)", () => {
@@ -48,7 +48,7 @@ describe("resolveSkillOwnerPackageCandidates", () => {
 
   it("dedupes when name-slug and packageId-stripped collapse to the same key", () => {
     const c = resolveSkillOwnerPackageCandidates(agentOwned);
-    expect(c.filter((x) => x === "cinatra-ai-blog-linkedin-writer-agent")).toHaveLength(1);
+    expect(c.filter((x) => x === "cinatra-ai-note-writer-agent")).toHaveLength(1);
   });
 
   it("returns [] for an empty row", () => {
@@ -59,12 +59,12 @@ describe("resolveSkillOwnerPackageCandidates", () => {
 describe("isSkillManifestGoverned (cross-kind: live set is the union of ALL kinds)", () => {
   it("agent-owned skill resolves via the slugified key against a kind=agent manifest", () => {
     // The owning agent's manifest package_name is the slug form.
-    const live = new Set(["cinatra-ai-blog-linkedin-writer-agent"]);
+    const live = new Set(["cinatra-ai-note-writer-agent"]);
     expect(isSkillManifestGoverned(agentOwned, live)).toBe(true);
   });
 
   it("artifact-owned skill resolves against its artifact manifest (non-skill kind)", () => {
-    const live = new Set(["cinatra-ai-marketing-strategy-artifact"]);
+    const live = new Set(["cinatra-ai-plan-outline-artifact"]);
     expect(isSkillManifestGoverned(artifactOwned, live)).toBe(true);
   });
 
@@ -88,15 +88,15 @@ describe("computeSkillManifestParity", () => {
       { packageName: "@orphan/never-installed-artifact", packageId: "custom:orphan-never-installed-artifact" },
     ];
     const live = new Set([
-      "cinatra-ai-blog-linkedin-writer-agent",
-      "cinatra-ai-marketing-strategy-artifact",
+      "cinatra-ai-note-writer-agent",
+      "cinatra-ai-plan-outline-artifact",
       "coreyhaines31-marketingskills",
     ]);
     const parity = computeSkillManifestParity(skills, live);
     expect(parity.total).toBe(4); // 4 distinct packages
     expect(parity.resolved).toEqual([
-      "@cinatra-ai/blog-linkedin-writer-agent",
-      "@cinatra-ai/marketing-strategy-artifact",
+      "@cinatra-ai/note-writer-agent",
+      "@cinatra-ai/plan-outline-artifact",
       "coreyhaines31-marketingskills",
     ]);
     expect(parity.unresolved).toEqual(["@orphan/never-installed-artifact"]);
@@ -117,18 +117,18 @@ import { resolveCanonicalNpmName, planSkillManifestNpmMigration } from "../manif
 
 describe("resolveCanonicalNpmName", () => {
   const catalog = [
-    "@cinatra-ai/security-reviewer-agent",
+    "@cinatra-ai/flow-safety-check-agent",
     "@cinatra-agents/email-reviewer",
     "cinatra-agents-email-reviewer", // catalog-duplication: bare slug alongside the npm form
   ];
   it("returns npm input unchanged", () => {
-    expect(resolveCanonicalNpmName("@cinatra-ai/security-reviewer-agent", catalog)).toBe(
-      "@cinatra-ai/security-reviewer-agent",
+    expect(resolveCanonicalNpmName("@cinatra-ai/flow-safety-check-agent", catalog)).toBe(
+      "@cinatra-ai/flow-safety-check-agent",
     );
   });
   it("resolves a slug to the npm form via slugify match", () => {
-    expect(resolveCanonicalNpmName("cinatra-ai-security-reviewer-agent", catalog)).toBe(
-      "@cinatra-ai/security-reviewer-agent",
+    expect(resolveCanonicalNpmName("cinatra-ai-flow-safety-check-agent", catalog)).toBe(
+      "@cinatra-ai/flow-safety-check-agent",
     );
   });
   it("PREFERS the @-form when the catalog carries both slug and npm for the same skill", () => {
@@ -158,7 +158,7 @@ describe("resolveCanonicalNpmName", () => {
 
 describe("planSkillManifestNpmMigration", () => {
   const catalog = [
-    "@cinatra-ai/security-reviewer-agent",
+    "@cinatra-ai/flow-safety-check-agent",
     "@cinatra-agents/email-reviewer",
     "cinatra-agents-email-reviewer",
   ];
@@ -174,7 +174,7 @@ describe("planSkillManifestNpmMigration", () => {
   it("renames a unique slug row to npm; reports orphans; leaves npm rows alone", () => {
     const plan = planSkillManifestNpmMigration(
       [
-        row("r1", "cinatra-ai-security-reviewer-agent"),
+        row("r1", "cinatra-ai-flow-safety-check-agent"),
         row("r2", "@cinatra-ai/already-canonical-agent"),
         row("r3", "agent-scrape"), // orphan
         row("r4", "cinatra-agents-email-reviewer"), // collision-in-catalog -> prefers @-form
@@ -182,7 +182,7 @@ describe("planSkillManifestNpmMigration", () => {
       catalog,
     );
     expect(plan.renames).toEqual([
-      { id: "r1", from: "cinatra-ai-security-reviewer-agent", to: "@cinatra-ai/security-reviewer-agent" },
+      { id: "r1", from: "cinatra-ai-flow-safety-check-agent", to: "@cinatra-ai/flow-safety-check-agent" },
       { id: "r4", from: "cinatra-agents-email-reviewer", to: "@cinatra-agents/email-reviewer" },
     ]);
     expect(plan.alreadyCanonical).toEqual(["r2"]);
@@ -195,14 +195,14 @@ describe("planSkillManifestNpmMigration", () => {
   it("DELETES a slug row that duplicates an existing npm row at the same identity", () => {
     const plan = planSkillManifestNpmMigration(
       [
-        row("npm", "@cinatra-ai/security-reviewer-agent"),
-        row("slug", "cinatra-ai-security-reviewer-agent"), // same identity -> dup -> delete
+        row("npm", "@cinatra-ai/flow-safety-check-agent"),
+        row("slug", "cinatra-ai-flow-safety-check-agent"), // same identity -> dup -> delete
       ],
       catalog,
     );
     expect(plan.alreadyCanonical).toEqual(["npm"]);
     expect(plan.deletes).toEqual([
-      { id: "slug", from: "cinatra-ai-security-reviewer-agent", duplicateOf: "@cinatra-ai/security-reviewer-agent" },
+      { id: "slug", from: "cinatra-ai-flow-safety-check-agent", duplicateOf: "@cinatra-ai/flow-safety-check-agent" },
     ]);
     expect(plan.renames).toEqual([]);
   });
@@ -210,8 +210,8 @@ describe("planSkillManifestNpmMigration", () => {
   it("two slug rows resolving to the SAME npm: first renames, second is deleted as a dup", () => {
     const plan = planSkillManifestNpmMigration(
       [
-        row("a", "cinatra-ai-security-reviewer-agent"),
-        row("b", "cinatra-ai-security-reviewer-agent"),
+        row("a", "cinatra-ai-flow-safety-check-agent"),
+        row("b", "cinatra-ai-flow-safety-check-agent"),
       ],
       catalog,
     );
@@ -222,8 +222,8 @@ describe("planSkillManifestNpmMigration", () => {
   it("different owner identities resolving to the same npm are NOT duplicates (both rename)", () => {
     const plan = planSkillManifestNpmMigration(
       [
-        row("a", "cinatra-ai-security-reviewer-agent", { ownerId: "u1" }),
-        row("b", "cinatra-ai-security-reviewer-agent", { ownerId: "u2" }),
+        row("a", "cinatra-ai-flow-safety-check-agent", { ownerId: "u1" }),
+        row("b", "cinatra-ai-flow-safety-check-agent", { ownerId: "u2" }),
       ],
       catalog,
     );
@@ -232,25 +232,25 @@ describe("planSkillManifestNpmMigration", () => {
   });
 
   it("CROSS-KIND: a skill slug resolving to an identity held by a non-skill npm row is DELETED, not renamed (co-location)", () => {
-    // The owning agent manifest (@cinatra-ai/security-reviewer-agent, kind=agent)
+    // The owning agent manifest (@cinatra-ai/flow-safety-check-agent, kind=agent)
     // already governs the co-located skill. installed_extension uniqueness
     // excludes kind, so renaming would also violate the unique constraint.
     const plan = planSkillManifestNpmMigration(
-      [row("skill-slug", "cinatra-ai-security-reviewer-agent")],
+      [row("skill-slug", "cinatra-ai-flow-safety-check-agent")],
       catalog,
-      [row("agent-mf", "@cinatra-ai/security-reviewer-agent")], // cross-kind npm row at platform identity
+      [row("agent-mf", "@cinatra-ai/flow-safety-check-agent")], // cross-kind npm row at platform identity
     );
     expect(plan.renames).toEqual([]);
     expect(plan.deletes).toEqual([
-      { id: "skill-slug", from: "cinatra-ai-security-reviewer-agent", duplicateOf: "@cinatra-ai/security-reviewer-agent" },
+      { id: "skill-slug", from: "cinatra-ai-flow-safety-check-agent", duplicateOf: "@cinatra-ai/flow-safety-check-agent" },
     ]);
   });
 
   it("CROSS-KIND at a DIFFERENT owner identity does NOT block a rename", () => {
     const plan = planSkillManifestNpmMigration(
-      [row("skill-slug", "cinatra-ai-security-reviewer-agent", { ownerId: "u1" })],
+      [row("skill-slug", "cinatra-ai-flow-safety-check-agent", { ownerId: "u1" })],
       catalog,
-      [row("agent-mf", "@cinatra-ai/security-reviewer-agent", { ownerId: "other" })],
+      [row("agent-mf", "@cinatra-ai/flow-safety-check-agent", { ownerId: "other" })],
     );
     expect(plan.renames).toHaveLength(1);
     expect(plan.deletes).toEqual([]);
@@ -258,7 +258,7 @@ describe("planSkillManifestNpmMigration", () => {
 
   it("is idempotent: an already-migrated set yields all alreadyCanonical, no renames/deletes", () => {
     const plan = planSkillManifestNpmMigration(
-      [row("r1", "@cinatra-ai/security-reviewer-agent"), row("r2", "@cinatra-agents/email-reviewer")],
+      [row("r1", "@cinatra-ai/flow-safety-check-agent"), row("r2", "@cinatra-agents/email-reviewer")],
       catalog,
     );
     expect(plan.alreadyCanonical).toEqual(["r1", "r2"]);
