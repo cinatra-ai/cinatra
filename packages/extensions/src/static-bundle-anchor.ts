@@ -112,6 +112,17 @@ export type InstallRowForPrecedence = {
   isDefault?: boolean;
 };
 
+/**
+ * The rows an install, an update, a retry or a rollback may work on: the DEFAULT
+ * rows. A copy (`isDefault === false`, a second version kept beside the default)
+ * belongs to whoever put it there and is never taken for one of these, also when
+ * no default is left; then the run is refused. A row without the field
+ * counts as default. Every place that picks such a row asks this function.
+ */
+export function defaultInstallRows<T extends { isDefault?: boolean }>(rows: readonly T[]): T[] {
+  return rows.filter((row) => row.isDefault !== false);
+}
+
 /** A live DEFAULT marketplace row: the override candidate. */
 function isMarketplaceOverrideRow(row: InstallRowForPrecedence): boolean {
   return row.isDefault !== false && row.source?.type === "verdaccio";

@@ -291,6 +291,19 @@ describe("persistDependencyEdgesOnCanonicalRows", () => {
     ).rejects.toThrow("write refused");
   });
 
+  it("resolve targets the live default of every scope, never a copy beside it (cinatra#8353)", async () => {
+    readRows.mockResolvedValue([
+      { ...row("copy", "active", "org-1"), isDefault: false },
+      { ...row("default", "active", "org-1"), isDefault: true },
+      { ...row("locked", "locked", "org-2"), isDefault: true },
+      { ...row("other-copy", "locked", "org-2"), isDefault: false },
+    ]);
+    const ids = async (organizationId?: string) =>
+      (await resolveLiveCanonicalEdgeTargets({ packageName: "@cinatra-ai/root", organizationId })).map((t) => t.id);
+    expect(await ids()).toEqual(["default", "locked"]);
+    expect(await ids("org-1")).toEqual(["default"]);
+  });
+
   it("SPLIT PHASES (r2): resolve is the fail-loud read (inert pre-write window); write lands on the PRE-RESOLVED targets without re-reading", async () => {
     // resolve: fail-loud on store failure, BEFORE the caller's own writes.
     readRows.mockRejectedValueOnce(new Error("store down"));

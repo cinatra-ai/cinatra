@@ -836,13 +836,13 @@ async function defaultUninstallMemberRowScoped(
     }
     if (deleted === 0) return;
     // Best-effort terminalize the member's install-op journal so it can never be
-    // mistaken for a live anchor.
+    // mistaken for a live anchor. Never the op of a copy beside it (cinatra#8353).
     try {
       const { readInstallOp, advanceInstallOpPhase } = await import(
         "@/lib/extension-install-ops"
       );
       const op = await readInstallOp(member.packageName, scope);
-      if (op && op.phase !== "rolled_back") {
+      if (op && !op.ofCopy && op.phase !== "rolled_back") {
         await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" });
       }
     } catch (err) {
@@ -1144,7 +1144,8 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
         const { resolveLifecycleScope } = await import(
           "@cinatra-ai/extensions/lifecycle-target-resolver"
         );
-        const rows = await readInstalledExtensionsByPackageName(packageName);
+        const { defaultInstallRows } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+        const rows = defaultInstallRows(await readInstalledExtensionsByPackageName(packageName));
         return resolveLifecycleScope(rows, actor).ok;
       } catch {
         return false;
@@ -1154,7 +1155,8 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { readInstalledExtensionsByPackageName } = await import(
         "@cinatra-ai/extensions/canonical-store"
       );
-      const rows = await readInstalledExtensionsByPackageName(packageName);
+      const { defaultInstallRows } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+      const rows = defaultInstallRows(await readInstalledExtensionsByPackageName(packageName));
       const live = rows.filter((r) => r.status === "active" || r.status === "locked");
       const row =
         live.find((r) => (r.organizationId ?? null) === (orgId ?? null)) ??

@@ -850,6 +850,15 @@ export async function deleteNonFinalizedCanonicalRow(rowId: string): Promise<voi
   // Missing row → nothing to roll back. Idempotent: a concurrent finalize/delete
   // may have already removed it.
   if (!ext) return;
+  // A copy beside the default row is never this rollback's to remove (cinatra#8353);
+  // its own way out is `deleteScopedCanonicalRow`.
+  if (ext.isDefault === false) {
+    throw new LifecycleTransitionError(
+      "ILLEGAL_TRANSITION",
+      `deleteNonFinalizedCanonicalRow refused — extension '${rowId}' is a copy beside the default row; remove it through deleteScopedCanonicalRow`,
+      { id: rowId, status: ext.status },
+    );
+  }
   // Only a NON-finalized row may be hard-deleted by this rollback primitive. A
   // finalized/healthy live row (active OR a genuine admin/required-in-prod lock),
   // or an archived/restorable one, is protected by the ILLEGAL_TRANSITION refusal —
