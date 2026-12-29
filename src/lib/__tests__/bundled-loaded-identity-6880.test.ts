@@ -411,6 +411,9 @@ describe("the image's copy beside an install of the same version", () => {
 
   it("a tool only the image's copy has is never recorded for chat as the installed version's", async () => {
     await loadBoth(READ, null);
+    // The install attempt ran: the image's copy is listed and has lost its identity.
+    const listed = mcpRegistry.listExtensionMcpTools().find((t) => t.name === TOOL)!;
+    expect(identities.isLoadedExtensionIdentityCurrent(listed.loadedIdentity)).toBe(false);
     expect(mcpRegistry.installedExtensionChatDeclarations(PACKAGE, VERSION)).toEqual([]);
   });
 
@@ -442,7 +445,7 @@ describe("the in-process road to the image's copy", () => {
     await dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {});
     expect(ran).toEqual(["bundled"]);
     // Replaced by a reactivation: the registration that was planned never runs.
-    await reactivateBundledFallbackInProcess(PACKAGE);
+    await expect(reactivateBundledFallbackInProcess(PACKAGE)).resolves.toEqual({ ok: true });
     await expect(dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {})).rejects.toThrow(/no longer the registered/);
   });
 });
@@ -461,21 +464,32 @@ async function expectBundledRefused(...earlier: Array<() => Promise<ToolResult>>
 const OTHER_TOOL = "bundled_outreach_other";
 const passes: InstallModule = { register: registers(OTHER_TOOL) };
 
+/** What an attempt came to. A failed import or register comes back as a result, so each event states what it expects:
+ * the attempt closes the identity by itself, and a refusal alone would not show that the event happened. */
+async function cameTo(attempt: Promise<Array<{ status: string }>>, statuses: string[]) {
+  expect((await attempt).map((result) => result.status)).toEqual(statuses);
+}
+
+/** An install with no bootstrap hook that went through. */
+const WENT_THROUGH = ["registered", "skipped"];
+
 /** The runtime lifecycle events of PACKAGE. An archive, an uninstall, a purge and a forced delete all fire the one
  * capability teardown (pinned in the lifecycle and purge suites of packages/extensions). */
 const EVENTS: Array<[string, () => Promise<unknown> | unknown]> = [
-  ["an install of the same version", () => installThrough(VERSION, passes)],
-  ["an install of another version", () => installThrough("2.0.0", passes)],
-  ["an install beside the default version", () => installThrough(VERSION, passes, { isDefault: false })],
-  ["an install whose register hook throws",
-    () => installThrough(VERSION, { register: () => { throw new Error("register failed"); } })],
-  ["an install whose configuration disables registration",
-    () => installThrough(VERSION, { config: { enabled: false }, register: registers(OTHER_TOOL) })],
-  ["an install whose bootstrap throws",
-    () => installThrough("2.0.0", { ...passes, bootstrap: () => { throw new Error("bootstrap failed"); } })],
+  ["an install of the same version", () => cameTo(installThrough(VERSION, passes), WENT_THROUGH)],
+  ["an install of another version", () => cameTo(installThrough("2.0.0", passes), WENT_THROUGH)],
+  ["an install beside the default version",
+    () => cameTo(installThrough(VERSION, passes, { isDefault: false }), ["registered"])],
+  ["an install whose register hook throws", () => cameTo(
+    installThrough(VERSION, { register: () => { throw new Error("register failed"); } }), ["failed"])],
+  ["an install whose configuration disables registration", () => cameTo(
+    installThrough(VERSION, { config: { enabled: false }, register: registers(OTHER_TOOL) }), ["skipped"])],
+  ["an install whose bootstrap throws", () => cameTo(
+    installThrough("2.0.0", { ...passes, bootstrap: () => { throw new Error("bootstrap failed"); } }),
+    ["registered", "failed"])],
   ["a targeted attempt that finds nothing to load", () => {
     h.storeRecords = [];
-    return loadRuntimePackageExtensions("/store", { onlyPackage: PACKAGE });
+    return cameTo(loadRuntimePackageExtensions("/store", { onlyPackage: PACKAGE }), []);
   }],
   ["the teardown of an archive, an uninstall or a purge", () => identities.invalidateProvidersForPackage(PACKAGE)],
 ];
@@ -586,7 +600,13 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     imageRecords();
     await loadStaticBundleExtensions();
     const call = await plannedCall();
-    await installThrough(VERSION, { register: (ctx) => { registers(OUTWARD)(ctx); throw new Error("register failed"); } });
+    let ranRegister = false;
+    await cameTo(installThrough(VERSION, { register: (ctx) => {
+      registers(OUTWARD)(ctx);
+      ranRegister = true;
+      throw new Error("register failed");
+    } }), ["failed"]);
+    expect(ranRegister).toBe(true);
     await expectBundledRefused(call);
   });
 
@@ -594,12 +614,17 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     imageRecords();
     await loadStaticBundleExtensions();
     const call = await plannedCall();
-    await installThrough(VERSION, passes, { beforeRegister: async () => {
+    const order: string[] = [];
+    const attempt = (name: string): InstallModule => ({ register: (ctx) => { order.push(name); passes.register(ctx); } });
+    await cameTo(installThrough(VERSION, attempt("older"), { beforeRegister: async () => {
       identities.invalidateProvidersForPackage(PACKAGE);
       const older = h.drive;
-      await installThrough(VERSION, passes);
+      await cameTo(installThrough(VERSION, attempt("newer")), WENT_THROUGH);
+      order.push("newer done");
       h.drive = older;
-    } });
+    } }), WENT_THROUGH);
+    // The newer attempt ran to its end first, then the older one went on.
+    expect(order).toEqual(["newer", "newer done", "older"]);
     await expectBundledRefused(call);
   });
 
@@ -608,8 +633,9 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     await loadStaticBundleExtensions();
     const call = await plannedCall();
     let reactivated: unknown;
-    await installThrough("2.0.0", { ...passes,
-      bootstrap: (async () => { reactivated = await reactivateBundledFallbackInProcess(PACKAGE); }) as never });
+    await cameTo(installThrough("2.0.0", { ...passes,
+      bootstrap: (async () => { reactivated = await reactivateBundledFallbackInProcess(PACKAGE); }) as never }),
+      ["registered", "bootstrapped"]);
     // Without a reactivation that succeeded there is no overlap: the install attempt alone would refuse.
     expect(reactivated).toEqual({ ok: true });
     await expectBundledRefused(call);
@@ -629,9 +655,13 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
 
   // red-first-expect: expected true to be falsy
   it.each<[string, () => Promise<unknown>]>([
-    ["an install of another package", () => installThrough(VERSION, passes, { packageName: "@acme/other-pack" })],
-    ["a targeted attempt for another package", () => installThrough(VERSION, passes, { packageName: "@acme/other-pack" })
-      .then(() => loadRuntimePackageExtensions("/store", { onlyPackage: "@acme/other-pack" }))],
+    ["an install of another package", () => cameTo(
+      installThrough(VERSION, passes, { packageName: "@acme/other-pack" }), WENT_THROUGH)],
+    ["a targeted attempt for another package", async () => {
+      await cameTo(installThrough(VERSION, passes, { packageName: "@acme/other-pack" }), WENT_THROUGH);
+      await cameTo(loadRuntimePackageExtensions("/store", { onlyPackage: "@acme/other-pack" }),
+        []);
+    }],
     ["a teardown of another package", async () => identities.invalidateProvidersForPackage("@acme/other-pack")],
   ])("but not %s", async (_label, event) => {
     imageRecords();
@@ -646,7 +676,11 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     imageRecords();
     h.rows = [bundledRow(), installRow({ status: "archived" })];
     await loadStaticBundleExtensions();
-    await bootPass([PACKAGE]);
+    const real = await makeDefaultInstallAnchorsResolver();
+    const asked: string[] = [];
+    await bootPass([PACKAGE], async (name) => { asked.push(name); return (await real(name)) as never[]; });
+    // The pass reached the package's store dir.
+    expect(asked).toEqual([PACKAGE]);
     expect((await callOutward()).isError).toBeFalsy();
     expect(ran).toEqual(["bundled"]);
   });
