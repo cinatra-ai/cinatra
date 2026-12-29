@@ -96,7 +96,7 @@ const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?
 // prints: its words in any quotes, and where they go if that is not the screen.
 const PRINTED_BLOCK = /^[ \t]*cat(?:[ \t]*>&2)?[ \t]*<<-?[ \t]*(["']?)(\w+)\1(?:[ \t]*>&2)?[ \t]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
 const MESSAGE =
-  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\([^)\n]*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
+  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\((?:[^()\n]|\([^()\n]*\))*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
 
 // What the lines of a shell script do: without its comments, with continued
 // lines joined, and without the messages it prints. A command inside a message
@@ -111,28 +111,47 @@ const shellCommands = (text) =>
       elsewhere ? match : (words.match(/\$\([^)]*\)/g) ?? []).join(" "),
     );
 
-// What a script writes, as it arrives: `printf` puts its words into the places of
-// its text (`%s`), and a written line break or tab is one.
-const WORD = /"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\;&|<>()]+/g;
-const PRINTF = new RegExp(`\\bprintf[ \\t]+(?:--[ \\t]+)?(${WORD.source})((?:[ \\t]+(?:${WORD.source}))*)`, "g");
+// The words of a command, and what `printf` and `echo` make of them. `printf`
+// repeats its text until every word has its place (`%s`). A line break or a tab
+// can be written as `\n` or `\t`, and a comment in the text is none of its lines.
+const WORD = `(?:"(?:\\\\[\\s\\S]|[^"\\\\])*"|'[^']*'|[^\\s"'\\\\;&|<>()])+`;
+const PRINT = new RegExp(`(?<![\\w-])(printf|echo)((?:[ \\t]+${WORD})+)`, "g");
+const printed = (command, rest) => {
+  const words = rest.match(new RegExp(WORD, "g")).map((word) => word.replace(/"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'/g, (_match, double, single) => double ?? single));
+  while (/^-[-neE]*$/.test(words[0] ?? "")) words.shift();
+  let text = "";
+  if (command === "echo") text = words.join(" ");
+  else {
+    const format = words.shift() ?? "";
+    do text += format.replace(/%[sbq]/g, () => words.shift() ?? "");
+    while (words.length > 0 && /%[sbq]/.test(format));
+  }
+  return text.replace(/\\[nrt]/g, "\n").replace(/(^|\s)#.*/gm, "$1");
+};
 const written = (commands) =>
-  commands
-    .replace(PRINTF, (_match, format, rest) => {
-      const words = (rest.match(WORD) ?? []).map((word) => word.replace(/^(["'])([\s\S]*)\1$/, "$2"));
-      return [format.replace(/%[sbq]/g, () => words.shift() ?? ""), ...words].join(" ");
-    })
-    .replace(/\\[nrt]/g, "\n");
+  commands.replace(PRINT, (_match, command, rest) => `\n${printed(command, rest)}\n`).replace(/\\[nrt]/g, "\n");
+
+// A list of profiles or an app that comes from `$( )`: every text that the
+// commands in it can hand back is in the list.
+const SUBSTITUTION = "\\$\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)";
+const FROM_SUBSTITUTION = new RegExp(`((?:--profile[=\\s]+|\\bCOMPOSE_PROFILES\\+?=|\\bwait_for_app\\s+)[\\w.,:+=\${}"'-]*)(${SUBSTITUTION})`, "g");
+const handedBack = (commands) => {
+  const next = commands.replace(FROM_SUBSTITUTION, (_match, before, inside) =>
+    `${before},${[...inside.matchAll(PRINT)].map((m) => printed(m[1], m[2]).trim().replace(/[^\w.-]+/g, ",")).join(",")},`,
+  );
+  return next === commands ? commands : handedBack(next);
+};
 
 // The names in a list of profiles, with the default of a variable among them.
 const listed = (value) => value.replace(/\$\{\w+:?[-+=]/g, ",").split(/[^\w.-]+/).filter(Boolean);
 
 // The profiles a shell script starts and the apps it waits for, by whole name.
 const startedAndAwaited = (text) => {
-  const commands = written(shellCommands(text));
+  const commands = written(handedBack(shellCommands(text)));
   return [
-    ...[...commands.matchAll(/--profile[=\s]+([\w.:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
-    ...[...commands.matchAll(/\bCOMPOSE_PROFILES\+?=([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
-    ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
+    ...[...commands.matchAll(/--profile[=\s]+([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
+    ...[...commands.matchAll(/(?<!#[ \t]+)\bCOMPOSE_PROFILES\+?=([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
+    ...[...commands.matchAll(/\bwait_for_app\s+([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])).map((name) => name.toLowerCase()),
   ];
 };
 
@@ -256,8 +275,32 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     ["behind a quoted list", 'COMPOSE_PROFILES="$COMPOSE_PROFILES",twenty docker compose up\n'],
     ["as the default of a profile", 'docker compose --profile "${DEMO:-twenty}" up -d\n'],
     ["as the default of an unset profile", 'docker compose --profile "${DEMO-twenty}" up -d\n'],
+    ["as one of two profiles handed back", 'docker compose --profile "$([ "$DEMO" = 1 ] && echo twenty || echo -n)" up -d\n'],
+    ["as the other of two profiles handed back", 'docker compose --profile=$([ "$DEMO" = 1 ] && echo "" || printf "%s" twenty) up -d\n'],
+    ["handed back behind another command", 'docker compose --profile "$([ "$(uname)" = Linux ] && echo twenty)" up -d\n'],
+    ["handed back by an if", 'docker compose --profile "$(if [ "$DEMO" = 1 ]; then echo twenty; fi)" up -d\n'],
+    ["handed back into a list", 'COMPOSE_PROFILES="$COMPOSE_PROFILES,$([ "$DEMO" = 1 ] && echo twenty)" docker compose up\n'],
+    ["handed back as the app to wait for", 'wait_for_app "$([ "$DEMO" = 1 ] && echo Twenty)" "http://localhost" 300\n'],
+    ["below a written comment", "printf '%s\\n' '# The demo apps.' 'COMPOSE_PROFILES=twenty' >> .env\n"],
   ])("a start next to a message is still read: %s", (_form, line) => {
     expect(startedAndAwaited(line).filter((name) => /^[a-z]+$/.test(name))).toEqual(["twenty"]);
+  });
+
+  it.each([
+    ["written by printf", "printf '\\n# COMPOSE_PROFILES=twenty\\n' >> .env\n"],
+    ["written by printf without a space", "printf '\\n#COMPOSE_PROFILES=%s\\n' twenty >> .env\n"],
+    ["on the first line that is written", "printf '# COMPOSE_PROFILES=twenty\\nA=1\\n' >> .env\n"],
+    ["behind a value", "printf 'A=1 # not COMPOSE_PROFILES=twenty\\n' >> .env\n"],
+    ["written by echo", "echo '# COMPOSE_PROFILES=twenty' >> .env\n"],
+    ["given to another command", "echo '# COMPOSE_PROFILES=twenty' | tee -a .env\n"],
+    ["in a block written to a file", "cat > .env <<'EOF'\n# COMPOSE_PROFILES=twenty\nEOF\n"],
+    ["that takes the place of a line", "sed -i 's|^COMPOSE_PROFILES=.*|# COMPOSE_PROFILES=twenty|' .env\n"],
+  ])("a comment that is written to a file starts nothing: %s", (_form, line) => {
+    expect(startedAndAwaited(line)).not.toContain("twenty");
+  });
+
+  it("a word that a condition only compares is no profile", () => {
+    expect(startedAndAwaited('docker compose --profile "$([ "$DEMO" = twenty ] && echo a || echo b)" up\n')).toEqual(["a", "b"]);
   });
 
   it("their own names are refused, and a name that only holds the word is not", () => {

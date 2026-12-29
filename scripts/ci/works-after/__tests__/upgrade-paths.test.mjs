@@ -97,15 +97,16 @@ test("supported tuples exit 0 with family + imageRepo in the verdict", () => {
 });
 
 test("unsupported hops, downgrades, and unknown services exit fail-closed 3", () => {
-  for (const [svc, from, to, why] of [
-    ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)"],
-    ["wordpress-mariadb", "11.8", "11.4", "downgrade"],
-    ["platform-redis", "8", "7", "downgrade (explicitly unsupported)"],
-    ["platform-redis", "8", "9", "unlisted hop"],
-    ["no-such-service", "1", "2", "unknown service"],
+  for (const [svc, from, to, why, reason] of [
+    ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)", "explicitly-unsupported"],
+    ["wordpress-mariadb", "11.8", "11.4", "unlisted downgrade", "unsupported"],
+    ["platform-redis", "8", "7", "downgrade (explicitly unsupported)", "explicitly-unsupported"],
+    ["platform-redis", "8", "9", "unlisted hop", "unsupported"],
+    ["no-such-service", "1", "2", "unknown service", "unknown-service:no-such-service"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
+    assert.equal(JSON.parse(r.stdout).reason, reason, `${svc} ${from}->${to} (${why})`);
   }
 });
 
@@ -280,14 +281,16 @@ test("postgres: supported transitions resolve (platform 17→18 baseline, nango 
   }
 });
 
-test("postgres: a downgrade and an unsupported hop fail closed (exit 3)", () => {
-  for (const [svc, from, to, why] of [
-    ["platform-postgres", "18", "17", "downgrade"],
-    ["nango-postgres", "17", "18", "unvalidated upstream"],
-    ["platform-postgres", "18", "19", "unlisted hop"],
+test("postgres: a downgrade, an unsupported hop and an unlisted hop fail closed (exit 3)", () => {
+  for (const [svc, from, to, why, reason] of [
+    ["platform-postgres", "18", "17", "unlisted downgrade", "unsupported"],
+    ["nango-postgres", "17", "18", "unvalidated upstream", "explicitly-unsupported"],
+    ["platform-postgres", "18", "19", "not validated", "explicitly-unsupported"],
+    ["platform-postgres", "17", "19", "unlisted hop", "unsupported"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
+    assert.equal(JSON.parse(r.stdout).reason, reason, `${svc} ${from}->${to} (${why})`);
   }
 });
 
@@ -407,15 +410,15 @@ test("the drift-guard table covers EVERY matrix-derived fixture default (no sile
 
 test("resolve-transition --pin/--image-repo fail closed on malformed invocations (cinatra#2304)", () => {
   // A typo must never silently change WHICH pin is printed (codex round-1).
-  for (const [args, code, why] of [
+  for (const [args, code, why, message = /^ERROR: /] of [
     [["--pin", "neo4j", "--tagg"], 2, "unknown flag must not be swallowed as a positional"],
     [["--pin", "nango-postgres", "--couple", "nangohq/nango-server"], 2, "misspelled --coupled must not fall back to the baseline pin"],
     [["--image-repo", "neo4j", "--pin", "platform-redis"], 2, "mixed modes must refuse"],
     [["--pin", "neo4j", "stray"], 2, "a stray positional must refuse"],
     [["--coupled", "x"], 2, "--coupled without --pin must refuse"],
-    [["--pin", "wordpress-mariadb"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)"],
-    [["--pin", "nope"], 3, "an unknown service must refuse"],
-    [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse"],
+    [["--pin", "wordpress-mariadb"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)", /is not digest-bound/],
+    [["--pin", "nope"], 3, "an unknown service must refuse", /unknown matrix service/],
+    [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse", /found 0/],
     // A repeated value flag must not silently last-one-wins (codex round-1).
     [["--pin", "neo4j", "--pin", "platform-redis"], 2, "a duplicate --pin must refuse, not print the second pin"],
     [["--image-repo", "neo4j", "--image-repo", "platform-redis"], 2, "a duplicate --image-repo must refuse"],
@@ -426,6 +429,7 @@ test("resolve-transition --pin/--image-repo fail closed on malformed invocations
   ]) {
     const r = runNode([RESOLVE, ...args]);
     assert.equal(r.status, code, `${args.join(" ")}: ${why} (stdout=${r.stdout} stderr=${r.stderr})`);
+    assert.match(r.stderr, message, `${args.join(" ")}: ${why}`);
     assert.equal(r.stdout, "", `${args.join(" ")}: a refusal must print no image`);
   }
 });
@@ -518,11 +522,13 @@ test("neo4j: the supported store-format hop resolves; downgrade + unlisted + unk
   assert.equal(v.service.family, "neo4j");
   assert.equal(v.mechanism, "in-place-store-format");
   for (const [from, to, why] of [
-    ["2026.05", "5.26", "downgrade"],
+    ["2026.05", "5.26", "unlisted downgrade"],
     ["5.26", "5.26", "unlisted no-op"],
     ["4.4", "2026.05", "unlisted source"],
   ]) {
-    assert.equal(runNode([RESOLVE, "neo4j", from, to]).status, 3, `neo4j ${from}->${to} (${why}) must fail closed`);
+    const r = runNode([RESOLVE, "neo4j", from, to]);
+    assert.equal(r.status, 3, `neo4j ${from}->${to} (${why}) must fail closed`);
+    assert.equal(JSON.parse(r.stdout).reason, "unsupported", `neo4j ${from}->${to} (${why})`);
   }
 });
 
