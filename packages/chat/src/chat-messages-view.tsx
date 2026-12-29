@@ -2737,7 +2737,8 @@ export function ChatMessagesView({
   // labels); the cards' own open/focus polling is the designed self-healing
   // fallback, and the deciding client gets its outcome synchronously.
   // cinatra#6324: a turn whose run ended on a held tool call's confirmation
-  // interrupt counts too, so the cards appear at once in a focused tab.
+  // interrupt counts too, so the cards appear at once in a focused tab; so does
+  // a turn that ended in an error.
   const pendingConfirmationSignal = useMemo(() => pendingConfirmationSignalOf(messages), [messages]);
 
   // Hydrate shiki placeholders after render — replace fallback <pre> blocks with

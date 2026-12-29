@@ -101,7 +101,9 @@ export const PENDING_CONFIRMATION_RESULT_PREFIX = "pending_confirmation:";
  * turn's run ended on (cinatra#6324: the confirmation interrupts the reducer
  * keeps as `pendingConfirmationIds`; the live wire carries neither the held
  * text nor the result label, so this is what moves the signal in a focused
- * tab). The cards reload whenever it changes.
+ * tab). One more per turn that ended in an error: such an end carries no ids,
+ * and a call may have stopped before the turn broke off. The cards reload
+ * whenever it changes.
  */
 export function pendingConfirmationSignalOf(
   messages: readonly UiMessage[],
@@ -110,6 +112,7 @@ export function pendingConfirmationSignalOf(
   for (const message of messages) {
     if (message.content?.includes(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
     parked += message.pendingConfirmationIds?.length ?? 0;
+    if (message.error) parked += 1;
     for (const part of message.parts ?? []) {
       if (part.kind === "tool_call" && part.resultLabel?.startsWith(PENDING_CONFIRMATION_RESULT_PREFIX)) parked += 1;
     }

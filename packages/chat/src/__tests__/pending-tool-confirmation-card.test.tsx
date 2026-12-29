@@ -238,6 +238,12 @@ describe("pendingConfirmationSignalOf", () => {
     expect(pendingConfirmationSignalOf([held, { ...held, id: "a3", pendingConfirmationIds: ["cipc_2", "cipc_3"] }])).toBe(3);
   });
 
+  // Such an end carries no confirmation ids, and a call may have stopped before it broke off.
+  it("counts a turn that ended in an error", () => {
+    const failed = { id: "a1", role: "assistant" as const, content: "", error: "The answer broke off." };
+    expect(pendingConfirmationSignalOf([failed])).toBe(1);
+  });
+
   it("still counts the held text and a held result label", () => {
     expect(pendingConfirmationSignalOf([{ id: "a1", role: "assistant", content: "pending_confirmation: parked" }])).toBe(1);
     expect(
