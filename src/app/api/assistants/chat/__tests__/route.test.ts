@@ -25,6 +25,7 @@ const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const claimAnswer = vi.fn();
+const checkAnswer = vi.fn();
 const endAnswer = vi.fn();
 /** The writers of an answer row that this endpoint called itself before cinatra#7964. */
 const appendAssistantTurn = vi.fn();
@@ -95,11 +96,12 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
 // cinatra#7964: the run of an answer claims its place and writes its end here.
-vi.mock("@/lib/assistant-answer-store", () => ({
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
   ANSWER_RENEW_MS: 3_000,
   CONVERSATION_SLOT: "conversation",
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
-  checkAnswer: async () => "go-on",
+  checkAnswer: (...a: unknown[]) => checkAnswer(...a),
   endAnswer: (...a: unknown[]) => endAnswer(...a),
   readAgain: (...a: unknown[]) => readAgain(...a),
   stopReading: (...a: unknown[]) => stopReading(...a),
@@ -183,7 +185,8 @@ beforeEach(() => {
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
-  endAnswer.mockResolvedValue(true);
+  checkAnswer.mockResolvedValue("go-on");
+  endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   appendAssistantTurn.mockReturnValue({ id: "turn-1" });
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
@@ -542,6 +545,28 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     vi.mocked(console.error).mockRestore();
   });
 
+  it.each<[string, () => void]>([
+    ["breaks", () => { throw new Error("the log cannot be read"); }],
+    ["ends early", () => {}],
+  ])("gives the page an end at once when its reading %s, and lets the answer go on without its place", async (_name, how) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    breaks = how;
+    let more = (): void => {};
+    runChatTurn.mockImplementation(async ({ send }: { send: (e: string, d: unknown) => void }) => {
+      await new Promise<void>((resolve) => { more = resolve; });
+      send("text", { content: "Later" });
+      send("done", {});
+    });
+    const body = readSse(await POST(chatReq({ ...question, answer })));
+    const open = new Promise<string>((resolve) => { setTimeout(resolve, 1_000, "still open"); });
+    expect(await Promise.race([body, open])).toContain('"type":"RUN_ERROR"');
+    expect(checkAnswer).toHaveBeenCalledWith("run-1", { renew: true, left: true });
+    expect(endAnswer).not.toHaveBeenCalled();
+    more();
+    await vi.waitFor(() => expect(endAnswer.mock.calls).toEqual([[expect.objectContaining({ reason: "done", left: true, content: expect.objectContaining({ content: "Later" }) })]]));
+    vi.mocked(console.error).mockRestore();
+  });
+
   it("asks for the answer under the page's own names, and always for the place of the conversation", async () => {
     await readSse(await POST(chatReq({ ...question, answer })));
     expect(claimAnswer.mock.calls.map(([asked]) => asked)).toEqual([expect.objectContaining({ ...answer, slot: "conversation" })]);
@@ -595,7 +620,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
 
   it("closes the response only when the end is stored, so that a page that saw it finds it", async () => {
     let store = (): void => {};
-    endAnswer.mockReturnValue(new Promise((resolve) => { store = () => resolve(true); }));
+    endAnswer.mockReturnValue(new Promise((resolve) => { store = () => resolve("done"); }));
     let closed = false;
     const body = readSse(await POST(chatReq({ ...question, answer }))).then((text) => { closed = true; return text; });
     await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());

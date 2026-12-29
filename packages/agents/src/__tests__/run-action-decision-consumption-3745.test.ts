@@ -250,7 +250,7 @@ const sha = createHash("sha256").update(source).digest("hex");
 const policy = { version: 1, contextId: "ctx", sourceSha256: sha, executedSourceSha256: sha, declarationSourceSha256: sha, source };
 const proofFor = (stepId: string) => ({ contextId: "ctx", stepId, executionAttemptId: "attempt-1",
   sourceSha256: sha, executedSourceSha256: sha, declarationSourceSha256: sha });
-const action = { toolName: "mail_send", packageName: "@cinatra-ai/email-connector", version: "1.2.3",
+const action = { toolName: "mail_send", packageName: "@example/postbox-connector", version: "1.2.3",
   installId: "install-1", digest: "d".repeat(64) };
 const input = (over: Record<string, unknown> = {}) => ({ orgId: "org-1", runId: "run-1",
   authority: { orgId: "org-1" }, proof: proofFor(SEND_STEP), action, ...over });

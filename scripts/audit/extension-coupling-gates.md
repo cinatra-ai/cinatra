@@ -138,8 +138,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `vendor-outside-system-name-in-core` for the outside system a connector
      declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
-     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
-     literal keys in type arguments, computed destructuring
+     deeper levels, spreads, imported objects, aliases, computed destructuring
      (`const { [id]: value } = NAME.inner`) and computed member names
      (`["inner"]`, `[-1]`), and a value assigned after the declaration.
 
@@ -2542,6 +2541,65 @@ only shrink. It was empty when the check landed.
   On a pull request's run the list is compared with the base through the floor
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
+
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+
+Core puts the approved item on the confirmation card. An agent whose run has a
+review does not show the text of that item a second time in a row of its own.
+The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
+every change. Findings at the pins are recorded in
+`scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
+may only shrink.
+
+- **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
+  commit, when the agent has a review (an InputMessageNode with a readable
+  artifact review). In it, all of the following, joined by the data edges as the
+  product reads them:
+  - a row of kind text, also without a kind, in `metadata.cinatra.publishRows` of
+    a step that declares `publishes: true`. Its input takes the output `text` of a
+    content read, with no step between;
+  - that read: a passthrough step whose `data` is an object with the tool
+    `artifact_content_read`, no `references`, and an `artifactId` that is one
+    placeholder and nothing else but spaces around it;
+  - the extract step that gives this `artifactId`. It is one of the whole steps in
+    `scripts/audit/card-content-row-gate.steps.json`: the query of the output and
+    the template that writes the text of the step, both character for character,
+    and the review's answer in the input of the template that the entry names.
+    They are the steps of the pinned agents that read one approved item. No query
+    and no template is parsed. An agent that changes one of them is named (see
+    below); its new step is added to that file when it gives the address of the
+    approved item.
+- **What is a finding.** Such a row. The agent removes it.
+- **Named and not judged.** A text or list row that takes `text` or `contents`
+  straight from a content read in another form is listed on the run as "not read
+  in this stage" and does not fail: an address from an extract step with another
+  query or another template, also one that differs in a space, or from another step
+  or a start value; an answer that takes another way into the extract step; an
+  `artifactId` that is more than one placeholder or is written
+  out; a batch (`references`); `data` written as text. A recorded item in such a
+  form stays on the list. A step is a content read by the value of the key `tool`
+  of its `data`, where the product takes the tool from; the name in an argument of
+  another tool does not count. A text that is JSON only once it is rendered is read
+  with a mark in place of each `{{ }}`, up to its first `}}`.
+- **Not seen in this stage.** A step whose `tool` is a template itself, whole or in
+  part, or whose `data` is a text that is no JSON object with these marks in it, for
+  example one with `{% if %}`, one with a `}}` inside an expression, or one that is
+  a single placeholder: it is no content read here, its row is not named, and
+  a recorded item of it counts as gone. A text that passes another step on its way to the
+  row. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run, and
+  the record of an
+  item (`artifacts_get`). A flow without a list of data edges, though the run
+  connects it by equal names. Rows of kind artifacts, and agents without a review
+  of their own.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
+  request's run the list is compared with the base through the floor base guard
+  (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
 
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 

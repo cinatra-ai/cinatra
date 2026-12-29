@@ -3,7 +3,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn() }));
-vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
+  ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
+}));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 
 vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
@@ -81,7 +84,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     vi.clearAllMocks();
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
-    store.endAnswer.mockResolvedValue(true);
+    store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   });
 
   it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {

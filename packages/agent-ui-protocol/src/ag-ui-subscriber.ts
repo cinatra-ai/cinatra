@@ -151,6 +151,9 @@ export type AgUiSubscribeOptions = {
   /** Called when the log does not keep the entry after which the reading goes on: events
    *  behind it can be missing (cinatra#7964). */
   onGap?: () => void;
+  /** How long Redis may take to reply to one question; after that the reading fails
+   *  (cinatra#7964). */
+  replyMs?: number;
   /** Kept for backwards compatibility with existing callers; ignored here. */
   redisUrl?: string;
 };
@@ -187,7 +190,7 @@ export async function* subscribeToAgUiEventsWithId(
 /** The run stream's options: those of the AG-UI subscriber it reads, each one honoured. */
 export type RunStreamSubscribeOptions = Pick<
   AgUiSubscribeOptions,
-  "signal" | "inactivityTimeoutMs" | "fromId" | "onGap"
+  "signal" | "inactivityTimeoutMs" | "fromId" | "onGap" | "replyMs"
 >;
 
 /** One item of a run's stream: an AG-UI event or one of the run's A2UI frames. */
@@ -219,6 +222,7 @@ async function* readRunStream(
     fromId: options.fromId,
     signal: options.signal,
     onGap: options.onGap,
+    replyMs: options.replyMs,
     inactivityMs,
     maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
   })) {
