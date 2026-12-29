@@ -137,9 +137,9 @@ export type MessageRoutingResult = {
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
-  /** Set when Cinatra was named in the chat of another assistant (cinatra#7877):
-   *  the turn request has to name it, because a request without a name goes to
-   *  the assistant of the chat. */
+  /** Set when Cinatra was named in the chat of another assistant, or where others take
+   *  part (cinatra#7877): the turn request has to name it, because one without a name
+   *  goes to the assistant of the chat and stops at a pause. */
   hostSelector?: string;
 };
 

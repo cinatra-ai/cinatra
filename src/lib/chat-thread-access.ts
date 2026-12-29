@@ -1,6 +1,7 @@
 import { DEFAULT_ASSISTANT_PACKAGE } from "@cinatra-ai/chat/chat-path-codec";
 import {
   classifyThreadContainerBind,
+  isMalformedPartialBinding,
   getAssistantThread,
   type AssistantThread,
   type ThreadContainer,
@@ -138,7 +139,8 @@ export function takesAssertedHome(
  * The home of a chat, or null when this person may not use it: then nobody answers,
  * whoever is named. The stored home counts. What the caller says counts only where this
  * turn may store it, and it has to be open to this person too. Every other chat without
- * a home, a team chat for one, is a chat of Cinatra.
+ * a home, a team chat for one, is a chat of Cinatra. One that is stored with a site and
+ * no assistant belongs to nobody.
  */
 export async function homeOfChat(
   thread: AssistantThread | null,
@@ -146,6 +148,8 @@ export async function homeOfChat(
   actor: { userId: string; orgId: string | null },
   resolveHome: typeof resolveChatContainerForCurrentActor,
 ): Promise<ThreadContainer | null> {
+  // A site without an assistant is no home, and not the state of having none either.
+  if (thread && isMalformedPartialBinding(thread)) return null;
   const named = asserted ? await resolveHome(asserted) : null;
   if (named && !named.ok) return null;
   if (thread?.assistantPackage) {

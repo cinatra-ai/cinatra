@@ -797,7 +797,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   });
   const answering = await whoAnswers(asserted ? { assistantPackage: asserted.assistantPackage, instanceId: asserted.instanceId ?? null } : null);
   const shown = parsed.data.shownAssistant?.trim().toLowerCase();
-  if (!answering || (shown !== undefined && shown !== (answering.handle?.toLowerCase() ?? CINATRA_SELECTOR))) {
+  if (!answering || (shown !== undefined && shown !== (answering.assistant?.handle.toLowerCase() ?? CINATRA_SELECTOR))) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
@@ -850,7 +850,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // so a recovered turn keeps its attribution (cinatra#2823 round 3). Stays null
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
-  if (answering.handle === undefined) {
+  if (answering.assistant === null) {
     runProducer = (send, signal, turnIdentity) =>
       runChatTurn({
         messages,
@@ -872,31 +872,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
       });
   } else {
-    const { handle } = answering;
-    const resolvedHandles = await resolveAssistantHandles([handle]);
-    const assistantUserId = resolvedHandles.get(handle);
-    if (!assistantUserId) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
-    // AC#3 audience closure (cinatra#1875 W2). The picker surfaces the caller's
-    // audience-visible set (the W1 reader); the chosen handle is re-resolved
-    // actor+audience-scoped HERE so a forged out-of-audience selection 404-hides
-    // instead of dispatching. The built-in @cinatra is always visible (the reader
-    // unions it); an installed assistant is gated by its audience grants.
-    if (
-      !(await isSelectedAssistantVisible(
-        assistantUserId,
-        sessionSelectorCaller(userId, sessionOrgId, platformRole),
-      ))
-    ) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
-    const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle });
-    if (!resolved.ok) {
-      return Response.json({ error: "Assistant not found" }, { status: 404 });
-    }
+    // Resolved for this person where it was decided who answers.
+    const { assistantUserId, runtimeConfig } = answering.assistant;
     producerAssistantUserId = assistantUserId;
-    const runtimeConfig = resolved.runtimeConfig;
     runProducer = (send, signal, turnIdentity) =>
       runAssistantTurn(runtimeConfig, {
         messages,
@@ -932,10 +910,11 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container: answering.home,
-    // Only the stored thread counts by now: a home that could not be stored is none.
+    // The whole decision again. Only the stored thread counts by now: a home that could
+    // not be stored is none.
     stillAnswers: async () => {
       const now = await whoAnswers(null);
-      return now !== null && now.handle === answering.handle;
+      return now !== null && now.assistant?.assistantUserId === answering.assistant?.assistantUserId;
     },
   });
 }

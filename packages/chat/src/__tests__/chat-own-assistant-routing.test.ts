@@ -99,7 +99,9 @@ describe("a name counts for its own message", () => {
   it("the second assistant answers its message, the next one goes back to the chat's own", async () => {
     const named = await route("@helper look at this");
     expect(turnSelector(named)).toBe("helper");
-    expect(turnSelector(await route("and now?"))).toBeUndefined();
+    const next = await route("and now?");
+    expect(next.hostRuntimeMention?.assistantUserId).toBe("id-own");
+    expect(turnSelector(next)).toBeUndefined();
   });
 
   it("Cinatra answers when it is named, and the request says so", async () => {
@@ -111,6 +113,13 @@ describe("a name counts for its own message", () => {
 
   it("the request stays as it was when Cinatra is named in its own chat", async () => {
     expect(turnSelector(await route("@cinatra hi", { ownAssistant: null }))).toBeUndefined();
+  });
+
+  it("the request names Cinatra where others take part, so its pause does not stop it there", async () => {
+    // red-first-expect: is not a function
+    const r = await route("@cinatra hi", { ownAssistant: null, broadcastContext: participants(["id-second"], ["cinatra"]) });
+    expect(turnSelector(r)).toBe("cinatra");
+    expect(r.shouldCallLlm).toBe(true);
   });
 });
 

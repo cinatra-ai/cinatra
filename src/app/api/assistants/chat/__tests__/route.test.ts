@@ -83,7 +83,9 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  isMalformedPartialBinding: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).isMalformedPartialBinding,
+  listPausedParticipants: () => [],
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -264,7 +266,8 @@ describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", 
     );
     expect(res.status).toBe(200);
     expect(runAssistantTurn).toHaveBeenCalledTimes(1);
-    expect(isSelectedAssistantVisible).toHaveBeenCalledTimes(1);
+    // When the turn comes in, and again right before it is stored.
+    expect(isSelectedAssistantVisible).toHaveBeenCalledTimes(2);
   });
 });
 

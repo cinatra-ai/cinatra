@@ -222,8 +222,11 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
         activeHandle: pushMentions[pushMentions.length - 1]?.handle ?? CINATRA_HANDLE,
         ...(pushMentions.length > 0 ? { externalMentions: pushMentions } : {}),
         ...(cinatra.assistantUserId ? { hostAssistantUserId: cinatra.assistantUserId } : {}),
-        // Without a name the server would take the assistant of the chat.
-        ...(ownAssistant ? { hostSelector: CINATRA_HANDLE } : {}),
+        // Without a name the server would take the assistant of the chat, or stop at a
+        // pause of Cinatra, which counts where others take part.
+        ...(ownAssistant || pushMentions.length > 0 || broadcastContext?.taggedAssistantUserIds.length
+          ? { hostSelector: CINATRA_HANDLE }
+          : {}),
       };
     }
 

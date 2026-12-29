@@ -1015,7 +1015,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra is named only in the chat of another assistant (`turnSelector`).
+    // @cinatra is named only where the server needs the name (`turnSelector`).
     const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse

@@ -88,6 +88,13 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   classifyThreadContainerBind: (
     (await importOriginal()) as typeof import("@/lib/assistant-thread-store")
   ).classifyThreadContainerBind,
+  isMalformedPartialBinding: (
+    (await importOriginal()) as typeof import("@/lib/assistant-thread-store")
+  ).isMalformedPartialBinding,
+  // The stored conversation: who takes part, and who is paused.
+  reconstructThreadPayload: (id: string) => ({
+    taggedAssistantUserIds: takingPart, pausedParticipants: listPausedParticipants(id),
+  }),
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   listPausedParticipants: (id: string) => listPausedParticipants(id),
@@ -141,6 +148,7 @@ import { POST } from "../route";
 
 const LOCAL = "@acme/helper-assistant";
 const REMOTE = "@cinatra-ai/wordpress-assistant";
+let takingPart: string[] = [];
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
 
 function entry(
@@ -172,6 +180,7 @@ const turn = { threadId: THREAD_ID, messages: [{ role: "user" as const, content:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  takingPart = [];
   listPausedParticipants.mockReturnValue([]);
   getAuthSession.mockResolvedValue({
     user: { id: "user-1" },
@@ -438,7 +447,7 @@ describe("the assistant that answers a turn", () => {
   });
 
   it("is nobody when the pause is stored while the turn is being prepared", async () => {
-    const pausesDuring = (step: typeof resolveAssistantRuntimeConfigByPrincipal | typeof bindThreadContainerIfUnbound) => {
+    const pausesDuring = (step: typeof describeLlmRuntimeUnavailability | typeof bindThreadContainerIfUnbound) => {
       listPausedParticipants.mockReturnValue([]);
       const does = step.getMockImplementation() as (...a: unknown[]) => unknown;
       step.mockImplementationOnce((...a: unknown[]) => {
@@ -448,7 +457,7 @@ describe("the assistant that answers a turn", () => {
     };
     stored({ assistantPackage: LOCAL });
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-1", teamId: null });
-    for (const step of [resolveAssistantRuntimeConfigByPrincipal, bindThreadContainerIfUnbound]) {
+    for (const step of [describeLlmRuntimeUnavailability, bindThreadContainerIfUnbound]) {
       pausesDuring(step);
       expect((await run(turn)).status).toBe(404);
     }
@@ -456,9 +465,71 @@ describe("the assistant that answers a turn", () => {
     expect(runAssistantTurn).not.toHaveBeenCalled();
     expect(appendAssistantTurn).not.toHaveBeenCalled();
     // The pause does not hold for a turn that names the assistant.
-    pausesDuring(resolveAssistantRuntimeConfigByPrincipal);
+    pausesDuring(describeLlmRuntimeUnavailability);
     expect((await run({ ...turn, assistant: "helper" })).status).toBe(200);
     expect(answeredBy()).toBe("au-helper");
+  });
+
+  describe("where others take part and Cinatra would answer", () => {
+    const card = { chatContainer: { assistantPackage: LOCAL }, boundCard: { refs: ["ref-1"], focused: null } };
+    it.each<[string, string, string, Record<string, unknown>]>([
+      ["a chat of Cinatra", "cinatra", DEFAULT_ASSISTANT_PACKAGE, {}],
+      ["a chat of Cinatra, paused as its principal", "au", DEFAULT_ASSISTANT_PACKAGE, {}],
+      ["a chat of an outside assistant", "cinatra", REMOTE, {}],
+      ["a chat with a waiting card", "cinatra", LOCAL, card],
+    ])("is nobody once Cinatra is paused, before the turn and while it is prepared, unless it is named: %s", async (_where, paused, assistantPackage, over) => {
+      readVisibleRegistry.mockResolvedValue([
+        entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own,
+        entry({ packageName: REMOTE, assistantUserId: "au-remote", delivery: "webhook" }),
+      ]);
+      stored({ assistantPackage });
+      readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-1", teamId: null });
+      takingPart = ["au-second"];
+      const pausedMeanwhile = () => describeLlmRuntimeUnavailability.mockImplementationOnce(async () => {
+        listPausedParticipants.mockReturnValue([paused]);
+        return null;
+      });
+      pausedMeanwhile();
+      expect((await run({ ...turn, ...over })).status, "meanwhile").toBe(404);
+      expect((await run({ ...turn, ...over })).status, "before").toBe(404);
+      expect(runChatTurn).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      expect((await run({ ...turn, ...over, assistant: "cinatra" })).status, "named").toBe(200);
+      // Another one's pause is not Cinatra's, and alone Cinatra answers.
+      listPausedParticipants.mockReturnValue(["au-second"]);
+      expect((await run({ ...turn, ...over })).status, "another one").toBe(200);
+      listPausedParticipants.mockReturnValue([paused]);
+      takingPart = [];
+      expect((await run({ ...turn, ...over })).status, "alone").toBe(200);
+      expect(runChatTurn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it("is not the named one when this person may not use it any more once the turn is prepared", async () => {
+    stored({});
+    const named = { ...turn, assistant: "helper" };
+    const meanwhile = (change: () => void) => describeLlmRuntimeUnavailability.mockImplementationOnce(async () => (change(), null));
+    for (const change of [
+      () => isSelectedAssistantVisible.mockResolvedValue(false),
+      () => resolveAssistantHandles.mockResolvedValue(new Map()),
+      // The name belongs to another assistant by now.
+      () => resolveAssistantHandles.mockResolvedValue(new Map([["helper", "au-other"]])),
+      () => resolveAssistantRuntimeConfigByPrincipal.mockResolvedValue({ ok: false }),
+    ]) {
+      isSelectedAssistantVisible.mockResolvedValue(true);
+      resolveAssistantHandles.mockResolvedValue(new Map([["helper", "au-helper"]]));
+      meanwhile(change);
+      expect((await run(named)).status, String(change)).toBe(404);
+    }
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "cinatra", "helper"])("is nobody in a chat that is stored with a site and no assistant, when the turn names %s", async (assistant) => {
+    stored({ instanceId: "site-1" });
+    expect((await run({ ...turn, ...(assistant ? { assistant } : {}) })).status).toBe(404);
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(runAssistantTurn).not.toHaveBeenCalled();
   });
 
   it("is not chosen by what the page shows: a pause still counts", async () => {

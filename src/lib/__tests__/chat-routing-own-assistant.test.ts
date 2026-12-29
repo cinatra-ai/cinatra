@@ -43,6 +43,7 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   listPausedParticipants: (id: string) => (id === "th-1" ? storedPause : []),
   listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
   reconstructThreadPayload: vi.fn(),
+  isMalformedPartialBinding: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).isMalformedPartialBinding,
   classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
@@ -160,6 +161,12 @@ describe("in a stored chat whose site this person may not use any more", () => {
     delivery = "webhook";
     expect(await resolveMessageRouting(text, "th-1")).toEqual({ shouldCallLlm: true });
   });
+});
+
+it.each(["hi", "@acme hi", "@cinatra hi"])("a chat that is stored with a site and no assistant tells nobody about '%s'", async (text) => {
+  // red-first-expect: to deeply equal
+  getAssistantThread.mockReturnValue(stored(null, "site-1"));
+  expect(await resolveMessageRouting(text, "th-1")).toEqual({ shouldCallLlm: true });
 });
 
 describe("when the assistant that the page names as the home of the chat is closed to this person", () => {
