@@ -101,8 +101,9 @@ export async function resolveAgentRunMcpActor(input: {
   sourceType?: string | null;
   // Returns the actor IDENTITY (no `oboCeiling`): the scope-ceiling chain is not
   // known here — it is re-derived from the run's locked template anchor and
-  // attached by the mint path (llm-bridge route / context-route-io) after a
-  // containment check, before the token is issued. Omit keeps this resolver's
+  // attached by the mint path (llm-bridge route) after a containment check,
+  // before the token is issued; the context routes take the chain saved with
+  // the run. Omit keeps this resolver's
   // single responsibility (live identity + platform-role) intact.
 }): Promise<Omit<AgentRunMcpActor, "oboCeiling"> | null> {
   if (!input.runBy || !input.orgId || !input.runId) return null;

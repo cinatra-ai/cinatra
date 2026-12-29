@@ -9,7 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
-import { readProjectGrantsForUser, readTeamsForUser } from "@/lib/better-auth-db";
+import { readProjectGrantsForUserInOrg, readTeamsForUser } from "@/lib/better-auth-db";
 import { actorContextFromMcpRequest } from "../auth-policy";
 
 // ---------------------------------------------------------------------------
@@ -23,7 +23,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => [{ id: "team-1", name: "Team One" }]),
-  readProjectGrantsForUser: vi.fn(async () => []),
+  readProjectGrantsForUserInOrg: vi.fn(async () => []),
   readUserIsPlatformAdmin: vi.fn().mockResolvedValue(false),
 }));
 
@@ -62,7 +62,7 @@ describe("actorContextFromMcpRequest", () => {
     const actor = { userId: "user-1", source: "ui" } as unknown as PrimitiveActorContext;
     const result = await ownCall(actor);
 
-    expect(resolveActorGrantsForUserInOrg).toHaveBeenCalledWith("user-1", "org-1");
+    expect(resolveActorGrantsForUserInOrg).toHaveBeenCalledWith("user-1", "org-1", undefined, readProjectGrantsForUserInOrg);
     expect(result).toMatchObject({ ...GRANTS, organizationId: "org-1", projectIds: ["proj-1"] });
   });
 
@@ -73,7 +73,7 @@ describe("actorContextFromMcpRequest", () => {
 
     expect(resolveActorGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(readTeamsForUser).not.toHaveBeenCalled();
-    expect(readProjectGrantsForUser).not.toHaveBeenCalled();
+    expect(readProjectGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(result.teamIds).toBeUndefined();
     expect(result.projectIds).toBeUndefined();
   });
@@ -84,7 +84,7 @@ describe("actorContextFromMcpRequest", () => {
 
     expect(resolveActorGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(readTeamsForUser).not.toHaveBeenCalled();
-    expect(readProjectGrantsForUser).not.toHaveBeenCalled();
+    expect(readProjectGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(result.teamIds).toBeUndefined();
     expect(result.projectIds).toBeUndefined();
   });
@@ -161,7 +161,7 @@ describe("actorContextFromMcpRequest", () => {
       actorContextFromMcpRequest(actor, "org-1"));
     expect(resolveActorGrantsForUserInOrg).not.toHaveBeenCalled();
     expect(readTeamsForUser).toHaveBeenCalledWith("user-1", "org-1");
-    expect(readProjectGrantsForUser).toHaveBeenCalledWith("user-1", "org-1", { teamIds: ["team-1"] });
+    expect(readProjectGrantsForUserInOrg).toHaveBeenCalledWith("user-1", "org-1", { teamIds: ["team-1"] });
     expect(result.teamRoles).toBeUndefined();
   });
 });

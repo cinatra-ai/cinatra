@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -330,6 +331,8 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-29": [
     "connector.undeclared-skill",
+    "flow.catch-node-or-reserved-name",
+    "flow.environment-placeholder",
   ],
 });
 
@@ -1724,6 +1727,43 @@ export function programFileInAgentFindings(pkg, shipped) {
       ),
     )
     .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+}
+
+/** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
+export const AGENT_FLOW_RULES = Object.freeze({
+  "OAS-RUNTIME-017": "flow.environment-placeholder",
+  "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
+});
+
+/**
+ * What the app refuses in the flow document of an agent package (cinatra#7020),
+ * as warnings: the installation still refuses it by the same functions. A
+ * package of another kind, one without the document (an assistant) and a
+ * document that is no JSON object give nothing here; the manifest rules judge
+ * those. A finding of one component names its place as `item`.
+ * @param {any} pkg
+ * @param {readonly string[]} files
+ * @param {(rel: string) => string} readText
+ */
+export function agentFlowFindings(pkg, files, readText) {
+  if (kindOf(pkg) !== "agent") return [];
+  return AGENT_DEFINITION_PATHS.filter((rel) => files.includes(rel)).flatMap((rel) => {
+    const text = readText(rel);
+    let document;
+    try {
+      document = JSON.parse(text);
+    } catch (err) {
+      if (err instanceof SyntaxError) return [];
+      throw err;
+    }
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
+    // The placeholders of the file's text and of the parsed document, as the compile reads both: a
+    // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
+    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+      ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      severity: "advisory",
+    }));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3205,7 +3245,9 @@ const DISPOSITION_KEYS = new Set([
   "sensitivity",
   "mutability",
 ]);
-const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
+const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "coreRecord", "dispositions", "schema"]);
+// Mirrors CORE_RECORD_KINDS (claims.ts, cinatra#8061).
+export const CORE_RECORD_KINDS = Object.freeze(["dashboard"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
@@ -3359,6 +3401,14 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
       errors.push(
         p(`objectTypes claim '${entry.type}': 'claim' must be 'dedicated' or 'default'`),
       );
+    }
+    if (entry.coreRecord !== undefined) {
+      if (!CORE_RECORD_KINDS.includes(entry.coreRecord)) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord names ${JSON.stringify(entry.coreRecord)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`));
+      }
+      if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord may only be declared on a type this package owns`));
+      }
     }
     if (entry.dispositions !== undefined) {
       const d = entry.dispositions;

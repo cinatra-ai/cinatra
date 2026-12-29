@@ -67,6 +67,10 @@ function answer(sql: string, values: string[]): Array<Record<string, unknown>> {
     if (db.projectReads === 2) named("the organization's projects");
     return PROJECTS.filter((p) => has(p.owner)).map((p) => ({ projectId: p.id, ownerLevel: p.level, ownerId: p.owner }));
   }
+  const bound = text.includes("organizationid = $");
+  if (text.includes("select tm.teamid")) {
+    return (person?.teams ?? []).filter((t) => !bound || has(t.org)).map((t) => ({ teamId: t.id }));
+  }
   if (text.includes("teammember") && text.includes("join")) {
     named("teams");
     return (person?.teams ?? []).filter((t) => has(t.org)).map((t) => ({ id: t.id, name: t.id, role: t.role, teamId: t.id }));
@@ -77,7 +81,7 @@ function answer(sql: string, values: string[]): Array<Record<string, unknown>> {
       named("organization role");
       return Object.entries(person?.orgs ?? {}).filter(([org]) => has(org)).map(([, role]) => ({ role }));
     }
-    return Object.keys(person?.orgs ?? {}).map((organizationId) => ({ organizationId }));
+    return Object.keys(person?.orgs ?? {}).filter((org) => !bound || has(org)).map((organizationId) => ({ organizationId }));
   }
   if (/from (public\.)?user/.test(text)) return [{ role: "user" }];
   if (text.includes("role_grant")) return [];
@@ -195,6 +199,17 @@ describe("a person's own call", () => {
       platformRole: "member", orgRole, teamIds, teamRoles, projectGrants, roleNames: [],
     });
     expect(now).toEqual(await onPage("cem"));
+  });
+
+  it("a page also lists the projects of the person's other organization, a tool call has those of its own", async () => {
+    PROJECTS.push({ id: "p-office", level: "organization", owner: "office" });
+    try {
+      expect((await onPage("ada")).projectIds).toEqual(["p-art", "p-office", "p-studio"]);
+      expect((await throughTool("ada")).projectIds).toEqual(["p-art", "p-studio"]);
+      expect((await throughTool("ada", { frame: { delegatedActor: inChat("bea") } })).projectIds).toEqual(["p-art", "p-studio"]);
+    } finally {
+      PROJECTS.pop();
+    }
   });
 
   it("has the organization role of the organization it acts in, and none in another one", async () => {

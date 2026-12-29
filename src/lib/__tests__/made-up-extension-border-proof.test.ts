@@ -826,6 +826,7 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readOrgsWithTeamsForUser: async () => [],
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  readProjectGrantsForUserInOrg: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
 

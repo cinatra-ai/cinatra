@@ -53,7 +53,7 @@ vi.mock("@/lib/auth-session", () => ({
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn().mockResolvedValue([]),
   readProjectsForUser: vi.fn().mockResolvedValue([]),
-  readProjectGrantsForUser: vi.fn().mockResolvedValue([]),
+  readProjectGrantsForUserInOrg: vi.fn().mockResolvedValue([]),
 }));
 
 // Stub all other heavy deps that get pulled in via the handler module
