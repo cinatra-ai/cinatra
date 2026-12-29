@@ -4,7 +4,7 @@
  *
  *   pnpm exec vitest run src/lib/blog/__tests__/publish-artifact-read-contract.test.ts
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
@@ -52,7 +52,7 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
   // path which uses the same shape.
   it("the post-body materializer keeps its writer; its reader had no caller left and is gone", async () => {
     const module = await import("@/lib/blog-post-artifact-materializer");
-    // red-first-expect: to deeply equal [ 'materializeBlogPostBodyArtifact' ]
+    // red-first-expect: expected [ '../index.ts' ] to deeply equal []
     expect(Object.keys(module)).toEqual(["materializeBlogPostBodyArtifact"]);
     expect(typeof module.materializeBlogPostBodyArtifact).toBe("function");
   });
@@ -72,13 +72,10 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
   });
 
   // cinatra#4862: the blog plugin definition (src/lib/blog/plugin/definition)
-  // had no importer and is deleted; its barrel export went with it.
-  it("the src/lib/blog/plugin/definition module is gone and not re-exported", () => {
-    const path = fileURLToPath(new URL("../plugin/definition.ts", import.meta.url));
-    expect(existsSync(path)).toBe(false);
-    const indexPath = fileURLToPath(new URL("../index.ts", import.meta.url));
-    const indexText = readFileSync(indexPath, "utf8");
-    expect(indexText.includes("contentBlogPlugin")).toBe(false);
+  // had no importer and is deleted; its barrel export and later the barrel went with it.
+  it("the src/lib/blog/plugin/definition module and the index file of the folder are gone", () => {
+    const modules = ["../plugin/definition.ts", "../index.ts"];
+    expect(modules.filter((name) => existsSync(fileURLToPath(new URL(name, import.meta.url))))).toEqual([]);
   });
 
   it("readBlogImageArtifactBytes is exported; WP image upload still flows through it", async () => {

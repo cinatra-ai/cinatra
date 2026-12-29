@@ -58,17 +58,6 @@ export async function startBlogPostDraftGeneration(_input: {
   );
 }
 
-export async function readBlogPostsProjectGenerationState(projectId: string) {
-  const project = await readBlogPostsProjectById(projectId);
-  return {
-    ideaGeneration: project?.ideaGeneration ?? getDefaultBlogPostIdeaGenerationState(),
-    postGeneration: project?.postGeneration ?? getDefaultBlogPostDraftGenerationState(),
-    imageGeneration: project?.imageGeneration ?? getDefaultBlogPostImageGenerationState(),
-    wordpressDraftGeneration: project?.wordpressDraftGeneration ?? getDefaultBlogPostWordPressDraftState(),
-    linkedinDraftGeneration: project?.linkedinDraftGeneration ?? getDefaultBlogPostLinkedInDraftState(),
-  };
-}
-
 // RETIRED. Text job 5 (`BLOG_POST_LINKEDIN_DRAFT_CREATION`) is replaced by
 // `blog-linkedin-writer-agent` (`linkedin_flow`). The BullMQ constant, worker
 // case, and `generateLinkedInPostDraftWithOpenAI` callsite are deleted; the

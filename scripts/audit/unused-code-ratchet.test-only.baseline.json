@@ -1282,11 +1282,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/generation.ts",
-      "readBlogPostsProjectGenerationState"
-    ],
-    [
-      "exports",
       "src/lib/blog/integration/asset-blog-backfill.ts",
       "isSafeReconcileType"
     ],
@@ -2264,16 +2259,6 @@
       "types",
       "src/lib/authz/resource-ref.ts",
       "ProjectRefinementTarget"
-    ],
-    [
-      "types",
-      "src/lib/blog/application/use-cases.ts",
-      "BlogContentUseCases"
-    ],
-    [
-      "types",
-      "src/lib/blog/mcp/client/deterministic-client.ts",
-      "DeterministicBlogContentClient"
     ],
     [
       "types",

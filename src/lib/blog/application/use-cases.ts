@@ -159,5 +159,3 @@ export function createBlogContentUseCases(
     },
   };
 }
-
-export type BlogContentUseCases = ReturnType<typeof createBlogContentUseCases>;

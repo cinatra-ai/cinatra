@@ -20,7 +20,6 @@
   ],
   "recorded": [
     {"file": "src/lib/blog/generation.ts", "imports": ["requireWordPressContentClient"], "issue": "cinatra#4863"},
-    {"file": "src/lib/blog/index.ts", "imports": ["deleteWordPressDraft"], "issue": "cinatra#4863"},
     {"file": "src/lib/blog/integration/blog-content-adapters.ts", "imports": ["deleteWordPressDraft"], "issue": "cinatra#4863"},
     {"file": "src/lib/blog/wordpress.ts", "imports": ["invokeConnectorInstanceTool", "requireWordPressContentClient"], "issue": "cinatra#4863"},
     {"file": "src/lib/pm-integration-providers.ts", "imports": ["PM_PROVIDER_CAPABILITY", "PmConnector", "PmTaskState", "listPmProviders", "lookupPmProvider"], "issue": "cinatra#7957"},

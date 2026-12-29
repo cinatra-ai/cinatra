@@ -8,8 +8,6 @@ import {
 } from "@cinatra-ai/mcp-client";
 import { createBlogContentPrimitiveHandlers } from "../handlers";
 
-export type DeterministicBlogContentClient = ReturnType<typeof createDeterministicBlogContentClient>;
-
 export function createDeterministicBlogContentClient(input: {
   actor: PrimitiveActorContext;
   transport?: PrimitiveTransport;
