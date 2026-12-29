@@ -1,5 +1,6 @@
 // cinatra#8164. A role or a finding source in core that is made of the words of one package's name.
 import typescript from "typescript";
+import { KIND_SUFFIX_RE } from "./pack-leaf-reading.mjs";
 
 const ts = typescript;
 
@@ -12,7 +13,7 @@ export const ROLE_VALUE_RULE = "role-value-named-after-pack";
 const LISTS = new Set(["KnownAgentRole", "CoreFindingSource", "OptionalExtensionRole", "ReviewFindingSource", "ReviewLaneSource"]);
 
 /** A variable that lists roles or finding sources as values, such as `CORE_REPAIRABLE_PRODUCED_ROLES`. */
-const LIST_NAME_RE = /(?:^|_)(?:ROLES|SOURCES)$/;
+const LIST_NAME_RE = /(?:^|_)(ROLES|SOURCES)$/;
 
 /** The functions that find an extension by a role, which is their first argument. */
 const CALLS = new Set([
@@ -39,6 +40,17 @@ export function packagesOfRoleName(name, packs) {
       return words.every((word) => held.includes(word)) && (words.length > 2 || held.length === words.length);
     })
     .sort();
+}
+
+/** The packages whose own words `name` consists of: the words of the short name without the word for its kind.
+ *  They have to be two at least, and `name` must have no other word: `maple-notes` for `maple-notes-agent`. */
+export function packagesOfRoleNameWithoutKind(name, packs) {
+  const held = new Set(wordsOf(name));
+  return [...packs].filter((pack) => {
+    const kind = KIND_SUFFIX_RE.exec(pack)?.[1];
+    const own = new Set(wordsOf(pack.replace(/^@[^/]+\//, "")).filter((word) => word !== kind));
+    return kind !== undefined && own.size > 1 && own.size === held.size && [...own].every((word) => held.has(word));
+  });
 }
 
 /** The value without parentheses, `as`, `satisfies`, `<T>` and `!`. */
@@ -70,35 +82,61 @@ function listedStrings(value) {
   return wraps ? listedStrings(at.arguments?.[0]) : [];
 }
 
-/** The name of the function that a call names, plainly or as a method. */
-function calleeName(call) {
+/** The other names that the imports and the taken apart objects of a file give: `{ findAgentRole as find }`, `{ findAgentRole: find }`. */
+function otherNames(source) {
+  const names = new Map();
+  (function visit(node) {
+    if ((ts.isImportSpecifier(node) || ts.isBindingElement(node)) && node.propertyName && ts.isIdentifier(node.name)) names.set(node.name.text, node.propertyName.text);
+    ts.forEachChild(node, visit);
+  })(source);
+  return names;
+}
+
+/** The name of the function that a call names, plainly, under another name or as a method. */
+function calleeName(call, renamed) {
   const callee = plain(call.expression);
-  return (ts.isIdentifier(callee) ? callee : ts.isPropertyAccessExpression(callee) ? callee.name : null)?.text;
+  if (ts.isIdentifier(callee)) return renamed.get(callee.text) ?? callee.text;
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
 }
 
 /** The names that one node writes in a type of LISTS or hands to a function of CALLS. */
-function roleNames(node) {
+function roleNames(node, renamed) {
   if (ts.isTypeAliasDeclaration(node)) return LISTS.has(node.name.text) ? stringMembers(node.type) : [];
-  return ts.isCallExpression(node) && CALLS.has(calleeName(node)) ? plainString(node.arguments[0]) : [];
+  return ts.isCallExpression(node) && CALLS.has(calleeName(node, renamed)) ? plainString(node.arguments[0]) : [];
 }
 
-/** The names that one node writes as a value: in a list, as a source, or handed to `restampLaneSource`. */
-function roleValues(node) {
-  if (ts.isCallExpression(node)) return calleeName(node) === "restampLaneSource" ? plainString(node.arguments[1]) : [];
-  if (ts.isVariableDeclaration(node)) return ts.isIdentifier(node.name) && LIST_NAME_RE.test(node.name.text) ? listedStrings(node.initializer) : [];
-  if (!ts.isPropertyAssignment(node) || !(ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name))) return [];
-  if (node.name.text === "source") return plainString(node.initializer);
-  return node.name.text === "producedTypes" ? listedStrings(node.initializer) : [];
+/** The names that one node writes as a value in a list of roles. */
+function listedRoles(node) {
+  if (ts.isVariableDeclaration(node)) return ts.isIdentifier(node.name) && LIST_NAME_RE.exec(node.name.text)?.[1] === "ROLES" ? listedStrings(node.initializer) : [];
+  return propertyName(node) === "producedTypes" ? listedStrings(node.initializer) : [];
+}
+
+/** The names that one node writes as a finding source: in a list, as a property, or handed to `restampLaneSource`. */
+function sourceValues(node, renamed) {
+  if (ts.isCallExpression(node)) return calleeName(node, renamed) === "restampLaneSource" ? plainString(node.arguments[1]) : [];
+  if (ts.isVariableDeclaration(node)) return ts.isIdentifier(node.name) && LIST_NAME_RE.exec(node.name.text)?.[1] === "SOURCES" ? listedStrings(node.initializer) : [];
+  return propertyName(node) === "source" ? plainString(node.initializer) : [];
+}
+
+/** The name of a property with a value, unless it stands in brackets. */
+function propertyName(node) {
+  return ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) ? node.name.text : undefined;
 }
 
 /** Every role and finding source of one file that is made of the words of a package of `packs`. */
 export function scanRoleNames(source, { packs, occurrenceDetail }) {
   const counts = new Map();
   const findings = [];
+  const renamed = otherNames(source);
   function visit(node) {
-    const names = [...roleNames(node).map((at) => [ROLE_NAME_RULE, at]), ...roleValues(node).map((at) => [ROLE_VALUE_RULE, at])];
-    for (const [rule, at] of names) {
-      const owners = packagesOfRoleName(at.text, packs);
+    // A value that says where something came from is often plain words, so it is read with the kind only.
+    const names = [
+      ...roleNames(node, renamed).map((at) => [ROLE_NAME_RULE, at, true]),
+      ...listedRoles(node).map((at) => [ROLE_VALUE_RULE, at, true]),
+      ...sourceValues(node, renamed).map((at) => [ROLE_VALUE_RULE, at, false]),
+    ];
+    for (const [rule, at, isRole] of names) {
+      const owners = [...new Set([...packagesOfRoleName(at.text, packs), ...(isRole ? packagesOfRoleNameWithoutKind(at.text, packs) : [])])].sort();
       if (owners.length === 0) continue;
       findings.push({
         rule,

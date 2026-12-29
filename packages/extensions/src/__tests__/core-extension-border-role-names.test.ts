@@ -82,6 +82,14 @@ describe("where a role is read", () => {
     }
   });
 
+  it.each([
+    ["an import", 'import { other, findAgentRole as find } from "made-up";'],
+    ["a taken apart module", 'const { findAgentRole: find } = await import("made-up");'],
+  ])("in a call of one of the functions that %s gives another name", (_, line) => {
+    expect(found(`${line}\nfind("agent-maple-notes");\nfind?.(\`agent-reed\` as Role);`)).toEqual([`2 ${NOTES}`, "3 agent-reed (@example-org/reed-agent)"]);
+    expect(found(`${line.replaceAll("findAgentRole", "restampLaneSource")}\nfind(findings, "agent-maple-notes");`)).toEqual([`2 ${NOTES} [value]`]);
+  });
+
   it("in the second argument of restampLaneSource", () => {
     expect(found('restampLaneSource(findings, "agent-maple-notes");\nlanes.restampLaneSource("agent-reed", more);')).toEqual([`1 ${NOTES} [value]`]);
   });
@@ -115,6 +123,9 @@ describe("where a role is read", () => {
     ["a member of an object in the type", 'type KnownAgentRole = { name: "agent-maple-notes" };'],
     ["a member of the type that is no string", "type KnownAgentRole = null | undefined | true | 1 | Other;"],
     ["another function", 'madeUp("agent-maple-notes");'],
+    ["another function under another name", 'import { madeUp as find } from "made-up";\nfind("agent-maple-notes");'],
+    ["a method with that name", 'import { findAgentRole as find } from "made-up";\nlist.find("agent-maple-notes");'],
+    ["a method in brackets", 'roles["findAgentRole"]("agent-maple-notes");'],
     ["a second argument", 'requireAgentRole(role, "agent-maple-notes");'],
     ["no argument", "requireAgentRole();"],
     ["a joined string", 'requireAgentRole("agent-" + "maple-notes");'],
@@ -129,7 +140,7 @@ describe("where a role is read", () => {
     ["a comment", '// requireAgentRole("agent-maple-notes")'],
   ])("not in %s", (_, line) => {
     // The role below shows that the same file is read.
-    expect(found(`${line}\nrequireAgentRole("agent-reed");`)).toEqual(["2 agent-reed (@example-org/reed-agent)"]);
+    expect(found(`${line}\nrequireAgentRole("agent-reed");`)).toEqual([`${line.split("\n").length + 1} agent-reed (@example-org/reed-agent)`]);
   });
 
   it("not in a test, a generated file or outside the product code", () => {
@@ -155,11 +166,29 @@ describe("which name is reported", () => {
     ["skill-fern-draft", "skill-fern-draft-skill"],
   ])("%s is made of the words of %s", (role, owner) => expect(owners(role)).toEqual([owner]));
 
+  it.each([
+    ["maple-notes", "maple-notes-agent"],
+    ["Notes_Maple", "maple-notes-agent"],
+    ["harbor-chart", "harbor-chart-artifact"],
+    ["quill-mail", "quill-mail-connector"],
+    ["fern-draft", "skill-fern-draft-skill"],
+  ])("%s is made of the words of %s without its kind", (role, owner) => {
+    expect(owners(role)).toEqual([owner]);
+    const place = `1 ${role} (@example-org/${owner})`;
+    expect(found(`type KnownAgentRole = "${role}";`)).toEqual([place]);
+    expect(found(`const MADE_UP_ROLES = ["${role}"];`)).toEqual([`${place} [value]`]);
+    expect(found(`const a = { producedTypes: ["${role}"] };`)).toEqual([`${place} [value]`]);
+  });
+
+  it("a name without the kind passes where a value says who acted or where something came from", () => {
+    for (const line of ['add({ source: "maple-notes" });', 'const MADE_UP_SOURCES = ["maple-notes"];', 'restampLaneSource(findings, "maple-notes");']) expect(found(line), line).toEqual([]);
+  });
+
   it("a name made of the words of two packages names both, in one order", () => {
     expect(found('requireAgentRole("agent-birch-form");')).toEqual(["1 agent-birch-form (@example-org/birch-form-agent, @example-org/form-birch-agent)"]);
   });
 
-  it.each(["new-agent-rule-check", "artifact-dashboard-twin", "rule-check", "agent-reed-summary", "reed", "maple-notes", "agent-maple", "agent-maples-notes", "agentmaplenotes", ""])(
+  it.each(["new-agent-rule-check", "artifact-dashboard-twin", "rule-check", "agent-reed-summary", "reed", "maple-notes-summary", "new-maple-notes", "maple", "agent-maple", "agent-maples-notes", "agentmaplenotes", ""])(
     "%j passes",
     (role) => expect(owners(role)).toEqual([]),
   );
