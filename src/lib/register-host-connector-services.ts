@@ -979,51 +979,30 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
   writeConnectorConfigToDatabase(connectorId, value);
 }
 
-/** Whether JSON keeps the value as it is; for a list or an object, without the values in it. */
-function isPlainData(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) {
-    return value === null || typeof value === "string" || typeof value === "boolean" || Number.isFinite(value);
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  const names = Reflect.ownKeys(value).length;
-  return Array.isArray(value)
-    ? prototype === Array.prototype && names === value.length + 1
-    : (prototype === Object.prototype || prototype === null) && names === Object.keys(value).length;
-}
-
 /**
- * The answer of a change as one JSON round trip gives it. Exactly this copy is stored. An answer that is no plain data
- * is refused; a field that is undefined counts as missing. A promise in a field that JSON visits gets a handler, so one
- * that fails later does not end the server.
+ * The answer of a change as JSON gives it. It becomes JSON once, and only this copy is looked at, stored and returned:
+ * what JSON changes or leaves out is stored that way. Refused is an answer that JSON cannot write or that gives no
+ * object, and a promise: JSON would make empty settings of it.
  */
 function settingsAnswer(answer: unknown): Record<string, unknown> {
-  let plain = true;
   let copy: unknown;
   try {
-    const text = JSON.stringify(answer, function (this: Record<string, unknown>, name, value: unknown) {
-      if (types.isPromise(value)) Promise.prototype.then.call(value, undefined, () => undefined);
-      // `value` differs from the field when the field has a form of its own for JSON, or a getter gives a new object.
-      if (value === this[name]) {
-        if (value === undefined && !Array.isArray(this)) return undefined;
-        if (isPlainData(value)) return value;
-      }
-      plain = false;
-      // The other fields are still visited, for the promises in them.
-      return typeof value === "object" ? value : null;
-    });
-    copy = JSON.parse(text);
+    // The handler: a refused promise that fails later does not end the server.
+    if (types.isPromise(answer)) Promise.prototype.then.call(answer, undefined, () => undefined);
+    else copy = JSON.parse(JSON.stringify(answer));
   } catch {
-    plain = false;
+    // Refused below, like an answer that is no object.
   }
-  if (!plain || typeof copy !== "object" || copy === null || Array.isArray(copy)) {
-    throw new Error("The change of the connector settings has to answer the new settings as plain data. Nothing was saved.");
+  if (typeof copy !== "object" || copy === null || Array.isArray(copy)) {
+    throw new Error("The change of the connector settings has to answer the new settings as one plain object. Nothing was saved.");
   }
   return copy as Record<string, unknown>;
 }
 
 /**
  * Applies `change` to the settings of a row as they are stored now. `change` may run more than once, so it only computes
- * the new settings. The instance's own MCP client is not shown to it and stays as it is stored.
+ * the new settings. It answers the whole settings: what it leaves out is removed. The instance's own MCP client is not
+ * shown to it and stays as it is stored.
  */
 function updateConnectorConfigForConnector(
   connectorId: string,
