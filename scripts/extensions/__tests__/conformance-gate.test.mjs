@@ -546,6 +546,18 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     expect(cleanOf(result)).toEqual(CLEAN);
   });
 
+  // Catches a rule that judges a draft in the folder that does not ship.
+  it("judges the context slots of a flow that is published, and not of a draft beside a valid assistant (#7743)", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": JSON.stringify({ metadata: { cinatra: { contextSlots: "no list" } } }),
+    };
+    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    const published = gateOver(agentFixture(files));
+    expect(published.conform).toBe(false);
+    expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
+  });
+
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) }, ["src"]));
     expect(result.conform).toBe(false);
