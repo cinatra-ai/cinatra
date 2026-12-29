@@ -2525,6 +2525,48 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
+
+Core puts the approved item on the confirmation card. An agent whose run has a
+review does not show the text of that item a second time in a row of its own.
+The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
+every change. Findings at the pins are recorded in
+`scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
+may only shrink.
+
+- **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
+  commit, when the agent has a review (an InputMessageNode with a readable
+  artifact review). In it, all of the following, joined by the data edges as the
+  product reads them:
+  - a row of kind text, also without a kind, in `metadata.cinatra.publishRows` of
+    a step that declares `publishes: true`. Its input takes the output `text` of a
+    content read, with no step between;
+  - that read: a passthrough step whose `data` is an object with the tool
+    `artifact_content_read`, no `references`, and an `artifactId` that is one
+    placeholder and nothing else;
+  - the extract step that gives this `artifactId`. Its text is a template that
+    writes the review's answer as `"answer": {{ ... | tojson ... }}`. The query of
+    the output defines `answer` once and ends in one fixed statement (`ANSWER` and
+    `ADDRESS` in the script). Both are compared as fixed texts; no query is parsed.
+- **What is a finding.** Such a row. The agent removes it.
+- **Named and not judged.** A text or list row that takes `text` or `contents`
+  straight from a content read in another form is listed on the run as "not read
+  in this stage" and does not fail: an address that another query gives, or that
+  comes from another step; a batch (`references`); `data` written as text.
+- **Not seen in this stage.** A text that passes another step on its way to the
+  row. A text the agent files as an item in the same run, and the record of an
+  item (`artifacts_get`). A flow without a list of data edges, though the run
+  connects it by equal names. Rows of kind artifacts, and agents without a review
+  of their own.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
+  request's run the list is compared with the base through the floor base guard
+  (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
+
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 
 Core's MCP server stops every write of an agent run to an outside system, and
