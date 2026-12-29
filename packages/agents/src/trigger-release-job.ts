@@ -291,6 +291,9 @@ export async function runAgentRunTriggerReleaseJob(
           producer: "recurring_trigger_tick",
           frame: null,
           authority: releaseAuthority,
+          // cinatra#6436 - a scheduled copy belongs to the scope its schedule's run was
+          // launched from, so it takes the stored scope as it is.
+          launchScopeAnchor: source.launchScopeAnchor ?? null,
           create: {
             kind: "pre_dispatch",
             input: {

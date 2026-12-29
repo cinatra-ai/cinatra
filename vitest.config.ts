@@ -604,7 +604,10 @@ export default defineConfig({
       // SUPABASE_DB_URL, so the flag alone can never make them fail-vacuous.
       ...(process.env.CINATRA_DB_INTEGRATION_TESTS === "1"
         ? []
-        : ["src/lib/__tests__/integration/**"]),
+        : // Every name there but demote-optional-extension-anchors.test.ts, which
+          // also holds cases that need no database. The name of a new file or
+          // folder must start with one of these, or this suite collects it.
+          ["src/lib/__tests__/integration/{_,a,b,c,da,di,do,dr,du,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}*"]),
       // QUARANTINE (sandbox gap): brittle `(\w+)\(\)`
       // scanner regex matches `resolveExtensionActorSummary()`; ungated in CI.
       "src/__tests__/mcp-server-tool-count.test.ts",
