@@ -180,8 +180,9 @@ const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof 
  * second, or the node whose flow holds it, can be reached from the first; or one node
  * holds both, in two of its flows or as a step of its own.
  *
- * A place written in another form than a plain reference is passed over and is no
- * finding, whether the runtime loads it or not; lifecycle-content-gate.md lists both.
+ * Read are plain references, to the names of the flow and of the flows around it, and a
+ * held flow written in place. A place in another form is passed over and is no finding,
+ * whether the runtime loads it or not; lifecycle-content-gate.md lists both.
  */
 export function readSteps(doc) {
   const returns = new Set();
@@ -189,16 +190,27 @@ export function readSteps(doc) {
   const pair = (before, after) => {
     for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
   };
-  /** Reads one flow; answers its review and publish steps, those of the flows it holds included. */
-  const visit = (flow, prefix, again) => {
+  /**
+   * Reads one flow; answers its review and publish steps, those of the flows it holds
+   * included. `around`: the flows that hold it, the nearest first.
+   */
+  const visit = (flow, prefix, again, around) => {
+    const flows = [flow, ...around];
     const listOf = (value) => (Array.isArray(value) ? value : []);
     /** The id of a plain reference; undefined also where the holder brings names of its own. */
     const idIn = (holder, value) => (holder.$referenced_components == null ? refOf(value) : undefined);
-    /** The component of this id in this flow's own names; undefined when it is not there or is a reference itself. */
-    const own = (id) => {
-      const names = flow.$referenced_components;
-      const found = id !== undefined && isPlainObject(names) && Object.hasOwn(names, id) ? names[id] : undefined;
-      return isPlainObject(found) && !Object.hasOwn(found, "$component_ref") ? found : undefined;
+    /** A component that stands in place; undefined for a reference and for no component. */
+    const inPlace = (value) => (isPlainObject(value) && !Object.hasOwn(value, "$component_ref") ? value : undefined);
+    /** The component of this id in the names of this flow or of the nearest flow around that has it; undefined when there is none or it is a reference itself. */
+    const named = (id) => {
+      const holder = id === undefined ? undefined : flows.find((f) => isPlainObject(f.$referenced_components) && Object.hasOwn(f.$referenced_components, id));
+      return inPlace(holder?.$referenced_components[id]);
+    };
+    /** The flow a node holds, by a plain reference or in place. */
+    const heldBy = (node, value) => {
+      const found = named(idIn(node, value)) ?? inPlace(value);
+      // A flow that holds itself ends here; the runtime refuses it.
+      return found?.component_type === "Flow" && !flows.includes(found) ? found : undefined;
     };
 
     const next = new Map();
@@ -222,17 +234,17 @@ export function readSteps(doc) {
     const read = [];
 
     for (const id of listOf(flow.nodes).map(refOf)) {
-      const node = own(id);
+      const node = named(id);
       if (!node) continue;
       const later = after(id);
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${id}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const flows = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
-      for (const [value, name] of flows) {
-        const held = own(idIn(node, value));
-        if (held?.component_type !== "Flow") continue;
-        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type));
+      const places = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
+      for (const [value, name] of places) {
+        const held = heldBy(node, value);
+        if (!held) continue;
+        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type), flows);
         pair(steps, inside);
         steps.push(...inside);
       }
@@ -246,7 +258,7 @@ export function readSteps(doc) {
     }
     return read.flatMap((r) => r.steps);
   };
-  visit(doc, "", false);
+  visit(doc, "", false, []);
   return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
 }
 
