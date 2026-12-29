@@ -218,6 +218,17 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { ...files, [file]: 'export const ID = "email-send";\n' })).toEqual([]);
   });
 
+  // The folders of the importing file are names on a disk, not an address: any character can stand in them.
+  it.each(["café", "C#", "what?", "100%", "a%20b", "chat ids", "[id]", "(chat)", "a+b", "a&b", "日本"])("reads an import of a file in the folder %s", (folder) => {
+    const FINE_ID = 'export const ID = "email-send";\n';
+    for (const [spec, file, other] of [["./ids.mjs", `src/${folder}/ids.mjs`, "src/ids.mjs"], ["./ids", `src/${folder}/ids.ts`, "src/ids.ts"], ["../ids.mjs", "src/ids.mjs", `src/${folder}/ids.mjs`], ["./sub/ids.mjs?v=2", `src/${folder}/sub/ids.mjs`, "src/sub/ids.mjs"]]) {
+      const register = `src/${folder}/register.mjs`;
+      const text = `import { ID } from "${spec}";\n${CALL}`;
+      expect(judge(MODEL, { [register]: text, [file]: SHARED, [other]: FINE_ID }), spec).toEqual([[PROVIDER, register]]);
+      expect(judge(MODEL, { [register]: text, [file]: FINE_ID, [other]: SHARED }), spec).toEqual([]);
+    }
+  });
+
   // A path out of the package, and the spellings that are not read. The refused id stands in the file such a path could mean.
   it.each([
     ["a way out of the package", "../../ids.mjs", "ids.mjs"],
@@ -228,6 +239,8 @@ describe("the capability ids in the code", () => {
     ["an encoded slash", "./sub%2Fids.mjs", "src/sub/ids.mjs"],
     ["a broken code", "./%zzids.mjs", "src/ids.mjs"],
     ["a space", "./chat ids.mjs", "src/chat ids.mjs"],
+    ["a letter outside ASCII", "./café.mjs", "src/café.mjs"],
+    ["encoded dots", "./sub/%2e%2e/ids.mjs", "src/ids.mjs"],
     ["a name that looks like a code", "./chat%20ids.mjs", "src/chat%20ids.mjs"],
     ["two slashes", "./sub//ids.mjs", "src/sub/ids.mjs"],
     ["a slash at the end", "./ids/", "src/ids/index.ts"],

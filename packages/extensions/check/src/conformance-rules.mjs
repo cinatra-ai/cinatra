@@ -2329,9 +2329,9 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // `imports`; a path that names no file exactly and can name two (`./ids` for `ids.ts`
 // beside `ids.tsx`, `ids.json` or `ids/index.ts`), that names the folder itself or
 // ends in a slash (`"."`, `"./"`, `"./ids/"`), that holds two slashes in a row, a
-// space or any other character an address writes as a code, or such a code (`%20`),
-// that leads to a folder with a `package.json` of its own, or that leaves the package
-// and comes back by the name of its folder; an id put together from texts; arguments
+// space, a letter outside ASCII or a code of an address (`%20`), that leads to a
+// folder with a `package.json` of its own, or that leaves the package and comes back
+// by the name of its folder; an id put together from texts; arguments
 // spread from a list, `registerProvider(...args)`; `registerProvider` in brackets or
 // under another name;
 // a test the package publishes; reading the capability instead of registering it.
@@ -2414,10 +2414,14 @@ const PACKAGE_FOLDER = "/the-package-under-check/";
  * `.json` too.
  */
 function onlyFileNamed(files, from, spec) {
-  if (!/^\.\.?\//.test(spec)) return null;
-  const { pathname } = new URL(spec, `file://${PACKAGE_FOLDER}${from}`);
-  if (!pathname.startsWith(PACKAGE_FOLDER) || pathname.includes("%")) return null;
-  const path = pathname.slice(PACKAGE_FOLDER.length);
+  // What the import itself writes: a code, a space or a letter outside ASCII is not read.
+  const [written] = spec.split(/[?#]/);
+  if (!/^\.\.?\//.test(written) || /%|[^!-~]/.test(written)) return null;
+  // The folders of `from` are names on a disk, so they are encoded for the address and decoded after it.
+  const { pathname } = new URL(written, `file://${PACKAGE_FOLDER}${from.split("/").map(encodeURIComponent).join("/")}`);
+  const address = decodeURIComponent(pathname);
+  if (!address.startsWith(PACKAGE_FOLDER)) return null;
+  const path = address.slice(PACKAGE_FOLDER.length);
   if (files.has(path)) return path;
   // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
   const built = /^(.*\.[mc]?)jsx?$/.exec(path);
