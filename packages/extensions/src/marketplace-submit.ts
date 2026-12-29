@@ -9,11 +9,14 @@ import type { createMarketplaceClient } from "@/lib/approvals/sources/marketplac
 import { projectSubmitFailure } from "@/lib/marketplace-submit-failure";
 import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
 import {
-  isExactVersion,
+  CATALOG_PACKUMENT_TIMEOUT_MS, pickSha512Sri, resolveExtensionDistIntegrity, sha512SriMatchesRecord,
+} from "@cinatra-ai/registries";
+import {
   isValidVersionRange,
   maxSatisfyingVersion,
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
+import { isPlainExactVersion } from "./screens/extension-settings-model";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
@@ -60,6 +63,7 @@ export type MarketplaceSubmitErrorCode =
   | "credentials-missing"
   | "registry-not-configured"
   | "tarball-unavailable"
+  | "installed-contents-unknown"
   | "submit-failed";
 
 export type MarketplaceSubmitResult =
@@ -85,6 +89,7 @@ export type MarketplaceSubmitRegistry =
       ok: true;
       /** The instance's own publish scope, e.g. "@acme". */
       ownScope: string;
+      resolveIntegrity: (input: MarketplaceSubmitInput) => Promise<string>;
       /** The exact tarball bytes of one version in the private registry. */
       fetchTarball: (input: { packageName: string; packageVersion: string }) => Promise<Buffer>;
     }
@@ -103,9 +108,51 @@ export type MarketplaceSubmitDeps = {
 
 const SCOPED_PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 
-/** A concrete, strict semver version written without a prefix (no "v", no "="). */
-function isPlainExactVersion(version: string): boolean {
-  return /^[0-9]/.test(version) && isExactVersion(version);
+/** False on a refusal; else whether at least one install record was compared. */
+async function matchesInstalledContents(packageName: string, packageVersion: string, integrity: string) {
+  try {
+    let compared = false;
+    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+    for (const row of await readInstalledExtensionsByPackageName(packageName)) {
+      if (row.kind !== "artifact" && row.kind !== "skill") continue;
+      const { source, status } = row;
+      const version = source.type === "verdaccio" || source.type === "bundled" ? source.version : row.version;
+      if (version !== packageVersion) continue;
+      if (status !== "active" && status !== "locked") return false;
+      if (!("integrity" in source) || !sha512SriMatchesRecord(source.integrity, integrity)) return false;
+      // Default versions share a journal namespace, so a finalized op alone can belong to an older install.
+      // The active digest is the hex sha512 of the installed archive: it must be that of the sent bytes.
+      const sri = pickSha512Sri(integrity);
+      if (!sri || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(sri)) return false;
+      const sentDigest = Buffer.from(sri.slice("sha512-".length), "base64").toString("hex");
+      if (!("activeDigest" in source) || source.activeDigest !== sentDigest) return false;
+      const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
+      const { selectActiveDigest } = await import("@/lib/extension-install-anchor");
+      const namespace = row.isDefault === false ? row.version : "0.0.0";
+      if (!namespace) return false;
+      const op = await readInstallOpForVersion(packageName, row.organizationId ?? null, namespace);
+      if (op?.phase !== "finalized") return false;
+      if (!selectActiveDigest({ activeDigest: source.activeDigest, journalDigest: op.digest }).ok) return false;
+      compared = true;
+    }
+    return compared ? "compared" : "no-record";
+  } catch {
+    return false;
+  }
+}
+
+export async function canSubmitInstalledContents(input: MarketplaceSubmitInput): Promise<boolean> {
+  const check = marketplaceSubmitDefaultDeps.resolveRegistry().then(async (registry) => {
+    if (!registry.ok || splitScopedPackageName(input.packageName)?.[0] !== registry.ownScope) return false;
+    // A record can be updated or removed after the page loaded it: without a compared record nothing is known.
+    const integrity = await registry.resolveIntegrity(input);
+    return (await matchesInstalledContents(input.packageName, input.packageVersion, integrity)) === "compared";
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), CATALOG_PACKUMENT_TIMEOUT_MS);
+  });
+  return Promise.race([check, timeout]).catch(() => false).finally(() => clearTimeout(timer));
 }
 
 /** `@acme/foo` -> `["@acme", "foo"]`; null when the name is not scoped. */
@@ -240,6 +287,7 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
     return {
       ok: true,
       ownScope: config.packageScope,
+      resolveIntegrity: async (input) => (await resolveExtensionDistIntegrity(input, config)).integrity,
       async fetchTarball(input) {
         const { fetchExtensionTarballBytes } = await import("@cinatra-ai/registries");
         const { bytes } = await fetchExtensionTarballBytes(input, config);
@@ -278,6 +326,10 @@ export async function submitExtensionForMarketplaceReview(
   } catch (err) {
     console.error("[marketplace-submit] tarball fetch failed:", errorCode(err));
     return { ok: false, code: "tarball-unavailable" };
+  }
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  if (!await matchesInstalledContents(packageName, packageVersion, integrity)) {
+    return { ok: false, code: "installed-contents-unknown" };
   }
   const needed = await readNeededVersions(bytes, packageName).catch(() => null);
   if (!needed) return { ok: false, code: "invalid-manifest" };

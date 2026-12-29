@@ -18,7 +18,7 @@ import type { PrimitiveActorContext, PrimitiveInvocationRequest } from "@cinatra
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { projects, projectsDb } from "@/lib/projects-store";
 import { readProjectById, updateProject } from "@/lib/projects-store-dao";
-import { readProjectCoOwners } from "@/lib/project-co-owners-store";
+import { readCoOwnerIdsForCall } from "@/lib/project-co-ownership";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -58,14 +58,8 @@ import { assertProjectWritable } from "@/lib/project-writable";
 // ---------------------------------------------------------------------------
 // @cinatra-ai/projects MCP handlers.
 //
-// Mirrors @cinatra-ai/objects handlers shape:
-//   - every primitive routes through `enforceResourceAccess`
-//   - `projects_list` post-filters via the kernel (drop denied rows
-//     silently — never throw mid-list)
-//   - cross-tenant `projects_get` returns 404-hidden via the gate
-//
-// Auth boundary: actor.userId / actor.orgId arrive via the request
-// context (populated by the MCP transport from the Better Auth session).
+// The registry reads the caller's grants in the organization the request states.
+// projects_list limits rows to those grants and any run ceiling.
 // ---------------------------------------------------------------------------
 
 type ActorExt = {
@@ -108,8 +102,7 @@ function assertAuthenticatedActor(actor: PrimitiveActorContext): void {
 // because the kernel doesn't read `actor.projectGrants`.
 //
 // Replace the legacy gate with this explicit role-rank check against the
-// caller's canonical project grant (set by `actorContextFromMcpRequest`
-// / `resolveActorRoleExtensionFromSession`).
+// caller's project grant from the registry.
 //
 //   - `read`  permits list / check
 //   - `write` permits binding create / update / delete
@@ -254,11 +247,10 @@ export function createProjectsPrimitiveHandlers() {
     "projects_get": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsGetSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
       const row = await readProjectById(input.projectId);
-      const coOwners = row ? await readProjectCoOwners(row.id) : [];
       await enforceResourceAccess(
-        row ? buildProjectResourceCheck(row, orgId, coOwners.map((c) => c.userId)) : null,
+        row ? buildProjectResourceCheck(row, caller.orgId, await readCoOwnerIdsForCall(row, caller)) : null,
         request.actor,
         "project.read",
       );
@@ -276,10 +268,7 @@ export function createProjectsPrimitiveHandlers() {
       // grant. Default `archived=false`: filter `archived_at IS NULL`
       // unless `includeArchived` is true.
       //
-      // The resolver already runs in `actorContextFromMcpRequest` /
-      // `resolveActorRoleExtensionFromSession`; if a caller appears here
-      // without grants (legacy sync path), treat as "no visibility" and
-      // return an empty list (defence-in-depth — never throw mid-list).
+      // The registry resolves the caller's grants. Missing grants give no visibility.
       const grants: ProjectGrant[] = Array.isArray(
         (request.actor as unknown as { projectGrants?: ProjectGrant[] }).projectGrants,
       )
@@ -542,14 +531,13 @@ export function createProjectsPrimitiveHandlers() {
     "projects_update": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsUpdateSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
 
       const existing = await readProjectById(input.projectId);
-      const coOwners = existing ? await readProjectCoOwners(existing.id) : [];
 
       await enforceResourceAccess(
         existing
-          ? buildProjectResourceCheck(existing, orgId, coOwners.map((c) => c.userId))
+          ? buildProjectResourceCheck(existing, caller.orgId, await readCoOwnerIdsForCall(existing, caller))
           : null,
         request.actor,
         "project.update",
