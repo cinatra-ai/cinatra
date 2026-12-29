@@ -1,10 +1,9 @@
 /**
  * The checks of core__0004 and of two required connectors need no database;
- * the root suite runs them. With Postgres, the fresh prod
+ * the root suite runs them. With the flag below and Postgres, the fresh prod
  * fixture proves that the real anchor seeder
  * (ensureStaticBundleLifecycleAnchors) locks exactly the declared required
- * set and leaves a pre-existing optional row untouched (the seeder is
- * records-driven: a row without a record is never consulted).
+ * set and leaves a pre-existing optional row unchanged.
  *
  * CI runs this file in the extension-lifecycle-db-tests job (Postgres
  * service container); locally: point SUPABASE_DB_URL at a dev Postgres and
@@ -26,6 +25,7 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb =
+  process.env.CINATRA_DB_INTEGRATION_TESTS === "1" &&
   typeof dbUrl === "string" &&
   dbUrl.length > 0 &&
   !isPlaceholderDbUrl(dbUrl) &&
@@ -87,11 +87,12 @@ describe("declared required set (no DB needed)", () => {
 });
 
 describe("core__0004 (no DB needed)", () => {
-  it("sends no statement, up or down", () => {
-    const statements: string[] = [];
-    const pgm = { sql: (text: string) => void statements.push(text) };
-    for (const run of [core0004.up, core0004.down]) Reflect.apply(run, undefined, [pgm]);
-    expect(statements).toEqual([]);
+  it("sends no statement, up or down", async () => {
+    // Records a call at any depth, also pgm.db.query().
+    const record = vi.fn();
+    const pgm = new Proxy(record, { get: (): unknown => pgm });
+    for (const run of [core0004.up, core0004.down]) await Reflect.apply(run, undefined, [pgm]);
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("ships its append-only ledger entry (union ledger seq 0004 — manifest.json + manifest.d/ fragments)", () => {

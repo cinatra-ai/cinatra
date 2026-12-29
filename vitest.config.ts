@@ -603,8 +603,8 @@ export default defineConfig({
       ...(process.env.CINATRA_DB_INTEGRATION_TESTS === "1"
         ? []
         : // Every name there but demote-optional-extension-anchors.test.ts, which
-          // also holds cases that need no database. A new file must start with
-          // one of these, or this suite collects it.
+          // also holds cases that need no database. The name of a new file or
+          // folder must start with one of these, or this suite collects it.
           ["src/lib/__tests__/integration/{_,a,b,c,da,di,do,dr,du,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}*"]),
       // QUARANTINE (sandbox gap): brittle `(\w+)\(\)`
       // scanner regex matches `resolveExtensionActorSummary()`; ungated in CI.
