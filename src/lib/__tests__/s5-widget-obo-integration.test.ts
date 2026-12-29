@@ -64,6 +64,7 @@ const WIDGET_INPUT: WidgetMcpActorTokenInput = {
   jti: "turn-nonce-1",
   parentJti: "cwu-row-1",
   turnRunId: "run-of-this-turn",
+  assistant: "assistant-1",
 };
 
 const BEFORE_AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
@@ -114,6 +115,7 @@ function baseClaims(overrides: Record<string, unknown> = {}) {
     jti: "turn-nonce-1",
     pjti: "cwu-row-1",
     run: "run-of-this-turn",
+    asst: "assistant-1",
     scope: "mcp:connect",
     aud: PUBLIC_MCP_URL,
     iss: PUBLIC_AUTH_URL,
@@ -142,6 +144,7 @@ describe("S5 widget OBO — token to policy (mint → verify → policy)", () =>
       jti: "turn-nonce-1",
       parentJti: "cwu-row-1",
       turnRunId: "run-of-this-turn",
+      assistant: "assistant-1",
       // cinatra#2577 — no `lcr` claim was minted, so the grant reads false.
       lifecycleRead: false,
       platformRole: "member",
@@ -302,6 +305,7 @@ describe("T8 — cross-type forgery protection", () => {
       userId: "user-77",
       orgId: "org-9",
       platformRole: "member",
+      assistant: "assistant-1",
     });
     expect(boundaryVerify(chat)).toBeNull();
   });

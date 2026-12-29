@@ -66,7 +66,7 @@ async function emit(milestone: "writing_files" | "validating"): Promise<void> {
   await emitAgentCreationProgress({
     recipient: { kind: "user", userId: "u-1" },
     runId: "r-1",
-    packageName: "@cinatra-ai/planner-agent",
+    packageName: "@example/flow-planner-agent",
     milestone,
   });
 }

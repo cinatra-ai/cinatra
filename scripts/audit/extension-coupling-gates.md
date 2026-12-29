@@ -102,7 +102,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that starts with two or more words of a pinned package name),
      `pack-named-core-tool-table` (the same name rule for a key, in any quote
      style, of a table that a core registration loop looks its tool names up
-     in) and `pack-flow-shape-in-core` (a string in core that equals a shape
+     in), `pack-named-value-in-core` (a longer name in core, for example of a job,
+     that starts with the complete short name, of two or more words, of an agent,
+     artifact or skill package)
+     and `pack-flow-shape-in-core` (a string in core that equals a shape
      value, `_shape` or `result_shape` of a passthrough step, that only the flow
      files of one extension family name). For a core page (cinatra#5361),
      `core-page-imports-vendor-named-module` reads a route entry file's
@@ -206,7 +209,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      model ids, skill names and tool prefixes from pinned extensions.
      For skills it skips names made of letters and digits alone and exact
      job names from `BACKGROUND_JOB_NAMES`. It checks model ids as whole
-     words in source text without substitutions, JSON keys and JSON string values. Ids made
+     words in source text, the fixed parts of templates included, JSON keys and JSON string values. Ids made
      of letters and digits alone must fill the trimmed text. Skill names
      must fill a whole source string. The inventory supplies tool names. It runs
      as a unit test in the job "Perpetual core invariants (loops, ratchets,
@@ -216,7 +219,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 3.
+     also be absent from the base jobs. The list requires stage 4.
      A base list of an earlier stage is not compared.
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
@@ -523,6 +526,21 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`roles.primitive-copy-in-agent-skill-or-workflow`); a skill or a workflow
      that holds no agent definition keeps no `.tsx` or `.jsx` file
      (`roles.screen-file-in-skill-or-workflow`). They have this one copy.
+   - The connector skill rule (`connector.undeclared-skill`, cinatra#7999,
+     `connectorSkillFindings`, run by `checkMoreRoleRules`): a connector ships no
+     `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
+     `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
+     `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
+     installation; no pinned package breaks it.
+   - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
+     `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
+     `checkMoreRoleRules`): what is the same for every assistant is built once, in
+     core's chat. A package with `cinatra.llmProvider`, `cinatra.widgetStream` or an
+     `assistant` block requests none of the host ports `db`, `jobs`, `notifications`
+     and `objects`, declares no `cinatra.views` and no renderer component, and
+     makes no call `x.registerProvider("chat-user-context", ...)` with the id
+     written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
+     in CI and at the installation; no pinned package breaks it.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1328,7 +1346,8 @@ authority. Or by a content-type display (cinatra#3092): the extension's
 `cinatra.artifact.accepts` declares at least one form, names no key the SDK's
 contract does not name (`file`, `connectorRef`, `dashboard`), and every
 declared form is served — the form is in the application's preview-inline MIME
-allowlist (`src/lib/artifacts/artifact-read.ts`) and a build-map entry of
+allowlist (`src/lib/artifacts/artifact-read.ts`), in a transport class with a
+byte cap (`preview-transport-class-caps-mb.json` beside it) and not able to run script, and a build-map entry of
 `resolution: "required"` in the `detail` slot declares a representation that
 matches it exactly or by type wildcard, which is what the runtime binds as a
 system representation provider for every organization. The report prints each
@@ -1650,6 +1669,7 @@ own repository runs them on itself. What each rule reads is written beside it.
 | What is refused | Rule |
 | --- | --- |
 | a manifest that names no extension kind, or an unknown one | `manifest.kind-missing-or-unknown` |
+| a file whose path differs only in capitals from a path the check looks up, no file having the exact path (any kind) | `manifest.file-name-case` |
 | a program file an agent ships, declared or not; a link | `roles.program-file-in-agent` |
 | host-run code an agent declares: a tool module, a server entry, a renderer component, a chat view, a migrations directory | `roles.host-run-code-declared-in-agent`, `roles.migrations-dir-declared-in-agent` |
 | a flow step that calls `extension_tool`, or an API step that cannot be read (any kind) | `roles.extension-tool-step` |
@@ -2626,6 +2646,7 @@ for its floor:
 | `extension-rendering-gate.mjs` | `extension-rendering-gate.baseline.json` | a new extension in the floor | `EXTENSION_RENDERING_GATE_BASE` |
 | `extension-produces-deps-gate.mjs` (tool-owner class only) | `extension-produces-deps-gate.baseline.json` | a new (consumer, tool) entry in a class the base holds; a class absent from the base is the one-time seed | `EXTENSION_PRODUCES_DEPS_BASE` (set by the workflow) |
 | `run-step-field-registry-gate.mjs` | `run-step-field-registry-gate.baseline.json` | a new (file, `<scope>#<n>`) resolution of the field renderer registry, or a new (file, `<scope>:<component>#<n>`) plain mount of a component that resolves through it (cinatra#5851; see `run-step-field-registry-gate.md`) | `RUN_STEP_FIELD_REGISTRY_BASE` |
+| `marketplace-service-names-gate.mjs` | `marketplace-service-names-gate.recorded.json` | a new name in `leaving`, or a name moved from `leaving` to `stays` (cinatra#7998; see `marketplace-service-names-gate.md`) | `MARKETPLACE_SERVICE_NAMES_BASE` |
 
 The rules the helper holds for every gate:
 

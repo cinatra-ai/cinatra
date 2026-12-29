@@ -104,6 +104,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { readFileSync } from "node:fs";
+import { socialProviders } from "better-auth/social-providers";
 import ts from "typescript";
 import { readFile, lstat, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -114,9 +115,11 @@ import {
   checkKindRoles,
   checkManifest,
   checkManifestShape,
+  connectorConnectionProblems,
   extensionKindFindings,
   checkMoreRoleRules,
   fileListFindings,
+  fileNameCaseFindings,
   isAgentManifest,
   isAgentPack,
   loadTypeScriptParser,
@@ -222,6 +225,22 @@ async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<stri
   return out;
 }
 
+/** The shared manifest rule already reports malformed lists. */
+export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFinding[] {
+  if (!Array.isArray(signInMethods) || connectorConnectionProblems({ signInMethods }, undefined).length) return [];
+  const findings: KindRoleFinding[] = [];
+  for (const id of signInMethods) {
+    if (!Object.hasOwn(socialProviders, id)) {
+      findings.push({
+        rule: "manifest.connector-connection-fields",
+        file: "package.json",
+        detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.`,
+      });
+    }
+  }
+  return findings;
+}
+
 /**
  * The calls of a flow that the step rule reads at install: the API steps among
  * the components the compiler walks whose URL passes the compiler's own
@@ -280,8 +299,11 @@ export async function readKindRoleFindingsFromStore(storeDir: string, expectedKi
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
   return [
+    // cinatra#7010: a name that differs from an expected one only in capitals.
+    ...fileNameCaseFindings(judged, files),
     ...checkKindRoles(judged, published),
     ...manifest,
+    ...(kind === "connector" ? unknownSignInMethodFindings(block?.signInMethods) : []),
     ...checkAgentKindRoles(judged),
     ...uiImportFindings(judged, outsideModules, readText),
     ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),

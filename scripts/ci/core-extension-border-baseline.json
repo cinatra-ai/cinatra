@@ -22,6 +22,7 @@
     "pack-table-literal",
     "pack-type-id-in-core",
     "port-shape",
+    "role-named-after-pack",
     "single-family-field-name-in-core",
     "single-family-step-kind-in-core",
     "single-package-declaration-reader",
@@ -36,6 +37,7 @@
     "vendor-short-name-decision-in-core",
     "pack-flow-shape-in-core",
     "pack-named-core-tool-table",
+    "pack-named-value-in-core",
     "pack-identity-outside-product-roots",
     "pack-named-tool-name-set",
     "pack-slug-reversed-in-core",
@@ -598,12 +600,72 @@
       "reason": "Core registers this blog tool as a key of the host-side blog domain tool table under a pack-shaped name. cinatra#4522 removes it with the rest of src/lib/blog. It stood in the table when this rule landed (cinatra#5354)."
     },
     {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_get",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/mcp-server/src/capability-plan.ts::email_outreach_campaign_list",
+      "reason": "A row for one tool in core's plan of what the assistant is offered. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/notifications/src/recipient-policy.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "packages/skills/src/skills-store.ts::skill-prefill-generation-${}",
+      "reason": "It stays: the job is core's own, core queues and runs it, and no extension brings it. It stood in core when this rule landed (cinatra#4866)."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/authz/inventory-augment.ts::blog_post_update",
+      "reason": "A row for one tool in core's access table. It stood in core when this rule landed (cinatra#4866). cinatra#5365 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-linkedin-draft-publish",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/background-jobs-names.ts::blog-post-wordpress-draft-creation",
+      "reason": "The name of a blog job that nothing queues any more. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/client/deterministic-client.ts::blog_post_update",
+      "reason": "Core's own blog tool, called by its client in core. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update",
+      "reason": "Core's own blog tool, a key of its handler map. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/blog/mcp/handlers.ts::blog_post_update_mixed_input",
+      "reason": "An error code of core's own blog tool. It stood in core when this rule landed (cinatra#4866). cinatra#4522 removes it."
+    },
+    {
+      "rule": "pack-named-value-in-core",
+      "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
+      "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
+    },
+    {
       "rule": "pack-shaped-core-domain",
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
         "src/lib/blog/application/use-cases.ts": 173,
-        "src/lib/blog/generation.ts": 631,
+        "src/lib/blog/generation.ts": 626,
         "src/lib/blog/index.ts": 11,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
@@ -615,7 +677,7 @@
         "src/lib/blog/mcp/registry.ts": 58,
         "src/lib/blog/mcp/schemas.ts": 47,
         "src/lib/blog/ports/blog-content.ts": 126,
-        "src/lib/blog/store.ts": 1605,
+        "src/lib/blog/store.ts": 1360,
         "src/lib/blog/wordpress.ts": 465
       }
     },
@@ -1668,6 +1730,31 @@
       "rule": "pack-type-id-in-core",
       "key": "src/lib/register-email-providers.ts::@cinatra-ai/email:sent-email",
       "reason": "standing debt: provider registration names pack-declared type ids while the host owns the provider wiring. cinatra#4523 removes it."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/agent-roles.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "The list of agent roles holds the role of the drafting agent. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/author-run-proposal.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "packages/agents/src/creation-flow-packages.ts::agent-author (@cinatra-ai/author-agent)",
+      "reason": "Core finds the drafting agent by this role. cinatra#8060 names the role after its duty."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "src/lib/blog-post-artifact-materializer.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
+      "reason": "Core finds the package that stores a blog post by this role. cinatra#4865 removes the uses in core and with them the role."
+    },
+    {
+      "rule": "role-named-after-pack",
+      "key": "src/lib/extension-roles.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
+      "reason": "The list of optional roles holds the role of a blog post. cinatra#4865 removes the uses in core and with them the role."
     },
     {
       "rule": "single-family-field-name-in-core",
@@ -6582,11 +6669,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export saveLinkedInDraftReference carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {

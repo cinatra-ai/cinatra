@@ -37,7 +37,7 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: () => actorIsPlatformAdmin,
 }));
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 
 // THE RESOLVER IS NOT MOCKED (cinatra#2762). It used to be, and that is exactly
 // why these tests passed while both actions were unusable in the product: with
@@ -105,7 +105,7 @@ const reactivateBundled = vi.fn(async () => ({ ok: true }));
 // `vi.doUnmock` here cancels this module's mock for every LATER import too, and
 // the actions then read the real generated manifest.
 let staticManifest: Record<string, unknown> = {
-  "@cinatra-ai/google-appointment-schedules-connector": { packageName: "x" },
+  "@example/booking-slots-connector": { packageName: "x" },
 };
 vi.mock("@/lib/generated/extensions.server", () => ({
   get STATIC_EXTENSION_MANIFEST() {

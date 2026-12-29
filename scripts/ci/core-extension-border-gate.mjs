@@ -263,6 +263,11 @@
 // looked up as `T[name]` beside a `server.registerTool(name, ...)` call), read from the table with the
 // TypeScript parser, not from the authz inventory. See the border document.
 //
+// PACK-NAMED VALUES (cinatra#4866, rule `pack-named-value-in-core`): a whole text, a template or an
+// object key of core that starts with the complete short name (two or more words) of a pinned agent,
+// artifact or skill package and goes on with `_` or `-`, such as a job, tool or alias name. See the
+// border document.
+//
 // BRAND ICON IMPORTS (cinatra#4517, rule `brand-icon-import-in-core`): a vendor mark that core
 // imports from a brand icon package (scripts/ci/lib/brand-icon-packages.mjs), one entry per file and
 // icon. A generic icon of a package that also holds brands is no finding. See the border document.
@@ -358,6 +363,7 @@ import { jsonLeafOccurrences, jsonPointer, KIND_SUFFIX_RE, leafParts, packLeafNa
 import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
+import { scanRoleNames } from "./lib/role-names.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -480,7 +486,7 @@ let lastParsed = { file: null, text: null, sf: null };
 
 /** One parse of a file (no parent pointers) for the comment reading and the literal rules; the last
  *  file's tree is kept, so the readings of one file share one parse. */
-function parseSource(file, text) {
+export function parseSource(file, text) {
   if (lastParsed.file !== file || lastParsed.text !== text) {
     lastParsed = { file, text, sf: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, scriptKindOf(file)) };
   }
@@ -578,7 +584,7 @@ export function lockTypeIdNamespace(value, namespaces, workspacePackages) {
 /** A repeated crossing is a SEPARATE crossing. The second and later occurrence
  *  of the same rule and detail carries its ordinal into the detail, so it gets
  *  its own key and cannot ride the entry that covers the first. */
-function occurrenceDetail(counts, rule, detail) {
+export function occurrenceDetail(counts, rule, detail) {
   const k = `${rule}::${detail}`;
   const n = (counts.get(k) ?? 0) + 1;
   counts.set(k, n);
@@ -1120,6 +1126,87 @@ export function scanCoreToolTables({ files, packs, readText, repoRoot }) {
     }
   }
   return out;
+}
+
+/** `pack-named-value-in-core` (cinatra#4866): the rule id of a name that core writes after a pack. */
+export const PACK_NAMED_VALUE_RULE = "pack-named-value-in-core";
+
+/** The declared kinds whose packages this rule reads, and no other: a connector, a workflow, a package
+ *  that declares no kind and a kind that is added later give no name. */
+const NAMED_VALUE_KINDS = new Set(["agent", "artifact", "skill"]);
+
+/** The complete short name of every package of `kinds` (`package name => declared kind`), `_`-joined,
+ *  with and without its kind: `@cinatra-ai/lint-policy-agent`, an agent, gives `lint_policy` and
+ *  `lint_policy_agent`. An ending that is not the declared kind belongs to the name. A short name of
+ *  one word gives nothing (`image-artifact`), and a name's first words alone give nothing
+ *  (`email_body` of `email-body-matcher-skill`): both are ordinary words that core uses for things of
+ *  its own. */
+function packFullNames(kinds) {
+  const out = new Set();
+  for (const [p, kind] of kinds) {
+    const leaf = String(p).replace(/^@[^/]+\//, "");
+    const ending = [`-${kind}`, `-${kind}s`].find((e) => leaf.endsWith(e));
+    const stem = ending ? leaf.slice(0, -ending.length) : leaf;
+    if (!stem.includes("-")) continue;
+    for (const name of [stem, leaf]) out.add(name.replaceAll("-", "_"));
+  }
+  return out;
+}
+
+/** The kind that the manifest of every pinned package declares (`cinatra.kind`, the field the product
+ *  reads), never one guessed from the package's name. A manifest that cannot be read throws. */
+function loadPackKinds(repoRoot, pinnedPacks) {
+  return new Map([...readPinnedManifests(repoRoot, pinnedPacks)].map(([name, manifest]) => [name, manifest?.cinatra?.kind ?? null]));
+}
+
+/** The reader of names written after a pinned pack: `(value) => words | null`. The words are the
+ *  longest complete short name (packFullNames) that `value` starts with, joined by `_` or `-`,
+ *  when another `_` or `-` follows them. The short names of every package compete for the longest, and
+ *  only one that a package of NAMED_VALUE_KINDS gives is an answer. `reader.mayHold(text)` is the cheap
+ *  skip. */
+function packNamedValueReader(kinds) {
+  const read = packFullNames([...kinds].filter(([, kind]) => NAMED_VALUE_KINDS.has(kind)));
+  const runs = [...packFullNames(kinds)].sort((a, b) => b.length - a.length || a.localeCompare(b));
+  if (read.size === 0) return Object.assign(() => null, { mayHold: () => false });
+  const run = `(${runs.map((t) => t.split("_").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[_-]")).join("|")})`;
+  const start = new RegExp(`^${run}(?![A-Za-z0-9])`);
+  const anywhere = new RegExp(`${run}[_-]`);
+  const reader = (value) => {
+    if (/\s/.test(value)) return null;
+    const words = start.exec(value)?.[1];
+    if (!words || !/^[_-]/.test(value.slice(words.length))) return null;
+    return read.has(words.replaceAll("-", "_")) ? words : null;
+  };
+  return Object.assign(reader, { mayHold: (text) => anywhere.test(text) });
+}
+
+/** `pack-named-value-in-core` in one core file: every string literal, template without a
+ *  substitution, first piece of a template with one, and key of an object literal that `reader`
+ *  (packNamedValueReader) answers. One finding per name and file; the detail is the name, and
+ *  `<first piece>${}` for a template with a substitution. The files are those of the leaf rule. */
+export function scanPackNamedValues({ file, text, reader }) {
+  if (!reader.mayHold(text)) return [];
+  const sf = parseLiteralRuleFile(file, text);
+  if (!sf) return [];
+  const found = new Map();
+  const add = (value, name, line) => {
+    const words = reader(value);
+    if (words && !found.has(name)) found.set(name, { words, line });
+  };
+  walk(sf, (n) => {
+    if (!ts.isStringLiteral(n) && !ts.isNoSubstitutionTemplateLiteral(n) && !ts.isTemplateHead(n)) return;
+    add(n.text, ts.isTemplateHead(n) ? `${n.text}\${}` : n.text, sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1);
+  });
+  for (const { value, line } of objectLiteralPropertyNames({ file, text })) add(value, value, line);
+  return [...found].map(([name, { words, line }]) =>
+    finding(
+      PACK_NAMED_VALUE_RULE,
+      file,
+      line,
+      name,
+      `core writes a name that starts with one pack's name (${words}); the names of an extension family are that family's, declared by it and read through the generic roads`,
+    ),
+  );
 }
 
 /** A tool that core registers itself under a name that starts with one pinned pack's name
@@ -2052,13 +2139,17 @@ function parseLiteralRuleFile(file, text) {
  *  scanPackLeafLiterals. The literal spans of a template with a substitution, regular expressions
  *  and identifiers are not tokens of this reading. */
 export function exactStringLiterals(source) {
-  return fixedTextPieces(source).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
+  return fixedTextPieces(source).filter((piece) => !piece.part).map(({ value, jsxText, line }) => ({ value, jsxText, line }));
 }
 
 /** The same tokens with what a reading inside the text needs: `written` is false
  *  for a tagged template whose written text differs from its cooked text, and
- *  line offsets in multiline text are reliable when it matches the source. */
-export function fixedTextPieces({ file, text }) {
+ *  line offsets in multiline text are reliable when it matches the source.
+ *  The fixed parts of a template with a substitution (head, middles, tail) come
+ *  too. Each has a `part` that says on which sides a substitution stands. */
+export function fixedTextPieces({ file, text: source }) {
+  // The parser gives a template's text with LF line ends, whatever the file has.
+  const text = source.replace(/\r\n?/g, "\n");
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const out = [];
@@ -2067,13 +2158,16 @@ export function fixedTextPieces({ file, text }) {
     const jsxText = ts.isJsxText(n);
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) value = n.text;
     else if (jsxText) value = n.text.trim();
+    else if (isTemplateSpanLiteral(n)) value = n.text;
     if (!value) return;
+    const part = isTemplateSpanLiteral(n) ? { before: !ts.isTemplateHead(n), after: !ts.isTemplateTail(n) } : undefined;
+    const template = !part ? n : part.before ? n.parent.parent : n.parent;
     const start = n.getStart(sf);
     const line = sf.getLineAndCharacterOfPosition(start).line + 1;
     const multiline = /[\r\n]/.test(value) && text.startsWith(value, start + (jsxText ? 0 : 1));
-    const tagged = ts.isTaggedTemplateExpression(n.parent) && n.parent.template === n;
-    const written = !tagged || text.slice(start + 1, n.end - 1) === value;
-    out.push({ value, jsxText, line, multiline, written });
+    const tagged = ts.isTaggedTemplateExpression(template.parent) && template.parent.template === template;
+    const written = !tagged || text.slice(start + 1, n.end - (part?.after ? 2 : 1)) === value;
+    out.push({ value, jsxText, line, multiline, written, part });
   });
   return out;
 }
@@ -3125,11 +3219,13 @@ function declaredTypeNames(sf) {
 }
 
 /** A program over one file alone, with the TypeScript checker (cinatra#5481, stage 6): no library, no
- *  module resolution, so an imported name resolves to its import and nothing outside the file is read. */
-function singleFileChecker(file, text) {
+ *  module resolution, so an imported name resolves to its import and nothing outside the file is read.
+ *  A caller that holds the parsed file passes it as `parsed`, so the checker answers for its nodes. */
+function singleFileChecker(file, text, parsed = null) {
   const kind = scriptKindOf(file);
-  const name = `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
-  const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
+  // The program gives the file the name it asked for, so a parsed file keeps its own.
+  const name = parsed?.fileName ?? `/core-border-lookup/file${kind === ts.ScriptKind.TSX ? ".tsx" : kind === ts.ScriptKind.JSX ? ".jsx" : ".ts"}`;
+  const sf = parsed ?? ts.createSourceFile(name, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true, kind);
   const host = {
     getSourceFile: (f) => (f === name ? sf : undefined),
     getDefaultLibFileName: () => "/core-border-lookup/lib.d.ts",
@@ -4465,31 +4561,48 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
-/** The names a file imports from an image file. Each counts in the whole file: a function that uses the
- *  same name for something else is not told apart. */
-function importedImages(sf) {
-  const images = new Set();
-  for (const n of sf.statements) {
-    if (!ts.isImportDeclaration(n) || !n.importClause || !ts.isStringLiteral(n.moduleSpecifier) || !IMAGE_ADDRESS_RE.test(n.moduleSpecifier.text)) continue;
-    const { name, namedBindings } = n.importClause;
-    if (name) images.add(name.text);
-    if (namedBindings && ts.isNamedImports(namedBindings)) for (const e of namedBindings.elements) images.add(e.name.text);
-  }
-  return images;
+/** The packages core takes icons from. Every value they export counts as a picture. */
+const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
+
+/** The checker of each file whose names were followed (singleFileChecker). */
+const nameCheckers = new WeakMap();
+
+/** Whether what a name stands for is a picture. TypeScript's own checker gives the declarations of the
+ *  name in its scope: a `const` is read by its value, a function declaration by what it returns, and a
+ *  named or default import is a picture when it comes from an image file or an icon package. Any other
+ *  declaration (a parameter, a `let`, a caught error, a class, a destructured name, a namespace import)
+ *  and an import from any other module is not followed. */
+function isPictureName(id, seen) {
+  const sf = id.getSourceFile();
+  if (!nameCheckers.has(sf)) nameCheckers.set(sf, singleFileChecker(sf.fileName, sf.text, sf).checker);
+  const checker = nameCheckers.get(sf);
+  const symbol = ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent)
+    : checker.getSymbolAtLocation(id);
+  return (symbol?.declarations ?? []).some((d) => {
+    if (seen.has(d)) return false;
+    seen.add(d);
+    const from = ts.isImportSpecifier(d) ? d.parent.parent.parent : ts.isImportClause(d) ? d.parent : null;
+    if (from) return IMAGE_ADDRESS_RE.test(from.moduleSpecifier.text) || ICON_PACKAGE_RE.test(from.moduleSpecifier.text);
+    if (ts.isVariableDeclaration(d)) return Boolean(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) && isPicture(d.initializer, seen);
+    return ts.isFunctionDeclaration(d) && isPicture(d, seen);
+  });
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a name from an
- *  image file (importedImages), a function written there that returns one, or an object, array or condition
- *  (`a ? b : c`, `a && b`, `a || b`, `a ?? b`) with one in it. Any other name is not followed. */
-function isPicture(node, pictures) {
+/** Whether a value written in a row holds a picture: JSX, an image address, a function
+ *  that returns one, an object, array or condition with one in it, or a name that stands for one of these
+ *  (isPictureName). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
+ *  `a && b` the right one: a picture on the left is only the condition. `seen` holds the declarations read
+ *  so far, so a circle ends. */
+function isPicture(node, seen) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, pictures);
+  const holds = (x) => isPicture(x, seen);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
-  if (ts.isIdentifier(n)) return pictures.has(n.text);
-  if (ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
+  if (ts.isIdentifier(n)) return isPictureName(n, seen);
+  if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     if (!n.body) return false;
     if (!ts.isBlock(n.body)) return holds(n.body);
     let found = false;
@@ -4502,6 +4615,7 @@ function isPicture(node, pictures) {
     return found;
   }
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return holds(n.right);
   if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
@@ -4523,7 +4637,7 @@ function memberValue(m) {
 export function scanExtensionPictureTables({ file, text, names }) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
-  const pictures = importedImages(sf);
+  const holdsPicture = (value) => isPicture(value, new Set());
   const out = [];
   const counts = new Map();
   const report = (node, name, position) =>
@@ -4539,14 +4653,14 @@ export function scanExtensionPictureTables({ file, text, names }) {
   walk(sf, (n) => {
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
-      if (name !== null && names.has(name) && n.elements.slice(1).some((e) => isPicture(e, pictures))) report(n, name, "pair");
+      if (name !== null && names.has(name) && n.elements.slice(1).some(holdsPicture)) report(n, name, "pair");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && isPicture(memberValue(m), pictures)) report(m, key, "object key");
+      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
-      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && isPicture(memberValue(o), pictures))) report(m, value, "record");
+      if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }
   });
   return out;
@@ -6721,12 +6835,16 @@ export const KNOWN_RULES = new Set([
   "single-family-field-name-in-core",
   // cinatra#5354: the keys of core's tool tables.
   "pack-named-core-tool-table",
+  // cinatra#4866: a job, tool or alias name of core that starts with a pack's name.
+  "pack-named-value-in-core",
   "pack-identity-outside-product-roots",
   // cinatra#5364: tool-name sets of one pack's domain.
   "pack-named-tool-name-set",
   // cinatra#5364: reversed connector slugs and core readers of the hand catalog.
   "pack-slug-reversed-in-core",
   "hand-catalog-reader-in-core",
+  // cinatra#8164: roles and finding sources made of the words of a package's name.
+  "role-named-after-pack",
   // cinatra#5357, stage 2.
   "vendor-short-name-in-core-table",
   "vendor-short-name-in-core-job",
@@ -7062,6 +7180,7 @@ export function scanRepository({
   connectorManifests = null,
   flowShapeRule = null,
   fieldNameRule = null,
+  packNamedValueRule = null,
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
@@ -7087,6 +7206,10 @@ export function scanRepository({
   // Like the shape rule, run on full scans and on fixtures that supply this rule's inputs.
   const findings = (fieldNameRule ?? (ports && !declaredTypeIds)) ? fieldNameFindings(repoRoot) : [];
   let kindTables = 0;
+  // cinatra#4866: the kinds come from the pinned manifests, read where the extension tree is read. A
+  // fixture tree that passes `declaredTypeIds` has none, unless it passes `packNamedValueRule: true`.
+  const packNamedValue = packNamedValueReader((packNamedValueRule ?? !declaredTypeIds) ? loadPackKinds(repoRoot, pinnedPacks) : new Map());
+  const packNamedValues = [];
   // cinatra#5354, `pack-named-core-tool-table`: the core files that hold `registerTool`, whose
   // registration loops name the tool tables.
   const toolRegistrationFiles = new Map();
@@ -7178,7 +7301,9 @@ export function scanRepository({
           findings.push(...read(literals, true).filter((f) => literalKeys.has(f.shortName)).map(asConnectionKeyFinding));
         }
       }
+      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
+      packNamedValues.push(...scanPackNamedValues({ file, text, reader: packNamedValue }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
       findings.push(...scanBrandIconImports({ file, text }));
       findings.push(...scanExtensionPictureTables({ file, text, names: pictureNames }));
@@ -7232,6 +7357,9 @@ export function scanRepository({
     ...scanCoreToolRegistrations({ rows: coreToolRegistrations ?? readCoreToolRegistrations(repoRoot), packs: pinnedPacks, readText }),
   );
   findings.push(...scanCoreToolTables({ files: toolRegistrationFiles, packs: pinnedPacks, readText, repoRoot }));
+  // cinatra#4866: a name that an older pack rule reports in the same file (a tool name, a step kind) stays with it.
+  const reported = new Set(findings.filter((f) => f.rule.startsWith("pack-")).map((f) => `${f.file}::${f.detail.split(" (")[0]}`));
+  findings.push(...packNamedValues.filter((f) => !reported.has(`${f.file}::${f.detail}`)));
   // cinatra#5360, stage 1: the files outside src/ and packages/ the build, the boot and the migration runner load.
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
