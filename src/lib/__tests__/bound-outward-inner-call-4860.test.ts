@@ -88,6 +88,26 @@ afterAll(() => {
 });
 
 describe("an inner call of a bound outward tool is filled from the released decision", () => {
+  // cinatra#7272
+  it("tells the caller that the item was already sent before the retry", async () => {
+    h.consume.mockRejectedValueOnce(new h.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    await expect(inner({ ...ITEM })).rejects.toThrow("This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.");
+    expect(h.received).toEqual([]);
+  });
+
+  it("runs the tool inside the boundary's observer, so a refusal before the handler can be recorded", async () => {
+    const boundary = await import("@/lib/authz/mcp-boundary");
+    const order: string[] = [];
+    vi.spyOn(boundary, "enforceMcpBoundary").mockResolvedValue({ allowed: true, observeCall: async (invoke) => {
+      order.push(`before ${h.received.length}`);
+      const answer = await invoke();
+      order.push(`after ${h.received.length}`);
+      return answer;
+    } });
+    await inner({ ...ITEM });
+    expect(order).toEqual(["before 0", "after 1"]);
+  });
+
   it("fills the call on a run frame with a released decision, and the tool receives exactly the filled arguments", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.received).toEqual([{ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -106,7 +126,6 @@ describe("an inner call of a bound outward tool is filled from the released deci
   });
 
   // cinatra#4860: the inner road's consumption uses up the item, not the decision, as the transport's does.
-  // red-first-expect: expected { Object (orgId, runId, ...) } to match object { perItem: true, …(2) }
   it("consumes the filled inner call per item, for the item it was filled for", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, publishDecisionId: "decision-1",

@@ -1,4 +1,5 @@
 import "server-only";
+import { refuseRegistration } from "./outward-call-outcome";
 
 import type { PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import {
@@ -53,10 +54,10 @@ export async function dispatchAuthorizedExtensionPrimitive(
     | (RegisteredExtensionMcpTool | RetainedVersionKeyedMcpTool) | undefined;
   if (!registration || typeof registration.handler !== "function" ||
       registration.packageName !== target.packageName || registration.name.toLowerCase() !== target.name) {
-    throw new Error(
+    refuseRegistration(new Error(
       `[mcp] "${target.name}" of ${target.packageName} carries no authorized registration; refusing ` +
         "rather than dispatching a registration looked up again",
-    );
+    ));
   }
   if (target.kind === "extension-versioned") {
     // No global handler to fall back to and none wanted: the point lookup is
@@ -83,21 +84,21 @@ export async function dispatchAuthorizedExtensionPrimitive(
   // this call removed it from the registry, and its code must not run then.
   // Compared by object, never by name and version, and nothing else is run.
   if (!listExtensionMcpTools().includes(tool)) {
-    throw new Error(
+    refuseRegistration(new Error(
       `[mcp] "${target.name}" of ${target.packageName}@${target.version} is no longer the registered ` +
         "default; refusing rather than running a registration that was torn down or replaced",
-    );
+    ));
   }
   // THE DEFAULT CAN MOVE UNDER ITS OWN NAME (codex round-2 #1). The authorized
   // registration's own resolved version must still be the authorized version
   // (a defensive check: the target was stamped from this object).
   const servingVersion = tool.resolvedVersion ?? UNRESOLVED_EXTENSION_VERSION;
   if (servingVersion !== target.version) {
-    throw new Error(
+    refuseRegistration(new Error(
       `[mcp] "${target.name}" was admitted at ${target.packageName}@${target.version} but the ` +
         `default registration now resolves to ${servingVersion}; refusing rather than dispatching ` +
         "across versions",
-    );
+    ));
   }
   const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input);
   return wrapExtensionToolResult(raw);

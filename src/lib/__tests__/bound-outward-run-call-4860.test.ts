@@ -155,6 +155,29 @@ describe("a bound outward run call gets its arguments from the released decision
     vi.restoreAllMocks();
   });
 
+  // cinatra#7272
+  it("tells the model that the item was already sent before the retry, and does not run the tool", async () => {
+    const server = await buildServer();
+    store.consume.mockRejectedValueOnce(new store.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    expect(await server.call(BOUND, runFrame(), { ...ITEM })).toEqual({ isError: true, content: [{ type: "text",
+      text: "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run." }] });
+    expect(server.received).toEqual([]);
+  });
+
+  it("runs the tool inside the boundary's observer, so a refusal before the handler can be recorded", async () => {
+    const server = await buildServer();
+    const boundary = await import("@/lib/authz/mcp-boundary");
+    const order: string[] = [];
+    vi.spyOn(boundary, "enforceMcpBoundary").mockResolvedValue({ allowed: true, observeCall: async (invoke) => {
+      order.push(`before ${server.received.length}`);
+      const answer = await invoke();
+      order.push(`after ${server.received.length}`);
+      return answer;
+    } });
+    await server.call(BOUND, runFrame(), { ...ITEM });
+    expect(order).toEqual(["before 0", "after 1"]);
+  });
+
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
     const prepared = await prepareBound({ ...ITEM });
     expect(prepared).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -407,7 +430,6 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     }
   }
 
-  // red-first-expect: expected true to be falsy
   it("asks the store for belongsTo and hands the reference to the tool", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
     expect((await call(ITEM)).isError).toBeFalsy();
@@ -415,14 +437,12 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
   });
 
-  // red-first-expect: expected true to be falsy
   it("leaves belongsTo out of the tool arguments when the store omits it", async () => {
     expect((await call(ITEM)).isError).toBeFalsy();
     expect(handler).toHaveBeenCalledOnce();
     expect(handler.mock.calls[0]?.[0]).not.toHaveProperty("belongsTo");
   });
 
-  // red-first-expect: expected null to be 'action_bound_value_not_text'
   it("refuses a non-string belongsTo from the store", async () => {
     store.readBound.mockResolvedValue({ ...drawn, belongsTo: 1 });
     expect(await refusal(ITEM)).toBe("action_bound_value_not_text");
@@ -434,7 +454,6 @@ describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
     expect(await prepareRefusal(ITEM)).toBe("action_bound_value_not_text");
   });
 
-  // red-first-expect: expected null to be 'action_bound_argument_refused'
   it("refuses a model-supplied belongsTo with the declaration before the handler runs", async () => {
     const args = { ...ITEM, belongsTo: "other" };
     expect(await refusal(args)).toBe("action_bound_argument_refused");
