@@ -770,11 +770,13 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
-    // Step 1: uninstall (archive or hard-delete per predicate)
+    // Step 1: uninstall (archive or hard-delete per predicate). It archives nothing
+    // when only copies are left, because step 2 would then be refused (cinatra#8353).
     await extensionRegistry.uninstall(
       typeId,
       { registryUrl: "", packageName, version: latestVersion },
       actor,
+      { reinstall: true },
     );
     // Step 2: install at the latest resolved version, AT THE PRIOR ROW'S ANCHOR
     try {

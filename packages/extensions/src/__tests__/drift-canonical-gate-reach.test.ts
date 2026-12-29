@@ -95,6 +95,11 @@ const ALLOWED_FILES = [
   // change goes through `transitionExtensionLifecycle`; the stub stores what
   // the primitive passes. Never a real write.
   "src/lib/__tests__/made-up-extension-border-proof.test.ts",
+  // Default-row-only test (cinatra#8353) — the same fixture class: it holds the
+  // rows in memory behind the canonical store's functions (vi.mock), so the real
+  // dispatcher, lifecycle primitive and activation run above them. Every status
+  // change goes through the primitive. Never a real write.
+  "src/lib/__tests__/install-default-row-only.test.ts",
   // Static-bundle anchor lifecycle tests — mock the canonical-store writers
   // (incl. _internalUpdateInstalledExtensionStatus) in vi.mock fixtures to
   // exercise the uninstall TOMBSTONE path through the public primitive. They
