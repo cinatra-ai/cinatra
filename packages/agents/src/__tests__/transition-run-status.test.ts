@@ -43,6 +43,8 @@ const shared = vi.hoisted(() => ({
   expireRunStream: vi.fn(async () => undefined),
   keepRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
+  /** The status a later read of the run finds. */
+  committedStatus: undefined as string | undefined,
 }));
 
 vi.mock("../db", async () => {
@@ -100,7 +102,7 @@ vi.mock("../db", async () => {
   const { agentRuns, agentTemplates } = await import("../schema");
   const select = () => ({
     from: (table: unknown) => ({
-      where: () => ({
+      where: () => Object.assign(Promise.resolve(shared.committedStatus ? [{ status: shared.committedStatus }] : []), {
         limit: async () =>
           table === agentRuns
             ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1" }]
@@ -204,15 +206,51 @@ beforeEach(() => {
   shared.failOnUpdateCall = null;
   shared.kernelAnswers.organization = { archivedAt: null, archiveEpoch: 0 };
   shared.kernelAnswers.leaseHeld = false;
+  shared.committedStatus = undefined;
 });
 
 describe("transitionRunStatus — an ended run that goes on keeps its log (cinatra#7854)", () => {
-  it("keepRunStream fires once for Retry and for Resume, and for no other edge", async () => {
-    await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
-    await transitionRunStatus(RUN, "stopped", "queued", undefined, SESSION);
-    expect(shared.keepRunStream.mock.calls).toEqual([[RUN], [RUN]]);
+  it.each([
+    ["Retry", "failed", "pending_input", { resetGeneration: 0 }],
+    ["Resume", "stopped", "queued", undefined],
+  ] as const)("keepRunStream fires once for %s", async (_name, from, to, meta) => {
+    shared.committedStatus = to;
+    await transitionRunStatus(RUN, from, to, meta, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(shared.keepRunStream.mock.calls).toEqual([[RUN]]);
     expect(expireRunStream).not.toHaveBeenCalled();
-    vi.clearAllMocks();
+  });
+
+  // Two processes: the first one's change of the expiry reaches the store after the second one's.
+  it.each([
+    ["a run that ended again expires", ["stopped", "queued"], ["queued", "stopped"], true],
+    ["a run that goes on again is kept", ["queued", "stopped"], ["stopped", "queued"], false],
+  ] as const)("%s, also when the change of the writer before comes last", async (_name, first, second, expires) => {
+    let expiry: boolean | null = null;
+    let late: (() => void) | undefined;
+    const store = (value: boolean) => async () => {
+      if (value !== expires) await new Promise<void>((go) => (late = go));
+      expiry = value;
+      return undefined;
+    };
+    expireRunStream.mockImplementation(store(true));
+    shared.keepRunStream.mockImplementation(store(false));
+    try {
+      shared.committedStatus = first[1];
+      await transitionRunStatus(RUN, first[0], first[1], undefined, SESSION);
+      shared.committedStatus = second[1];
+      await transitionRunStatus(RUN, second[0], second[1], undefined, SESSION);
+      await vi.waitFor(() => expect(expiry).toBe(expires));
+      late!();
+      await new Promise((done) => setTimeout(done, 20));
+      expect(expiry).toBe(expires);
+    } finally {
+      expireRunStream.mockImplementation(async () => undefined);
+      shared.keepRunStream.mockImplementation(async () => undefined);
+    }
+  });
+
+  it("no other edge clears an expiry", async () => {
     await transitionRunStatus(RUN, "pending_input", "queued", undefined, SESSION);
     await transitionRunStatus(RUN, "queued", "stopped", undefined, SESSION);
     expect(shared.keepRunStream).not.toHaveBeenCalled();
@@ -223,7 +261,7 @@ describe("transitionRunStatus — an ended run that goes on keeps its log (cinat
     const fault = new Error("store down");
     shared.keepRunStream.mockRejectedValueOnce(fault);
     await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
-    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringContaining("still expires"), RUN, fault));
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringContaining("expiry of the log"), RUN, fault));
     told.mockRestore();
   });
 

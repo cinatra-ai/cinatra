@@ -43,6 +43,7 @@ const shared = vi.hoisted(() => ({
   returningRows: [] as Array<Array<{ id: string }>>,
   auditEvents: [] as Record<string, unknown>[],
   expireRunStream: vi.fn(async () => undefined),
+  keepRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
   /** cinatra#3007 — does the run still owe a produced-output review? Default NO,
    *  so every pre-existing proof below reads exactly as it always did. */
@@ -130,7 +131,7 @@ vi.mock("../db", async () => {
     return tx;
   };
   return {
-    db: { transaction: async (fn: (t: ReturnType<typeof begin>) => Promise<unknown>) => fn(begin()) },
+    db: { select, transaction: async (fn: (t: ReturnType<typeof begin>) => Promise<unknown>) => fn(begin()) },
     agentBuilderPool: { end: vi.fn() },
   };
 });
@@ -145,7 +146,7 @@ vi.mock("../run-produced-review-hold", () => ({
 
 vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = await orig<typeof import("@cinatra-ai/a2a")>();
-  return { ...actual, expireRunStream: shared.expireRunStream };
+  return { ...actual, expireRunStream: shared.expireRunStream, keepRunStream: shared.keepRunStream };
 });
 vi.mock("../run-wait-notifier", async (orig) => {
   const actual = await orig<typeof import("../run-wait-notifier")>();
@@ -250,6 +251,16 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
   it("never settles to `stopped` — always `failed` (an expired window is a failure, not user intent)", async () => {
     await finalizeExpiredLeaseRun(ORG, RUN);
     expect(shared.log.filter((e) => e.startsWith("set:"))).toEqual(["set:failed", "set:failed"]);
+  });
+
+  it("keeps the log when a Retry was stored before the expiry was set (cinatra#7854)", async () => {
+    shared.runRow = { status: "running" };
+    shared.expireRunStream.mockImplementationOnce(async () => {
+      shared.runRow = { status: "pending_input" };
+      return undefined;
+    });
+    await finalizeExpiredLeaseRun(ORG, RUN);
+    await vi.waitFor(() => expect(shared.keepRunStream.mock.calls).toEqual([[RUN]]));
   });
 
   it("post-commit: expireRunStream + dispatchRunWaitTransition fire exactly once, with from/to", async () => {

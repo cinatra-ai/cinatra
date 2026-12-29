@@ -1,0 +1,29 @@
+// The expiry of a run's event log follows the run's status (cinatra#7854): the log
+// of an ended run expires, the log of a run that goes on does not.
+import { expireRunStream, keepRunStream } from "@cinatra-ai/a2a";
+import { eq } from "drizzle-orm";
+import { db } from "./db";
+import { TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
+import { agentRuns } from "./schema";
+
+/**
+ * Sets the expiry after a committed status change, `ended` for one that ended the
+ * run. The change of another process can reach the event log in another order than
+ * the statuses were committed. So the status is read again after each change, and
+ * the expiry is set anew when it says something else by then. Whichever change
+ * comes last, a look at the committed status follows it.
+ *
+ * It never fails the status change. A failure is told: it can cost the log of a
+ * run that goes on.
+ */
+export function settleRunLogExpiry(runId: string, ended: boolean): void {
+  void follow(runId, ended).catch((err) => console.error("[run-log-expiry] the expiry of the log of run %s may be wrong: %o", runId, err));
+}
+
+async function follow(runId: string, ended: boolean): Promise<void> {
+  await (ended ? expireRunStream(runId) : keepRunStream(runId));
+  const [run] = await db.select({ status: agentRuns.status }).from(agentRuns).where(eq(agentRuns.id, runId));
+  if (!run) return;
+  const endedNow = TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus);
+  if (endedNow !== ended) await follow(runId, endedNow);
+}
