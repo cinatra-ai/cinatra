@@ -41,7 +41,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Label } from "@/components/ui/label";
 import { AccessCombobox, resolveFlatAccessOption } from "@/components/access-combobox";
 import { toast } from "@/lib/cinatra-toast";
@@ -340,12 +341,12 @@ export function ExtensionInstallScopePanel({
           </p>
         ) : availability.state === "no-installable-scope" ? (
           // Existing role-oriented empty state — copy unchanged.
-          <Alert variant="destructive">
+          <StatusAlert tone="destructive">
             <AlertDescription>
               You need org admin, team admin, or project ownership to install
               extensions.
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         ) : (
           // Stable picker hook on a wrapper (the shared AccessCombobox owns its
           // own prop contract and does not spread unknown attributes).

@@ -195,6 +195,11 @@ ledger state the broken module left behind (faked-applied, pending, and re-run
 after a crash). Deleting or renaming the module remains forbidden; the gate
 surfaces every exercised exemption as a loud notice in its output.
 
+The same list records a maintainer decision to empty only 0004, 0014,
+0015, 0017 and 0082 before the first release: no instance is in production,
+so a shipped migration may be emptied of its old-data steps. Each change has
+its own base and corrected SHA-256 pins.
+
 > **The legacy array is frozen.** `migrations/manifest.json` used to be the
 > ledger — one positional JSON array every migration PR appended to. That
 > shared tail made any two concurrently open migration PRs conflict textually

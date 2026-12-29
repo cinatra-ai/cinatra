@@ -3,6 +3,7 @@
 // kinds, and every redirect/invalid verdict — no boundary stubs (the codec is
 // pure).
 import { describe, expect, it } from "vitest";
+import { BUILTIN_ASSISTANT_ALIAS } from "../../../../src/lib/assistant-registry-schema";
 import {
   CHAT_ROOT,
   DEFAULT_ASSISTANT_PACKAGE,
@@ -56,10 +57,11 @@ describe("chat-path-codec — constants", () => {
     expect(routePackageName(DEFAULT_CHAT_ROUTE)).toBe(DEFAULT_ASSISTANT_PACKAGE);
     // Pins agreement with BUILTIN_ASSISTANT_ALIAS.packageName (see the host
     // registry-schema pin test) — the redirect target must be the builtin.
-    expect(DEFAULT_ASSISTANT_PACKAGE).toBe("@cinatra-ai/cinatra-assistant");
+    expect(DEFAULT_ASSISTANT_PACKAGE).toBe(BUILTIN_ASSISTANT_ALIAS.packageName);
   });
   it("the default path is /chat/<vendor>/<slug> for the builtin", () => {
-    expect(DEFAULT_CHAT_PATH).toBe("/chat/cinatra-ai/cinatra-assistant");
+    const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
+    expect(DEFAULT_CHAT_PATH).toBe(`/chat/${vendor}/${slug}`);
   });
 });
 

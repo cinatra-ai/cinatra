@@ -1,5 +1,5 @@
 {
-  "note": "Places where core's product code writes its own package scope or an open name in it (cinatra#7871), each with the reason it stands. Take an entry out when its place is gone.",
+  "note": "Places where core's product code writes its own package scope or an open name in it, and uses of a constant that holds one (cinatra#7871), each with the reason it stands. Take an entry out when its place is gone.",
   "places": [
     {
       "file": "packages/agents/src/agent-source-dirs.ts",
@@ -158,24 +158,6 @@
       "reason": "The agent list looks in the instance's own source folder first and in core's folder last."
     },
     {
-      "file": "src/lib/artifacts/artifact-authoring.ts",
-      "code": "/^@cinatra-ai\\//",
-      "count": 1,
-      "reason": "The name of an artifact extension in the search and in its details; it goes with cinatra#7871."
-    },
-    {
-      "file": "src/lib/artifacts/artifact-template.ts",
-      "code": "\"@cinatra-ai/\"",
-      "count": 1,
-      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
-    },
-    {
-      "file": "src/lib/artifacts/artifact-template.ts",
-      "code": "/^@cinatra-ai\\//",
-      "count": 1,
-      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
-    },
-    {
       "file": "src/lib/boot/phases/extension-activation.ts",
       "code": "\"@cinatra-ai/\"",
       "count": 6,
@@ -186,6 +168,74 @@
       "code": "\"cinatra-ai\"",
       "count": 2,
       "reason": "The vendor part of the webhook address of one named connector each."
+    }
+  ],
+  "uses": [
+    {
+      "file": "packages/agents/src/actions.ts",
+      "code": "FIRST_PARTY_PACKAGE_SCOPE",
+      "count": 2,
+      "reason": "The scope in the registry settings of an install or an update when the package's own name has none."
+    },
+    {
+      "file": "packages/agents/src/agent-source-dirs.ts",
+      "code": "FIRST_PARTY_VENDOR",
+      "count": 4,
+      "reason": "Two source folders can hold the same agent; the folder of core's own packages is the last one tried."
+    },
+    {
+      "file": "packages/agents/src/extension-handler.ts",
+      "code": "FIRST_PARTY_PACKAGE_SCOPE",
+      "count": 1,
+      "reason": "The scope in the registry settings of an install when the package's own name has none."
+    },
+    {
+      "file": "packages/agents/src/mcp/agent-source-paths.ts",
+      "code": "DEFAULT_VENDOR_SEGMENT",
+      "count": 5,
+      "reason": "The source folder when the instance has no name of its own yet, and the last folder a read tries."
+    },
+    {
+      "file": "packages/connectors-catalog/src/descriptors.mjs",
+      "code": "`${CONNECTOR_PACKAGE_SCOPE}/${slug}`",
+      "count": 1,
+      "reason": "The package names in core's own connector catalog are built from their short names."
+    },
+    {
+      "file": "packages/registries/src/scope.ts",
+      "code": "`${FIRST_PARTY_PACKAGE_SCOPE}/`",
+      "count": 1,
+      "reason": "Packages of every vendor may depend on the packages in core's own scope."
+    },
+    {
+      "file": "packages/registries/src/verdaccio/config.ts",
+      "code": "DEFAULT_PACKAGE_SCOPE",
+      "count": 1,
+      "reason": "The scope of the registry settings when none is set."
+    },
+    {
+      "file": "packages/sdk-extensions/src/registry-contract.ts",
+      "code": "HOST_NAMESPACE",
+      "count": 2,
+      "reason": "The reserved namespace of the host: no vendor can take it."
+    },
+    {
+      "file": "packages/skills/src/extension-skill-resolver.ts",
+      "code": "`${CHAT_NAMESPACE_VENDOR_SCOPE}${pkgDirName}`",
+      "count": 1,
+      "reason": "Four named chat skill packages of core's own scope get the reserved chat namespace; no other package can take it."
+    },
+    {
+      "file": "src/lib/agents-store.ts",
+      "code": "PROVIDER_DEFAULT_VENDOR_SEGMENT",
+      "count": 2,
+      "reason": "The agent list looks in the instance's own source folder first and in core's folder last."
+    },
+    {
+      "file": "src/lib/extension-trust-config.ts",
+      "code": "FIRST_PARTY_PACKAGE_SCOPE",
+      "count": 1,
+      "reason": "An instance that is named like core's own scope gets no trust from its local publish record."
     }
   ]
 }
