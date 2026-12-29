@@ -167,27 +167,44 @@ export function judgeDocument(product, document) {
   const reads = new Set([...steps.keys()].filter(isContentRead));
   const approvedReads = new Set([...reads].filter((step) => into(step, addressInput(step)).some(givesAddress)));
 
-  /** What an edge carries: one of the three above, or undefined when it is, or may be, something else. `behind` are the steps the way came by. */
-  const holdsOf = ({ source, output }, behind = []) => {
-    if (reads.has(source)) {
-      if (output === "text" && approvedReads.has(source)) return APPROVED;
-      if (["text", "contents"].includes(output)) return OTHER;
-      return approvedReads.has(source) ? BESIDE : undefined;
-    }
-    const taken = edges.filter((edge) => edge.destination === source);
-    if (behind.includes(source) || source.metadata?.cinatra?.publishes === true) return undefined;
+  /** What each step puts out, as far as it is known: APPROVED or OTHER. A step that is not in it puts out something else. */
+  const putsOut = new Map();
+  /** What an edge carries: one of the three above, or undefined when it is, or may be, something else. */
+  const holdsOf = ({ source, output }) => {
+    if (!reads.has(source)) return putsOut.get(source);
+    if (output === "text" && approvedReads.has(source)) return APPROVED;
+    if (["text", "contents"].includes(output)) return OTHER;
+    return approvedReads.has(source) ? BESIDE : undefined;
+  };
+  /** The steps that may pass a text on, each with the ways into every input of it. */
+  const between = [];
+  for (const step of steps.keys()) {
+    if (reads.has(step) || step.metadata?.cinatra?.publishes === true) continue;
+    const inputs = Map.groupBy(edges.filter((edge) => edge.destination === step), (edge) => edge.input);
     // An input that no edge fills is a constant when it has a default. Without one, or as a context pick, the product fills it.
-    const filled = new Set(taken.map((edge) => edge.input));
-    if ((source.inputs ?? []).some(({ title, default: constant }) => !filled.has(title) && (constant === undefined || CONTEXT_PICK.test(title)))) return undefined;
-    const inputs = [...filled].map((input) => {
-      const ways = into(source, input).map((edge) => holdsOf(edge, [...behind, source]));
+    const open = (step.inputs ?? []).some(({ title, default: constant }) => !inputs.has(title) && (constant === undefined || CONTEXT_PICK.test(title)));
+    if (!open) between.push({ step, inputs: [...inputs.values()] });
+  }
+  const passesOn = ({ step, inputs }) => {
+    const taken = inputs.map((waysIn) => {
+      const ways = waysIn.map(holdsOf);
       return [APPROVED, OTHER].find((what) => ways.includes(what)) ?? (ways.every((way) => way === BESIDE) ? BESIDE : undefined);
     });
-    if (inputs.includes(undefined)) return undefined;
-    if (inputs.includes(OTHER)) return OTHER;
-    if (!inputs.includes(APPROVED)) return undefined;
-    return PASSES_ON.includes(source.component_type) ? APPROVED : OTHER;
+    if (taken.includes(undefined)) return undefined;
+    if (taken.includes(OTHER)) return OTHER;
+    if (!taken.includes(APPROVED)) return undefined;
+    return PASSES_ON.includes(step.component_type) ? APPROVED : OTHER;
   };
+  // Round by round, until a round finds nothing new. A step in a loop counts only when the text comes in from outside the loop.
+  for (let found = true; found; ) {
+    found = false;
+    for (const one of between) {
+      const what = passesOn(one);
+      if (what === putsOut.get(one.step)) continue;
+      putsOut.set(one.step, what);
+      found = true;
+    }
+  }
 
   const rows = [];
   for (const [step, id] of steps) {

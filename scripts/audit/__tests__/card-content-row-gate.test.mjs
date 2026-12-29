@@ -100,7 +100,9 @@ function flow(nodes, given) {
   const filled = new Set(given.map((edge) => edge.split(" > ")[1]));
   const edges = [...given, ...nodes.flatMap((step) => [...new Set(ownEnds(step).inputs)].filter((input) => !filled.has(`${step.id}.${input}`)).map((input) => `start.${input} > ${step.id}.${input}`))];
   const ends = edges.map((edge) => edge.split(" > "));
-  const declared = (own, id, side) => [...new Set([...own, ...ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title)])].map((title) => ({ title, type: "string" }));
+  const declared = (own, id, side) => [...new Set([...own, ...ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title)])].map((title) => ({ title, type: isList(id, title) ? "array" : "string" }));
+  /** What a list row shows, and what gives a list. */
+  const isList = (id, title) => ["contents", "lines"].includes(title) || nodes.some((step) => step.id === id && step.metadata?.cinatra?.publishRows?.some((row) => row.kind === "list" && row.input === title));
   const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")].map((step) => {
     const { inputs, outputs } = ownEnds(step);
     const { unfilled = [], ...rest } = step;
@@ -144,7 +146,17 @@ const notice = ({ asked = review, nodes = [], template, query = REVIEWED, output
 /** The approved read, these steps behind it, and what the row shows of them. */
 const passed = (nodes, edges, rows) => notice({ nodes, rows, edges: [...ADDRESS, ...edges] });
 const mix = node("PluginTemplateNode", "mix", { template: "Text: {{ text }}" });
-const title = extract("title", { title: "split(\"\\n\")[0]" });
+/** An extract step reads JSON: the item's own, or what this template writes. */
+const json = node("PluginTemplateNode", "json", { template: '{"text": {{ text | tojson }}}' });
+const field = extract("title", { title: ".title" });
+const title = extract("title", { title: '.text | split("\\n")[0]' });
+const lines = extract("lines", { lines: '[.text | split("\\n")[] | {text: .}]' });
+/** A second item with a review, an approved address and a read of its own. */
+const second = [node("InputMessageNode", "review2", { message: "?", metadata: review.metadata }), node("PluginTemplateNode", "wrap2", { template: STEP.template }), extract("check2", { artifactId: REVIEWED }), call("read2", "artifact_content_read")];
+const SECOND = ADDRESS.map((edge) => edge.replace(/\b(review|wrap|check|read)\./g, (_all, id) => `${id}2.`));
+/** A row of `length` templates, each of which takes the one before it in two inputs. */
+const chain = (length) => Array.from({ length }, (_none, n) => node("PluginTemplateNode", `t${n}`, { template: "{{ a }} {{ b }}" }));
+const chained = (length) => Array.from({ length }, (_none, n) => ["a", "b"].map((input) => `${n ? `t${n - 1}.output` : "read.text"} > t${n}.${input}`)).flat();
 /** A model step. */
 const model = (beside) => node("ApiNode", "model", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: { user: "{{ text }}" }, ...beside });
 /** Two items read at once: `references` in place of `artifactId`, and the list of what the read answers. */
@@ -191,14 +203,17 @@ describe("a row that repeats the approved item", () => {
     ["one of three ways into the answer in the template", notice({ edges: [`start.first > wrap.${STEP.answer}`, TO_CHECK[0], `start.last > wrap.${STEP.answer}`, ...ADDRESS.slice(1), SHOWN] })],
     ["the steps of a sub-flow", inside(notice())],
     ["the text in a template with words of its own", passed([mix], ["read.text > mix.text", "mix.output > send.body"])],
-    ["a value an extract step takes out of the text", passed([title], ["read.text > title.text", "title.title > send.body"])],
-    ["the text by a template and an extract step", passed([mix, title], ["read.text > mix.text", "mix.output > title.text", "title.title > send.body"])],
+    ["a value an extract step takes out of the text", passed([field], ["read.text > title.text", "title.title > send.body"])],
+    ["the text by a template and an extract step", passed([json, title], ["read.text > json.text", "json.output > title.text", "title.title > send.body"])],
+    ["the text by 40 templates in a row, each with two ways", passed(chain(40), [...chained(40), "t39.output > send.body"])],
+    ["the text by 40 such templates that the flow lists from the last to the first", passed(chain(40).reverse(), [...chained(40), "t39.output > send.body"])],
+    ["the text by 40 such templates in a loop", passed(chain(40), [...chained(40), "t39.output > t0.a", "t39.output > send.body"])],
     ["the text with its own address and revision in one template", passed([mix], ["read.text > mix.text", "read.artifactId > mix.id", "read.representationRevisionId > mix.revision", "mix.output > send.body"])],
-    ["the texts of two approved items in one template", passed([call("again", "artifact_content_read"), mix], ["check.artifactId > again.artifactId", "read.text > mix.text", "again.text > mix.more", "mix.output > send.body"])],
+    ["the texts of two approved items in one template", passed([...second, mix], [...SECOND, "read.text > mix.text", "read2.text > mix.more", "mix.output > send.body"])],
     ["the text as one of two ways into the template", passed([mix], ["start.note > mix.text", "read.text > mix.text", "mix.output > send.body"])],
     ["the text in a template with an input that only has a default", passed([{ ...mix, unfilled: [{ title: "note", type: "string", default: "" }] }], ["read.text > mix.text", "mix.output > send.body"])],
     ["the text by a step that also takes its own answer in the same input", passed([mix], ["read.text > mix.text", "mix.output > mix.text", "mix.output > send.body"])],
-    ["a list an extract step makes of the text", passed([title], ["read.text > title.text", "title.title > send.body"], TEXTS)],
+    ["a list an extract step makes of the text", passed([json, lines], ["read.text > json.text", "json.output > lines.text", "lines.lines > send.body"], TEXTS)],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
     ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
@@ -236,7 +251,7 @@ describe("a row that does not repeat it", () => {
     ["a template that mixes the text with a start value", notice({
       nodes: [node("PluginTemplateNode", "mix", { template: "{{ text }} for {{ to }}" })], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
     }), saw],
-    ["an extract step behind such a template", passed([mix, title], ["read.text > mix.text", "start.destination > mix.to", "mix.output > title.text", "title.title > send.body"]), saw],
+    ["an extract step behind such a template", passed([json, title], ["read.text > json.text", "start.destination > json.to", "json.output > title.text", "title.title > send.body"]), saw],
     ["a template that takes the address of the item and not its text", passed([mix], ["read.artifactId > mix.text", "mix.output > send.body"]), saw],
     ...[["a person", question, "id"], ["the record of the item", call("record", "artifacts_get", { artifactId: "{{ id }}" }), "id"], ["a model step", model(), "text"]].map(([who, step, input]) => [
       `a template that takes the text and what ${who} answers to the address of the item`,
