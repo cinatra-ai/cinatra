@@ -38,8 +38,7 @@
 //      drizzle-store.ts into a leaf classify as the no-data-impact move it is
 //      (see the cross-file cancellation in step 2) while a drop hidden inside
 //      a leaf still reds. The same reasoning covers a LOCAL helper of
-//      drizzle-store.ts that the region spreads in (the live
-//      `...buildEmailCorrelationIndexQueries(schemaName),`): its body sits
+//      drizzle-store.ts that the region spreads in. Its body sits
 //      outside both named regions, so it is scoped in as its own region too. A
 //      spread the resolver cannot pin to either form is refused when ADDED,
 //      rather than left as a blind spot.
@@ -156,6 +155,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve, join } from "node:path";
 
 import { FRAGMENT_FILE_RE, buildManifestUnion, parseFragment } from "../../migrations/manifest-reader.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -643,9 +643,8 @@ export function findDdlLeafModules(content) {
 }
 
 /**
- * Local functions of drizzle-store.ts that the executed-DDL region SPREADS in —
- * `...buildEmailCorrelationIndexQueries(schemaName),` is the live example. Their
- * bodies sit outside both named regions, yet every statement they return is
+ * Local functions of drizzle-store.ts that the executed-DDL region spreads in.
+ * Their bodies sit outside both named regions, yet every statement they return is
  * executed core-store DDL, so they are in-scope regions of this file too.
  * @param {string} content a full drizzle-store.ts revision
  * @returns {Array<{name: string, start: number, end: number}>} 1-based inclusive
@@ -1691,9 +1690,8 @@ const DDL_TARGET_RE =
 
 /**
  * DDL targets written as an OPAQUE interpolation — `ON ${t} (…)` — whose value
- * the gate cannot see a schema position inside. The shipped
- * `buildEmailCorrelationIndexQueries` writes exactly that, and it is fine
- * because `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
+ * the gate cannot see a schema position inside. The gate accepts this form
+ * when `t` is bound to `` `"${escape}"."objects"` ``: the position is visible
  * in the binding. A target bound to something the gate cannot read that way —
  * `const hidden = qi(s) + "." + qi("t")` — hides the schema even though a
  * SIBLING statement in the same builder showed a perfectly good one, which is
@@ -2839,6 +2837,19 @@ function git(args, opts = {}) {
   return execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...opts });
 }
 
+/** Ends the gate red: something on the base cannot be read, so nothing can be said about it. */
+function failUnread(reason) {
+  console.error(`[schema-migration-gate] FAIL — ${reason}`);
+  process.exit(1);
+}
+
+/** The text of `path` at `rev`, or null when that commit has no such file. */
+function readAt(rev, path) {
+  const read = readFileAtBase(REPO_ROOT, rev, path);
+  if (read.ok) return read.text;
+  return isNotOnBase(read) ? null : failUnread(read.reason);
+}
+
 function resolveBase() {
   const explicit = process.env.SCHEMA_MIGRATION_BASE;
   const candidates = explicit ? [explicit] : ["origin/main", "main"];
@@ -2915,41 +2926,25 @@ function main() {
     // left out here would be invisible to the classifier, which is exactly the
     // gap that makes a relocation look like a drop. Enumerated from BOTH sides
     // so a leaf introduced (or retired) by this diff is included.
-    const showOrNull = (rev, p) => {
-      try {
-        return git(["show", `${rev}:${p}`], { stdio: ["ignore", "pipe", "ignore"] });
-      } catch {
-        return null;
-      }
-    };
     const leafPaths = new Set();
     for (const rev of [mergeBase, "HEAD"]) {
-      const content = showOrNull(rev, IN_SCOPE_FILE);
+      const content = readAt(rev, IN_SCOPE_FILE);
       if (content === null) continue;
       for (const p of findDdlLeafModules(content).keys()) leafPaths.add(p);
     }
     const paths = [IN_SCOPE_FILE, "migrations", ...OUT_OF_SCOPE_FILES, ...leafPaths];
     diffText = git(["diff", "--find-renames", mergeBase, "HEAD", "--", ...paths]);
-    readBaseFile = (p) => {
-      try {
-        // stderr silenced: the DDL-leaf resolver probes both `x.ts` and
-        // `x/index.ts` for every specifier, so "path does not exist" is the
-        // NORMAL answer for half of them — not something to print in CI.
-        return git(["show", `${mergeBase}:${p}`], { stdio: ["ignore", "pipe", "ignore"] });
-      } catch {
-        return null;
-      }
-    };
+    readBaseFile = (p) => readAt(mergeBase, p);
     listBaseDir = (dir) => {
       try {
-        // -z: NUL-delimited raw names — the newline form C-quotes unusual
-        // names, which would then fail the follow-up blob read and drop the
-        // fragment from the base union silently.
-        return git(["ls-tree", "--name-only", "-z", `${mergeBase}:${dir}`], { stdio: ["ignore", "pipe", "ignore"] })
+        // -z: NUL-delimited raw names — the newline form C-quotes unusual names.
+        // A folder that is not on the base lists nothing; one that cannot be read fails.
+        return git(["--literal-pathspecs", "ls-tree", "--full-tree", "--name-only", "-z", mergeBase, "--", `${dir}/`], { stdio: ["ignore", "pipe", "ignore"] })
           .split("\0")
-          .filter(Boolean);
+          .filter(Boolean)
+          .map((path) => path.slice(dir.length + 1));
       } catch {
-        return null; // directory absent on base
+        return failUnread(`${dir} cannot be read on the base "${mergeBase}"`);
       }
     };
     console.log(`[schema-migration-gate] diffing ${mergeBase.slice(0, 12)} (merge base of ${base}) .. HEAD`);

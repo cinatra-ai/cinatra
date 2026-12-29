@@ -158,7 +158,6 @@ export const BATCH_UNWRAP_ALLOWLIST = new Set([
 export const RUN_DISPATCH_MINT_CONSUMER_ALLOWLIST = new Set([
   join("packages", "agents", "src", "execution.ts"),
   join("packages", "agents", "src", "trigger-release-job.ts"),
-  join("src", "lib", "host-content-editor-dispatch.ts"),
   // cinatra#1941 S2 / eng#565: the artifact-review resume-delivery worker
   // already names `mintAgentRunExecutionAuthority` on main (import L2, call
   // L227) — it releases held approve/reject effects by resuming a run, a
@@ -195,7 +194,6 @@ const NAMED_CONSUMER_RULES = [
     bindings: new Set([
       "mintAgentRunExecutionAuthority",
       "mintTriggerReleaseAuthority",
-      "mintContentEditorDispatchAuthority",
     ]),
     moduleRel: join("src", "lib", "org-write", "agent-run-authority-mint.ts"),
     aliasSpecifier: "@/lib/org-write/agent-run-authority-mint",

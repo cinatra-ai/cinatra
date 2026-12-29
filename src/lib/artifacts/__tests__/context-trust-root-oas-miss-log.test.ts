@@ -39,7 +39,7 @@ vi.mock("@cinatra-ai/agents/installed-oas-path", async (original) => {
   return { ...real, probeInstalledOasPathForRead: probe };
 });
 
-const run = { id: "run", runBy: "user", orgId: "org", templateId: "template" };
+const run = { id: "run", runBy: "user", orgId: "org", templateId: "template", oboCeiling: [{ tier: "organization", id: "org" }] };
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunByTokenHash: async () => run,
   readAgentRunById: async () => run,
@@ -59,10 +59,6 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAgentRunMcpActor: vi.fn
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
-}));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
 }));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),

@@ -251,9 +251,23 @@ export function readSteps(doc) {
 }
 
 /**
+ * The publish steps of a parsed flow with no publish row of kind "artifacts", the one
+ * kind whose value is an item with its revision. Only the flow's own components are
+ * read: core's compile accepts a publish step nowhere else.
+ */
+export function stepsWithoutItem(doc) {
+  const names = isPlainObject(doc.$referenced_components) ? doc.$referenced_components : {};
+  return Object.keys(names).filter((id) => {
+    const own = names[id]?.metadata?.cinatra;
+    return own?.publishes === true && !(Array.isArray(own.publishRows) && own.publishRows.some((row) => row?.kind === "artifacts"));
+  });
+}
+
+/**
  * The pinned packs' flow files that declare list rows, `{ pack, file, count }`; the
  * review and publish steps a flow comes back to, `{ pack, file, step }`; two such
- * steps of one kind in one run, `{ pack, file, first, second }`; and the packs not read.
+ * steps of one kind in one run, `{ pack, file, first, second }`; the publish
+ * steps that show no item, `{ pack, file, step }`; and the packs not read.
  */
 export function scanFlows(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
@@ -262,6 +276,7 @@ export function scanFlows(root) {
   const items = [];
   const returns = [];
   const pairs = [];
+  const withoutItem = [];
   const notRead = [];
   const packs = pinnedPacks(root);
   const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
@@ -282,9 +297,10 @@ export function scanFlows(root) {
       const steps = readSteps(parsed);
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
+      for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
     }
   }
-  return { items, returns, pairs, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, withoutItem, notRead: notRead.sort(), counts };
 }
 
 const codeKey = (e) => `${e.file} :: ${e.what}`;
@@ -293,7 +309,7 @@ const SECTIONS = [["code", codeKey], ["flows", flowKey]];
 const returnKey = (e) => `${e.pack} :: ${e.file} :: ${e.step}`;
 const pairKey = (e) => `${e.pack} :: ${e.file} :: ${e.first}, then ${e.second}`;
 /** The parts whose entries carry a reason instead of a count. */
-const REASONED = [["returns", returnKey], ["pairs", pairKey]];
+const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey]];
 
 /** What is wrong with the shape of the recorded list (one line each). */
 export function dataProblems(recorded) {
@@ -304,7 +320,7 @@ export function dataProblems(recorded) {
   for (const [s, keyOf] of sections) {
     const seen = new Set();
     recorded[s].forEach((e, i) => {
-      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"] }[s];
+      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"], withoutItem: ["pack", "file", "step"] }[s];
       if (!isPlainObject(e) || names.some((k) => typeof e[k] !== "string")) return out.push(`${s}[${i}] needs ${names.join(" and ")} (strings)`);
       if (REASONED.some(([r]) => r === s)) {
         if (typeof e.reason !== "string" || !e.reason.trim()) out.push(`${s}[${i}] needs a reason`);
@@ -319,7 +335,7 @@ export function dataProblems(recorded) {
 
 /**
  * The growth of the recorded list against the base's copy: a new entry or a higher
- * count. `returns` and `pairs` are not compared: a new entry there needs a reason instead.
+ * count. `returns`, `pairs` and `withoutItem` are not compared: a new entry there needs a reason instead.
  */
 export function recordedGrowth(base, head) {
   const out = [];
@@ -404,6 +420,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     return [...found].filter((key) => !listed.has(key)).map((key) => `${key} (${why})`).sort();
   };
   const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
+  const noItem = unlisted(REASONED[2], "shows no item");
   fail(
     "a flow can reach one review or publish step more than once. One item gets one review and one publish card, in one whole revision. " +
       `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${RECORDED_REL}`,
@@ -414,6 +431,12 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     "one run can pass two review steps, or two publish steps. One item gets one review and one publish card, in one whole revision, never one for each part. " +
       `When the two steps are not two parts of one item, record the pair with its reason under "pairs" in ${RECORDED_REL}: say what each of them carries`,
     paired,
+    "+",
+  );
+  fail(
+    'a publish step shows no item. One release names one whole item revision, and the publish card shows it: file the item and give the step a publish row of kind "artifacts" with it. ' +
+      `When the step releases no item, record it with its reason under "withoutItem" in ${RECORDED_REL}`,
+    noItem,
     "+",
   );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
@@ -429,9 +452,9 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
 
 /** What is found, as list entries (`--census`). */
 export function census(repoRoot = REPO_ROOT) {
-  const { items, returns, pairs } = scanFlows(repoRoot);
+  const { items, returns, pairs, withoutItem } = scanFlows(repoRoot);
   const withIssue = (e) => ({ ...e, issue: ISSUE });
-  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue) };
+  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

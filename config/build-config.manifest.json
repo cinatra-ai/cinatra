@@ -87,6 +87,7 @@
     { "alias": "@cinatra-ai/agents/agent-runtime-mount", "target": "./packages/agents/src/agent-runtime-mount.ts" },
     { "alias": "@cinatra-ai/agents/client-entry", "target": "./packages/agents/src/client-entry.ts" },
     { "alias": "@cinatra-ai/agents/auth-policy", "target": "./packages/agents/src/auth-policy.ts" },
+    { "alias": "@cinatra-ai/agents/frame-role-hints", "target": "./packages/agents/src/frame-role-hints.ts" },
     { "alias": "@cinatra-ai/agents/auth-policy-types", "target": "./packages/agents/src/auth-policy-types.ts" },
     { "alias": "@cinatra-ai/agents/install-targets", "target": "./packages/agents/src/install-targets.ts" },
     { "alias": "@cinatra-ai/agents/install-target-authz", "target": "./packages/agents/src/install-target-authz.ts" },

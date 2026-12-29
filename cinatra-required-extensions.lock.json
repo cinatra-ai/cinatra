@@ -75,9 +75,9 @@
     {
       "packageName": "@cinatra-ai/dashboard-artifact",
       "repo": "cinatra-ai/dashboard-artifact",
-      "resolvedSha": "ba0f09b1bdc11d65d99507733a59a3826fecd70b",
+      "resolvedSha": "24542134c0d8beefbc5e7656809466ed7b1a3835",
       "packageVersion": "0.1.0",
-      "treeSha256": "949f7d18ad50dd5c4b58275ccc7283cc3494db1ab7ddaf48ec080e2cf8355f3d"
+      "treeSha256": "245b1d054600fa3e9cfb16fecfba550ec67408f5ec477ca43663b900a8050b8f"
     },
     {
       "packageName": "@cinatra-ai/document-artifact",
@@ -89,9 +89,9 @@
     {
       "packageName": "@cinatra-ai/email-connector",
       "repo": "cinatra-ai/email-connector",
-      "resolvedSha": "68def9a696cea908e821f610e70bd9f9ece077ca",
+      "resolvedSha": "0368ccdc67bf3d1d63c3d177bb0e63ce01448bd4",
       "packageVersion": "0.1.5",
-      "treeSha256": "571530642693611e52cb0b4722a86e9958559164df7b4435ba73bf9c86145bbc"
+      "treeSha256": "e4fbdcc31dd9f0612687c203d757a1dd0ef437909399f237b3e439169ee613ad"
     },
     {
       "packageName": "@cinatra-ai/extension-authoring-skill",
