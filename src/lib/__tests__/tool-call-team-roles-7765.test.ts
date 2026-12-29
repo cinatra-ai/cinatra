@@ -183,6 +183,10 @@ describe("a person's own call", () => {
       teamRoles: { art: "member" },
       projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
     });
+    const { orgRole, teamIds, teamRoles, projectGrants } = now;
+    expect(await throughProjectTool("cem", { orgRole: "org_admin" })).toEqual({
+      platformRole: "member", orgRole, teamIds, teamRoles, projectGrants, roleNames: [],
+    });
     expect(now).toEqual(await onPage("cem"));
   });
 
@@ -317,7 +321,10 @@ describe("a call made for a person", () => {
     const frame = { runId: "run-1", oboCeiling: CEILING, orgRole: "org_admin" as const };
     expect((await throughTool("eve", { frame })).orgRole).toBe("org_admin");
     expect((await throughTool("ada", { orgId: "office", frame })).orgRole).toBeUndefined();
-    expect(await throughProjectTool("eve", frame)).toEqual({ platformRole: "member", orgRole: "org_admin" });
+    // Eve is stored as an administrator; the run carries no more than a member.
+    const asMember = { ...frame, orgRole: "member" as const };
+    expect((await throughTool("eve", { frame: asMember })).orgRole).toBe("member");
+    expect(await throughProjectTool("eve", asMember)).toEqual({ platformRole: "member", orgRole: "member" });
   });
 
   it("a run of a team administrator does not reach what is outside its ceiling", async () => {
