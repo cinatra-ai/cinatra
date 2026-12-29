@@ -22,6 +22,12 @@ const policy: AgentAuthPolicy = {
   allowRunSharing: true,
 };
 
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...(await original<typeof import("@/lib/auth-session")>()),
+  getActorContext: async () => ({ principalType: "HumanUser", principalId: owner, platformRole: "member" }),
+}));
+
 vi.mock("@/lib/database", async (original) => ({
   ...(await original<typeof import("@/lib/database")>()),
   postgresSchema: schema,
@@ -237,6 +243,49 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     await waitForActivity("insert into%extension_co_owners", "finished");
     expect(await owners()).toEqual([]);
   }, 20_000);
+
+  it("an addition or removal that times out during its commit has an unknown outcome", async () => {
+    const actions = await import("@cinatra-ai/extensions/permissions-actions");
+    await permissions.writeExtensionAccessPolicy("agent_template", templateId, {
+      ...policy, runListVisibility: ["workspace"],
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // A deferred trigger runs inside COMMIT, so the commit takes longer than the 5 seconds.
+    await client.query(`CREATE FUNCTION "${schema}".slow_commit() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN PERFORM pg_sleep(7); RETURN NULL; END $$`);
+    await client.query(`CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT OR DELETE
+      ON "${schema}".extension_co_owners DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW EXECUTE FUNCTION "${schema}".slow_commit()`);
+    const unknown = { ok: false, error: "access_outcome_unknown" };
+    try {
+      expect(await actions.addExtensionCoOwner("agent_run", id, first)).toEqual(unknown);
+      expect(await owners()).toEqual([]);
+      await vi.waitFor(async () => expect(await owners()).toEqual([first]), { timeout: 8000, interval: 200 });
+      expect(await actions.removeExtensionCoOwner("agent_run", id, first)).toEqual(unknown);
+      expect(await owners()).toEqual([first]);
+      await vi.waitFor(async () => expect(await owners()).toEqual([]), { timeout: 8000, interval: 200 });
+    } finally {
+      vi.mocked(console.error).mockRestore();
+      await client.query(`DROP FUNCTION "${schema}".slow_commit() CASCADE`);
+    }
+  }, 40_000);
+
+  it("only a write that failed before its commit is marked as not stored", async () => {
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    const failureOf = (text: string) => {
+      try {
+        runPostgresQueriesSync({ connectionString: url, transaction: true, queries: [{ text }] });
+      } catch (error) {
+        return error;
+      }
+    };
+    expect(failureOf("SELECT 1 / 0")).toMatchObject({ nothingStored: true });
+    // The deferred check fails inside COMMIT.
+    await client.query(`CREATE TABLE "${schema}".late (n int UNIQUE DEFERRABLE INITIALLY DEFERRED)`);
+    const late = failureOf(`INSERT INTO "${schema}".late VALUES (1), (1)`);
+    expect(late).toMatchObject({ message: expect.stringContaining("duplicate key") });
+    expect(late).not.toHaveProperty("nothingStored");
+  });
 
   it("adds and removes a run co-owner", async () => {
     await add();

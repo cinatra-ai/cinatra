@@ -15,6 +15,7 @@ const policy = (scope: "workspace" | "owner"): AgentAuthPolicy => ({
 
 let actor = owner;
 let fail = false;
+let outcomeOpen = false;
 let loseReply = false;
 let failReadBack = false;
 let writeAttempted = false;
@@ -24,7 +25,9 @@ const membership = "run:friend";
 
 function checkWrite() {
   writeAttempted = true;
-  if (fail) throw new Error(cause);
+  // As the worker answers it: a write that failed before its commit is marked.
+  if (fail) throw Object.assign(new Error(cause), { nothingStored: true });
+  if (outcomeOpen) throw new Error("Timed out while executing Postgres query.");
 }
 
 vi.mock("server-only", () => ({}));
@@ -90,7 +93,7 @@ const remove = () => removeExtensionCoOwner("agent_run", "run", friend);
 
 beforeEach(() => {
   actor = owner;
-  fail = false;
+  fail = outcomeOpen = false;
   loseReply = failReadBack = writeAttempted = runGone = false;
   stored.clear();
   stored.set("template", policy("workspace"));
@@ -105,6 +108,12 @@ for (const [name, action] of Object.entries({ add, remove })) {
     loseReply = true;
     expect(await action()).toEqual({ ok: true });
     expect(console.error).toHaveBeenCalled();
+  });
+
+  it(`reports an unknown outcome when ${name} times out and the list does not show it`, async () => {
+    if (action === remove) stored.set(membership, true);
+    outcomeOpen = true;
+    expect(await action()).toEqual({ ok: false, error: "access_outcome_unknown" });
   });
 
   it(`reports an unknown outcome when ${name} and the read both fail`, async () => {

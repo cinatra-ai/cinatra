@@ -44,7 +44,7 @@ vi.mock("@/lib/postgres-sync", () => ({
         return { rows: run.hasFriend ? [{ user_id: FRIEND }] : [] };
       }
       run.writeAttempted = true;
-      if (!run.canBeWritten) throw new Error("internal detail");
+      if (!run.canBeWritten) throw Object.assign(new Error("internal detail"), { nothingStored: true });
       run.hasFriend = !text.startsWith("DELETE");
       return { rows: run.hasFriend ? [{ id: "run-1" }] : [] };
     });
@@ -58,6 +58,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 }));
 
 import { ExtensionPermissionsClient } from "@/components/extension-permissions-client";
+import { PermissionsForm } from "@/components/permissions-form";
 
 function drawAccessCard() {
   render(
@@ -78,6 +79,36 @@ function drawAccessCard() {
       allowSharing
     />,
   );
+}
+
+/** Adds a person on the card; the action answers with the given error. */
+async function addGrace(error: string) {
+  const grace = { id: "user-grace", name: "Grace", email: "grace@example.com", image: null };
+  render(
+    <PermissionsForm
+      resourceKind="agent_run"
+      canEdit
+      initialPolicy={{
+        runListVisibility: ["owner"],
+        runDataVisibility: ["owner"],
+        runExecuteVisibility: ["owner"],
+        allowRunSharing: true,
+      }}
+      owner={{ userId: OWNER, name: "Olive", email: "olive@example.com", image: null }}
+      coOwners={[]}
+      availableScopes={{ orgs: [], projects: [], canGrantWorkspace: false }}
+      currentUserId={OWNER}
+      allowSharing
+      actions={{
+        savePolicy: async () => ({ ok: true }),
+        searchCandidates: async () => ({ ok: true, results: [grace], hasMore: false }),
+        addCoOwner: async () => ({ ok: false, error }),
+        removeCoOwner: async () => ({ ok: true }),
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByPlaceholderText("Search by name or email…"));
+  fireEvent.click(await screen.findByText("Grace"));
 }
 
 /** The message texts a toast call was given (the look of the toast is not asked about). */
@@ -110,7 +141,7 @@ describe("the access card of a run that cannot be written", () => {
     run.failRead = true;
     drawAccessCard();
     await press("Remove Fred");
-    await waitFor(() => expect(messages(toast.error)).toEqual(["Something went wrong. Please try again."]));
+    await waitFor(() => expect(messages(toast.error)).toEqual(["Could not remove owner. Try again."]));
     expect(run.refresh).toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
   });
@@ -125,5 +156,20 @@ describe("the access card of a run that cannot be written", () => {
       expect(messages(toast.error)).toEqual(["Could not remove owner. Try again."]),
     );
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("reads the page again when the outcome of an addition is unknown", async () => {
+    await addGrace("access_outcome_unknown");
+    await waitFor(() => expect(messages(toast.error)).toEqual(["Could not add owner. Try again."]));
+    expect(run.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Grace")).toBeNull();
+  });
+
+  // red-first-pin: shows an addition that is not saved without reading the page again
+  it("shows an addition that is not saved without reading the page again", async () => {
+    await addGrace("access_not_saved");
+    await waitFor(() => expect(messages(toast.error)).toEqual(["Could not add owner. Try again."]));
+    expect(run.refresh).not.toHaveBeenCalled();
+    expect(screen.queryByText("Grace")).toBeNull();
   });
 });

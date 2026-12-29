@@ -344,8 +344,8 @@ export async function addExtensionCoOwner(
 ): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
   const schema = `"${postgresSchema.replaceAll('"', '""')}"`;
-  // For add and remove, losing the connection after a timeout rolls back
-  // a waiting write, so it cannot change the list after read-back.
+  // For add and remove, losing the connection after a timeout rolls back a write
+  // that still waits. A write whose COMMIT was already sent can still arrive.
   const [result] = runPostgresQueriesSync({
     connectionString,
     transaction: true,
