@@ -275,6 +275,7 @@ describe("delivery — the canonical dir is MATERIALIZED FROM THE AUTHORITY, on 
   });
 });
 
+// red-first-expect: invalid revision source: [object Object]
 describe("resolveUpsertBundleFiles / buildUpsertRevisionWrite — the recorded manifest", () => {
   const content = "# Router\nSee [a](references/a.md).\n";
   const digest = computeSkillSourceRevision(content);
