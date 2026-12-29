@@ -1659,16 +1659,17 @@ export function listPausedParticipants(threadId: string): string[] {
 /** Give a thread another title (cinatra#7807). One statement: the rule a save
  *  follows stands in its WHERE clause, and nothing but the title is written — not
  *  the messages, and not updated_at, so a rename never moves the thread in the
- *  activity-sorted sidebar (#283). */
+ *  activity-sorted sidebar (#283). False when no row was changed: the chat is
+ *  absent or not this person's to rename. */
 export function renameAssistantThread(input: {
   threadId: string;
   title: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
-}): void {
+}): boolean {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  runPostgresQueriesSync({
+  const [renamed] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
@@ -1685,6 +1686,7 @@ export function renameAssistantThread(input: {
       },
     ],
   });
+  return (renamed?.rowCount ?? 0) > 0;
 }
 
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),

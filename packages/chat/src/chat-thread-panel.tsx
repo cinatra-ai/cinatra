@@ -98,8 +98,8 @@ export function ChatThreadPanel({ initialThreads = [], embedded = false }: { ini
 
   async function commitEdit(threadId: string) {
     const trimmed = editDraft.trim();
-    if (trimmed && trimmed !== threads.find((t) => t.id === threadId)?.title) {
-      await renameChatThread(threadId, trimmed);
+    // A refused rename saves nothing, so the old title stays (cinatra#7807).
+    if (trimmed && trimmed !== threads.find((t) => t.id === threadId)?.title && (await renameChatThread(threadId, trimmed))) {
       setThreads((prev) =>
         prev.map((t) => (t.id === threadId ? { ...t, title: trimmed } : t)),
       );

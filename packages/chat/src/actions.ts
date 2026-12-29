@@ -239,11 +239,12 @@ export async function deleteAllChatThreads(): Promise<void> {
   deleteAllChatThreadsFromDatabase(session.user.id);
 }
 
-export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
+export async function renameChatThread(threadId: string, newTitle: string): Promise<boolean> {
   // The person's right and the write are one statement; a chat that is absent or
-  // not this person's to rename stays as it is (cinatra#7807).
+  // not this person's to rename stays as it is, and the answer is false
+  // (cinatra#7807).
   const session = await requireAuthSession();
-  renameAssistantThread({
+  return renameAssistantThread({
     threadId,
     title: newTitle,
     actorUserId: session.user.id,

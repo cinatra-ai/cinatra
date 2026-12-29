@@ -177,12 +177,12 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     return { thread: thread.rows, turns: turns.rows };
   }
 
-  async function change(way: Way, id: string, person: Person): Promise<number | null> {
+  /** The status of a save, or what a rename answers. */
+  async function change(way: Way, id: string, person: Person): Promise<number | boolean> {
     signIn(person);
     between.sent.length = 0;
     if (way === "rename") {
-      await (await import("../../../packages/chat/src/actions")).renameChatThread(id, "changed");
-      return null;
+      return (await import("../../../packages/chat/src/actions")).renameChatThread(id, "changed");
     }
     const http = await import("@/lib/assistant-thread-http");
     const request = new Request("https://app.test/api/assistants/threads", {
@@ -208,16 +208,16 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     const now = await stored(id);
     if (!allowed) {
       expect(now).toEqual(original);
-      if (status) expect(status).toBe(way === "save" ? 403 : 404);
+      expect(status).toBe(way === "rename" ? false : way === "save" ? 403 : 404);
       return;
     }
-    if (status) expect(status).toBe(200);
+    expect(status).toBe(way === "rename" ? true : 200);
     // Whose chat it is stays. A save gives a chat without a team and without an
     // organization the one its writer acts in, as before.
     const then = way === "save" && !ownedBy(chat).teamId ? (anchor ?? people[person].org) : anchored;
     expect(now.thread).toEqual([{ ...original.thread[0], title: "changed", org_id: then }]);
     if (way === "rename") expect(now.turns).toEqual(original.turns);
-    else expect(JSON.stringify(now.turns)).toContain("changed");
+    else expect(now.turns.map((turn) => turn.content.content)).toEqual(["changed"]);
   });
 
   type Stored = Owned & { org?: string };

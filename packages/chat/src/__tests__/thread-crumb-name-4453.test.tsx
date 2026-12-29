@@ -15,7 +15,7 @@ import {
 } from "@/lib/chat-shell-bus";
 import { crumbThreadName, forgetSpentServerThreadNames, useThreadCrumbName } from "../thread-crumb-name";
 
-const renameChatThread = vi.hoisted(() => vi.fn(async () => undefined));
+const renameChatThread = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../actions", () => ({
   renameChatThread,
   deleteChatThread: vi.fn(async () => undefined),
@@ -124,6 +124,38 @@ describe("the thread panel's rename", () => {
       fireEvent.keyDown(input, { key: "Enter" });
       await waitFor(() => expect(heard).toEqual([{ threadId: ID, title: "Annual plan" }]));
       expect(renameChatThread).toHaveBeenCalledWith(ID, "Annual plan");
+    } finally {
+      window.removeEventListener(CHAT_THREAD_RENAMED_EVENT, listener);
+    }
+  });
+
+  it("keeps the old title and announces nothing when the rename is refused", async () => {
+    const { ChatThreadPanel } = await import("../chat-thread-panel");
+    renameChatThread.mockResolvedValueOnce(false);
+    const heard: unknown[] = [];
+    const listener = (e: Event) => heard.push((e as CustomEvent).detail);
+    window.addEventListener(CHAT_THREAD_RENAMED_EVENT, listener);
+    try {
+      render(
+        <ChatThreadPanel
+          initialThreads={[
+            {
+              id: ID,
+              title: "Quarterly plan",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-02T00:00:00.000Z",
+            },
+          ]}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }));
+      const input = screen.getByDisplayValue("Quarterly plan");
+      fireEvent.change(input, { target: { value: "Annual plan" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => expect(screen.queryByDisplayValue("Annual plan")).toBeNull());
+      expect(screen.getByText("Quarterly plan")).toBeTruthy();
+      expect(screen.queryByText("Annual plan")).toBeNull();
+      expect(heard).toEqual([]);
     } finally {
       window.removeEventListener(CHAT_THREAD_RENAMED_EVENT, listener);
     }
