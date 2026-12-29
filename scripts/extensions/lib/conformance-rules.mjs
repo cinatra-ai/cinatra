@@ -4,11 +4,11 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { readFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
@@ -526,15 +526,20 @@ export function packlistRunRefusal(pkgDir) {
 
 /** A path as npm writes it into its report: a UUID and what looks like an npm token are masked. */
 const maskedByNpm = (path) => path.replace(/\bnpms?_[a-zA-Z0-9]{36,48}\b/gi, "npm_***").replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, "***");
-/** The listed paths, a masked one by the files of the folder that npm writes so. One that no file has stays as it is. A file that npm leaves out counts too when its name differs from a listed one only in the masked part: the report does not tell them apart. */
+/** The entries of a folder that npm writes as `name`: a folder on the way (`isLast` false) or a file. A folder that is not there has none. */
+const entriesAt = (folder, name, isLast) =>
+  existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((e) => (isLast ? e.isFile() : e.isDirectory()) && maskedByNpm(e.name) === name).map((e) => e.name) : [];
+/** The listed paths, a masked one by the files that npm writes so. Only the folders that the path names are read. One that no file has stays as it is. A file that npm leaves out counts too when its path differs from a listed one only in the masked part: the report does not tell them apart. */
 function unmasked(pkgDir, listed) {
-  const isMasked = (path) => path.includes("***") && !existsSync(join(pkgDir, path));
-  if (!listed.some(isMasked)) return listed;
-  const byMask = Map.groupBy(
-    readdirSync(pkgDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => relative(pkgDir, join(e.parentPath, e.name)).split(sep).join("/")),
-    maskedByNpm,
-  );
-  return [...new Set(listed.flatMap((path) => (isMasked(path) ? (byMask.get(path) ?? [path]) : [path])))];
+  const real = (path) => {
+    if (!path.includes("***") || existsSync(join(pkgDir, path))) return [path];
+    const parts = path.split("/");
+    let found = [""];
+    for (const [i, part] of parts.entries()) found = found.flatMap((folder) => (part.includes("***") ? entriesAt(join(pkgDir, folder), part, i === parts.length - 1) : [part]).map((name) => (folder ? `${folder}/${name}` : name)));
+    found = found.filter((file) => lstatSync(join(pkgDir, file), { throwIfNoEntry: false })?.isFile());
+    return found.length ? found : [path];
+  };
+  return [...new Set(listed.flatMap(real))];
 }
 
 /** @param {{ timeoutMs?: number }} [options] */
@@ -563,7 +568,8 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
       maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
       windowsHide: true,
     });
-    const listed = JSON.parse(out)?.[0]?.files;
+    const report = JSON.parse(out);
+    const listed = Array.isArray(report) ? report[0]?.files : undefined;
     // npm always publishes package.json, so a list without it is no list either.
     if (!Array.isArray(listed) || !listed.every((f) => typeof f?.path === "string" && f.path !== "") || !listed.some((f) => f.path === "package.json")) {
       throw new Error("the run ended well and its report holds no valid list of files");

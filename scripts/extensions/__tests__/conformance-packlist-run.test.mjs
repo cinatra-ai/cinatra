@@ -145,6 +145,7 @@ describe("a run that ends well and gives no list of files (cinatra#7012)", () =>
     ["an empty report", "[]"],
     ["a report without a list", "[{}]"],
     ["a report that is no list", "{}"],
+    ["a report that is an object", '{"0":{"files":[{"path":"package.json"}]}}'],
     ["an empty list", '[{"files":[]}]'],
     ["a list without package.json", '[{"files":[{"path":"README.md"}]}]'],
     ["a list that is none", '[{"files":"package.json"}]'],
@@ -167,7 +168,10 @@ describe("the published files that the name rules read (cinatra#7012)", () => {
     const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", files: ["NOTICE", "LEGAL"] }), LEGAL: `${PRIVATE_ORG_REPO_SLUGS[0]}\n` });
     prepare(dir);
     const { infra, message, blocking = [] } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
-    return infra ? message : blocking.filter((f) => f.rule.startsWith("hygiene.")).map((f) => f.file);
+    if (infra) return message;
+    // The list itself was read well, so an empty answer says something about the files.
+    expect(blocking.filter((f) => f.rule.startsWith("packlist."))).toEqual([]);
+    return blocking.filter((f) => f.rule.startsWith("hygiene.")).map((f) => f.file);
   };
 
   it("a listed file is read, and one that is not listed is not", () => {
@@ -230,9 +234,23 @@ describe("a file name that npm masks in its report (cinatra#7012)", () => {
     expect(blocking.filter((f) => f.rule.startsWith("hygiene.")).map((f) => f.file)).toEqual([NOTES]);
   }, 60_000);
 
+  it("is looked for only in the folders that the report names", () => {
+    const folder = `assets/${ID}`;
+    const both = { "package.json": "{}", [`${folder}/a.md`]: "", [`${folder}/b-${ID}.md`]: "", [`assets/${ID.replace("0d", "2f")}/c.md`]: "", [`other/${ID}.md`]: "", "node_modules/made-up/index.js": "" };
+    fakeNpm({ ships: ["package.json", "assets/***/a.md", "assets/***/b-***.md"] });
+    const dir = pkgFolder(both);
+    const locked = ["node_modules", "other"].map((name) => join(dir, name));
+    for (const path of locked) chmodSync(path, 0o000);
+    try {
+      expect(resolvePacklist(dir)).toEqual({ files: ["package.json", `${folder}/a.md`, `${folder}/b-${ID}.md`], error: null });
+    } finally {
+      for (const path of locked) chmodSync(path, 0o755);
+    }
+  });
+
   it("stays as it is listed when a file of that very name, or none, is there", () => {
-    fakeNpm({ ships: ["package.json", "***.md", "gone-***.md"] });
-    expect(resolvePacklist(pkgFolder({ "package.json": "{}", "***.md": "", [`${ID}.md`]: "" })).files).toEqual(["package.json", "***.md", "gone-***.md"]);
+    fakeNpm({ ships: ["package.json", "***.md", "gone-***.md", "gone/***.md"] });
+    expect(resolvePacklist(pkgFolder({ "package.json": "{}", "***.md": "", [`${ID}.md`]: "" })).files).toEqual(["package.json", "***.md", "gone-***.md", "gone/***.md"]);
   });
 });
 
