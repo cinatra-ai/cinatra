@@ -190,7 +190,7 @@
     {
       "packageName": "@cinatra-ai/drupal-mcp-connector",
       "repo": "cinatra-ai/drupal-mcp-connector",
-      "resolvedSha": "7be8c0b9b02afba2ab77d24b86796aaf8a2f705a"
+      "resolvedSha": "7c53fb1c3d6b5df48b9151d6062a2a946474fb50"
     },
     {
       "packageName": "@cinatra-ai/drupal-widget-chat-skill",
@@ -230,7 +230,7 @@
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "aa4918cc9841ef2342ec445b6330980a784a1c48"
+      "resolvedSha": "da5d722704323f1a9de44e6fd871774dda05d2f2"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",

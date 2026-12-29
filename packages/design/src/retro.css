@@ -2525,6 +2525,86 @@
   font-size: 15px;
 }
 
+/* The Dashboards tab of a scope page keeps the sizes and colours of the retro
+   drawing. The sizes stand here and not in the PACK rule: the theme writes its
+   own `--text-scope-*` values later in the same layer, so they would win.
+   A size that follows the browser's font size keeps doing so: it stands here as
+   the expression of the class it had. Only the three texts that were fixed
+   pixels are pixels. */
+[data-theme="retro"] [data-slot="scope-caption"] {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+[data-theme="retro"] [data-slot="scope-caption"] b,
+[data-theme="retro"] [data-slot="scope-name"],
+[data-theme="retro"] [data-slot="scope-empty"] b,
+[data-theme="retro"] [data-slot="scope-empty"] p:first-child,
+[data-theme="retro"] [data-slot="scope-error"] p {
+  font-weight: 600;
+}
+[data-theme="retro"] [data-slot="scope-list"],
+[data-theme="retro"] [data-slot="scope-error"],
+[data-theme="retro"] [data-slot="scope-empty"] {
+  border-radius: var(--radius-lg);
+}
+[data-theme="retro"] [data-slot="scope-list"],
+[data-theme="retro"] [data-slot="scope-list"] > li,
+[data-theme="retro"] [data-slot="scope-empty"] {
+  border-color: var(--line);
+}
+[data-theme="retro"] [data-slot="scope-list"] {
+  background-color: var(--card);
+}
+[data-theme="retro"] [data-slot="scope-icon"] {
+  color: var(--primary);
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+}
+[data-theme="retro"] [data-slot="scope-loading"] > [data-slot="skeleton"] {
+  border-radius: var(--radius-lg);
+}
+[data-theme="retro"] [data-slot="scope-meta"] {
+  margin-top: calc(var(--spacing) * 0.5);
+}
+[data-theme="retro"] [data-slot="scope-empty"] p:first-child {
+  font-size: 12.5px;
+}
+[data-theme="retro"] [data-slot="scope-empty"] p + p {
+  font-size: 11px;
+  margin-top: calc(var(--spacing) * 1.5);
+}
+[data-theme="retro"] [data-slot="scope-error"] {
+  border-color: color-mix(in oklab, var(--destructive) 40%, transparent);
+  background-color: color-mix(in oklab, var(--destructive) 5%, transparent);
+}
+[data-theme="retro"] [data-slot="scope-error"] p {
+  font-size: var(--text-xs);
+  line-height: var(--tw-leading, var(--text-xs--line-height));
+}
+/* Retry keeps the small button of the retro theme; the default theme draws the
+   extra small one, whose corner has a lower limit. */
+[data-theme="retro"] [data-slot="scope-error"] [data-slot="button"] {
+  height: calc(var(--spacing) * 7);
+  margin-top: calc(var(--spacing) * 2);
+  padding-inline: calc(var(--spacing) * 2.5);
+  font-size: 0.8rem;
+  line-height: var(--tw-leading, inherit);
+  border-radius: min(var(--radius-md), 12px);
+}
+/* "Add dashboard" keeps the small button of the retro theme; the default theme
+   draws the default size. */
+[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] {
+  height: calc(var(--spacing) * 7);
+  gap: var(--spacing);
+  padding-left: calc(var(--spacing) * 1.5);
+  font-size: 0.8rem;
+  line-height: var(--tw-leading, inherit);
+  border-radius: min(var(--radius-md), 12px);
+}
+[data-theme="retro"] [data-slot="scope-add"] > [data-slot="button"] svg {
+  width: calc(var(--spacing) * 3.5);
+  height: calc(var(--spacing) * 3.5);
+}
+
 /* A box that is not a card (a row, a table frame, a banner) keeps its own
    14px corner in the default theme. The retro theme gives it the corner of
    the retro card, as before. */

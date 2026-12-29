@@ -79,34 +79,36 @@ as one that deletes a page, is recorded with that reason.
 
 ### Forms of a flow
 
-Reads: plain references, the form every pinned flow uses. A plain reference is
-`{ "$component_ref": "<id>" }` and nothing else.
+Reads: plain references, the form every pinned flow uses, and a held flow in place. A
+plain reference is `{ "$component_ref": "<id>" }` and nothing else. Its component stands
+under that id in the `$referenced_components` of the same flow, or of a flow around it.
+The nearest flow counts; the runtime refuses a file where one id stands in both.
 
-- an entry of the list `nodes`, a `subflow`, a `flow` and an entry of the list
-  `subflows`, each a plain reference to a component that stands under that id in the
-  `$referenced_components` of the same flow; a held one is of the type `Flow`;
+- an entry of the list `nodes`, by a plain reference;
+- a flow that a node holds as its `subflow`, its `flow` or an entry of its list
+  `subflows`, by a plain reference or written in place; it is of the type `Flow`;
 - an edge that stands in place in the list `control_flow_connections`, with a plain
   reference at both ends.
 
 Passes unread: a file can also be written in other forms. At a place written in one
 of them the check reads nothing and reports nothing. The rest of the flow is read. A
-plain reference at an end of an edge leads on to the next edge also when its name
-stands in a flow around, is a name for another reference, or stands nowhere.
+plain reference at an end of an edge leads on to the next edge also when its name is a
+name for another reference, or stands nowhere.
 
 Forms that the runtime loads (tried with `pyagentspec` 26.1.2):
 
-- a component in place of its reference, such as a flow written inside the node;
+- a node or an end of an edge in place of its reference;
 - a reference with something beside it;
-- a name that stands in a flow around;
 - a name for another reference;
 - the references of a node or an edge that brings `$referenced_components` of its own,
-  also an empty one;
+  also an empty one, and the names that such a node brings for a flow in place in it;
 - an edge that is itself a reference, whatever stands beside it.
 
 Forms that the runtime refuses. The check leaves them to the runtime:
 
 - a bare id;
 - a name that stands nowhere in the file;
+- a flow that holds itself;
 - a list where one value is expected, and one value where a list is expected.
 
 So a step, a way back or a pair behind such a place is not seen (next stage). A

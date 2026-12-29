@@ -8,7 +8,7 @@
  * twice is ambiguous and offered by neither copy; a missing or unreadable
  * manifest is reported as such, never as "declares nothing".
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   readTrustedContextSlot,
@@ -51,6 +51,17 @@ describe("readTrustedContextSlots", () => {
         readInstalledOas: async () => oas(slot("brand-voice"), slot("brand-voice")),
       }),
     ).toBeNull();
+  });
+
+  it("reports a wrong slot list as unreadable, never as no slots, and logs the slot (cinatra#7743)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await readTrustedContextSlots("@acme/writer", {
+        readInstalledOas: async () => oas(slot("posts"), { ...slot("brand-voice"), acceptedArtifactExtensions: [{}] }),
+      }),
+    ).toEqual({ ok: false, reason: "manifest-unreadable" });
+    expect(log.mock.calls.flat().join()).toContain('@acme/writer: context slot "brand-voice"');
+    log.mockRestore();
   });
 
   it("tells a missing manifest and an unreadable one apart from an empty one", async () => {
