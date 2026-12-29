@@ -14,6 +14,7 @@ import { buildActorContext } from "@/lib/authz/enforce";
 // acting MEMBER's session (owner / org-admin, already checked above). A member
 // mint fail-closes if membership was revoked — acceptable per the design.
 import { verifySessionAuthority } from "@/lib/org-write/authority";
+import { readStartAgent, type AgentStartAccessUnreadableError } from "./agent-start-unreadable";
 import { agentStartRefusalSentence, agentStartUnreadableSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
@@ -179,10 +180,11 @@ export async function createPendingRunForZeroInputTemplate(
 
   // admin-parity P4 (cinatra#1129): a platform_admin / owning-org admin can run
   // a non-published template, not just its creator.
-  const template = await readAgentTemplateBySlug(
-    args.templateSlug,
-    await resolveTemplateVisibilityActor(session),
+  const found = await readStartAgent(async () =>
+    readAgentTemplateBySlug(args.templateSlug, await resolveTemplateVisibilityActor(session)),
   );
+  if (found.unreadable) return unreadableAnswer(found.unreadable);
+  const template = found.agent;
   if (!template) return { ok: false, error: "template not found" };
 
   // cinatra#1940 P3 (Decision 2): the creation-perimeter conversion — every
@@ -242,6 +244,11 @@ function startRefusalAnswer(err: unknown): { ok: false; error: string; code?: st
   if (!error) return null;
   const { code } = err as { code?: unknown };
   return { ok: false, error, ...(typeof code === "string" ? { code } : {}) };
+}
+
+/** The answer when the agent itself could not be looked up: the start may be tried again. */
+function unreadableAnswer({ message, code }: AgentStartAccessUnreadableError): { ok: false; error: string; code: string } {
+  return { ok: false, error: message, code };
 }
 
 // Create a run AND immediately trigger it so the user lands on the Setup tab
@@ -390,10 +397,11 @@ export async function createAndTriggerRun(
 
   // admin-parity P4 (cinatra#1129): a platform_admin / owning-org admin can run
   // a non-published template, not just its creator.
-  const template = await readAgentTemplateBySlug(
-    args.templateSlug,
-    await resolveTemplateVisibilityActor(session),
+  const found = await readStartAgent(async () =>
+    readAgentTemplateBySlug(args.templateSlug, await resolveTemplateVisibilityActor(session)),
   );
+  if (found.unreadable) return unreadableAnswer(found.unreadable);
+  const template = found.agent;
   if (!template) return { ok: false, error: "template not found" };
 
   return createAndTriggerRunCore(userId, orgId, template);
@@ -575,11 +583,14 @@ export async function startDevChildPreviewRun(
 
   // admin-parity P4 (cinatra#1129): a platform_admin / owning-org admin can run
   // a non-published template, not just its creator.
-  const templateVisibilityActor = await resolveTemplateVisibilityActor(session);
-  let template = await readAgentTemplateBySlug(lookupSlug, templateVisibilityActor);
-  if (!template && fallbackSlug !== lookupSlug) {
-    template = await readAgentTemplateBySlug(fallbackSlug, templateVisibilityActor);
-  }
+  const found = await readStartAgent(async () => {
+    const templateVisibilityActor = await resolveTemplateVisibilityActor(session);
+    const named = await readAgentTemplateBySlug(lookupSlug, templateVisibilityActor);
+    if (named || fallbackSlug === lookupSlug) return named;
+    return readAgentTemplateBySlug(fallbackSlug, templateVisibilityActor);
+  });
+  if (found.unreadable) return unreadableAnswer(found.unreadable);
+  const template = found.agent;
   if (!template) return { ok: false, error: "template not found" };
 
   // cinatra#1940 P3 (Decision 2): mint the member session authority ONCE, up

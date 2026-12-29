@@ -266,7 +266,9 @@ describe("agent_run start applies the agent's execute access for the actor's own
     const result = await start({ actorType: "model", source: "agent", userId: "delegated-outsider", orgId: ORG });
     expect(result).toHaveProperty("error");
     expect(storeMock.createAgentRun).not.toHaveBeenCalled();
-    expect(authSessionMock.resolveActorGrantsForUserInOrg).not.toHaveBeenCalledWith("cookie-user", expect.anything());
+    // Whatever else a read is given: every one is for the actor's own user.
+    const readFor = (authSessionMock.resolveActorGrantsForUserInOrg.mock.calls as unknown[][]).map(([userId]) => userId);
+    expect(new Set(readFor)).toEqual(new Set(["delegated-outsider"]));
   });
 
   it("a model actor without a user is refused for a team agent", async () => {

@@ -76,7 +76,7 @@ export type CallerEnvelope = {
 };
 
 /** Whether the call is made for a person by something else: an agent, a run, a bounded or borrowed identity. */
-export function actsOnBehalf(actor: CallerEnvelope): boolean {
+function actsOnBehalf(actor: CallerEnvelope): boolean {
   if (actor.actorType === "a2a" || actor.tokenScopes !== undefined || actor.oboCeiling !== undefined) return true;
   const frame = mcpRequestContextStorage.getStore();
   return Boolean(
@@ -159,3 +159,5 @@ export async function resolveStartProbeRoleHints(
     return standing;
   }
 }
+
+export { actsOnBehalf };

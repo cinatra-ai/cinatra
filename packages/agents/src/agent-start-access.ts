@@ -45,6 +45,7 @@ import {
   policyAllows,
   type AgentAuthPolicy,
 } from "./auth-policy";
+import { AgentStartAccessUnreadableError, readFact } from "./agent-start-unreadable";
 import { readAgentTemplateById, type AgentTemplateRecord } from "./store";
 
 type StartTemplate = Pick<
@@ -58,24 +59,6 @@ type ProjectReach = { projectId: string; role: string };
 type AgentStartDecision =
   | { allowed: true; viaProject: ProjectReach | null }
   | { allowed: false; refusal: AuthzError };
-
-/** Who may start the agent could not be read: neither allowed nor refused. */
-export class AgentStartAccessUnreadableError extends Error {
-  readonly code = "AGENT_START_ACCESS_UNREADABLE" as const;
-  constructor(options?: { cause?: unknown }) {
-    super("Who may start this agent could not be read. Nothing was started. Try again.", options);
-    this.name = "AgentStartAccessUnreadableError";
-  }
-}
-
-/** Every fact of the decision is read through here, the agent itself included. */
-export async function readFact<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read();
-  } catch (cause) {
-    throw new AgentStartAccessUnreadableError({ cause });
-  }
-}
 
 /** The stored setting, or null for an agent that has none. */
 function settingOf(template: StartTemplate): AgentAuthPolicy | null {

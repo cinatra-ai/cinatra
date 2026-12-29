@@ -1,5 +1,6 @@
 import "server-only";
 import type { AgentStartPermit } from "./agent-start-access";
+import { readStartAgent } from "./agent-start-unreadable";
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -1137,7 +1138,9 @@ export async function runFromRegistry(
   const runId = randomUUID();
   // The template the moment is decided against — its manifest lifecycle is what
   // says whether a recommendation applies at all.
-  const entryTemplate = await readAgentTemplateById(entry.templateId);
+  const found = await readStartAgent(() => readAgentTemplateById(entry.templateId));
+  if (found.unreadable) throw found.unreadable;
+  const entryTemplate = found.agent;
   await launchAgentRun({
     producer: "registry_run_action",
     frame: { userId },

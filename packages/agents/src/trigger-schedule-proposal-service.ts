@@ -98,6 +98,7 @@ import {
 import { scheduleTrigger } from "./trigger-schedule";
 import { setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
+import { readStartAgent } from "./agent-start-unreadable";
 import {
   ProposalAlreadyConsumedError,
   claimPendingInstallIntents,
@@ -204,7 +205,10 @@ export async function confirmTriggerScheduleProposal(
     return { ok: true, runId: existing.runId, alreadyConfirmed: true };
   }
 
-  const template = await readAgentTemplateById(proposal.templateId);
+  // The agent cannot be read: nothing is spent, and the same card can be confirmed again.
+  const found = await readStartAgent(() => readAgentTemplateById(proposal.templateId));
+  if (found.unreadable) return { ok: false, error: refusalForCreateFailure(found.unreadable) };
+  const template = found.agent;
   if (!template) return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };
   if (template.orgId && template.orgId !== actor.orgId) {
     return { ok: false, error: PROPOSAL_REFUSALS.unknownAgent };

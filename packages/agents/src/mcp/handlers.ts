@@ -247,7 +247,8 @@ import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Legacy session-based callers (UI server actions, route handlers) are gated
 // by resolveOrgIdFromSession and resolveIsPlatformAdminFromSession.
 import { AuthzError, can } from "@/lib/authz";
-import { readAgentStart, readFact, type AgentStartRequest } from "../agent-start-access";
+import { readAgentStart, type AgentStartRequest } from "../agent-start-access";
+import { readStartAgent } from "../agent-start-unreadable";
 import type { ResourceRef } from "@/lib/authz";
 // Sealed-room read filter gate. Imported from the dedicated sealed-room module,
 // not from any resolver module. 404-hides when
@@ -812,13 +813,9 @@ async function handleAgentBuilderRun(
     }
     return aliased;
   };
-  let template: AgentTemplateRecord | null;
-  try {
-    // A failed read is no "not found": the start may be tried again.
-    template = await readFact(findAgent);
-  } catch (err) {
-    return startFailureAnswer(err, identifierForError);
-  }
+  const found = await readStartAgent(findAgent);
+  if (found.unreadable) return startFailureAnswer(found.unreadable, identifierForError);
+  const template = found.agent;
   if (!template) return { error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
   const resolvedTemplateId = template.id;

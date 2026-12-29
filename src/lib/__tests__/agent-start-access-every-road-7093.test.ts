@@ -168,6 +168,7 @@ vi.mock("../../../packages/agents/src/store", async (importOriginal) => {
     ...store,
     readAgentTemplateById: whenUp(store.readAgentTemplateById),
     readAgentTemplateByPackageName: whenUp(store.readAgentTemplateByPackageName),
+    readAgentTemplateBySlug: whenUp(store.readAgentTemplateBySlug),
     readPublishedAgentTemplates: async () => [await store.readAgentTemplateById(AGENT_ID)],
   };
 });
@@ -365,6 +366,11 @@ const ROADS: Record<string, Road> = {
   },
 };
 
+const UNREADABLE = "Who may start this agent could not be read. Nothing was started. Try again.";
+/** The confirmation of a schedule has a sentence of its own for every start that may be tried again. */
+const tryAgain = (road: string) =>
+  road === "the confirmation of a schedule" ? "The schedule could not be armed just now — please try again." : UNREADABLE;
+
 /** One start, from a clean table: the answer, and what THIS start left behind. */
 async function start(road: string, person: string): Promise<{ answer: string | null; left: Left }> {
   signedIn.id = person;
@@ -430,11 +436,7 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
 
   it.each(Object.keys(ROADS))("%s says that the access could not be read, and the next try starts", async (road) => {
     agent().agentAuthPolicy = "{";
-    // The confirmation of a schedule has a sentence of its own for every start that may be tried again.
-    const answer = road === "the confirmation of a schedule"
-      ? "The schedule could not be armed just now — please try again."
-      : "Who may start this agent could not be read. Nothing was started. Try again.";
-    expect(await start(road, "teammate")).toEqual({ answer, left: NOTHING });
+    expect(await start(road, "teammate")).toEqual({ answer: tryAgain(road), left: NOTHING });
     agent().agentAuthPolicy = policy([`team:${TEAM}`]);
     expect(await start(road, "teammate")).toEqual({ answer: null, left: ROADS[road]!.leaves ?? QUEUED });
   });
@@ -452,7 +454,6 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
 });
 
 describe("a fact that cannot be read, on the ways that look before the launch", () => {
-  const UNREADABLE = "Who may start this agent could not be read. Nothing was started. Try again.";
   const NAMES: Record<string, object> = { "by its id": { templateId: AGENT_ID }, "by its package name": { packageName: PACKAGE } };
   /** The agent_run tool: what it answers, and how many runs are there after it. */
   const tool = async (person: string, envelope: object = {}, named: object = { templateId: AGENT_ID }) => {
@@ -472,15 +473,29 @@ describe("a fact that cannot be read, on the ways that look before the launch", 
     expect(await tool("teammate", {}, NAMES[name])).toEqual({ answer: null, runs: 1 });
   });
 
-  it("the Run button: the agent itself", async () => {
-    runs().length = jobs.length = 0;
-    runs().push({ id: "run-waiting", templateId: AGENT_ID, orgId: ORG, runBy: "teammate", status: "pending_input", inputParams: "{}", authPolicy: null, createdAt: new Date(0) });
-    signedIn.id = "teammate";
-    const press = () => triggerAgentRun({ runId: "run-waiting", templateSlug: AGENT_ID }).then((answer) => sentence(answer), (err) => String(err));
+  it.each(Object.keys(ROADS))("the agent itself: %s", async (road) => {
+    const attempt = () => start(road, "teammate").catch((err) => ({ answer: String(err), left: null }));
     down.add("agent");
-    expect([await press(), runs()[0]!.status, jobs.length]).toEqual([UNREADABLE, "pending_input", 0]);
+    expect(await attempt()).toEqual({ answer: tryAgain(road), left: NOTHING });
+    expect(denials()).toBe(0);
     down.clear();
-    expect([await press(), runs()[0]!.status, jobs.length]).toEqual([null, "queued", 1]);
+    expect(await attempt()).toEqual({ answer: null, left: ROADS[road]!.leaves ?? QUEUED });
+  });
+
+  it("the same card of a schedule can be confirmed again", async () => {
+    signedIn.id = "teammate";
+    runs().length = 0;
+    const schedule = { kind: "scheduled" as const, runAt: "2099-01-01T09:00", timezone: "UTC" };
+    const { token } = mintTriggerScheduleProposalToken({ templateId: AGENT_ID, userId: "teammate", orgId: ORG, schedule })!;
+    const confirm = () => confirmTriggerScheduleProposal({ userId: "teammate", orgId: ORG }, token).then((answer) => sentence(answer), (err) => String(err));
+    const again = tryAgain("the confirmation of a schedule");
+    down.add("agent");
+    expect([await confirm(), runs().length]).toEqual([again, 0]);
+    down.clear();
+    agent().agentAuthPolicy = "{";
+    expect([await confirm(), runs().length]).toEqual([again, 0]);
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect([await confirm(), runs().length]).toEqual([null, 1]);
   });
 
   it("the agent_run tool: the account of an administrator who states no role", async () => {

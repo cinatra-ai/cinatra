@@ -65,6 +65,7 @@ import { deriveRunHitlContext, type HitlContext } from "./hitl-context";
 // parks no run that does not park today; the moment these two surfaces are shown
 // their cards is the wave that draws them.
 import { launchAgentRun } from "./lifecycle-coordinator";
+import { readStartAgent } from "./agent-start-unreadable";
 import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import type { AgentStartPermit } from "./agent-start-access";
 
@@ -213,7 +214,9 @@ export async function sendAgentBuilderMessage(input: {
   //   4. Insert a local agent_runs row with a2aTaskId = externalTask.id BEFORE
   //      returning — the SSE proxy subscribes by runId.
   // -------------------------------------------------------------------------
-  const template = await readAgentTemplateByPackageName(packageName);
+  const found = await readStartAgent(() => readAgentTemplateByPackageName(packageName));
+  if (found.unreadable) return { ok: false, error: found.unreadable.message };
+  const template = found.agent;
   // The access setting of the agent, before anything is sent (cinatra#7093): the
   // external branch opens the remote task before it creates the local run. It is
   // the one decision of this start: the launch takes the permit and does not ask

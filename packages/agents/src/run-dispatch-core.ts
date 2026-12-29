@@ -3,6 +3,7 @@ import "server-only";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { enqueueAgentRun, enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
+import { readStartAgent } from "./agent-start-unreadable";
 import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import {
   readAgentRunById,
@@ -188,16 +189,9 @@ export async function dispatchRunStartForPrincipal(
   // 5. templateSlug consistency check — verify the run actually belongs to
   //    the template the client thinks it does. Prevents a malicious or
   //    confused client from triggering a run under the wrong template URL.
-  let template: Awaited<ReturnType<typeof readAgentTemplateById>>;
-  try {
-    const { readFact } = await import("./agent-start-access");
-    template = await readFact(() => readAgentTemplateById(run.templateId));
-  } catch (err) {
-    // The agent could not be read: no mismatch, and the start may be tried again.
-    const unreadable = agentStartUnreadableSentence(err);
-    if (unreadable) return { ok: false, error: unreadable };
-    throw err;
-  }
+  const found = await readStartAgent(() => readAgentTemplateById(run.templateId));
+  if (found.unreadable) return { ok: false, error: found.unreadable.message };
+  const template = found.agent;
   // Accept: UUID, name-derived slug, or vendor/packageName (new package-name
   // routing — packageName stored with "@" prefix, agentId passed without it).
   const normalizedPkg = template?.packageName?.replace(/^@/, "") ?? "";
