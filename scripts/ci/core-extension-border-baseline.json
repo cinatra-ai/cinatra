@@ -3275,11 +3275,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/llm/src/batch-v2.ts::value of constant V1_CANONICAL_BATCH_PROVIDER carries openai",
-      "reason": "The one LLM provider the first batch contract is written for. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/llm/src/errors.ts::constant ANTHROPIC_SKILL_DELIVERY_ERROR_CODES carries anthropic",
       "reason": "A constant of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
