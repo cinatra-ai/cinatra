@@ -25,7 +25,8 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { detectSpdxLicense, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { isRegularFile, listLicenseFiles, readLicenseFile, readPackageManifest } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -54,7 +55,7 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = Omit<BuildAgentPackageInput, "license">;
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -439,6 +440,56 @@ export async function isVersionPublished(
   }
 }
 
+/**
+ * The license of the package's own source folder goes along with a publish from a stored template (cinatra#6986):
+ * the `license` entry of its package.json and its one license file. A package without a source folder has neither.
+ * Stated limit: a source folder exchanged while it is read is not detected; that takes write access on the server.
+ */
+async function stageTemplateLicense(input: PublishAgentPackageInput, config: VerdaccioConfig, stageDir: string) {
+  const name = input.template.packageName;
+  if (!name) return null;
+  const { resolveAgentOasPathForPackage } = await import("../mcp/agent-source-paths");
+  const source = resolveAgentOasPathForPackage(name);
+  if (!source) return null;
+  if ("error" in source) throw new Error(source.error);
+  const dir = source.rootDir;
+  const manifest = (await isRegularFile(path.join(dir, "package.json"))) ? await readPackageManifest(dir) : null;
+  if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
+  const entry = manifest.license === null || manifest.license === "" ? undefined : manifest.license;
+  const licenseFiles = (await listLicenseFiles(dir, entry)).filter((file) => file !== ".spdx");
+  if (licenseFiles.length > 1) {
+    throw new Error(`The source folder of ${name} holds more than one license file: ${licenseFiles.join(", ")}. Keep one.`);
+  }
+  const [file] = licenseFiles;
+  if (entry === undefined && !file) return null;
+
+  const built = buildAgentPackageFiles({ ...input, license: entry }, config);
+  const { BINARY_EXTS, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  if (file) {
+    // Without an entry the header of the license file decides, and it is read under these names.
+    if (entry === undefined && !["LICENSE", "LICENSE.md", "COPYING"].includes(file)) {
+      throw new Error(`Without a license entry in package.json, name ${file} LICENSE, LICENSE.md or COPYING.`);
+    }
+    const generated = Object.keys(built.files).some((other) => other.toLowerCase() === file.toLowerCase());
+    if (generated || BINARY_EXTS.has(path.extname(file).toLowerCase())) {
+      throw new Error(`${file} cannot be sent as the license file. Put the text in a file such as LICENSE.`);
+    }
+    await writeFile(path.join(stageDir, file), await readLicenseFile(dir, file));
+  }
+  // Only what goes out is checked: the built package.json and the license file.
+  await writeFile(path.join(stageDir, "package.json"), built.files["package.json"]);
+  const [finding] = await scanPackageSiblingFilesForLiteralSecrets(stageDir);
+  if (finding) {
+    throw new Error(`${finding.location ?? "package.json"} holds a possible credential or cannot be scanned for one.`);
+  }
+  const verdict = await detectSpdxLicense(stageDir);
+  if (verdict.tier === "reject" && !(entry === undefined && verdict.reason === "missing")) throw new Error(verdict.message);
+  if (verdict.tier === "copyleft") {
+    throw new Error("A copyleft license requires acknowledgement, which template publishing cannot accept.");
+  }
+  return built;
+}
+
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -448,7 +499,7 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -463,6 +514,7 @@ export async function publishAgentPackage(
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
+    packageFiles = (await stageTemplateLicense(input, resolvedConfig, tempDir)) ?? packageFiles;
     await Promise.all(
       Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
         const dest = path.join(tempDir, fileName);
