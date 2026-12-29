@@ -484,7 +484,7 @@ export { deserializeTemplate };
 // compiledPlan/approvalPolicy edge unserialized against the purge saga.
 // Substring detection over-detects by design (fail-safe), so we must
 // conservatively serialize whenever any of those three is written.
-function templateWriteCreatesDependentEdge(v: {
+export function templateWriteCreatesDependentEdge(v: {
   agentDependencies?: AgentDependencyMap | null;
   compiledPlan?: unknown;
   approvalPolicy?: unknown;
@@ -755,11 +755,16 @@ async function _updateAgentTemplateImpl(
   const record = claim || patch.recordSeededFlowDigest
     ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
-  if (!record) return null;
+  if (record) mirrorUpdatedAgentTemplate(record);
+  return record;
+}
 
-  // re-upsert the mutated agent template. Deliberately AFTER the transaction
-  // commits (cinatra#2616): mirroring inside it would publish a state a
-  // refusal then rolls back.
+/**
+ * Re-upserts the mutated agent template. Deliberately AFTER the transaction
+ * commits (cinatra#2616): mirroring inside it would publish a state a refusal
+ * then rolls back.
+ */
+export function mirrorUpdatedAgentTemplate(record: AgentTemplateRecord): void {
   shadowUpsertObject({
     id: record.id,
     type: AGENT_TEMPLATE_TYPE_ID,
@@ -771,8 +776,6 @@ async function _updateAgentTemplateImpl(
     orgId: record.orgId ?? null,
     createdBy: record.creatorId ?? null,
   });
-
-  return record;
 }
 
 /**
@@ -821,9 +824,9 @@ async function classifyZeroRowTemplateWrite(
 }
 
 /**
- * Exported ONLY for the ./publish-template vertical slice (cinatra#2653):
- * its transaction threads the status flip through this core so all assistant
- * guard arms apply. Every other caller goes through `updateAgentTemplate`.
+ * For a caller that makes the write part of its own transaction, so that all
+ * assistant guard arms apply there too: ./publish-template (cinatra#2653) and
+ * ./agent-change. Every other caller goes through `updateAgentTemplate`.
  */
 export async function _runAgentTemplateUpdate(
   exec: AgentTemplateWriteExecutor,
