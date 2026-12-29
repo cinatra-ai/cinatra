@@ -7,6 +7,7 @@
     "scripts/audit/__tests__/core-declared-value-gate.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/core-extension-instance-coupling-ban.test.mjs": "cinatra#5323",
     "scripts/audit/__tests__/gates-read-the-base-one-way.test.mjs": "cinatra#7543",
+    "scripts/audit/__tests__/gates-with-more-on-the-base.test.mjs": "cinatra#7543",
     "scripts/audit/__tests__/lifecycle-content-gate.test.mjs": "cinatra#7909",
     "scripts/config/__tests__/generate-build-config.test.mjs": "cinatra#5323",
     "src/lib/__tests__/bridge-skill-set.test.ts": "cinatra#6457",

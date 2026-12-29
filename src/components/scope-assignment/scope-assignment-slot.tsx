@@ -21,7 +21,8 @@
 import { useState, useTransition } from "react";
 import { ArrowDown, ArrowUp, Loader2, Trash2 } from "lucide-react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -325,13 +326,13 @@ export function ScopeAssignmentSlot({
       )}
 
       {failures.length > 0 ? (
-        <Alert variant="destructive" data-testid="scope-context-error">
+        <StatusAlert tone="destructive" data-testid="scope-context-error">
           <AlertDescription>
             {failures.map((failure) => (
               <p key={failure.key}>{failure.message}</p>
             ))}
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : null}
     </div>
   );

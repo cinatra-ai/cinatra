@@ -268,7 +268,7 @@ describe("development media kind review run (#3459)", () => {
 // click had no deck card to grade. The fixture confirms the picker's own
 // server action for the filed upload, as the person's Confirm does.
 describe("development upload promotion through the type picker (#3459)", () => {
-  const DECK = "@cinatra-ai/slide-deck-artifact";
+  const DECK = "@example/talk-slides-artifact";
   const filed = ["image", "video", "audio", "pdf", "document", "archive"].map((kind, i) => ({
     kind, mime: `form-${i}`, objectType: `type-${i}`, artifactId: `artifact-${i}`, representationRevisionId: `revision-${i}`,
   })) as Parameters<typeof promoteFiledUpload>[0]["filed"];
@@ -295,7 +295,7 @@ describe("development upload promotion through the type picker (#3459)", () => {
   // red-first-expect: parsePromoteOption is not a function
   it("reads --promote as one filed kind and the extension the person would confirm", () => {
     expect(parsePromoteOption(`pdf=${DECK}`)).toEqual({ kind: "pdf", extension: DECK });
-    expect(parsePromoteOption(` image = @cinatra-ai/screenshot-artifact `)).toEqual({ kind: "image", extension: "@cinatra-ai/screenshot-artifact" });
+    expect(parsePromoteOption(` image = @example/page-capture-artifact `)).toEqual({ kind: "image", extension: "@example/page-capture-artifact" });
     for (const bad of ["pdf", `=${DECK}`, "pdf=", "pdf= ", `movie=${DECK}`, `pdf=${DECK}=x`]) {
       expect(() => parsePromoteOption(bad), bad).toThrow(/--promote/);
     }
