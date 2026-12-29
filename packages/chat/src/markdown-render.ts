@@ -40,8 +40,8 @@ import type { DetectedWidget } from "./widget-runtime";
 
 // A line that holds nothing but one address in the app ("/things/1", "#/things/1").
 // Which addresses belong to a widget is what the live extensions' manifests declare
-// as detectors; core keeps no list of route names.
-const BARE_APP_ADDRESS_LINE = /^[#"']*\/?[\w-]+\/[^\s"']*["']?$/;
+// as detectors; core keeps no list of route names. A line with a pipe is a table row.
+const BARE_APP_ADDRESS_LINE = /^["']*#?\/?[\w-]+\/[^\s"'|]*["']?$/;
 
 type LineTest = (line: string) => boolean;
 
@@ -171,7 +171,7 @@ function createMarkedInstance(theme: ThemeName = "github-light") {
 // runtime's detector so a missing widget catalog is a compile error here, not
 // a silently-dead widget surface. It must answer only with widgets that are drawn
 // beside this text: a line that holds only an address leaves the text when the
-// detector finds a widget in it. A caller that draws one message in parts passes
+// detector finds a widget for that whole address. A caller that draws one message in parts passes
 // `detectorOfMountedWidgets` (widget-runtime.ts).
 export function renderMarkdown(
   text: string,
@@ -205,9 +205,13 @@ export function renderMarkdown(
   cleaned = normalizeCoreMarkdown(cleaned);
 
   // A line that holds only an address gives way to the widget that stands for it. The
-  // lines are read from the parsed text, so what markdown reads as code stays.
-  const standsForWidget = (line: string) =>
-    BARE_APP_ADDRESS_LINE.test(line) && detectWidgets(line.replace(/^[\s#"']+|["']+$/g, "")).length > 0;
+  // lines are read from the parsed text, so what markdown reads as code stays. The widget
+  // must stand for the whole address: `href` is what its detector matched, without "#".
+  const standsForWidget = (line: string) => {
+    if (!BARE_APP_ADDRESS_LINE.test(line)) return false;
+    const address = line.replace(/^["']+|["']+$/g, "");
+    return detectWidgets(address).some((widget) => widget.href === address.replace(/^#/, ""));
+  };
   let html = md.parser(withoutLines(md.lexer(cleaned), standsForWidget));
 
   // A link to the hash form of an app address opens the address itself.

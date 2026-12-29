@@ -119,6 +119,31 @@ describe("addresses in the app, in chat text", () => {
     }
   });
 
+  const renderWith = (pattern: string, md: string) =>
+    renderMarkdown(md, "github-light", createChatWidgetRuntime(widgets, [
+      { ...manifest, detectors: [{ pattern, widgetId: "notes-connector.viewer", resourceIdGroups: 1 }] } as WidgetManifest,
+    ]).detectWidgets);
+
+  it.each(["#?/notes/([a-f0-9-]{36})", "#?/notes/([a-f0-9-]{36})\\S*"])("a table row that begins with an address stays whole, for the detector %s", (pattern) => {
+    const html = renderWith(pattern, `| Note | State |\n|---|---|\n${ADDRESS}|Approved\n| ${SECOND} | Open |`);
+    for (const cell of [ADDRESS, "Approved", SECOND, "Open"]) expect(html).toContain(cell);
+    expect(html.match(/data-chat-table-row=/g)).toHaveLength(2);
+  });
+
+  it.each([`/archive${ADDRESS}/export`, `/archive${ADDRESS}`, `${ADDRESS}/export`, `${ADDRESS}?tab=2`, `#${ADDRESS}/export`])(
+    "an address that only holds a widget's address stays as written: %s",
+    (line) => {
+      const html = render(`Before.\n\n${line}\n\nAfter.`);
+      expect(html).toContain(`>${line}</p>`);
+    },
+  );
+
+  it("an address in the hash form gives way to a widget whose detector asks for the hash", () => {
+    const pattern = "^#/notes/([a-f0-9-]{36})$";
+    expect(renderWith(pattern, `#${ADDRESS}`)).not.toContain(RES_ID);
+    expect(renderWith(pattern, ADDRESS)).toContain(RES_ID);
+  });
+
   it("an address that is the first line of a list item stays, so no marker stands alone", () => {
     for (const item of [`- ${ADDRESS}`, `1. ${ADDRESS}\n   More.`, `- > ${ADDRESS}`]) expect(render(item), item).toContain(RES_ID);
   });
