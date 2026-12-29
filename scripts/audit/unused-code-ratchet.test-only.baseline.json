@@ -2507,11 +2507,6 @@
     ],
     [
       "files",
-      "src/lib/blog/wordpress.ts",
-      "wordpress.ts"
-    ],
-    [
-      "files",
       "src/lib/connection-credential-resolver.ts",
       "connection-credential-resolver.ts"
     ],

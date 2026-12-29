@@ -9,7 +9,7 @@
 //
 // It drives each of the four VERIFY abilities through the mcp-adapter gateway and
 // asserts behaviour parity with the internal blog-publish pipeline contract
-// (src/lib/blog/wordpress.ts + packages/sdk-extensions blog-connector-contract),
+// (packages/sdk-extensions blog-connector-contract),
 // then writes captures/verify-verdicts.json. The exposure mode is TRIAD-ONLY
 // (see EXPOSURE-MODE.md), so abilities are invoked via
 // execute-ability(ability_name, parameters) and inspected via get-ability-info.

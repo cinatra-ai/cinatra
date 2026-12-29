@@ -1,6 +1,6 @@
 /**
  * What is left of the blog's publish side in core: the schemas of the one
- * remaining tool, the reader of a post image.
+ * remaining tool, and what had no caller is gone.
  *
  *   pnpm exec vitest run src/lib/blog/__tests__/publish-artifact-read-contract.test.ts
  */
@@ -25,15 +25,13 @@ describe("the blog tools' schema module is gone with the last blog tool (cinatra
   });
 });
 
-describe("the host-side image reader stays; what had no caller is gone", () => {
-  // The reader helper is a server-only module. We import via a path
-  // import to verify the exports + types without running the full Next.js
-  // runtime; the reader behavior itself is exercised by the image-reader
-  // path which uses the same shape.
+describe("what had no caller is gone", () => {
   // cinatra#4862: the last road to the post tool was the last caller of core's
   // blog domain, so what only it kept alive is gone too.
   it.each([
     "../../blog-post-artifact-materializer.ts",
+    "../../blog-image-materializer.ts",
+    "../wordpress.ts",
     "../generation.ts",
     "../application/use-cases.ts",
     "../integration/blog-content-adapters.ts",
@@ -63,11 +61,5 @@ describe("the host-side image reader stays; what had no caller is gone", () => {
   it("the src/lib/blog/plugin/definition module is gone", () => {
     const path = fileURLToPath(new URL("../plugin/definition.ts", import.meta.url));
     expect(existsSync(path)).toBe(false);
-  });
-
-  it("readBlogImageArtifactBytes is exported; WP image upload still flows through it", async () => {
-    const module = await import("@/lib/blog-image-materializer");
-    expect(typeof module.readBlogImageArtifactBytes).toBe("function");
-    expect("materializeBlogImageArtifact" in module).toBe(false);
   });
 });

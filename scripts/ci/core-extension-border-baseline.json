@@ -626,8 +626,7 @@
         "src/lib/blog/integration/register-object-types.ts": 200,
         "src/lib/blog/mcp/handlers.ts": 5,
         "src/lib/blog/mcp/registry.ts": 5,
-        "src/lib/blog/store.ts": 929,
-        "src/lib/blog/wordpress.ts": 458
+        "src/lib/blog/store.ts": 929
       }
     },
     {
@@ -2167,16 +2166,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::export publishBlogPostDraftToWordPress carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/wordpress.ts::file wordpress carries wordpress [vendor-short-name-in-core-name]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connect-provisioning.ts::drupal vs input.row.client (comparison) (occurrence 2) [vendor-short-name-decision-in-core-code]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
@@ -2208,11 +2197,6 @@
     {
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connector-client-providers.ts::export requireDrupalInstanceAdmin carries drupal [vendor-short-name-in-core-export]",
-      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/connector-client-providers.ts::export requireWordPressContentClient carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
     {
@@ -2723,11 +2707,6 @@
     {
       "rule": "vendor-name-in-host-service-id",
       "key": "src/lib/connector-client-providers.ts::host service id linkedin-connection carries linkedin",
-      "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-host-service-id",
-      "key": "src/lib/connector-client-providers.ts::host service id wordpress-content carries wordpress",
       "reason": "Core reaches a host service named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3532,16 +3511,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/blog/wordpress.ts::value of constant WORDPRESS_INVOKER_CONNECTOR_KEY carries wordpress",
-      "reason": "A constant of the publishing to one blog system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/boot/phases/provider-connection-bootstrap.ts::value of constant BOOTSTRAP_PROVIDER carries openai",
       "reason": "A constant for the connection of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
     },
@@ -3607,11 +3576,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant WORDPRESS_MCP_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
@@ -3638,11 +3602,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::constant isLinkedInConnectionClient carries linkedin",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::constant isWordPressContentClient carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -3683,11 +3642,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONNECTOR_SLUG carries wordpress",
-      "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/connector-client-providers.ts::value of constant WORDPRESS_CONTENT_CAPABILITY carries wordpress",
       "reason": "A constant for one outside system a connector serves. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
     },
     {
@@ -4024,21 +3978,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/background-jobs-registry.ts::function resolveAnthropicSkillReconcileRunner carries anthropic",
       "reason": "A function of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function buildWordPressAdminEditUrl carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function invokeWordPressSiteAbility carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/blog/wordpress.ts::function readLatestPublishedWordPressPostViaInvoker carries wordpress",
-      "reason": "A function of the blog publishing for one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4863 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
