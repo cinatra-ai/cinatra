@@ -2294,10 +2294,10 @@ export function connectorSkillFindings(pkg, files) {
 //   - a string that is as a whole one of MODEL_SERVICES.
 // What is gone when the code runs is no use and passes: a comment, a type, an
 // import or an export of types only, a name marked `type` in a mixed list, and
-// what is only declared: with `declare`, an abstract member, a function, method
-// or constructor without a body (an overload), and the name of a class field
-// without a value. So does the plain quoted value of an attribute of a page
-// element (a link).
+// what is only declared: with `declare`, an abstract member, and a function,
+// method or constructor without a body (an overload). So do the name of a class
+// field without a value, in quotes or in brackets, and the plain quoted value of
+// an attribute of a page element (a link).
 // NEXT STAGE: a library or host that no pinned provider names, so also a
 // provider whose host stands only inside its library; libraries and hosts in an
 // extension's own repository and at the installation; `import()`, `require()`,
@@ -2354,10 +2354,18 @@ function modelUses(rel, text) {
     ts.isTypeOnlyImportOrExportDeclaration(node) ||
     ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && typesOnly(node)) ||
     (ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || (m.kind === ts.SyntaxKind.AbstractKeyword && ts.isClassElement(node)))) ||
-    ((ts.isFunctionDeclaration(node) || (ts.isClassElement(node) && ts.isFunctionLike(node))) && !node.body) ||
-    (ts.isStringLiteral(node) && ts.isPropertyDeclaration(node.parent) && node.parent.name === node && !node.parent.initializer);
+    ((ts.isFunctionDeclaration(node) || (ts.isClassElement(node) && ts.isFunctionLike(node))) && !node.body);
+  // The name of a class field without a value, `"x"`, `["x"]` or `["x" as const]`, asks nobody. A call in the brackets runs.
+  const isEmptyFieldName = (node) => {
+    if (!ts.isPropertyDeclaration(node.parent) || node.parent.name !== node || node.parent.initializer) return false;
+    let name = ts.isComputedPropertyName(node) ? node.expression : node;
+    while (ts.isParenthesizedExpression(name) || ts.isAsExpression(name) || ts.isTypeAssertionExpression(name) || ts.isSatisfiesExpression(name) || ts.isNonNullExpression(name)) name = name.expression;
+    return ts.isStringLiteralLike(name);
+  };
   const visit = (node) => {
-    if (isErased(node)) return;
+    // A decorator runs, also one of a field that is only declared.
+    if (isErased(node)) return void (ts.canHaveDecorators(node) && ts.getDecorators(node)?.forEach(visit));
+    if (node.parent && isEmptyFieldName(node)) return;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) return;
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) uses.modules.add(node.moduleSpecifier.text);
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) {

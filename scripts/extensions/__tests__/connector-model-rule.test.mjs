@@ -175,6 +175,14 @@ describe("a connector that uses what a declared model provider names", () => {
     for (const order of [[PROVIDER, joined], [joined, PROVIDER]]) expect(beside(both, ...order).sort()).toEqual([...first, ...second].sort());
   });
 
+  it("a provider may name neither a library nor a host, and then adds nothing to the rule", () => {
+    const code = "export const ask = (address: string) => fetch(address);\n";
+    const plain = connector(code, { block: { llmProvider } });
+    expect(namedBy(asPackage(plain))).toEqual({ libraries: [], hosts: [], passing: [] });
+    expect(beside(connector(code), plain)).toEqual([]);
+    expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
+  });
+
   it("passes when the connector declares a model provider itself", () => {
     const own = (block) => beside(connector(SUMMARY + REQUEST + SERVICE, { block, manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } }));
     expect(own({ llmProvider })).toEqual([]);
@@ -245,6 +253,18 @@ describe("a connector that uses what a declared model provider names", () => {
     ["the name of an abstract getter", (text) => `export abstract class Own { abstract get "${text}"(): string }\n`],
     ["the name of a field that is only declared", (text) => `export class Own { declare "${text}": string }\n`],
     ["the name of a field without a value", (text) => `export class Own { "${text}"?: string }\n`],
+    ["the name of a field in brackets", (text) => `export class Own { ["${text}"]?: string }\n`],
+    ["the name of a static field in brackets", (text) => `export class Own { static ["${text}"]: string }\n`],
+    ["the name of a field in brackets and backticks", (text) => `export class Own { [\`${text}\`]?: string }\n`],
+    ["the name of a field in brackets with a type beside it", (text) => `export class Own { [("${text}" as const)]?: string }\n`],
+    ["the name of a field of a class without a name", (text) => `export const Own = class { ["${text}"]?: string };\n`],
+    ["the name of an interface's member in brackets", (text) => `export interface Row { ["${text}"]: string }\n`],
+    ["the name of a type's member in brackets", (text) => `export type Row = { ["${text}"](): void };\n`],
+    ["the name of an abstract member in brackets", (text) => `export abstract class Own { abstract ["${text}"]: string }\n`],
+    ["the name of a declared field in brackets", (text) => `export class Own { declare ["${text}"]: string }\n`],
+    ["the name of a declared enum's member", (text) => `declare enum Id { "${text}" }\nexport type Own = Id;\n`],
+    ["the name of a declared enum's member in brackets", (text) => `declare enum Id { ["${text}"] = 1 }\nexport type Own = Id;\n`],
+    ["the name of an optional method in brackets", (text) => `export class Own { ["${text}"]?(): void }\n`],
     ["the name of an optional method", (text) => `export class Own { "${text}"?(): void }\n`],
     ["a class that is only declared", (text) => `declare class Own { "${text}"(): void }\nexport type Row = Own;\n`],
     ["an overload of a method", (text) => `export class Own {\n  read(row: { "${text}": string }): void;\n  read(row: object) { return row; }\n}\n`],
@@ -258,8 +278,12 @@ describe("a connector that uses what a declared model provider names", () => {
     ["a method", 'export class Own { "llm-provider-adapter"() {} }\n'],
     ["a method with an overload", 'export class Own {\n  "llm-provider-adapter"(id: string): void;\n  "llm-provider-adapter"(id: unknown) { return id; }\n}\n'],
     ["a field with a value", 'export class Own { "llm-provider-adapter" = 1 }\n'],
+    ["a field with a value and its name in brackets", 'export class Own { ["llm-provider-adapter"] = 1 }\n'],
+    ["a call in the brackets of a field without a value", 'export class Own { [use("llm-provider-adapter")]?: object }\n'],
+    ["the value of an enum's member", 'export enum Id { Own = "llm-provider-adapter" }\n'],
     ["the value of a field", 'export class Own { id = "llm-provider-adapter" }\n'],
     ["a decorator of a field without a value", 'export class Own { @use("llm-provider-adapter") adapter?: object }\n'],
+    ["a decorator of a field that is only declared", 'export class Own { @use("llm-provider-adapter") declare adapter: object }\n'],
     ["a method of an abstract class", 'export abstract class Own { read() { return "llm-provider-adapter"; } }\n'],
     ["a default value beside an overload", 'export function read(id: string): void;\nexport function read(id = "llm-provider-adapter") { return id; }\n'],
   ])("is refused with a service in what is kept: %s", (_what, code) => {
@@ -366,17 +390,14 @@ function pinnedExtensions() {
 }
 
 describe("the pinned extensions", () => {
-  it("no connector asks a model but the declared providers, and each of these names a library or a host", () => {
+  it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
     const packages = pinnedExtensions();
     const providers = packages.filter(({ pkg }) => pkg.cinatra?.kind === "connector" && pkg.cinatra.llmProvider);
-    expect(providers.length).toBeGreaterThan(0);
-    for (const provider of providers) {
-      const { libraries, hosts, passing } = namedBy(provider);
-      const { name } = provider.pkg;
-      expect(libraries.length + hosts.length, `${name} names neither a library in cinatra.serverExternalPackages nor a host in its code`).toBeGreaterThan(0);
-      // The same code in a connector that does not declare itself is refused.
-      expect(passing, name).toEqual([]);
-    }
+    const named = providers.map(namedBy);
+    // One provider may name nothing. When all of them do, the rule compares with nothing.
+    if (!requiredOnlyTree()) expect(named.flatMap(({ libraries, hosts }) => [...libraries, ...hosts]), "What the pinned providers name").not.toEqual([]);
+    // The same code in a connector that does not declare itself is refused.
+    named.forEach(({ passing }, index) => expect(passing, providers[index].pkg.name).toEqual([]));
     expect(rules.connectorModelFindingsTogether(packages)).toEqual([]);
   });
 });
