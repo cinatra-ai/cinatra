@@ -22,6 +22,7 @@ import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
+import { assistantForTurn } from "@/lib/assistant-for-turn";
 import {
   isSelectedAssistantVisible,
   sessionSelectorCaller,
@@ -144,8 +145,9 @@ const assistantChatBodySchema = z.object({
   messages: z.array(chatMessageSchema),
   // OPTIONAL assistant selector (cinatra#1823, epic #1037 P4.1): the mention
   // handle of the registered assistant to drive this turn (e.g. "wordpress",
-  // "drupal", "cinatra"). ABSENT = the built-in @cinatra binding (backward
-  // compatible — the historical single-assistant behaviour). When present, the
+  // "drupal", "cinatra"). ABSENT = nobody was named: the assistant of the chat
+  // answers, read from the stored conversation (cinatra#7877), and that is
+  // @cinatra in a chat without an assistant of its own. When present, the
   // turn is driven by that assistant's OWN persisted `assistant_config` resolved
   // through its `assistant_user_id` link — never the hardcoded Cinatra fallback.
   assistant: z.string().min(1).max(200).optional(),
@@ -824,7 +826,17 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     );
   }
 
-  // Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` keeps
+  const answering = await assistantForTurn({
+    named: parsed.data.assistant,
+    threadId,
+    assertedPackage: container.assistantPackage,
+    person: { userId, sessionOrgId, platformRole },
+  });
+  if (!answering) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
+  }
+
+  // Producer selection (cinatra#1823, epic #1037 P4.1). NO handle keeps
   // the historical @cinatra binding (`runChatTurn`, byte-identical). A selector
   // resolves the target assistant's OWN runtime config from its PERSISTED sidecar
   // via the `assistant_user_id` link (the generalized resolution ladder) and
@@ -838,7 +850,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // so a recovered turn keeps its attribution (cinatra#2823 round 3). Stays null
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
-  if (parsed.data.assistant === undefined) {
+  if (answering.handle === undefined) {
     runProducer = (send, signal, turnIdentity) =>
       runChatTurn({
         messages,
@@ -860,7 +872,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
       });
   } else {
-    const handle = parsed.data.assistant.trim().toLowerCase();
+    const { handle } = answering;
     const resolvedHandles = await resolveAssistantHandles([handle]);
     const assistantUserId = resolvedHandles.get(handle);
     if (!assistantUserId) {

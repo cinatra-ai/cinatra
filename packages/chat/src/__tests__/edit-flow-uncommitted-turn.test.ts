@@ -35,10 +35,8 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
+import { resolveMessageRouting } from "../actions";
+import { saveChatThreadInOrder } from "../ag-ui-chat-client";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -78,6 +76,8 @@ function deps(over: Partial<EditAndResendDeps> = {}): EditAndResendDeps {
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
+    tagAssistants: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -313,5 +313,57 @@ describe("editAndResend carries the SERVER's name for a turn with no mirror row"
 
     expect(saved[0].removedMessageIds as string[]).toContain("a-anchorless");
     expect(saved[0].removedRunIds).toBeUndefined();
+  });
+});
+
+describe("editAndResend asks who answers in the default layout too", () => {
+  it("asks once, after the truncation intent has landed", async () => {
+    vi.mocked(resolveMessageRouting).mockClear();
+    let land!: () => void;
+    vi.mocked(saveChatThreadInOrder).mockImplementationOnce(
+      () => new Promise<void>((done) => {
+        land = done;
+      }),
+    );
+    const editing = editAndResend(deps({ isSlackMode: false }), "u2", "edited");
+    await new Promise((done) => setTimeout(done, 20));
+    expect(saveChatThreadInOrder).toHaveBeenCalled();
+    expect(resolveMessageRouting).not.toHaveBeenCalled();
+    land();
+    await editing;
+    // red-first-expect: to be called 1 times
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
+  });
+
+  /** In the chat of an assistant that is not Cinatra. */
+  async function editWhileRoutingFails(content: string) {
+    vi.mocked(resolveMessageRouting).mockRejectedValueOnce(new Error("offline"));
+    const streamResponse = vi.fn(async () => {});
+    let shown: Message[] = [...STALE_SNAPSHOT];
+    const setMessages: EditAndResendDeps["setMessages"] = (next) => {
+      shown = typeof next === "function" ? next(shown) : next;
+    };
+    await editAndResend(
+      deps({
+        isSlackMode: false, streamResponse, setMessages, activeAssistantHandle: "acme",
+        chatTurnContainer: () => ({ assistantPackage: "@acme/own-assistant", instanceId: null }),
+      }),
+      "u2",
+      content,
+    );
+    return { streamResponse, last: shown.at(-1) };
+  }
+
+  it("answers nobody when it cannot ask and the message names an assistant", async () => {
+    const { streamResponse, last } = await editWhileRoutingFails("@helper look at this");
+    // red-first-expect: expected "vi.fn()" to not be called at all
+    expect(streamResponse).not.toHaveBeenCalled();
+    expect(last).toMatchObject({ role: "assistant", content: "", error: expect.stringContaining("could not be checked") });
+  });
+
+  it("goes to the assistant of the chat when it cannot ask and the message names nobody", async () => {
+    const { streamResponse } = await editWhileRoutingFails("look at this");
+    // The request names nobody, so the server takes the assistant of the chat.
+    expect(streamResponse.mock.calls).toEqual([[expect.anything(), "acme", undefined, undefined, undefined, expect.any(String)]]);
   });
 });

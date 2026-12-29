@@ -6,7 +6,9 @@ import {
   listAssistantThreadIdsWithDurableContent,
   listAssistantThreadSummariesForOwnerInOrg,
   getAssistantThread,
+  bindThreadContainerIfUnbound,
 } from "@/lib/assistant-thread-store";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
@@ -101,6 +103,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the conversation belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 /** POST /api/assistants/threads — upsert (save) a chat thread.
@@ -171,6 +176,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const thread: { id: string } & Record<string, unknown> = { ...body, id: body.id };
   delete thread.ownerUserId;
   delete thread.teamId;
+  delete thread.chatContainer;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
 
@@ -210,7 +216,31 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
   });
+  await bindNewConversation(body, { userId: callerId, orgId });
   return Response.json({ ok: true });
+}
+
+/**
+ * The first save of a conversation names the assistant it was opened with
+ * (cinatra#7877). A turn binds the conversation too, but an assistant that
+ * answers through an outside service gets no turn here, and its conversation
+ * would then belong to nobody. Looked up and bound exactly as the turn does it:
+ * only an assistant this person may use, and only while nothing is bound.
+ */
+async function bindNewConversation(
+  body: { id: string } & Record<string, unknown>,
+  actor: { userId: string; orgId: string | null },
+): Promise<void> {
+  const asserted = body.chatContainer as
+    | { assistantPackage?: unknown; instanceId?: unknown }
+    | null
+    | undefined;
+  if (typeof asserted?.assistantPackage !== "string") return;
+  const resolved = await resolveChatContainerForCurrentActor({
+    assistantPackage: asserted.assistantPackage,
+    instanceId: typeof asserted.instanceId === "string" ? asserted.instanceId : null,
+  });
+  if (resolved.ok) bindThreadContainerIfUnbound(body.id, resolved.container, actor);
 }
 
 /**
@@ -476,7 +506,14 @@ export async function handleListAssistantThreads(): Promise<Response> {
       const isOwn = !!t.ownerUserId && t.ownerUserId === userId;
       const isOwnerless = !t.ownerUserId && !t.teamId;
       if (!isOwn && !isOwnerless) continue; // another user's or a team thread — excluded
-      admin.push({ id: t.id, title: t.title ?? "", createdAt: t.createdAt, updatedAt: t.updatedAt });
+      admin.push({
+        id: t.id,
+        title: t.title ?? "",
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+        assistantPackage: t.assistantPackage,
+        instanceId: t.instanceId,
+      });
     }
     result = admin;
   } else if (activeOrgId) {
@@ -488,6 +525,8 @@ export async function handleListAssistantThreads(): Promise<Response> {
       title: t.title ?? "",
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
+      assistantPackage: t.assistantPackage,
+      instanceId: t.instanceId,
     }));
   } else {
     // No active org — fail-closed to an empty list.

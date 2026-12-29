@@ -72,8 +72,9 @@ export function applyHostRuntimeMentionToMessages(
 /**
  * Attach a routing result's mention chips to the user message: the pending
  * external (webhook/mcp-poll) mentions the connector polls, then the in-band
- * host-runtime assistant's mention. These are mutually exclusive in practice (the
- * routing decision returns at most one), so order is immaterial. Pure transform —
+ * host-runtime assistant's mention. Both are present only in the chat of a
+ * host-runtime assistant with other participants (cinatra#7877): the message
+ * then carries them all, and only the external ones are pending. Pure transform —
  * shared by the send and edit paths.
  */
 export function attachRoutingMentionsToMessage(
@@ -85,10 +86,20 @@ export function attachRoutingMentionsToMessage(
   if (routing.externalMentions && routing.externalMentions.length > 0) {
     next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
   }
-  if (routing.hostRuntimeMention) {
-    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention);
+  const host = routing.hostRuntimeMention;
+  if (!host) return next;
+  if (!routing.externalMentions?.length) {
+    return applyHostRuntimeMentionToMessages(next, userMessageId, host);
   }
-  return next;
+  return next.map((m) =>
+    m.id === userMessageId ? { ...m, mentions: [...(m.mentions ?? []), host] } : m,
+  );
+}
+
+/** What the turn request sends as `assistant`: the assistant that answers when
+ *  the server must not take the one of the chat, else nothing. */
+export function turnSelector(routing: MessageRoutingResult): string | undefined {
+  return routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */
@@ -115,6 +126,10 @@ export type MessageRoutingResult = {
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
+  /** Set when Cinatra was named in the chat of another assistant (cinatra#7877):
+   *  the turn request has to name it, because a request without a name goes to
+   *  the assistant of the chat. */
+  hostSelector?: string;
 };
 
 export type DispatchPlan =

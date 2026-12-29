@@ -49,10 +49,7 @@ vi.mock("../actions", () => ({
   resolveMessageRouting: vi.fn(async () => ({ shouldCallLlm: true })),
 }));
 
-vi.mock("../chat-routing", () => ({
-  applyExternalMentionsToMessages: vi.fn((prev: unknown) => prev),
-}));
-
+import { resolveMessageRouting } from "../actions";
 import { editAndResend, type EditAndResendDeps } from "../message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamRegistry } from "../turn-stream-registry";
 import type { UiMessage as Message } from "../types";
@@ -83,6 +80,8 @@ function deps(streams: TurnStreamRegistry, over: Partial<EditAndResendDeps> = {}
     taggedAssistantUserIds: [],
     pausedParticipants: [],
     assistantHandleMap: new Map(),
+    chatTurnContainer: () => ({ assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null }),
+    tagAssistants: () => {},
     streamResponse: async () => {},
     ...over,
   };
@@ -454,5 +453,25 @@ describe("an edit made inside the pre-RUN_STARTED window", () => {
     expect(saved).toHaveLength(1);
     const intent = saved[0] as { removedRunIds?: string[] };
     expect(intent).not.toHaveProperty("removedRunIds");
+  });
+});
+
+describe("the default layout asks who answers", () => {
+  it("dispatches nothing on a thread the reader left while the question was open", async () => {
+    const thread = { id: "th1" };
+    const streamResponse = vi.fn(async () => {});
+    vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => {
+      thread.id = "th2";
+      return { shouldCallLlm: true };
+    });
+    await editAndResend(
+      deps(createTurnStreamRegistry(), {
+        isSlackMode: false, hasActiveStream: false, currentThreadId: () => thread.id, streamResponse,
+      }),
+      "u2",
+      "edited",
+    );
+    // red-first-expect: to not be called
+    expect(streamResponse).not.toHaveBeenCalled();
   });
 });

@@ -117,3 +117,15 @@ describe("partitionByCallerAudience — mention/broadcast continuation", () => {
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+// cinatra#7877: a turn that names nobody belongs to the assistant of its chat,
+// which is looked up by its package under the same audience.
+describe("findVisibleAssistantByPackage", () => {
+  it("finds the assistant of a package in the caller's audience, and nobody outside it", async () => {
+    const { findVisibleAssistantByPackage } = await import("../assistant-selector-audience");
+    // red-first-expect: findVisibleAssistantByPackage is not a function
+    const deps = depsWithVisible(["u-cin", "u-own"]);
+    expect((await findVisibleAssistantByPackage("@X/U-own", caller, deps))?.assistantUserId).toBe("u-own");
+    expect(await findVisibleAssistantByPackage("@x/u-secret", caller, deps)).toBeNull();
+  });
+});
