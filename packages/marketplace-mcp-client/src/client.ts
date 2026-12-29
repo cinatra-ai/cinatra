@@ -40,8 +40,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -103,9 +101,6 @@ export interface MarketplaceMcpClient {
   ): Promise<MarketplaceExtensionInstallGrantRefreshOutput>;
   vendorGet(input: MarketplaceVendorGetInput): Promise<MarketplaceVendorGetOutput>;
   vendorApply(input: MarketplaceVendorApplyInput): Promise<MarketplaceVendorApplyOutput>;
-  packageSyncFromRegistry(
-    input: MarketplacePackageSyncFromRegistryInput,
-  ): Promise<MarketplacePackageSyncFromRegistryOutput>;
 
   // Vendor self-service.
   vendorRegisterSelf(
@@ -121,7 +116,9 @@ export interface MarketplaceMcpClient {
   extensionSubmitForReview(
     input: MarketplaceExtensionSubmitForReviewInput,
   ): Promise<MarketplaceExtensionSubmitForReviewOutput>;
-  extensionSubmissionListSelf(): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
+  extensionSubmissionListSelf(
+    input?: { limit: number; offset: number },
+  ): Promise<MarketplaceExtensionSubmissionListSelfOutput>;
   extensionSubmissionListAdmin(
     input?: MarketplaceExtensionSubmissionListAdminInput,
   ): Promise<MarketplaceExtensionSubmissionListAdminOutput>;
@@ -241,8 +238,6 @@ export interface MockFixtures {
   vendors?: Record<string, MarketplaceVendorGetOutput>;
   /** Self-service vendor record for the calling instance (merged over defaults). */
   self?: Partial<MarketplaceVendorGetSelfOutput>;
-  /** Optional spy — invoked on every `packageSyncFromRegistry` call. */
-  onSync?: (input: MarketplacePackageSyncFromRegistryInput) => void;
   /**
    * Install-authorize fixtures for `extensionInstallAuthorize`, keyed by either
    * `"<packageName>@<version>"` (exact match, preferred) or `"<packageName>"`
@@ -284,7 +279,6 @@ const DEFAULT_SELF: MarketplaceVendorGetSelfOutput = {
 };
 
 export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): MarketplaceMcpClient {
-  let nextCatalogId = 1;
   let nextSubmissionId = 0;
   let self: MarketplaceVendorGetSelfOutput = { ...DEFAULT_SELF, ...(fixtures.self ?? {}) };
   const mockSubmissions: MarketplaceVendorSubmission[] = [];
@@ -389,10 +383,6 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
       };
       return { vendor };
     },
-    async packageSyncFromRegistry(input) {
-      fixtures.onSync?.(input);
-      return { catalogEntryId: `mock-catalog-${nextCatalogId++}`, changed: true, warnings: [] };
-    },
     async vendorRegisterSelf(input) {
       self = {
         ...self,
@@ -465,8 +455,9 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         idempotent_replay: false,
       };
     },
-    async extensionSubmissionListSelf() {
-      return { submissions: [...mockSubmissions] };
+    async extensionSubmissionListSelf(input) {
+      const { offset, limit } = input ?? { offset: 0, limit: mockSubmissions.length };
+      return { submissions: mockSubmissions.slice(offset, offset + limit) };
     },
     async extensionSubmissionListAdmin(input) {
       const wanted = input?.status ?? "pending";

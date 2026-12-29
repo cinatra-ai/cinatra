@@ -129,7 +129,7 @@ describe("the elected ladder resolves at the rail projection (item 2)", () => {
             ok: true,
             outputId: "draft",
             nodeId: "n1",
-            extension: "@cinatra-ai/document-artifact",
+            extension: "@example/office-file-artifact",
             artifactId: "art-1",
             representationRevisionId: "rev-1",
             deduped: false,
@@ -211,7 +211,7 @@ describe("where nothing resolves the entry is not drawn as a named work step (it
     expect(
       stepRecordWorkName({
         childRunId: "run-1",
-        packageName: "@cinatra-ai/blog-draft-writer-agent",
+        packageName: "@example/draft-writer-agent",
         packageVersion: "1.0.0",
         status: "completed",
         a2aTaskId: null,

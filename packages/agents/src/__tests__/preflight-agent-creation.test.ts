@@ -60,18 +60,18 @@ import { preflightAgentCreation } from "../preflight-agent-creation";
 const NO_SKILLS = {
   requiredCatalogSkillIds: [] as string[],
   laneSkillSets: [
-    { agentPackageName: "@cinatra-ai/security-reviewer-agent", skillIds: [] },
-    { agentPackageName: "@cinatra-ai/code-reviewer-agent", skillIds: [] },
-    { agentPackageName: "@cinatra-ai/planner-agent", skillIds: [] },
+    { agentPackageName: "@example/flow-safety-check-agent", skillIds: [] },
+    { agentPackageName: "@example/flow-code-check-agent", skillIds: [] },
+    { agentPackageName: "@example/flow-planner-agent", skillIds: [] },
   ],
 };
 
 const WITH_SKILLS = {
   requiredCatalogSkillIds: ["sec-skill", "code-skill", "design-skill"],
   laneSkillSets: [
-    { agentPackageName: "@cinatra-ai/security-reviewer-agent", skillIds: ["sec-skill"] },
-    { agentPackageName: "@cinatra-ai/code-reviewer-agent", skillIds: ["code-skill"] },
-    { agentPackageName: "@cinatra-ai/planner-agent", skillIds: ["design-skill"] },
+    { agentPackageName: "@example/flow-safety-check-agent", skillIds: ["sec-skill"] },
+    { agentPackageName: "@example/flow-code-check-agent", skillIds: ["code-skill"] },
+    { agentPackageName: "@example/flow-planner-agent", skillIds: ["design-skill"] },
   ],
 };
 
@@ -159,7 +159,7 @@ describe("preflightAgentCreation — anthropic-specific checks", () => {
       ...WITH_SKILLS,
       laneSkillSets: [
         ...WITH_SKILLS.laneSkillSets.slice(0, 2),
-        { agentPackageName: "@cinatra-ai/planner-agent", skillIds: [] },
+        { agentPackageName: "@example/flow-planner-agent", skillIds: [] },
       ],
     });
     expect(result.ok).toBe(false);
@@ -167,7 +167,7 @@ describe("preflightAgentCreation — anthropic-specific checks", () => {
       const failure = result.errors.find((e) => e.code === "anthropic_no_skills_resolved");
       expect(failure).toBeDefined();
       expect(failure && "emptyLanePackages" in failure && failure.emptyLanePackages).toContain(
-        "@cinatra-ai/planner-agent",
+        "@example/flow-planner-agent",
       );
     }
   });

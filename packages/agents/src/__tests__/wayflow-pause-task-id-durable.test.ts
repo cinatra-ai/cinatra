@@ -124,7 +124,7 @@ import { handleWayflowTaskState } from "../execution";
 const TEST_AUTHORITY = { orgId: "org-1", can: () => true };
 import type { AgentRunRecord } from "../store";
 
-const SOLE_RENDERER_ID = "@cinatra-ai/email-test-delivery-agent:input";
+const SOLE_RENDERER_ID = "@example/test-mail-agent:input";
 
 function makeRun(): AgentRunRecord {
   return {
@@ -182,7 +182,7 @@ function makeSoleGateTemplate() {
     outputSchema: null,
     taskSpec: null,
     status: "published",
-    packageName: "@cinatra-ai/email-test-delivery-agent",
+    packageName: "@example/test-mail-agent",
     packageVersion: null,
     gatedSteps: [],
     triggerMode: "none",

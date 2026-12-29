@@ -35,8 +35,8 @@ const candidate = (overrides: Partial<Record<"shared" | "light" | "dark", Record
 const rulesOf = (refusals: Refusal[]) => refusals.map((r) => r.rule);
 
 describe("the pinned names", () => {
-  it("reads the 241 pinned names and knows every raw token's kind", () => {
-    expect(PINNED_TOKEN_NAMES.size).toBe(241);
+  it("reads the 243 pinned names and knows every raw token's kind", () => {
+    expect(PINNED_TOKEN_NAMES.size).toBe(243);
     for (const name of RAW_TOKEN_NAMES) {
       expect(["colour", "radius", "shadow", "type"]).toContain(tokenKind(name));
     }
@@ -58,7 +58,7 @@ describe("the pinned names", () => {
     expect(result.refusals).toEqual([
       expect.objectContaining({ rule: "unknown-token", token: "--brand-gold", scope: "shared" }),
     ]);
-    expect(result.refusals[0].message).toContain("241 pinned token names");
+    expect(result.refusals[0].message).toContain("243 pinned token names");
   });
 
   it("refuses a Tailwind binding name and points at the raw token", () => {
@@ -304,7 +304,7 @@ describe("the contrast floors", () => {
 // declares every key the file names. The readings agree to two decimals. The
 // default pack is the reference pack of the file and has no pair under a floor.
 describe("the retro pack against the floors", () => {
-  it("is under no error floor, and under a warning floor on five pairs in dark", () => {
+  it("is under no error floor, and under a warning floor on six pairs in dark", () => {
     const { measurements, refusals, warnings } = measureOperatorTheme(emptyOperatorTheme("retro"));
     expect(refusals).toEqual([]);
     expect(warnings).toEqual([]);
@@ -315,6 +315,7 @@ describe("the retro pack against the floors", () => {
       "dark muted-text --muted-foreground on --surface-strong 6.75",
       "dark status-text --destructive-text on --background 3.17",
       "dark status-text --destructive-text on --destructive-soft 2.30",
+      "dark status-text --success on --success-soft 4.90",
     ]);
     // The three dark status inks stay over 4.5:1 (cinatra#5190).
     for (const token of ["--success-foreground", "--warning-foreground", "--info-foreground"]) {

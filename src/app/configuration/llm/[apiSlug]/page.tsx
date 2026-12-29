@@ -36,20 +36,8 @@ export default async function SettingsAPIPluginRoutePage({ params, searchParams 
     redirect(buildRedirectTarget("/setup/model", resolvedSearchParams));
   }
 
-  if (apiSlug === "drupal") {
-    // Manifest-resolved dispatch href (same target the legacy /connectors/drupal
-    // mount redirects to — this skips the double hop).
-    const href = getConnectorSetupHref("drupal-mcp-connector");
-    if (!href) notFound();
-    redirect(href);
-  }
-
   if (apiSlug === "openai-skills") {
-    // The local-shell / sandboxed-executor policy now lives on the OpenAI
-    // connector's own schema-config setup surface (its configSchema carries the
-    // shell fields) — not the retired skills shell-tab placeholder. Mirror the
-    // drupal dispatch above: resolve the connector's setup href from the
-    // manifest instead of hardcoding a dispatch path.
+    // The OpenAI connector's setup page owns the local-shell policy.
     const href = getConnectorSetupHref("openai-connector");
     if (!href) notFound();
     redirect(href);

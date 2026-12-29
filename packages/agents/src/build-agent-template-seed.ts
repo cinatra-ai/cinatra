@@ -8,7 +8,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
-import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { AGENT_DEFINITION_FILE, serializeArtifactBindingDeclaration } from "./artifact-binding";
 import type { AgentPackageManifest } from "./verdaccio/package-contract";
 import { agentPackageLgGraphIdSchema } from "./verdaccio/package-contract";
 
@@ -190,7 +190,7 @@ export async function buildAgentTemplateInstallSeed(input: {
   /** Optional registry override forwarded to the OAS compiler. */
   registryPath?: string;
 }): Promise<AgentTemplateInstallSeed> {
-  const oasPath = join(input.extractedTempDir, "cinatra", "oas.json");
+  const oasPath = join(input.extractedTempDir, AGENT_DEFINITION_FILE);
 
   // executionProvider hint from the manifest. Passed INTO the compile only as a
   // runtime classification fallback (deriveTriggerMode), and persisted onto the

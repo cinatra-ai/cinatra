@@ -100,14 +100,14 @@ const SETTLED: HoldState = {
   state: "confirmed",
   skillNames: ["Blog Writing Skill"],
   decided: [
-    { skillId: "@cinatra-ai/blog-writing-skill:blog-writing", name: "Blog Writing Skill", mark: "confirmed" },
+    { skillId: "@example/article-writing-skill:blog-writing", name: "Blog Writing Skill", mark: "confirmed" },
   ],
   holdRef: "hold-ref-1",
   runStarted: false,
   canDecide: true,
   candidates: [
     {
-      skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+      skillId: "@example/article-writing-skill:blog-writing",
       name: "Blog Writing Skill",
       vendorName: "Cinatra",
       skillRevisionId: "rev-1",
@@ -120,13 +120,13 @@ const SETTLED: HoldState = {
  *  the scorer ranked it, and a Continue beneath it. */
 const HELD: HoldState = {
   state: "held",
-  agentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+  agentPackageName: "@example/draft-writer-agent",
   promptText: "Draft the Q3 post.",
   holdRef: "hold-ref-1",
   canDecide: true,
   recommendations: [
     {
-      skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+      skillId: "@example/article-writing-skill:blog-writing",
       skillRevisionId: "rev-1",
       name: "Blog Writing Skill",
       vendorName: "Cinatra",

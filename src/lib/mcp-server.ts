@@ -33,7 +33,6 @@ import { createLentActionMcpModule } from "@/lib/lifecycle/lent-action-mcp";
 import { createNamedAgentStartMcpModule } from "@/lib/lifecycle/named-agent-start-mcp";
 import { createBoundScreenFillMcpModule } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-proposal-mcp";
-import { createProjectSeamMcpModule } from "@/lib/project-seam-mcp";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
@@ -185,10 +184,6 @@ const postConnectorPlatformModules = [
   // token and returns a card envelope, and writes nothing. Arming happens only
   // in a human session action carrying that token.
   createScheduleProposalMcpModule(),
-  // Project-manager pilot host tool seam (cinatra#1033 W3 / #1032 D3):
-  // project_instantiate / project_tick_context / project_dispatch_worker as
-  // run-token-authenticated MCP tools offered to the PM seat's own agent run.
-  createProjectSeamMcpModule(),
   // Generalized assistant MCP surface (cinatra#1037 P5.5): assistant_send /
   // assistant_thread_list / assistant_thread_get — registry-driven,
   // handle-generic tools over the STRUCTURED assistant_threads/assistant_turns
@@ -753,8 +748,8 @@ export const mcpServerMount = createMcpServerMount({
   //   3. widget-OBO (`cinatra.widget.mcp-obo`, S5 cinatra#1221): the
   //      public-site (WordPress/Drupal) widget turn on /api/assistants/chat.
   //      Resolves to `delegation: "public_site_widget"` → the CLOSED,
-  //      kind-keyed `delegated-widget` tool policy (only the bound kind's
-  //      `*_content_editor_run`), the pinned canonical `instanceId`, and
+  //      kind-keyed `delegated-widget` tool policy (only the host's own
+  //      primitives it lists), the pinned canonical `instanceId`, and
   //      `platformRole: "member"` (floored at mint). A missing/blank `inst`
   //      or `knd`, wrong `t`, expired/over-long TTL, or bad HMAC → the
   //      verifier returns null → this falls through to the machine-token
