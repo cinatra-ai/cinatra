@@ -190,9 +190,10 @@ describe("a folder that differs only in capitals from one a rule reads files by"
   ])("reports %s once, and none beside the exact folder", (_, kind, path, spelled, exact) => {
     const alone = { ...bare, [path]: "{}" };
     const files = { ...alone, [`${spelled}another.md`]: "" };
-    expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files: alone })))).toEqual([[spelled, exact]]);
-    expect(named(inList(packageOf(kind, { files })))).toEqual([[spelled, exact]]);
-    expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files })))).toEqual([[spelled, exact]]);
+    for (const some of [alone, files]) {
+      expect(named(inList(packageOf(kind, { files: some })))).toEqual([[spelled, exact]]);
+      expect(named(inFolder(packageOf(kind, { manifest: { files: ["docs"] }, files: some })))).toEqual([[spelled, exact]]);
+    }
     const right = path.replace(spelled, exact);
     expect(named(inList(packageOf(kind, { files: { ...bare, [right]: "{}" } })))).toEqual([]);
     expect(named(inList(packageOf(kind, { files: { ...files, [right]: "{}" } })))).toEqual([]);
@@ -210,8 +211,11 @@ describe("a folder that differs only in capitals from one a rule reads files by"
   });
 
   it("leaves out what an install puts beside package.json", () => {
-    const files = { ...bare, "node_modules/helper/Skills/a.md": "", "Node_modules/helper/index.js": "" };
-    expect(named(inFolder(packageOf("agent", { files })))).toEqual([]);
+    // The manifest names a file in there, so a reading that walks the folder gives a finding.
+    const spelled = "node_modules/helper/Logo.svg";
+    const files = packageOf("agent", { cinatra: { logo: "./node_modules/helper/logo.svg" }, manifest: { files: ["docs"] }, files: { ...bare, [spelled]: SVG } });
+    expect(named(inList(files))).toEqual([[spelled, "node_modules/helper/logo.svg"]]);
+    expect(named(inFolder(files))).toEqual([]);
   }, 60_000);
 
   it("reports a published old agent definition by its own finding only", () => {
