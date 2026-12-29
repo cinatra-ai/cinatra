@@ -130,7 +130,7 @@ if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "fu
 
 const THREAD_ID = "thr-3007-rebuild";
 const RUN_ID = "0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20";
-const PACKAGE = "@cinatra-ai/lint-policy-agent";
+const PACKAGE = "@example/flow-lint-agent";
 const TURN_TEXT = "run cinatra_lint-policy-agent for me";
 
 const SUMMARY = {

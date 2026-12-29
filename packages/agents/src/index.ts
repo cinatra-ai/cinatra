@@ -93,6 +93,8 @@ export {
 export { jsonSchemaToZod } from "./json-schema-to-zod";
 
 export { createAgentsModule, createAgentsModule as createAgentBuilderModule } from "./integration/module";
+export { readReadableRunIds } from "./readable-run-ids";
+export { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope } from "./frame-role-hints";
 export { withRunAccess } from "./run-access";
 export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
@@ -118,7 +120,6 @@ export type {
 // notification builder uses to stay off this index's import graph.
 export {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
   isSetupInterruptTaskId,
   runStatusBadgeLabel,
   AWAITING_INPUT_BADGE_LABEL,
@@ -173,7 +174,6 @@ export type { PinnedRunSnapshotFields, PinnedVersionRow } from "./execution";
 // wire (initial message text for a dispatch, message metadata for a resume).
 export {
   mintResumeRunTokenMetadata,
-  buildInitialMessagePayloadWithRunToken,
 } from "./wayflow-run-token-carrier";
 // Compile-time side-effects inference for the trigger gate and UI.
 export {

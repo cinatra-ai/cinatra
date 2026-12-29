@@ -53,8 +53,8 @@ import {
   type PublishDecisionCardRead,
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, useGateBoxSlot } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
@@ -497,11 +497,15 @@ function ThreadRow({ message }: { message: SerializedAgentRunMessage }) {
   const containerClass = isTool
     ? "rounded-control border border-line bg-surface-muted px-4 py-3"
     : isFinal
-      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
+      ? "rounded-xl border border-line bg-surface-strong px-4 py-3"
       : "rounded-control border border-line bg-surface px-4 py-3";
 
   return (
-    <div className={containerClass} data-run-transcript-row={message.messageType}>
+    <div
+      className={containerClass}
+      data-corner={isFinal ? "box" : undefined}
+      data-run-transcript-row={message.messageType}
+    >
       <div
         data-run-transcript-label=""
         className={
@@ -1811,9 +1815,6 @@ export function AgenticRunPanel({
   const bufferedHitlValueKey = effectiveHitlContext
     ? hitlGateIdentityKey(effectiveHitlContext)
     : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferedHitlValueKey);
   // cinatra#6168: the form drawn for the gate answers the Continue below here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
   const [prevBufferedHitlValueKey, setPrevBufferedHitlValueKey] = useState<string | null>(null);
@@ -2313,13 +2314,11 @@ export function AgenticRunPanel({
         // Unavailable while the gate's renderer reports its value unsendable
         // (see `gateValidity`; a renderer that never reports changes nothing,
         // cinatra#3562), while the gate's declared renderer value is unwritten
-        // (cinatra#3380), or while a gate whose kind declares the hold has no
-        // pick (cinatra#3035).
+        // (cinatra#3380).
         disabled={
           isApproving ||
           activeGateReportedInvalid ||
-          opts?.awaitingRendererValue === true ||
-          (!rendererFloored && continueAwaitsAPick(hitlRendererEntry?.entry, bufferedHitlValue))
+          opts?.awaitingRendererValue === true
         }
         className="gap-1.5"
         // THE HITL SCREEN'S ONE DECISION (cinatra#2930). Named on the row this
@@ -3104,8 +3103,12 @@ export function AgenticRunPanel({
     );
   }
 
+  // The closed card stands above the box in which the run goes on and ends, as in a conversation (cinatra#7954).
+  const publishCardIsClosed = publishDecisionIsSettled(publishRead);
+
   return (
     <>
+    {publishCardIsClosed ? publishCard : null}
     <section
       className={
         railDrawsTheFrame
@@ -3162,8 +3165,8 @@ export function AgenticRunPanel({
           of what the panel still takes from that interaction, is above the
           review-screen mount. */}
 
-      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open or settled, in this plate. */}
-      {publishCard}
+      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open in this plate, closed above it. */}
+      {publishCardIsClosed ? null : publishCard}
 
       {parkedAtPublishGate ? (
         // The publish card above is this pause's one surface (cinatra#4150): no hitl screen and no generic approval
@@ -3340,7 +3343,6 @@ export function AgenticRunPanel({
                     <GateBoxContext.Provider
                       value={isSetupGateTaskId(effectiveHitlContext.reviewTaskId) ? null : putGateBox}
                     >
-                    <RendererFloorReportContext.Provider value={setRendererFloored}>
                     {/* The renderer reports this gate's validity as its own. */}
                     <GateValidityOwner
                       renderer={RendererComponent}
@@ -3502,7 +3504,6 @@ export function AgenticRunPanel({
                           : undefined
                       }
                     />
-                    </RendererFloorReportContext.Provider>
                     </GateBoxContext.Provider>
                     </GateContinueHoldContext.Provider>
                     {/* Show the external Continue button only for non-grouped-setup midrun renderers.

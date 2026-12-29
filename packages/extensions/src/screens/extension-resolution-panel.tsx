@@ -31,7 +31,7 @@ export type ExtensionResolutionPanelProps = {
 export function ExtensionResolutionPanel(props: ExtensionResolutionPanelProps) {
   if (!props.name) {
     return (
-      <div className="soft-panel rounded-card p-3">
+      <div className="soft-panel rounded-2xl p-3">
         <p className="text-xs text-muted-foreground">
           Extension not found — record may have been force-deleted.
         </p>
@@ -40,7 +40,7 @@ export function ExtensionResolutionPanel(props: ExtensionResolutionPanelProps) {
   }
 
   return (
-    <div className="soft-panel rounded-card p-3 flex flex-col gap-2">
+    <div data-corner="box" className="soft-panel rounded-xl p-3 flex flex-col gap-2">
       <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">
         Extension
       </p>

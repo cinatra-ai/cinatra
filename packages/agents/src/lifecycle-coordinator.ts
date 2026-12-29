@@ -185,14 +185,6 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     startAccess: "asked",
   },
   {
-    key: "project_dispatch",
-    module: "src/lib/project-dispatch.ts",
-    routed: true,
-    tracking: null,
-    what: "a project instance dispatching its seat agent",
-    startAccess: { notAsked: "the work of a seat run that is already let in" },
-  },
-  {
     key: "external_a2a_invocation",
     module: "src/lib/a2a-server.ts",
     routed: true,
@@ -222,14 +214,6 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "Confirm on a schedule stated in a conversation — the held schedule becomes a run with its schedule in one step",
-    startAccess: "asked",
-  },
-  {
-    key: "widget_content_edit",
-    module: "src/lib/host-content-editor-dispatch.ts",
-    routed: true,
-    tracking: null,
-    what: "the widget's content-edit run — a carrier the host drives inline, which keeps its blocking reply and its timeout",
     startAccess: "asked",
   },
   {

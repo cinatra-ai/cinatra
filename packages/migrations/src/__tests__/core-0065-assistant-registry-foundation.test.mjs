@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { BUILTIN_ASSISTANT_ALIAS } from "../../../../src/lib/assistant-registry-schema.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
@@ -40,7 +41,7 @@ describe("core__0065 — module shape", () => {
     expect(mod.ASSISTANT_TAG_ALIAS_SOURCES).toEqual(["builtin", "manifest", "admin"]);
     expect(mod.BUILTIN_ASSISTANT_ALIAS).toEqual({
       alias: "cinatra",
-      packageName: "@cinatra-ai/cinatra-assistant",
+      packageName: BUILTIN_ASSISTANT_ALIAS.packageName,
       source: "builtin",
     });
   });
@@ -106,7 +107,8 @@ describe("core__0065 — up SQL shape", () => {
   });
 
   it("seeds the immutable builtin alias with ON CONFLICT DO NOTHING", () => {
-    expect(up).toMatch(/INSERT INTO assistant_tag_alias[\s\S]*'cinatra', '@cinatra-ai\/cinatra-assistant', 'builtin'/);
+    const seed = up.match(/INSERT INTO assistant_tag_alias[\s\S]*'cinatra', '([^']+)', 'builtin'/);
+    expect(seed?.[1]).toBe(BUILTIN_ASSISTANT_ALIAS.packageName);
     expect(up).toMatch(/ON CONFLICT \(alias\) DO NOTHING/);
   });
 
