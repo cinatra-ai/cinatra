@@ -1,8 +1,7 @@
 import "server-only";
 
 // ---------------------------------------------------------------------------
-// Blog post BODY materializer + reader. Parallel to
-// `src/lib/blog-image-materializer.ts` for canonical image artifacts.
+// Blog post BODY materializer.
 //
 // Identity derivation: singleton-org rule shared with the image materializer.
 // asset-blog uses a singleton organization; the resolver fails loud on 0 or
@@ -13,10 +12,6 @@ import "server-only";
 // Regen pattern: each body update / save creates a NEW artifact id (ref
 // swap). Editor saves debounce upstream — every persisted save mints one
 // new revision, matching the image regen contract.
-//
-// Reader: `liveOnly: true` — the same tombstone-replay BLOCKER the image
-// reader carries. Internal publish/UI reads have no actor-visibility check; a
-// tombstoned-but-pinned representation must NOT replay through these helpers.
 //
 // `@cinatra-ai/blog-post-artifact` accepts `text/markdown` only; the
 // matcher's confidence floor (0.7) does NOT gate `assertedBy: "agent"`
@@ -30,8 +25,6 @@ import "server-only";
 import { createSemanticArtifact } from "@/lib/artifacts/artifact-creation";
 import { resolveBoundArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
 import { assertSemanticType } from "@/lib/artifacts/semantic-assertion-store";
-import { resolveArtifactVersionForServe } from "@/lib/artifacts/artifact-read";
-import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store";
 import { resolveSingletonBlogOrgId } from "@/lib/blog-image-materializer";
 // The target semantic artifact type resolves from the manifest-declared
 // "artifact-blog-post-body" extension role — fail-loud when the blog
@@ -113,47 +106,5 @@ export async function materializeBlogPostBodyArtifact(
   return {
     artifactId: result.artifactId,
     representationRevisionId: result.representationRevisionId,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Reader — `liveOnly: true`. Returns the markdown body decoded from the
-// representation bytes. NULL when the representation is unresolvable
-// (typically a stale ref pointing at a missing / tombstoned artifact).
-// ---------------------------------------------------------------------------
-
-export type ReadBlogPostBodyArtifactBytesInput = {
-  artifactId: string;
-  representationRevisionId: string;
-};
-
-export type ReadBlogPostBodyArtifactBytesResult = {
-  body: string;
-  mime: string;
-};
-
-export async function readBlogPostBodyArtifactBytes(
-  input: ReadBlogPostBodyArtifactBytesInput,
-): Promise<ReadBlogPostBodyArtifactBytesResult | null> {
-  const orgId = await resolveSingletonBlogOrgId();
-  const resolution = resolveArtifactVersionForServe({
-    orgId,
-    artifactId: input.artifactId,
-    representationRevisionId: input.representationRevisionId,
-    liveOnly: true,
-  });
-  if (!resolution) return null;
-  const store = createLocalDiskBlobStore();
-  const handle = await store.openByStorageKey({
-    orgId,
-    storageKey: resolution.storageKey,
-  });
-  const chunks: Buffer[] = [];
-  for await (const chunk of handle.stream) {
-    chunks.push(Buffer.from(chunk));
-  }
-  return {
-    body: Buffer.concat(chunks).toString("utf-8"),
-    mime: resolution.mime,
   };
 }

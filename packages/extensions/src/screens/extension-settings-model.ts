@@ -7,12 +7,23 @@
 // pair, and the marketplace vendor gating — are unit-testable without a DB.
 // ---------------------------------------------------------------------------
 
-import type { ExtensionKind, InstalledExtension } from "../canonical-types";
+import { isExactVersion } from "@cinatra-ai/registries/src/version-compare";
+import {
+  connectorAccessDeclarationTier,
+  isResolvedConnectorAccessDeclaration,
+  type ExtensionKind,
+  type InstalledExtension,
+} from "../canonical-types";
 import { lifecycleInvariantReason } from "../lifecycle-ui";
 import type { InstalledUpdateChipState } from "./installed-update-chip";
 // TYPE-only (erased at compile time) — `lifecycle-target-resolver` is
 // `server-only` and must never be pulled into a client graph by this module.
 import type { LifecycleCapabilityMap } from "../lifecycle-target-resolver";
+
+/** A strict semver version without a prefix (no "v", no "="). */
+export function isPlainExactVersion(version: string): boolean {
+  return /^[0-9]/.test(version) && isExactVersion(version);
+}
 
 /** The kinds whose access policy is keyed by the canonical install row — the
  * identity install (setExtensionInstallAccess) and enforcement both use. Agent
@@ -22,6 +33,29 @@ export const ACCESS_POLICY_KINDS: readonly ExtensionKind[] = [
   "connector",
   "artifact",
 ];
+
+/**
+ * The access value the Permissions control starts with: the one in force. For
+ * a connector it follows the order of `enforceConnectorPolicy`
+ * (src/lib/connector-policy.ts); a malformed declaration is the one exception, below.
+ */
+export function resolveShownAccessVisibility(
+  kind: ExtensionKind,
+  stored: string[] | null,
+  generalDefault: string[],
+  declaration: unknown,
+  shippedTier: () => "admin" | "workspace",
+): string[] {
+  if (kind !== "connector") return stored ?? generalDefault;
+  if (declaration == null) return stored ?? [shippedTier()];
+  if (!isResolvedConnectorAccessDeclaration(declaration)) {
+    // Known picker limitation: enforcement denies everyone, but an empty
+    // selection reads “Only me”, so keep the previous display fallback.
+    return stored ?? generalDefault;
+  }
+  if (declaration.mode === "only" && declaration.scope === "admin") return ["admin"];
+  return stored ?? [connectorAccessDeclarationTier(declaration)];
+}
 
 export const VALID_SETTINGS_KINDS: readonly ExtensionKind[] = [
   "agent",
@@ -234,7 +268,8 @@ export function isRegisteredMarketplaceVendor(state: string | null | undefined):
 /**
  * Whether the one-way "Publish on marketplace" action is live. Gated on the
  * instance being a registered vendor AND the extension being private with a
- * known version. Publishing is agent-kind today.
+ * known version. Artifacts and skills also need an exact version; their scope and
+ * contents are checked by `canSubmitInstalledContents`.
  *
  * A row its store already records as public (`isPublic`) never gets a live
  * action. That never draws a state of its own (cinatra#3447): a row that fails
@@ -243,15 +278,14 @@ export function isRegisteredMarketplaceVendor(state: string | null | undefined):
 export function canPublishToMarketplace(input: {
   isPublic: boolean;
   isRegisteredVendor: boolean;
+  packageVersion?: string;
   kind: ExtensionKind;
   versionKnown: boolean;
 }): boolean {
-  return (
-    !input.isPublic &&
-    input.isRegisteredVendor &&
-    input.kind === "agent" &&
-    input.versionKnown
-  );
+  if (input.isPublic || !input.isRegisteredVendor || !input.versionKnown) return false;
+  if (input.kind === "agent") return true;
+  return (input.kind === "artifact" || input.kind === "skill") &&
+    isPlainExactVersion(input.packageVersion ?? "");
 }
 
 export type SettingsAffordances = {

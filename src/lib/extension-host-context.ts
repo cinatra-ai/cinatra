@@ -60,11 +60,13 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
+  type RegistrationCommit,
 } from "@/lib/extension-capabilities-registry";
 // The host-internal SYSTEM capability id(s) — fenced behind the `/internal`
 // subpath (host modules are the sanctioned value-importer; see
@@ -465,6 +467,12 @@ export type ExtensionRecordIdentityInput = {
    * makes an extension first-party. Omitted = not first-party.
    */
   imageCode?: boolean;
+  /**
+   * cinatra#4893: whether the load attempt this ctx belongs to was registered,
+   * from the loader's `createRegistrationCommits`. `ctx.mcp.readStoredFile`
+   * works only with it. Omit it for a ctx that registers nothing.
+   */
+  registration?: RegistrationCommit;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -582,12 +590,13 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
-  connectionId: unknown;
+  record: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
   scope: "app" | "user";
+  leftRegistrationId: string | null;
 }): Promise<void> {
   const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
-  const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
+  const connectionId = savedConnectionId(input.record);
   if (!connectorKey || !connectionId) return;
 
   const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
@@ -637,7 +646,24 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
+    leftRegistrationId: input.leftRegistrationId,
   });
+}
+
+/**
+ * The registration this connection left behind when its saved record went
+ * (cinatra#5114), looked up before the save. A lookup that fails finds none: the
+ * save goes on, and a registration of another person refuses it as before.
+ */
+async function leftRegistrationBeforeSave(connectorKey: unknown, record: unknown): Promise<string | null> {
+  const connectionId = savedConnectionId(record);
+  if (typeof connectorKey !== "string" || !connectionId) return null;
+  try {
+    const { findLeftRegistration } = await import("@/lib/connection-identity-seam");
+    return await findLeftRegistration(connectorKey, connectionId);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -662,6 +688,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
+      const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -682,11 +709,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       try {
         await registerConnectorSavedConnectionIdentity({
           connectorKey,
-          connectionId:
-            typeof record === "object" && record !== null
-              ? (record as { connectionId?: unknown }).connectionId
-              : undefined,
+          record,
           scope: effectiveSavedScope(record, options),
+          leftRegistrationId,
         });
       } catch (error) {
         console.error(
@@ -916,6 +941,38 @@ function makeCallPrimitive(
   };
 }
 
+type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
+
+/** The extension's request as it is at the call, each field read once: the extension can change its object while the
+ *  read waits. Only unreadable fields leave us without a copy. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest | undefined {
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input ?? {};
+    return { artifactId, representationRevisionId, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : [], maxBytes };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `ctx.mcp.readStoredFile` (cinatra#4893), the one implementation of every host
+ * context. The run of the call is judged in the read, never this package. A
+ * context whose registration was not committed, or that no loader registers (a
+ * probe, a teardown, a seeder), is refused there too, so the refusal is recorded.
+ */
+function makeReadStoredFile(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
+  return async (input) => {
+    const request = copiedStoredFileRequest(input);
+    const registered = identity?.registration?.isCommitted() === true;
+    const reader = { packageName, version: identity?.version ?? null };
+    const { readStoredFileForCall } = await import("@/lib/artifacts/extension-artifact-reads");
+    return readStoredFileForCall({ reader, registered, request });
+  };
+}
+
 function makeMcp(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -932,6 +989,7 @@ function makeMcp(
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
     callPrimitive: makeCallPrimitive(packageName, identity),
+    readStoredFile: makeReadStoredFile(packageName, identity),
     listExternalServers: async () => {
       const { listEnabledGlobalExternalMcpServers } = await import("@/lib/external-mcp-registry");
       return listEnabledGlobalExternalMcpServers();
@@ -1388,13 +1446,16 @@ async function extensionJobFullName(
 
 /** cinatra#6459: the agent run of the current request frame, as a queued job
  * records it, or null off a run frame. The decision is the one the run's
- * runtime verified for the current visit (`verifiedPublishDecisionId`). */
-function packageJobAgentRunAtEnqueue(): { runId: string; orgId: string; publishDecisionId: string | null } | null {
+ * runtime verified for the current visit (`verifiedPublishDecisionId`).
+ * The frame of the run's own execution job names the run in `runAttempt` and no
+ * organisation: there it is the one of the current actor, and there is no decision. */
+async function packageJobAgentRunAtEnqueue(): Promise<{ runId: string; orgId: string; publishDecisionId: string | null } | null> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame || typeof frame !== "object") return null;
-  const runId = ownString(frame, "runId");
+  const runId = ownString(frame, "runId") ?? frame.runAttempt?.runId;
   if (!runId) return null;
-  const orgId = ownString(frame, "orgId");
+  const orgId = ownString(frame, "orgId") ??
+    (frame.runAttempt?.runId === runId ? (await resolveExtensionActorSummary())?.organizationId : undefined);
   if (!orgId) throw new Error("[ExtensionHostContext] ctx.jobs.enqueue: the agent run's frame names no organisation.");
   return { runId, orgId, publishDecisionId: ownString(frame, "verifiedPublishDecisionId") ?? null };
 }
@@ -1425,8 +1486,8 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       // during an agent run runs later, outside the run. It carries the run and
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
-      const agentRun = packageJobAgentRunAtEnqueue();
-      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
+      const agentRun = fullName.startsWith(`${packageName}/`) ? await packageJobAgentRunAtEnqueue() : null;
+      const queued = agentRun ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
         queued,
@@ -1766,6 +1827,7 @@ export function createExtensionProbeHostContext(
     },
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
+    readStoredFile: makeReadStoredFile(packageName, identity),
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
     registerProvider: (capability, provider) => {

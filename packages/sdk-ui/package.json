@@ -13,6 +13,7 @@
     "./widget": "./src/widget.tsx",
     "./artifacts/pdf-detail-shell": "./src/artifacts/pdf-detail-shell.tsx",
     "./marketplace": "./src/marketplace.ts",
+    "./connect": "./src/connect.ts",
     "./connect-window": "./src/connect-window.tsx",
     "./connector-setup-page": "./src/connector-setup-page.tsx",
     "./connector-setup-columns": "./src/connector-setup-columns.tsx",
