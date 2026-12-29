@@ -29,7 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
-import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
+import { LOGO_FORM, logoProblem, MAX_LOGO_BYTES } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -3686,8 +3686,8 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // manifest.
 //
 // Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
-// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
-// answer is a hint: that function reads by patterns, so it also turns down valid files.
+// function that its picture goes through, `logoProblem` (./logo-content.mjs), and the answer
+// is a hint: a logo holds less than an SVG may, so that function also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3779,12 +3779,13 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       file: rel,
       detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
     });
-  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
-    findings.push({
+  } else {
+    const problem = logoProblem(tree.readBytes(rel));
+    if (problem !== null) findings.push({
       rule: "manifest.logo-not-shown",
       file: rel,
       severity: "advisory",
-      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. ${problem} The application shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
     });
   }
 
