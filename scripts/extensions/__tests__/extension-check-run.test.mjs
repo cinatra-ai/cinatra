@@ -184,12 +184,14 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
     vi.resetModules();
   });
 
-  const limit = 200;
+  // The clock is the test's, but the timer and the stop of the rules are real and
+  // get the time that is left by that clock: the limit is far above what they need.
+  const limit = 60_000;
   const late = () => {
-    clock += 300;
+    clock += limit + 100;
   };
   const refusal = () => Object.assign(new Error("made-up refusal"), { name: "TarballError", code: "made-up" });
-  const stopped = { state: STOPPED, reason: "The check did not finish within 0.2 seconds." };
+  const stopped = { state: STOPPED, reason: "The check did not finish within 60 seconds." };
 
   const readers = [
     ["a list", () => connector()],
@@ -219,6 +221,19 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
         });
       });
     expect(await runExtensionCheck(reader, { timeoutMs: limit })).toEqual(stopped);
+  });
+
+  it.each([
+    ["while time is left", 150, [50]],
+    ["until the time is up", 300, []],
+  ])("a reader that works %s and then waits without end is waited for only as long as is left", async (_label, worked, waits) => {
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const reader = () => {
+      clock += worked;
+      return new Promise(() => {});
+    };
+    expect(await runExtensionCheck(reader, { timeoutMs: 200 })).toEqual({ state: STOPPED, reason: "The check did not finish within 0.2 seconds." });
+    expect(timer.mock.calls.map(([, ms]) => ms)).toEqual(waits);
   });
 
   it.each([
@@ -271,7 +286,7 @@ describe("an outcome that arrives after the time is stopped, whatever it is", ()
     ["another error", () => { throw new Error("made-up"); }, "could-not-run"],
   ])("a run inside the time still answers %s", async (_label, outcome, state) => {
     const reader = async () => {
-      clock += limit - 10;
+      clock += limit - 10_000;
       return outcome();
     };
     expect((await runExtensionCheck(reader, { timeoutMs: limit })).state).toBe(state);

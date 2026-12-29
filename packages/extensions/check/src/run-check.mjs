@@ -13,16 +13,23 @@
 // one error, beside the findings made before it was met; a fault of the check
 // itself is "could-not-run".
 //
-// The stop: the rules run synchronously, inside `node:vm` with its `timeout`,
-// which ends an endless loop and a regular expression that backtracks without
-// end. It does not catch a process that runs out of memory: that ends the
-// process, with no answer. A single built-in operation that is running when the
-// time is up ends first. The rules block the thread while they run.
+// The stop: the copy of the files and the rules run synchronously inside
+// `node:vm` with its `timeout`, which ends an endless loop and a regular
+// expression that backtracks without end. It does not catch a process that runs
+// out of memory: that ends the process, with no answer. The rules block the
+// thread while they run.
 //
 // One deadline holds for the whole run: what a step gives after it (a list, a
 // refusal, an error, findings) does not count, and the answer is the stopped one.
+// That answer can still arrive after the deadline, because nothing ends these:
+// - the load of the parser;
+// - synchronous work of the function that reads the files, before it returns or
+//   after one of its waits, and other work on the same thread, which keep the
+//   timer from firing;
+// - a single built-in operation that is running when the time is up;
+// - making the answer from the findings, which grows with their number.
 
-import { Script } from "node:vm";
+import { createContext, Script } from "node:vm";
 import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
 import { checkSubmissionFiles } from "./submission-rules.mjs";
@@ -32,11 +39,20 @@ export const RUN_TIME_LIMIT_MS = 20_000;
 const STOPPED = "stopped-after-20-seconds";
 const LATE = Symbol("late");
 
-/** `work` when it settles within `ms`, else LATE. What it does goes on; only the wait ends. */
-async function within(ms, work) {
+/**
+ * `work` when it settles before `end`, else LATE. What it does goes on; only the
+ * wait ends. The time left is read here, when the work has already been started.
+ */
+async function within(end, work) {
+  const left = end - performance.now();
+  if (left <= 0) {
+    // Not waited for, so a failure of it is taken here and is not left unhandled.
+    Promise.resolve(work).catch(() => {});
+    return LATE;
+  }
   let timer;
   const late = new Promise((resolve) => {
-    timer = setTimeout(resolve, ms, LATE);
+    timer = setTimeout(resolve, left, LATE);
   });
   try {
     return await Promise.race([work, late]);
@@ -85,7 +101,7 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
     let list = files;
     if (typeof files === "function") {
       try {
-        list = await within(end - performance.now(), files());
+        list = await within(end, files());
       } catch (error) {
         // The tarball reader's refusal, told by its class name.
         if (error?.name === "TarballError") return answer("checked", { findings: [oneError(`archive.${error.code}`, error.message)] });
@@ -93,9 +109,6 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
       }
       if (list === LATE) return stopped();
     }
-
-    const left = Math.floor(end - performance.now());
-    if (left < 1) return stopped();
 
     const work = () => {
       // One copy, so that both sets of rules judge the same bytes.
@@ -109,7 +122,12 @@ export async function runExtensionCheck(files, { expectedKind, rules, version, s
     // Kept when the rules for a submission meet a fault that the others did not.
     let own = [];
     try {
-      const ran = new Script("work()").runInNewContext({ work }, { timeout: left });
+      // Made before the time left is read, so that making them is not on top of it.
+      const script = new Script("work()");
+      const context = createContext({ work });
+      const left = Math.floor(end - performance.now());
+      if (left < 1) return stopped();
+      const ran = script.runInContext(context, { timeout: left });
       own = ran.own.map(answered);
       return answer("checked", { findings: [...own, ...(await ran.also).findings.map(answered)] });
     } catch (error) {
