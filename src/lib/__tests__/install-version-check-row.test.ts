@@ -112,6 +112,8 @@ describe("the row an install runs on, and the row its version is checked against
   it.each(CASES)("an install at the %s tier over %s: %s", async (tierName, _over, expected, names) => {
     const tier = TIERS[tierName];
     const target = expected === null ? null : ROWS[expected];
+    // An organization gets no copy of what the workspace has: refused before any version is compared.
+    const superseded = tierName === "organization" && names.some((name) => name.startsWith("workspace"));
     const check = (version: string) =>
       refuseInstallOfAnotherVersion({ packageName: PACKAGE, version, actorOrgId: tier.orgId, rowOwnership: tier.ownership as never }).then(
         () => "passes",
@@ -140,12 +142,14 @@ describe("the row an install runs on, and the row its version is checked against
       // Every version that is installed somewhere, and one that is nowhere.
       for (const version of ["1.0.0", "1.1.0", "2.0.0", "2.1.0", "3.0.0", "9.0.0"]) {
         expect(await check(version)).toBe(
-          target === null || target.version === version
+          superseded
+            ? `"${PACKAGE}" is already installed for the whole workspace — refusing to install it for a single organization (the workspace install already reaches every organization; remove it first if an organization-only install is wanted).`
+            : target === null || target.version === version
             ? "passes"
             : `${PACKAGE} ${target.version} is installed. An install does not change the version; use Update to change it to ${version}.`,
         );
       }
-      expect(picked).toEqual(Array(6).fill(expected));
+      expect(picked).toEqual(superseded ? [] : Array(6).fill(expected));
     }
   });
 });

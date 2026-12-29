@@ -951,8 +951,37 @@ async function assertInstallKeepsVersion(
 }
 
 /**
- * The same refusal for a caller that installs dependencies first: asked before
- * any of them is touched. The dispatcher asks again under the install lock.
+ * What the rows that are there forbid, asked before anything is written. An
+ * organization gets no copy of what the workspace has (cinatra#2698), and an
+ * install keeps the version in use; `installVersion` is absent for a run that may
+ * change it. The dispatcher and the question before an install both ask this.
+ */
+async function assertRowsAllowRun(
+  packageName: string,
+  installVersion: string | undefined,
+  all: InstalledExtension[],
+  rowAnchor: InstallRowOwnership,
+): Promise<void> {
+  const { assertNoWorkspaceSupersession } = await import("./lifecycle-target-resolver");
+  assertNoWorkspaceSupersession(packageName, all, rowAnchor);
+  await assertInstallKeepsVersion(packageName, installVersion, all, rowAnchor);
+}
+
+/** The host's pin of a required extension (`cinatra.extensions`). */
+async function assertRequiredPin(
+  packageName: string,
+  version: string | undefined,
+  op: "install" | "update",
+): Promise<void> {
+  const { checkRequiredExtensionVersionPin } = await import("./required-in-prod");
+  const pin = checkRequiredExtensionVersionPin({ packageName, version, op });
+  if (!pin.ok) throw new Error(pin.reason);
+}
+
+/**
+ * The dispatcher's refusals for a caller that installs dependencies first: asked
+ * before any of them is touched, because an updated dependency is not taken back.
+ * The dispatcher asks all of them again under the install lock.
  */
 export async function refuseInstallOfAnotherVersion(input: {
   packageName: string;
@@ -960,8 +989,9 @@ export async function refuseInstallOfAnotherVersion(input: {
   actorOrgId: string | null;
   rowOwnership?: InstallRowOwnership;
 }): Promise<void> {
+  await assertRequiredPin(input.packageName, input.version, "install");
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-  await assertInstallKeepsVersion(
+  await assertRowsAllowRun(
     input.packageName,
     input.version,
     await readInstalledExtensionsByPackageName(input.packageName),
@@ -1061,15 +1091,11 @@ async function syncCanonicalManifestInstall(
   //
   // OUTSIDE the try/catch below on purpose: that catch classifies STORE failures
   // and must not swallow a policy refusal into a placeholder success.
-  {
-    const { assertNoWorkspaceSupersession } = await import("./lifecycle-target-resolver");
-    assertNoWorkspaceSupersession(packageName, all, rowAnchor);
-  }
-  // Outside the try/catch for the same reason, and before any row is written. A
-  // confirmed replacement of an uploaded package changes the version on purpose.
-  if (op === "install" && replaceInstalledRowId === undefined) {
-    await assertInstallKeepsVersion(packageName, ref.version, all, rowAnchor);
-  }
+  //
+  // The version in use is asked for here too (cinatra#7404). An update and a
+  // confirmed replacement of an uploaded package change the version on purpose.
+  const keepsVersion = op === "install" && replaceInstalledRowId === undefined;
+  await assertRowsAllowRun(packageName, keepsVersion ? ref.version : undefined, all, rowAnchor);
 
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
@@ -1130,8 +1156,15 @@ async function syncCanonicalManifestInstall(
       // integrity but also the provenance-before-finalize window (real integrity
       // recorded, journal NOT finalized) — otherwise such a row reads as healthy
       // and the re-install wrongly short-circuits it (leaving it non-anchorable).
+      //
+      // Where the activation finds its row here, that row alone answers. The store
+      // names no order, so among all rows a copy could stand first and be retried,
+      // and removed, in its place.
+      const target = pickRowForInstall(all, orgId, rowAnchor.ownerLevel);
+      const targetHere = existing.filter((r) => r.id === target?.id);
+      const candidates = targetHere.length > 0 ? targetHere : existing;
       let broken: (typeof existing)[number] | undefined;
-      for (const r of existing) {
+      for (const r of candidates) {
         if (await isNonFinalizedLiveRowAware(r)) {
           broken = r;
           break;
@@ -1158,7 +1191,7 @@ async function syncCanonicalManifestInstall(
       // superseded digest). ownsRollback:false — a failed update must NEVER delete
       // the previously-working install; the hot-update path leaves the old digest
       // intact on a non-finalizing new digest.
-      const live = existing.find((r) => r.status === "active" || r.status === "locked");
+      const live = candidates.find((r) => r.status === "active" || r.status === "locked");
       if (op === "update" && live) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }
@@ -1795,13 +1828,7 @@ class ExtensionRegistryImpl {
     //    handlers already dispatch the registry-RESOLVED concrete version, so a
     //    dist-tag input never reaches a pinned package's gate unresolved.
     {
-      const { checkRequiredExtensionVersionPin } = await import("./required-in-prod");
-      const pin = checkRequiredExtensionVersionPin({
-        packageName: ref.packageName,
-        version: ref.version,
-        op,
-      });
-      if (!pin.ok) throw new Error(pin.reason);
+      await assertRequiredPin(ref.packageName, ref.version, op);
     }
 
     // 0.6 UPDATE GATE (#180 item 6): an UPDATE may not move a package to a
@@ -1952,10 +1979,16 @@ class ExtensionRegistryImpl {
       // the row's provenance — the basis of the handler-failure compensation
       // (forward re-install of OLD). Only meaningful for an update of a healthy
       // live row (ownsRollback:false); a fresh/retried row has no prior version.
+      // Read from the row the activation runs on: a copy beside it, or an archived
+      // one that came back with this run, names another version.
       if (op === "update" && !ensure.ownsRollback && ensure.rowId) {
         try {
-          const { readInstalledExtensionById } = await import("./canonical-store");
-          const prior = await readInstalledExtensionById(ensure.rowId);
+          const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+          const prior = pickRowForInstall(
+            await readInstalledExtensionsByPackageName(ref.packageName),
+            rowOrgId,
+            tierAnchor?.ownerLevel,
+          );
           const src = prior?.source as { type?: string; version?: string } | null | undefined;
           if (src?.type === "verdaccio" && typeof src.version === "string" && src.version) {
             capturedPriorVersion = src.version;

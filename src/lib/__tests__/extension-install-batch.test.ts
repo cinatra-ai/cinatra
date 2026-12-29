@@ -641,7 +641,8 @@ describe("installExtensionWithDependencies — the root is installed at another 
   // red-first-expect: is not a function
   it("asks the installed rows of the place the install goes to", async () => {
     vi.resetModules();
-    const place = { organizationId: null, ownerLevel: "workspace" };
+    const place: { organizationId: string | null; ownerLevel: string; ownerId: string } =
+      { organizationId: null, ownerLevel: "workspace", ownerId: "__platform__" };
     const row = { ...place, id: "r1", packageName: ROOT, status: "active", version: "0.9.0", source: { type: "verdaccio", version: "0.9.0", integrity: "sha512-real" } };
     vi.doMock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: async () => [row] }));
     try {
@@ -650,9 +651,16 @@ describe("installExtensionWithDependencies — the root is installed at another 
       const root = { packageName: ROOT, version: "1.0.0", actorOrgId: "org-1" };
       const at = (ownerLevel: RowOwnership["ownerLevel"]) => ({ ...root, rowOwnership: { ownerLevel, ownerId: null, organizationId: null } });
       await expect(ask!(at("workspace"))).rejects.toThrow(REFUSAL);
-      await expect(ask!(root)).resolves.toBeUndefined();
-      // No installed row belongs to a project: the install goes to the caller's organization.
-      await expect(ask!(at("project"))).resolves.toBeUndefined();
+      // No installed row belongs to a project: the install goes to the caller's organization,
+      // which gets no copy of what the workspace has.
+      for (const input of [root, at("project")]) {
+        await expect(ask!(input)).rejects.toMatchObject({ code: "WORKSPACE_INSTALL_SUPERSEDES" });
+      }
+      // The row of another organization is not in the way, the caller's own one is compared.
+      Object.assign(row, { organizationId: "org-2", ownerLevel: "organization", ownerId: "org-2" });
+      for (const input of [root, at("project")]) await expect(ask!(input)).resolves.toBeUndefined();
+      Object.assign(row, { organizationId: "org-1", ownerId: "org-1" });
+      for (const input of [root, at("project")]) await expect(ask!(input)).rejects.toThrow(REFUSAL);
     } finally {
       vi.doUnmock("@cinatra-ai/extensions/canonical-store");
       vi.resetModules();

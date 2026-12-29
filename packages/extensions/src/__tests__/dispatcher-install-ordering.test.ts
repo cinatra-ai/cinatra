@@ -19,6 +19,7 @@ type Row = {
   status: string;
   organizationId: string | null;
   ownerLevel?: string;
+  ownerId?: string | null;
   version?: string;
   isDefault?: boolean;
   source: { type: string; integrity?: string; version?: string } | null;
@@ -1302,44 +1303,92 @@ describe("an install request for an extension that is already installed", () => 
       });
     });
 
-    // A copy whose last step never ran does not become the row of a run on a finished default.
-    const besideUnfinishedCopy = (kind: string) => {
-      setJournal({ "0.0.0": "finalized", "2.0.0": "granted" });
-      rows = [row("1.0.0", { isDefault: true }), row("2.0.0", { isDefault: false })];
-      const handler = makeHandler(kind);
-      extensionRegistry.register(handler);
-      return handler;
-    };
-    const untouched = () => {
-      expect(rows.map((r) => [r.id, r.status])).toEqual([["iext_1.0.0", "active"], ["iext_2.0.0", "active"]]);
-      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    // A copy whose last step never ran does not become the row of a run on a finished
+    // default. The store names no order, so each case runs with either row first.
+    const besideUnfinishedCopy = async (kind: string, run: (handler: ReturnType<typeof makeHandler>) => Promise<void>) => {
+      const inUse = row("1.0.0", { isDefault: true });
+      const copy = row("2.0.0", { isDefault: false });
+      for (const order of [[inUse, copy], [copy, inUse]]) {
+        vi.clearAllMocks();
+        extensionRegistry._resetForTesting();
+        setJournal({ "0.0.0": "finalized", "2.0.0": "granted" });
+        rows = structuredClone(order);
+        const handler = makeHandler(kind);
+        extensionRegistry.register(handler);
+        await run(handler);
+        expect(rows).toEqual(order);
+        expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+      }
     };
 
     // red-first-pin: a failed update of a finished default removes no unfinished copy
-    it("a failed update of a finished default removes no unfinished copy", async () => {
-      besideUnfinishedCopy("connector");
-      fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false });
-      await expect(extensionRegistry.update("connector", refAt("3.0.0"), orgActor)).rejects.toThrow(/did not finalize/);
-      untouched();
+    it("a failed update of a finished default removes no unfinished copy", () =>
+      besideUnfinishedCopy("connector", async () => {
+        fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false });
+        await expect(extensionRegistry.update("connector", refAt("3.0.0"), orgActor)).rejects.toThrow(/did not finalize/);
+      }));
+
+    // red-first-expect: expected [ '3.0.0', '2.0.0' ] to deeply equal
+    it("a failed update of an agent goes back to the finished default and leaves the unfinished copy", () =>
+      besideUnfinishedCopy("agent", async (handler) => {
+        (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("handler refused"));
+        fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+        await expect(extensionRegistry.update("agent", refAt("3.0.0"), orgActor)).rejects.toThrow(/handler refused/);
+        expect(fireExtensionActivate.mock.calls.map((c) => c[2])).toEqual(["3.0.0", "1.0.0"]);
+      }));
+
+    /** Runs with either row first and says what the pipeline was asked for and which rows are left. */
+    const inBothOrders = async (kind: string, pair: Row[], phases: Record<string, string>, run: () => Promise<unknown>) => {
+      const seen: unknown[] = [];
+      for (const order of [pair, pair.toReversed()]) {
+        vi.clearAllMocks();
+        extensionRegistry._resetForTesting();
+        setJournal(phases);
+        rows = structuredClone(order);
+        const handler = makeHandler(kind);
+        // An agent fails after the pipeline, in its handler; a connector in the pipeline itself.
+        if (kind === "agent") (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("handler refused"));
+        extensionRegistry.register(handler);
+        await expect(run()).rejects.toThrow();
+        seen.push({ asked: fireExtensionActivate.mock.calls.map((c) => c[2]), left: rows.map((r) => r.id).sort() });
+      }
+      return seen;
+    };
+
+    // red-first-expect: what a failed run left
+    it("a failed run on a default that never finished removes that row and not an unfinished copy", async () => {
+      const pair = [row("1.0.0", { isDefault: true, ...placeholder("1.0.0") }), row("2.0.0", { isDefault: false, ...placeholder("2.0.0") })];
+      const phases = { "0.0.0": "materialized", "2.0.0": "materialized" };
+      for (const op of ["install", "update"] as const) {
+        const seen = await inBothOrders("connector", pair, phases, () => {
+          fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false });
+          return extensionRegistry[op]("connector", refAt("3.0.0"), orgActor);
+        });
+        const once = { asked: ["3.0.0"], left: ["iext_2.0.0"] };
+        expect(seen, "what a failed run left").toEqual([once, once]);
+      }
     });
 
-    // red-first-pin: a failed update of an agent goes back to the finished default and leaves the unfinished copy
-    it("a failed update of an agent goes back to the finished default and leaves the unfinished copy", async () => {
-      const handler = besideUnfinishedCopy("agent");
-      (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("handler refused"));
-      fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
-      await expect(extensionRegistry.update("agent", refAt("3.0.0"), orgActor)).rejects.toThrow(/handler refused/);
-      expect(fireExtensionActivate.mock.calls.map((c) => c[2])).toEqual(["3.0.0", "1.0.0"]);
-      untouched();
+    // red-first-expect: what a failed run left
+    it.each([
+      ["never got its files", placeholder("2.0.0")],
+      ["is archived", { status: "archived" }],
+    ])("a failed update of an agent goes back to the finished default when a copy %s", async (_state, copy) => {
+      const pair = [row("1.0.0", { isDefault: true }), row("2.0.0", { isDefault: false, ...copy })];
+      const seen = await inBothOrders("agent", pair, { "0.0.0": "finalized", "2.0.0": "finalized" }, () => {
+        fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+        return extensionRegistry.update("agent", refAt("3.0.0"), orgActor);
+      });
+      const once = { asked: ["3.0.0", "1.0.0"], left: ["iext_1.0.0", "iext_2.0.0"] };
+      expect(seen, "what a failed run left").toEqual([once, once]);
     });
 
     // red-first-pin: an install of an agent at the version in use runs nothing beside an unfinished copy
-    it("an install of an agent at the version in use runs nothing beside an unfinished copy", async () => {
-      besideUnfinishedCopy("agent");
-      await extensionRegistry.install("agent", refAt("1.0.0"), orgActor);
-      expect(fireExtensionActivate).not.toHaveBeenCalled();
-      untouched();
-    });
+    it("an install of an agent at the version in use runs nothing beside an unfinished copy", () =>
+      besideUnfinishedCopy("agent", async () => {
+        await extensionRegistry.install("agent", refAt("1.0.0"), orgActor);
+        expect(fireExtensionActivate).not.toHaveBeenCalled();
+      }));
   });
 
   // An update from the registry writes the new version into the source only.
@@ -1392,7 +1441,7 @@ describe("an install request for an extension that is already installed", () => 
   const builtIn = (more: Partial<Row> = {}) =>
     row("1.0.0", { id: "built-in", organizationId: null, ownerLevel: "platform", source: { type: "bundled", version: "1.0.0" }, ...more });
   const ofWorkspace = (more: Partial<Row> = {}) =>
-    row("2.0.0", { id: "workspace", organizationId: null, ownerLevel: "workspace", ...more });
+    row("2.0.0", { id: "workspace", organizationId: null, ownerLevel: "workspace", ownerId: "__platform__", ...more });
 
   // red-first-expect: is not a function
   it("answers the same before an install starts, for the row the install would run on", async () => {
@@ -1410,14 +1459,27 @@ describe("an install request for an extension that is already installed", () => 
         await expect(ask("3.0.0", tier)).rejects.toThrow(sentence("2.0.0", "3.0.0"));
         await expect(ask("2.0.0", tier)).resolves.toBeUndefined();
       }
-      // The caller's own organization has no row of its own.
-      await expect(ask("3.0.0")).resolves.toBeUndefined();
+      // An organization gets no second copy of it, at whatever version, the one in use included.
+      for (const version of ["1.0.0", "2.0.0", "3.0.0"]) {
+        await expect(ask(version)).rejects.toMatchObject({ code: "WORKSPACE_INSTALL_SUPERSEDES" });
+      }
     }
     // Without a version of the workspace the built-in one counts, but not for an install at the workspace.
     rows = [builtIn()];
     await expect(ask("2.0.0", "platform")).rejects.toThrow(sentence("1.0.0", "2.0.0"));
     await expect(ask("1.0.0", "platform")).resolves.toBeUndefined();
     await expect(ask("2.0.0", "workspace")).resolves.toBeUndefined();
+    await expect(ask("2.0.0")).resolves.toBeUndefined();
+  });
+
+  // red-first-expect: is not a function
+  it("asks for the host's pin of a required extension before an install starts", async () => {
+    rows = [];
+    const ask = () => refuseInstallOfAnotherVersion({ packageName: PACKAGE, version: "2.0.0", actorOrgId: "org-1" });
+    await expect(ask()).resolves.toBeUndefined();
+    checkRequiredExtensionVersionPin.mockReturnValueOnce({ ok: false, requiredRange: "^1.0.0", reason: "the host pins it to ^1.0.0" });
+    await expect(ask()).rejects.toThrow("the host pins it to ^1.0.0");
+    expect(checkRequiredExtensionVersionPin).toHaveBeenLastCalledWith({ packageName: PACKAGE, version: "2.0.0", op: "install" });
   });
 
   // red-first-expect: what an install at the platform tier did
