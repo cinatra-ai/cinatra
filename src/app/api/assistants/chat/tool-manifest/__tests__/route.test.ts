@@ -226,6 +226,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   bindThreadContainerIfUnbound: writes.bindThreadContainerIfUnbound,
   freezeAssistantThreadAssignmentScopeIfAbsent: writes.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: vi.fn(() => null),
+  previewAssistantThreadAssignmentScopeText: vi.fn(),
   buildThreadAssignmentScopeSnapshotText: (input: unknown) => ({ derivedFrom: input }),
   touchAssistantThread: vi.fn(),
 }));

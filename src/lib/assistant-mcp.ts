@@ -20,21 +20,8 @@ import {
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
-import {
-  resolveAssistantMcpPolicy,
-  safeParseAssistantConfig,
-  type AssistantConfig,
-  type AssistantMcpPolicy,
-} from "@/lib/assistant-config";
-import { readAssistantRecordByPrincipalId } from "@cinatra-ai/agents";
-import {
-  buildAssistantRuntimeConfig,
-  type AssistantRuntimeConfig,
-} from "@/lib/assistant-runtime/ports";
-import {
-  cinatraAssistantConfig,
-  getCinatraAssistantRuntimeConfig,
-} from "@/lib/assistant-runtime/cinatra-assistant-config";
+import type { AssistantRuntimeConfig } from "@/lib/assistant-runtime/ports";
+import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { resolveUserContextForUserId } from "@/lib/auth-session";
 import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
@@ -78,7 +65,7 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //
 // RUNTIME BINDING is handle-generic: handle -> assistantUserId -> the
 // template-linked config (P1.3 LANDED — the 1:1 agent_templates.assistant_user_id
-// link, resolveTemplateLinkedAssistantConfig) -> else the built-in Cinatra
+// link, resolveAssistantRuntimeConfigByPrincipal) -> else the built-in Cinatra
 // reference config for the built-in principal when no link is resolvable yet ->
 // otherwise fail CLOSED as the sealed-room NOT_FOUND (a config-less principal is
 // not an addressable target, and a distinguishable code would make assistant_send
@@ -110,10 +97,6 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 // Never throws to the transport: every failure resolves to a structured
 // envelope (guarded() backstop), and no raw exception text reaches the model.
 // ---------------------------------------------------------------------------
-
-/** The built-in reference assistant's registry handle (packages/chat/src/
- *  mentions.ts resolves the same literal for the default-mention path). */
-const CINATRA_BUILTIN_HANDLE = "cinatra";
 
 /** Bounded-wait window for assistant_send. The DEFAULT keeps a normal tool
  *  round-trip synchronous; the MAX keeps the MCP call bounded no matter what
@@ -297,109 +280,12 @@ function resolveCaller(): CallerResolution {
   };
 }
 
-// ── handle-generic runtime-config resolution ─────────────────────────────────
-
-type ResolvedAssistantTarget = {
-  handle: string;
-  assistantUserId: string;
-  /** The parsed sidecar backing the policy decision (built-in reference config
-   *  for the built-in principal; template-linked once P1.3 lands). */
-  config: AssistantConfig | null;
-};
-
-/**
- * The P1.3 template-linked config lookup (cinatra#1037 P1.3 — LANDED). Resolves a
- * persisted assistant sidecar from a principal id through the 1:1
- * `agent_templates.assistant_user_id` link (readAssistantRecordByPrincipalId).
- * Three outcomes drive the handle-generic binding below:
- *   - `ok`      — a linked assistant template with a VALID sidecar; the surface
- *                 binds it (this is now the forward path for the built-in Cinatra
- *                 principal once its registration link is live);
- *   - `invalid` — a linked row exists but its persisted sidecar is MALFORMED;
- *                 the send fails CLOSED (never silently falls back to the
- *                 hardcoded reference config — that would hide the corruption);
- *   - `none`    — no linked assistant template for this principal (a store fault
- *                 degrades to this too, never a throw / oracle); the built-in
- *                 handle keeps its reference-config fallback, any other principal
- *                 fails closed.
- */
-type LinkedConfigResolution =
-  | { kind: "ok"; config: AssistantConfig; packageName: string }
-  | { kind: "invalid" }
-  | { kind: "none" };
-
-async function resolveTemplateLinkedAssistantConfig(
-  assistantUserId: string,
-): Promise<LinkedConfigResolution> {
-  let record: Awaited<ReturnType<typeof readAssistantRecordByPrincipalId>>;
-  try {
-    record = await readAssistantRecordByPrincipalId(assistantUserId);
-  } catch (err) {
-    sanitize(`readAssistantRecordByPrincipalId(${assistantUserId})`, err, "");
-    return { kind: "none" };
-  }
-  if (record == null) return { kind: "none" };
-  const parsed = safeParseAssistantConfig(record.assistantConfig);
-  if (!parsed.ok) {
-    sanitize(`assistant_config parse(${assistantUserId})`, parsed.error, "");
-    return { kind: "invalid" };
-  }
-  return { kind: "ok", config: parsed.config, packageName: record.packageName };
-}
-
-/** Resolve the effective MCP target policy for a resolved principal. An
- *  unresolvable config falls back to the built-in default policy ONLY for the
- *  built-in principal; other principals keep their (future) linked config's
- *  policy — today they fail closed at config resolution before policy matters
- *  for send, and list/get do not consult the target policy at all (it gates
- *  ADDRESSABILITY, not a caller's access to their own threads). */
-function policyFor(target: ResolvedAssistantTarget): AssistantMcpPolicy {
-  return resolveAssistantMcpPolicy(target.config ?? {});
-}
-
-type RuntimeConfigResolution =
-  | { ok: true; runtimeConfig: AssistantRuntimeConfig }
-  | { ok: false; code: "ASSISTANT_CONFIG_UNAVAILABLE" };
-
-/**
- * handle-generic config resolution: attempt the template-linked config first,
- * fall back to the built-in Cinatra reference config for the built-in
- * principal, otherwise fail closed (structured — never a raw exception).
- */
-async function resolveRuntimeConfigForTarget(
-  target: ResolvedAssistantTarget,
-): Promise<RuntimeConfigResolution> {
-  const linked = await resolveTemplateLinkedAssistantConfig(target.assistantUserId);
-  if (linked.kind === "ok") {
-    // P1.3 forward path: build from the persisted sidecar with defaults.
-    return {
-      ok: true,
-      runtimeConfig: buildAssistantRuntimeConfig(linked.config, {
-        assistant: target.assistantUserId,
-        assistantPackageName: linked.packageName,
-      }),
-    };
-  }
-  if (linked.kind === "invalid") {
-    // A corrupt linked sidecar fails CLOSED — never fall back to the reference
-    // config (that would mask corruption). 404-hidden at the call site.
-    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
-  }
-  // kind === "none": no linked template. The built-in Cinatra principal keeps the
-  // reference config (transitional until its registration link is resolvable);
-  // any other principal fails closed.
-  if (target.handle === CINATRA_BUILTIN_HANDLE) {
-    return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
-  }
-  return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
-}
-
 // ── authorizeAssistantMcpTurn (the generalized G2 seam) ──────────────────────
 
 type TurnAuthorization =
   | {
       ok: true;
-      target: ResolvedAssistantTarget;
+      target: { assistantUserId: string; runtimeConfig: AssistantRuntimeConfig };
       /** The existing thread when threadId was supplied; null = create new. */
       thread: AssistantThread | null;
     }
@@ -435,19 +321,14 @@ export async function authorizeAssistantMcpTurn(
   const inAudience = await isAssistantInCallerAudience(assistantUserId, caller);
   if (!inAudience) return { ok: false, miss: notFound() };
 
-  // (3) target access policy (mcp.enabled/restriction). The config source is
-  // the same resolution ladder the runtime binding uses; a principal with no
-  // resolvable config carries the platform-default policy at this step (its
-  // send still fails closed later at config resolution).
-  const linked = await resolveTemplateLinkedAssistantConfig(assistantUserId);
-  const config =
-    linked.kind === "ok"
-      ? linked.config
-      : linked.kind === "none" && normalized === CINATRA_BUILTIN_HANDLE
-        ? cinatraAssistantConfig
-        : null;
-  const target: ResolvedAssistantTarget = { handle: normalized, assistantUserId, config };
-  const policy = policyFor(target);
+  // Check the policy from the same record that supplies the turn's package.
+  const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle: normalized });
+  if (!resolved.ok) {
+    sanitize(`config resolution(${normalized})`, resolved.code, "");
+    return { ok: false, miss: notFound() };
+  }
+  const target = { assistantUserId, runtimeConfig: resolved.runtimeConfig };
+  const policy = resolved.mcpPolicy;
   if (!policy.enabled) return { ok: false, miss: notFound() };
   if (policy.restriction === "platform-admins" && caller.platformRole !== "platform_admin") {
     return { ok: false, miss: notFound() };
@@ -567,19 +448,6 @@ async function handleSend(input: unknown) {
   if (!auth.ok) return auth.miss;
   const { target } = auth;
 
-  // Handle-generic runtime binding (fail-closed for a config-less principal).
-  const configRes = await resolveRuntimeConfigForTarget(target);
-  if (!configRes.ok) {
-    // A registered handle with NO runnable config is not an ADDRESSABLE
-    // target — 404-hide it, byte-identical with an unresolvable handle. A
-    // distinguishable code here would make assistant_send a platform-global
-    // handle-existence oracle (the registry is global; the caller may have no
-    // relationship to the owning principal). The real reason is logged
-    // server-side for operators.
-    sanitize(`config resolution(${target.handle})`, configRes.code, "");
-    return notFound();
-  }
-
   // The caller's FULL actor context (teams, project grants), resolved
   // server-side from the verified identity. It is read BEFORE the thread is
   // created: a new conversation freezes its person and teams once, at creation,
@@ -644,7 +512,7 @@ async function handleSend(input: unknown) {
       runId,
       turnId: assistantTurn.id,
       threadId: thread.id,
-      runtimeConfig: configRes.runtimeConfig,
+      runtimeConfig: target.runtimeConfig,
       caller,
       userCtx,
       messages: [...history, { role: "user", content: message }],

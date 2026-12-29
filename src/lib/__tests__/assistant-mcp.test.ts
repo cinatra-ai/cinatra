@@ -95,8 +95,10 @@ vi.mock("@cinatra-ai/a2a", () => ({
   readRecentRunEventsReverse: mocks.readRecentRunEventsReverse,
   expireRunStream: mocks.expireRunStream,
 }));
-// P1.3: the template<->principal linked-config lookup behind the handle-generic
-// runtime binding (resolveTemplateLinkedAssistantConfig).
+vi.mock("@/lib/assistant-users", () => ({
+  BUILT_IN_CINATRA_ASSISTANT_USERNAME: "cinatra",
+  isBuiltInCinatraAssistantUserId: async (id: string) => id === CINATRA_ID,
+}));
 vi.mock("@cinatra-ai/agents", () => ({
   readAssistantRecordByPrincipalId: mocks.readAssistantRecordByPrincipalId,
 }));
@@ -463,6 +465,54 @@ describe("assistant-level MCP target policy", () => {
 // ── handle-generic config resolution (P1.3 LANDED — linked-config lookup) ─────
 
 describe("runtime-config resolution", () => {
+  it("checks the linked policy before starting a turn", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify({
+        ...mocks.cinatraConfig,
+        mcp: { enabled: false, restriction: "org-members" },
+      }),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("runs the package checked by the access policy", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValueOnce({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify(mocks.cinatraConfig),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.status).toBe("completed");
+    expect(mocks.runAssistantTurn.mock.calls[0][0].assistantPackageName).toBe("@acme/helper");
+    expect(mocks.readAssistantRecordByPrincipalId).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the built-in principal for the reference package", async () => {
+    mocks.resolveAssistantHandles.mockResolvedValue(new Map([["cinatra", HELPER_ID]]));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("requires a successful template read", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockRejectedValue(new Error("unavailable"));
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
+  it("rejects a linked template with no system skill", async () => {
+    mocks.readAssistantRecordByPrincipalId.mockResolvedValue({
+      packageName: "@acme/helper",
+      assistantConfig: JSON.stringify({ persona: "x", skillBundle: [] }),
+    });
+    const out = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
+    expect(out.code).toBe("NOT_FOUND");
+    expect(mocks.createAssistantThread).not.toHaveBeenCalled();
+  });
+
   it("404-hides a resolvable handle with no linked config, BYTE-IDENTICAL with an unresolvable one (no handle-existence oracle)", async () => {
     const noConfig = await call("assistant_send", { handle: "helper", message: "hi" }, memberFrame);
     const unknown = await call("assistant_send", { handle: "nope", message: "hi" }, memberFrame);

@@ -78,6 +78,7 @@ export type ThreadAssignmentScope = {
  */
 export function readThreadAssignmentScope(
   threadId: string,
+  preview?: (row: { owner_user_id: string | null; org_id: string | null }) => string | null,
 ): ThreadAssignmentScope | null {
   // The id is used exactly as the caller checked it. A changed id could name a
   // thread that nobody checked.
@@ -89,7 +90,8 @@ export function readThreadAssignmentScope(
       connectionString: getPostgresConnectionString(),
       queries: [
         {
-          text: `SELECT assignment_scope_snapshot, org_id
+          text: `SELECT assignment_scope_snapshot, org_id, owner_user_id,
+                        assignment_scope_snapshot IS NULL AS can_freeze
                    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
           values: [threadId],
         },
@@ -99,7 +101,14 @@ export function readThreadAssignmentScope(
     if (!row) return null;
     const orgId =
       typeof row.org_id === "string" && row.org_id.trim() !== "" ? row.org_id : null;
-    return { snapshot: row.assignment_scope_snapshot ?? null, orgId };
+    // SQL NULL and JSON null both decode to null. Only SQL NULL permits a freeze.
+    const snapshot = preview && row.can_freeze === true
+      ? preview({
+          owner_user_id: typeof row.owner_user_id === "string" ? row.owner_user_id : null,
+          org_id: orgId,
+        })
+      : row.assignment_scope_snapshot;
+    return { snapshot, orgId };
   } catch (err) {
     console.warn(
       "[assistant-assignment-scope] thread scope read failed — the delivery seam " +

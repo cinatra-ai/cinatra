@@ -262,9 +262,7 @@ function createRequestSnapshot() {
                   orgId: newThread.orgId,
                 };
               }
-              const scope = readThreadAssignmentScope(threadId);
-              if (!scope || scope.snapshot) return scope;
-              return { ...scope, snapshot: previewAssistantThreadAssignmentScopeText(threadId) };
+              return readThreadAssignmentScope(threadId, previewAssistantThreadAssignmentScopeText);
             },
           },
         );

@@ -30,6 +30,7 @@ const OTHER = "user_other";
 const ORG = "org_acme";
 const TEAM = "team_me";
 const OTHER_TEAM = "team_other";
+const JSON_NULL = Symbol("JSON null");
 const THREAD = "thread-7008";
 const BUILT_IN = "@cinatra-ai/cinatra-assistant";
 const HELPER = "@acme-made-up/helper-assistant";
@@ -146,13 +147,17 @@ vi.mock("@/lib/postgres-sync", () => ({
       if (!row || !/"assistant_threads"\s+(SET [^;]*)?WHERE id = \$1/.test(text)) {
         return { rows: [], rowCount: 0 };
       }
-      if (/assignment_scope_snapshot IS NULL/.test(text) && row.assignment_scope_snapshot) {
+      const sqlNull = row.assignment_scope_snapshot === null;
+      if (/AND assignment_scope_snapshot IS NULL/.test(text) && !sqlNull) {
         return { rows: [], rowCount: 0 };
       }
       if (/SET assignment_scope_snapshot/.test(text)) {
         row.assignment_scope_snapshot = JSON.parse(values[1] as string);
       }
-      return { rows: [row], rowCount: 1 };
+      const result = { ...row };
+      if (result.assignment_scope_snapshot === JSON_NULL) result.assignment_scope_snapshot = null;
+      if (/assignment_scope_snapshot IS NULL AS can_freeze/.test(text)) result.can_freeze = sqlNull;
+      return { rows: [result], rowCount: 1 };
     }),
 }));
 
@@ -567,18 +572,23 @@ describe("a skill set on an assistant's settings page", () => {
 describe("the scopes of the conversation, on every road that opens or continues one", () => {
   const mine = [BUILT_IN_SKILL, TEAM_SKILL];
 
+  async function assignSharedSkill(scope: { kind: "organization"; id: string } | { kind: "workspace" }) {
+    const skillId = `@acme-made-up/skills:for-${scope.kind}`;
+    const target = {
+      surface: "assistant",
+      vendor: "cinatra-ai",
+      name: "cinatra",
+      scope,
+      section: scope,
+    } as const;
+    expect(await assignScopeSkill(target, skillId, writeDepsOf(ME, TEAM, true))).toEqual({ ok: true });
+    return skillId;
+  }
+
   it.each([{ kind: "organization", id: ORG }, { kind: "workspace" }] as const)(
     "delivers the $kind assignment to the turn and manifest",
     async (scope) => {
-      const skillId = `@acme-made-up/skills:for-${scope.kind}`;
-      const target = {
-        surface: "assistant",
-        vendor: "cinatra-ai",
-        name: "cinatra",
-        scope,
-        section: scope,
-      } as const;
-      expect(await assignScopeSkill(target, skillId, writeDepsOf(ME, TEAM, true))).toEqual({ ok: true });
+      const skillId = await assignSharedSkill(scope);
       const config = await getCinatraAssistantRuntimeConfig();
       const expected = [...config.skillIds, skillId];
       expect(await offeredInChatTurn(THREAD)).toEqual(expected);
@@ -626,12 +636,34 @@ describe("the scopes of the conversation, on every road that opens or continues 
     expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
   });
 
-  it("frozen scopes count, not the teams of today", async () => {
+  it.each([false, JSON_NULL, 0, ""])("keeps stored JSON %s unchanged", async (snapshot) => {
     await assignForTwoPeople();
+    addThread(snapshot);
     const { skillIds } = await getCinatraAssistantRuntimeConfig();
-    expect(await composerManifest()).toEqual([...skillIds, BUILT_IN_SKILL]);
-    expect(await offeredInChatTurn(THREAD)).toEqual([...skillIds, BUILT_IN_SKILL]);
-    expect(await offeredInAssistantSend(ME, THREAD)).toEqual([...skillIds, BUILT_IN_SKILL]);
+    const expected = [
+      ...skillIds,
+      await assignSharedSkill({ kind: "organization", id: ORG }),
+      await assignSharedSkill({ kind: "workspace" }),
+    ];
+    expect(await composerManifest()).toEqual(expected);
+    expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+    expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+    expect(state.threads.get(THREAD)?.assignment_scope_snapshot).toBe(snapshot);
+  });
+
+  it("uses the recorded team after membership changes", async () => {
+    await assignForTwoPeople();
+    addThread(buildAssignmentScopeSnapshot({
+      orgId: ORG,
+      projectId: null,
+      teamIds: [OTHER_TEAM],
+      originatingHumanUserId: ME,
+    }));
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    const expected = [...skillIds, BUILT_IN_SKILL, OTHER_TEAM_SKILL];
+    expect(await composerManifest()).toEqual(expected);
+    expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+    expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
   });
 });
 

@@ -1054,8 +1054,8 @@ export function bindThreadContainerIfUnbound(
   return verdict === "bindable" ? { kind: "raced" } : { kind: verdict };
 }
 
-/** The scopes the freeze derives for a row from its OWN creation-time columns. */
-function frozenScopeTextFromRow(row: {
+/** Derive the preview and the freeze from the same creation columns. */
+export function previewAssistantThreadAssignmentScopeText(row: {
   owner_user_id?: string | null;
   org_id?: string | null;
 }): string | null {
@@ -1067,19 +1067,6 @@ function frozenScopeTextFromRow(row: {
       ? { principalType: "HumanUser", principalId: ownerUserId, teamIds: [] }
       : null,
   });
-}
-
-/**
- * The scopes {@link freezeAssistantThreadAssignmentScopeIfAbsent} would write
- * for this conversation, WITHOUT writing them (cinatra#7008): for a report that
- * names what the next turn gets. Null when there is no such row or nothing to
- * freeze. A caller asks only for a row that carries no frozen scopes.
- */
-export function previewAssistantThreadAssignmentScopeText(threadId: string): string | null {
-  const thread = getAssistantThread(threadId);
-  return thread
-    ? frozenScopeTextFromRow({ owner_user_id: thread.ownerUserId, org_id: thread.orgId })
-    : null;
 }
 
 /**
@@ -1137,7 +1124,7 @@ export function freezeAssistantThreadAssignmentScopeIfAbsent(threadId: string): 
       | { owner_user_id?: string | null; org_id?: string | null }
       | undefined;
     if (!row) return false;
-    const snapshotText = frozenScopeTextFromRow(row);
+    const snapshotText = previewAssistantThreadAssignmentScopeText(row);
     if (snapshotText === null) return false;
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
