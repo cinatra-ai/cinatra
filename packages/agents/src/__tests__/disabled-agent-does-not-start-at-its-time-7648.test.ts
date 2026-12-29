@@ -24,6 +24,10 @@ const state = vi.hoisted(() => ({
   copies: 0,
   installed: new Map<string, "active" | "archived">(),
   statusFails: false,
+  /** Thrown once each, by the hand-over to the queue and by the move to `queued`. */
+  enqueueFails: 0,
+  releaseFails: 0,
+  notConnected: false,
   audits: [] as Array<Record<string, unknown>>,
   auditRows: 0,
 }));
@@ -53,8 +57,15 @@ vi.mock("../store", async () => {
     readAgentTemplateById: async () => ({
       id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent", packageVersion: "1.0.0", triggerMode: "full", gatedSteps: [],
     }),
-    transitionRunStatus: async (runId: string, _from: string, to: string) => {
-      if (runId === state.run.id) state.run.status = to;
+    // As the store: a run that does not stand on `from` is not moved, and the caller is told so.
+    transitionRunStatus: async (runId: string, from: AgentRunStatus, to: AgentRunStatus) => {
+      if (runId !== state.run.id) return;
+      if (state.run.status !== from) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+      if (to === "queued" && state.releaseFails > 0) {
+        state.releaseFails -= 1;
+        throw new Error("the database did not answer (test)");
+      }
+      state.run.status = to;
     },
     recordRunLifecycleMoment: async () => undefined,
     createAgentRunPendingInput: async (input: object) => ({ ...input, id: `copy-${++state.copies}`, status: "pending_input" }),
@@ -91,7 +102,13 @@ vi.mock("@/lib/background-jobs", () => ({
   getRedisConnection: async () => ({ set: async () => undefined, del: async () => undefined, exists: async () => 0 }),
 }));
 vi.mock("@/lib/agent-run-enqueue", () => ({
-  enqueueAgentRun: async ({ runId }: { runId: string }) => void state.starts.push(runId === state.run.id ? "the run" : "a copy"),
+  enqueueAgentRun: async ({ runId }: { runId: string }) => {
+    if (state.enqueueFails > 0) {
+      state.enqueueFails -= 1;
+      throw new Error("the queue did not answer (test)");
+    }
+    state.starts.push(runId === state.run.id ? "the run" : "a copy");
+  },
   enqueueDepsForTemplate: () => ({}),
 }));
 vi.mock("@/lib/pm-integration-providers", () => ({
@@ -99,7 +116,11 @@ vi.mock("@/lib/pm-integration-providers", () => ({
   syncRunTriggerPmTask: async () => undefined,
   deleteRunTriggerPmTask: async () => undefined,
 }));
-vi.mock("@/lib/agent-run-readiness", () => ({ assertAgentRunReadyByPackage: async () => null }));
+vi.mock("@/lib/agent-run-readiness", () => ({ 
+  assertAgentRunReadyByPackage: async () => state.notConnected
+    ? { code: "agent_run_needs_configuration", unconfiguredConnectors: [{ packageName: "@example/made-up-connector", displayName: "Made-up connector" }] }
+    : null,
+}));
 vi.mock("@/lib/authz", async (orig) => {
   const real = await orig<typeof import("@/lib/authz")>();
   return {
@@ -118,6 +139,7 @@ vi.mock("@/lib/org-write/agent-run-authority-mint", () => ({ mintTriggerReleaseA
 vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch: async () => false }));
 vi.mock("../recommendation-hold", () => ({ maybeHoldRunForRecommendation: async () => ({ held: false }) }));
 
+import type { AgentRunStatus } from "../run-status";
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { setRunTriggerForActor } from "../trigger-service";
 
@@ -155,7 +177,7 @@ beforeEach(() => {
   for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", startedAt: null, runBy: "user-1", orgId: "org-1", inputParams: {} },
-    trigger: null, jobs: [], schedulers: new Set(), starts: [], copies: 0, statusFails: false, audits: [], auditRows: 0,
+    trigger: null, jobs: [], schedulers: new Set(), starts: [], copies: 0, statusFails: false, enqueueFails: 0, releaseFails: 0, notConnected: false, audits: [], auditRows: 0,
     installed: new Map([[AGENT, "active"], [NEEDED, "active"]]),
   });
 });
@@ -208,6 +230,28 @@ it("each of two refused starts of one owner within a minute is written to the au
   await runAgentRunTriggerReleaseJob({ runId: RUN }, `repeat:${[...state.schedulers][0]}:${again}`);
   await new Promise((done) => setTimeout(done, 20));
   expect([state.audits.length, state.auditRows]).toEqual([2, 2]);
+});
+
+// The first attempt opened the gate of the one-off and then failed. From there its time takes no change any more, so a
+// retry that refused the start would leave the run waiting for good.
+describe.each([
+  ["the hand-over to the queue", () => void (state.enqueueFails = 1)],
+  ["the move to queued", () => void (state.releaseFails = 1)],
+])("a one-off whose first attempt failed at %s", (_what, failOnce) => {
+  it.each(TAKEN_AWAY)("is started by its retry, also when the agent is %s and a connection is gone in between -7648", async (_what, takeAway) => {
+    expect(await save(once("2027-01-12T10:00"))).toMatchObject({ ok: true });
+    failOnce();
+    const job = state.jobs[0]!;
+    vi.setSystemTime(job.dueAt);
+    await expect(runAgentRunTriggerReleaseJob({ runId: RUN }, job.id)).rejects.toThrow("did not answer");
+    expect(state.starts).toEqual([]);
+    expect(await save(once("2027-01-12T12:00"))).toMatchObject({ ok: false });
+
+    takeAway();
+    state.notConnected = true;
+    await runAgentRunTriggerReleaseJob({ runId: RUN }, job.id);
+    expect([state.starts, state.run.status, state.audits]).toEqual([["the run"], "queued", []]);
+  });
 });
 
 /** Both kinds of schedule start. */

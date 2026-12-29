@@ -186,12 +186,17 @@ export async function runAgentRunTriggerReleaseJob(
     }
   }
 
+  // Has an earlier attempt of this one-off opened its gate already? Then the start is decided: its time takes no change
+  // any more (firedOneOffRefusal in ./trigger-service), and this retry is the only thing that still hands the run to the
+  // queue. The two gates below are asked before that point only, or a refusal would leave the run waiting for good.
+  const startIsDecided = trigger.triggerType !== "recurring" && Boolean(trigger.releasedAt);
+
   // ---------- Install gate (cinatra#7648) ----------
   // The question the Run button and `agent_run` ask, asked again at the set
   // time: a disabled or uninstalled agent starts nothing. As in the gate below,
   // the run stays as it is: a recurring schedule asks again at its next time, a
   // one-off takes a new time.
-  if (runForFire && (await agentCannotRunAtItsTime(runForFire))) return;
+  if (runForFire && !startIsDecided && (await agentCannotRunAtItsTime(runForFire))) return;
 
   // ---------- Configuration-needs FIRE gate (cinatra #1057 ruling (b)) ----------
   // A scheduled/recurring trigger must NOT fire an agent whose REQUIRED
@@ -203,7 +208,7 @@ export async function runAgentRunTriggerReleaseJob(
   // infra error only — a glitch must never strand the run (matches this job's
   // local-side-effect philosophy). Covers BOTH branches below (recurring source
   // run + scheduled/immediate).
-  if (runForFire) {
+  if (runForFire && !startIsDecided) {
     const fireBlock = await agentRunConfigBlockForTrigger(runForFire);
     if (fireBlock) {
       console.warn(
