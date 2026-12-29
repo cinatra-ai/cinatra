@@ -624,6 +624,7 @@ describe("the shared template of an agent that is already installed", () => {
   const member = (usesBundled: boolean) =>
     ({ packageName: DEP, version: "1.0.0", alreadyInstalled: true, ...(usesBundled ? { usesBundled } : {}) }) as PlannedMember;
 
+  // red-first-expect: is not a function
   it.each([
     { shared: "1.0.0", usesBundled: false, used: "1.0.0" },
     { shared: "2.0.0", usesBundled: true, used: "2.0.0" },

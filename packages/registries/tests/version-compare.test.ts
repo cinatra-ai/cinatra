@@ -57,6 +57,7 @@ describe("comparePluginVersions", () => {
 });
 
 describe("intersectVersionRanges", () => {
+  // red-first-expect: is not a function
   it.each([
     [["^1.0.0"], "1.9.0", "2.0.0"],
     [[">=1.0.0", "^2.0.0"], "2.5.0", "3.0.0"],
@@ -69,6 +70,7 @@ describe("intersectVersionRanges", () => {
     expect(satisfiesVersionRange(outside, both)).toBe(false);
   });
 
+  // red-first-expect: is not a function
   it("is empty for ranges without a common version, and null for something that is no range", () => {
     expect(maxSatisfyingVersion(["1.0.0", "2.0.0"], intersectVersionRanges(["^1.0.0", "^2.0.0"])!)).toBeNull();
     expect(intersectVersionRanges(["*", "*"])).toBe("*");
