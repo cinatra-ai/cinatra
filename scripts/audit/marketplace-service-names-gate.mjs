@@ -114,8 +114,10 @@ function readNames(repoRoot) {
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 /** The input fields that an entry names. A function that has to leave records only how many it has. */
 const fieldNames = (e) => (typeof e.fields === "number" ? [] : Object.keys(e.fields ?? {}));
+/** A field and its function, each in quotes, so that no sign in a name joins two of them to one. */
+const fieldLine = (owner, field) => `field ${JSON.stringify(field)} of ${JSON.stringify(owner)}`;
 /** The names of a list, as lines: a function of the client, a service of the marketplace, or an input field of a function. */
-const keys = (list) => list.flatMap((e) => [...(e.name === undefined ? [] : [`function ${e.name}`]), ...(e.service === undefined ? [] : [`service ${e.service}`]), ...fieldNames(e).map((f) => `field ${e.name}.${f}`)]);
+const keys = (list) => list.flatMap((e) => [...(e.name === undefined ? [] : [`function ${e.name}`]), ...(e.service === undefined ? [] : [`service ${e.service}`]), ...fieldNames(e).map((f) => fieldLine(e.name, f))]);
 
 const NEEDS_LISTS = 'it needs the lists "stays" and "leaving"';
 const hasLists = (recorded) => Array.isArray(recorded?.stays) && Array.isArray(recorded?.leaving);
@@ -202,7 +204,7 @@ export function runCheck({ repoRoot, env }) {
 
   const listed = new Set(keys([...recorded.stays, ...recorded.leaving]));
   const leaving = new Set(recorded.leaving.map((e) => e.name));
-  const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`), ...[...found.fields].filter(([owner]) => !leaving.has(owner)).flatMap(([owner, names]) => [...names].map((n) => `field ${owner}.${n}`))]);
+  const written = new Set([...[...found.members].map((n) => `function ${n}`), ...[...found.services].map((n) => `service ${n}`), ...[...found.fields].filter(([owner]) => !leaving.has(owner)).flatMap(([owner, names]) => [...names].map((n) => fieldLine(owner, n)))]);
   fail("a name cannot be read", found.refused);
   // The fields are compared when every name can be read; until then the check fails by the names above.
   const isWhole = !found.refused.length;

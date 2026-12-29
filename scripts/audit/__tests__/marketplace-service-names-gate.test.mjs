@@ -313,14 +313,14 @@ it.each([
 
 describe("the input fields of the functions", () => {
   it.each([
-    ["in an input type", { [TYPES]: types("; price: number") }, "+ field submit.price"],
-    ["as an optional field", { [TYPES]: types("; price?: number") }, "+ field submit.price"],
-    ["with a name in quotes", { [TYPES]: types('; "price": number') }, "+ field submit.price"],
-    ["in a second body of an input type", { [TYPES]: `${types()}export interface MarketplaceSubmitInput { price: number }\n` }, "+ field submit.price"],
-    ["written in place in a function that stays", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "{ packageName: string; version?: string; price: number })") }, "+ field submit.price"],
-    ["in an input type that is new", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplacePriceInput)"), [TYPES]: `${types()}export interface MarketplacePriceInput { packageName: string; version?: string; price: number }\n` }, "+ field submit.price"],
-    ["in an interface of the types with another kind of name", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "SubmitRequest)"), [TYPES]: `${types()}export interface SubmitRequest { packageName: string; version?: string; price: number }\n` }, "+ field submit.price"],
-    ["in a second parameter", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput, more: { price: number })") }, "+ field submit.price"],
+    ["in an input type", { [TYPES]: types("; price: number") }, '+ field "price" of "submit"'],
+    ["as an optional field", { [TYPES]: types("; price?: number") }, '+ field "price" of "submit"'],
+    ["with a name in quotes", { [TYPES]: types('; "price": number') }, '+ field "price" of "submit"'],
+    ["in a second body of an input type", { [TYPES]: `${types()}export interface MarketplaceSubmitInput { price: number }\n` }, '+ field "price" of "submit"'],
+    ["written in place in a function that stays", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "{ packageName: string; version?: string; price: number })") }, '+ field "price" of "submit"'],
+    ["in an input type that is new", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplacePriceInput)"), [TYPES]: `${types()}export interface MarketplacePriceInput { packageName: string; version?: string; price: number }\n` }, '+ field "price" of "submit"'],
+    ["in an interface of the types with another kind of name", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "SubmitRequest)"), [TYPES]: `${types()}export interface SubmitRequest { packageName: string; version?: string; price: number }\n` }, '+ field "price" of "submit"'],
+    ["in a second parameter", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput, more: { price: number })") }, '+ field "price" of "submit"'],
     ["in an input type that another function takes already", { [CLIENT]: client().replace("{ id: string }", "MarketplaceSubmitInput") }, "+ fields of approve (1 recorded, 2 written)"],
     ["written in place", { [CLIENT]: client().replace("{ id: string }", "{ id: string; price: number }") }, "+ fields of approve (1 recorded, 2 written)"],
     ["written in place in a function that is a field", { [CLIENT]: client().replace("approve(input: { id: string }):", "approve: (input: { id: string; price: number }) =>") }, "+ fields of approve (1 recorded, 2 written)"],
@@ -333,7 +333,7 @@ describe("the input fields of the functions", () => {
   it("a new field passes once it is recorded with what it says", async () => {
     const files = { [TYPES]: types("; notes?: string") };
     const refused = await run({ files });
-    expect(refused.findings).toEqual(["+ field submit.notes"]);
+    expect(refused.findings).toEqual(['+ field "notes" of "submit"']);
     expect(refused.text).toContain('record it with what it says under "fields" of its function');
     const stays = [{ ...submit, fields: { ...submit.fields, notes: "what changed in this version" } }];
     expect(await run({ files, record: { ...RECORD, stays } })).toMatchObject({ ok: true, findings: [] });
@@ -359,13 +359,24 @@ describe("the input fields of the functions", () => {
 
   it("a function that is gone is reported with the fields that its entry holds", async () => {
     const r = await run({ files: { [CLIENT]: client().replace("submit(input: MarketplaceSubmitInput): Promise<void>;", "").replace("approve(input: { id: string }): Promise<void>;", "") } });
-    expect(r).toMatchObject({ ok: false, findings: ["- field submit.packageName", "- field submit.version", "- function approve", "- function submit"] });
+    expect(r).toMatchObject({ ok: false, findings: ['- field "packageName" of "submit"', '- field "version" of "submit"', "- function approve", "- function submit"] });
   });
 
   it("a recorded field that is gone fails also when the name of the function holds a dot", async () => {
     const files = { [CLIENT]: client().replace("submit(input: MarketplaceSubmitInput)", '"extension.submit"(input: { packageName: string })') };
     const r = await run({ files, record: { ...RECORD, stays: [{ ...submit, name: "extension.submit" }] } });
-    expect(r).toMatchObject({ ok: false, findings: ["- field extension.submit.version"] });
+    expect(r).toMatchObject({ ok: false, findings: ['- field "version" of "extension.submit"'] });
+  });
+
+  it("a dot in a name does not make the field of one function the field of another", async () => {
+    const files = { [CLIENT]: client('  "extension.submit"(input: { version: string }): Promise<void>;\n  extension(input: { "submit.version": string }): Promise<void>;') };
+    const dotted = { name: "extension.submit", reason: WHY, fields: { version: "its version" } };
+    const plain = { name: "extension", reason: WHY, fields: { "submit.version": "its version" } };
+    expect(await run({ files, record: { ...RECORD, stays: [submit, dotted, plain] } })).toMatchObject({ ok: true, findings: [] });
+    const onlyDotted = await run({ files, record: { ...RECORD, stays: [submit, dotted, { ...plain, fields: {} }] } });
+    expect(onlyDotted).toMatchObject({ ok: false, findings: ['+ field "submit.version" of "extension"'] });
+    const onlyPlain = await run({ files, record: { ...RECORD, stays: [submit, { ...dotted, fields: {} }, plain] } });
+    expect(onlyPlain).toMatchObject({ ok: false, findings: ['+ field "version" of "extension.submit"'] });
   });
 
   it("two functions that share an input type each record its fields", async () => {
@@ -373,12 +384,12 @@ describe("the input fields of the functions", () => {
     expect(await run({ files, record: { ...RECORD, leaving: [{ ...approve, fields: 2 }] } })).toMatchObject({ ok: true, findings: [] });
     const checks = { name: "approve", service: "submission_approve", reason: WHY };
     const r = await run({ files, record: { stays: [submit, checks], leaving: [] } });
-    expect(r).toMatchObject({ ok: false, findings: ["+ field approve.packageName", "+ field approve.version"] });
+    expect(r).toMatchObject({ ok: false, findings: ['+ field "packageName" of "approve"', '+ field "version" of "approve"'] });
   });
 
   it("a recorded field that is gone fails until it goes from the record", async () => {
     const r = await run({ files: { [TYPES]: types().replace("; version?: string", "") } });
-    expect(r).toMatchObject({ ok: false, findings: ["- field submit.version"] });
+    expect(r).toMatchObject({ ok: false, findings: ['- field "version" of "submit"'] });
   });
 
   it("a function that has to leave takes fewer fields than recorded: its number has to go down", async () => {
@@ -388,10 +399,10 @@ describe("the input fields of the functions", () => {
 
   it.each([
     ["a second parameter with a plain type", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput, price: number)") }, "a parameter of submit"],
-    ["a function that names its type elsewhere", { [CLIENT]: client().replace("submit(input: MarketplaceSubmitInput): Promise<void>;", "submit: SubmitFunction;") }, "submit is not written out as a function"],
+    ["a function that names its type elsewhere", { [CLIENT]: `${client().replace("submit(input: MarketplaceSubmitInput): Promise<void>;", "submit: SubmitFunction;")}export type SubmitFunction = (input: MarketplaceSubmitInput) => Promise<void>;\n` }, "submit is not written out as a function"],
     ["a constructor in place of a function", { [CLIENT]: client().replace("approve(input: { id: string }):", "approve: new (input: { id: string }) =>") }, "approve is not written out as a function"],
     ["a getter that gives a function", { [CLIENT]: client().replace("approve(input: { id: string }): Promise<void>;", "get approve(): (input: { id: string }) => Promise<void>;") }, "approve is not written out as a function"],
-    ["a type of another name", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "SubmitWithPrice)") }, "a parameter of submit"],
+    ["an alias in the file of the types", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "SubmitAlias)"), [TYPES]: `${types()}export type SubmitAlias = { packageName: string; version?: string };\n` }, "a parameter of submit"],
     ["an input type that is not in the file of the types", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplacePriceInput)") }, "a parameter of submit"],
     ["a type put together", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput & { price: number })") }, "a parameter of submit"],
     ["an input type with a type handed to it", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput<{ price: number }>)") }, "a parameter of submit"],
