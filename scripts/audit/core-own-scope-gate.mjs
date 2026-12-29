@@ -23,7 +23,8 @@ import ts from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
 import { compareFloorWithBase, raisedCounts } from "./lib/floor-base-guard.mjs";
-import { makeContext, resolveModule } from "./tool-handler-boundary-gate.mjs";
+import { makeTsResolver } from "./org-write-boundary-gate.mjs";
+import { makeContext } from "./tool-handler-boundary-gate.mjs";
 
 export const GATE = "core-own-scope";
 export const LIST_REL = "scripts/audit/core-own-scope-gate.recorded.json";
@@ -165,6 +166,11 @@ export function scanSource(rel, text) {
 /** A text that a constant can bring in: it ends in core's scope, so what stands behind the constant decides. */
 const ENDS_IN_SCOPE = /cinatra-ai\/?$/;
 
+/** The endings of an import that brings no code. */
+const NO_CODE = /\.(?:css|json)$/;
+/** The endings of a file of types; the letter of its kind, if any, is taken out. */
+const TYPES = /\.d\.([cm]?)ts$/;
+
 /** The expression without its brackets, its type and its `await`. */
 function bare(node) {
   while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) node = node.expression;
@@ -215,9 +221,28 @@ function constantReader(repoRoot) {
     return isConst(declared) && ts.isAwaitExpression(declared.initializer) ? moduleOf(rel, declared.initializer) : undefined;
   };
 
+  /**
+   * The file of core that a specifier stands for, by TypeScript's own resolution with
+   * the project's tsconfig.json; null for an outside package, an extension and a file
+   * that is no code. A path inside core that leads to no source is an error: read as
+   * null, it would pass what the check cannot see.
+   */
+  let resolve;
+  const fileOf = (from, specifier) => {
+    if (NO_CODE.test(specifier)) return null;
+    resolve ??= makeTsResolver(repoRoot);
+    const found = resolve(specifier, join(repoRoot, from));
+    // Types written by hand beside a source: the value stands in the source.
+    const source = found && TYPES.test(found) ? ["js", "jsx"].map((ending) => found.replace(TYPES, (_all, kind) => `.${kind}${ending}`)).find((rel) => existsSync(join(repoRoot, rel))) : found;
+    if (source) return source.startsWith("extensions/") ? null : source;
+    const inside = /^(?:[.#]|@\/)/.test(specifier) || context.packages().has(/^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0]);
+    if (inside) throw new Error(`${from}: the import "${specifier}" leads to no file of source code`);
+    return null;
+  };
+
   /** The fixed text that a module exports under a name. */
   const exported = (from, specifier, name, seen) => {
-    const rel = specifier === undefined ? null : resolveModule(context, from, specifier);
+    const rel = specifier === undefined ? null : fileOf(from, specifier);
     return rel ? exportedBy(rel, name, seen) : undefined;
   };
   const exportedBy = (rel, name, seen) => {
@@ -404,9 +429,15 @@ function parseBaseList(text) {
 /** What `head` holds more of than `base`. */
 const raised = (base, head) => SECTIONS.flatMap((section) => (base[section] ? raisedCounts(base[section], head[section]) : []));
 
-/** The check. Returns the exit code: 0 clean, 1 findings, 2 a list that cannot be read, here or on the base. */
+/** The check. Returns the exit code: 0 clean, 1 findings, 2 a list or an import of core that cannot be read. */
 export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out = console, env = process.env } = {}) {
-  const found = scanTree(repoRoot);
+  let found;
+  try {
+    found = scanTree(repoRoot);
+  } catch (err) {
+    out.error(`[${GATE}] FAIL: core cannot be read: ${err?.message ?? err}`);
+    return 2;
+  }
   if (argv.includes("--census")) {
     for (const section of SECTIONS) for (const key of Object.keys(found[section]).sort()) out.log(`${section}  ${found[section][key]}  ${key}`);
     return 0;

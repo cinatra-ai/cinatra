@@ -3,7 +3,7 @@
 // The check is imported inside each test, so a checkout without it fails every
 // case by an assertion. The fixtures are made-up core files. The last block is
 // the TEST OF RECORD: it holds the committed list against the real tree.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,7 +24,7 @@ const cleanups = [];
 afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 
 function tree(files) {
-  const root = mkdtempSync(join(tmpdir(), "core-own-scope-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "core-own-scope-")));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
@@ -123,10 +123,22 @@ describe("the pieces the check reads", () => {
 describe("the uses of a constant that holds the scope", () => {
   const T = "`";
   const SCOPE = 'export const SCOPE = "@cinatra-ai";\n';
+  /** The project's own settings, by which its paths are resolved. */
+  const SETTINGS = JSON.stringify({
+    compilerOptions: { module: "esnext", moduleResolution: "bundler", allowJs: true, paths: { "@/*": ["./src/*"], "@example-org/mapped/src/update-read-model": ["./packages/mapped/src/update-read-model.ts"] } },
+    files: [],
+  });
+  /** A tree of these files with the settings, and the package made-up installed as the workspace does it. */
+  function project(files) {
+    const root = tree({ "tsconfig.json": SETTINGS, ...files });
+    mkdirSync(join(root, "node_modules/@example-org"), { recursive: true });
+    symlinkSync(join(root, "packages/made-up"), join(root, "node_modules/@example-org/made-up"));
+    return root;
+  }
   /** The uses a tree of these files has, each `file: code` as often as it stands. */
   async function usesOf(files) {
     const m = await gate();
-    return Object.entries(m.scanTree(tree(files)).uses ?? {}).flatMap(([key, count]) => Array(count).fill(key)).sort();
+    return Object.entries(m.scanTree(project(files)).uses ?? {}).flatMap(([key, count]) => Array(count).fill(key)).sort();
   }
   const inFile = async (code, first = SCOPE) => (await usesOf({ "src/lib/a.ts": `${first}${code}\n` })).map((key) => key.replace("src/lib/a.ts: ", ""));
 
@@ -204,6 +216,52 @@ describe("the uses of a constant that holds the scope", () => {
     ])("reads %s", async (_what, code, uses) => {
       const files = { ...PACKAGE, "src/lib/scope.ts": SCOPE, "src/lib/other.ts": 'export const OWN_SCOPE = "@acme";\n', "src/lib/a.ts": `${code}\n` };
       expect(await usesOf(files)).toEqual(uses.map((use) => `src/lib/a.ts: ${use}`));
+    });
+
+    // A package without an exports map: its inner paths stand in the project's tsconfig.json.
+    const MAPPED = {
+      "packages/mapped/package.json": JSON.stringify({ name: "@example-org/mapped", main: "./src/index.ts" }),
+      "packages/mapped/src/index.ts": "export {};\n",
+      "packages/mapped/src/scope.ts": SCOPE,
+      "packages/mapped/src/update-read-model.ts": 'export { SCOPE } from "./scope";\n',
+    };
+    it.each([
+      ["a branch on it", 'import { SCOPE } from "@example-org/mapped/src/update-read-model";\nif (scope === SCOPE) go();'],
+      ["a branch on it after an import inside a function", 'async function f() { const { SCOPE } = await import("@example-org/mapped/src/update-read-model"); if (scope === SCOPE) go(); }'],
+    ])("reads an inner path of a package that only the project's settings name: %s", async (_what, code) => {
+      expect(await usesOf({ ...MAPPED, "src/lib/a.ts": `${code}\n` })).toEqual(["src/lib/a.ts: SCOPE"]);
+    });
+
+    it("reads the source and not the types that are written beside it", async () => {
+      const files = {
+        "src/lib/a.ts": 'import { SCOPE } from "./scope.mjs";\nuse(SCOPE);\n',
+        "src/lib/scope.mjs": SCOPE,
+        "src/lib/scope.d.mts": "export declare const SCOPE: string;\n",
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
+    });
+
+    it("reads a module of the kinds .cts and .cjs", async () => {
+      for (const [ending, name] of [["cts", "./scope.cjs"], ["cjs", "./scope.cjs"]]) {
+        expect(await usesOf({ "src/lib/a.ts": `import { SCOPE } from "${name}";\nuse(SCOPE);\n`, [`src/lib/scope.${ending}`]: SCOPE }), ending).toEqual(["src/lib/a.ts: SCOPE"]);
+      }
+    });
+
+    it("ends red for a path inside core that leads to no file, and names it", async () => {
+      const m = await gate();
+      const own = { ...MAPPED, "src/lib/scope.ts": SCOPE };
+      for (const path of ["./gone", "@/lib/gone", "@example-org/mapped/src/gone"]) {
+        const got = run(m, project({ ...own, "src/lib/a.ts": `import { SCOPE } from "${path}";\nuse(SCOPE);\n`, [LIST]: listOf() }));
+        expect(got.code, got.text).toBe(2);
+        expect(got.text).toContain(`src/lib/a.ts: the import "${path}" leads to no file of source code`);
+      }
+      const types = run(m, project({ ...own, "src/lib/only.d.ts": "export declare const SCOPE: string;\n", "src/lib/a.ts": 'import { SCOPE } from "./only";\nuse(SCOPE);\n', [LIST]: listOf() }));
+      expect(types.code, types.text).toBe(2);
+    });
+
+    it("passes an outside package and a style sheet, which no file of core stands for", async () => {
+      const code = 'import { SCOPE } from "elsewhere";\nimport * as styles from "./a.css";\nimport { OTHER } from "@example-org/made-up-extension";\nuse(SCOPE, styles.SCOPE, OTHER);\n';
+      expect(await usesOf({ "src/lib/scope.ts": SCOPE, "src/lib/a.css": "", "src/lib/a.ts": code })).toEqual([]);
     });
 
     it("reads on through files that write neither the scope nor its first name", async () => {

@@ -12,7 +12,7 @@ places and uses that stand on main when the check learns to read them are
 recorded once, each with its reason.
 
 ```
-node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list, here or on the base)
+node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 a list or an import that cannot be read)
 node scripts/audit/core-own-scope-gate.mjs --census   # print what it finds
 ```
 
@@ -65,8 +65,15 @@ template or a `+` of fixed texts, or another such constant. Its uses are read in
 - a file that takes it from another file of core: `import { X }` (also under
   another name), `import * as m` with `m.X`, `const { X } = await import("...")`,
   `const m = await import("...")` with `m.X`, and through files that pass it on
-  with `export { X }`, `export { X } from` or `export * from`. The module is a
-  relative path, `@/...` or the name of a workspace package.
+  with `export { X }`, `export { X } from` or `export * from`.
+
+An import is resolved by TypeScript with the project's own `tsconfig.json`: a
+relative path, `@/...`, a workspace package and its inner paths, whether its
+`exports` or the `paths` of the settings name them. Where types are written by
+hand beside a source, the source is read. An import inside core that a use
+depends on and that leads to no source ends the run red (exit 2); it is never
+taken as clean. An outside package, an extension and a style sheet are not
+followed.
 
 A template or a `+` is read as one text with the constants filled in. With
 `const SCOPE = "@cinatra-ai"`:
