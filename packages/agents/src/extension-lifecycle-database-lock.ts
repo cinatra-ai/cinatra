@@ -93,7 +93,8 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
       };
       if (await beforeDeadline(acquire(), deadline, timeout)) {
         held = true;
-        if (!loss) await requireSecondConnection();
+        // When the database goes away, both connections fail. The lost lock is the cause to name.
+        if (!loss) await requireSecondConnection().catch((error: unknown) => { if (!loss) throw error; });
         if (loss) {
           throw Object.assign(new Error("The change could not start: the connection to the database was lost. Try again.", loss), {
             code: "EXTENSION_CHANGE_CONNECTION_LOST",

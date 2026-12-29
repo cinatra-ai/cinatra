@@ -134,6 +134,25 @@ it.each(["error", "end"])("starts nothing when the lock is lost before its answe
   expect((error as Error).cause).toBe(event === "error" ? failure : undefined);
 });
 
+it("names the lost lock when the second connection fails for the same reason", async () => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const listeners: Array<() => void> = [];
+  vi.spyOn(Client.prototype, "on").mockImplementation(function (this: unknown, event: string, listener: () => void) {
+    if (event === "end") listeners.push(listener);
+    return this as never;
+  } as never);
+  const connect = Client.prototype.connect;
+  vi.spyOn(Client.prototype, "connect").mockImplementationOnce(connect).mockImplementationOnce(async () => {
+    listeners[0]!();
+    throw new Error("connect ECONNREFUSED");
+  });
+  const run = vi.fn(async () => {});
+  await expect(withDatabaseLock(Date.now() + 5000, new Error("deadline"), run)).rejects.toMatchObject({ code: "EXTENSION_CHANGE_CONNECTION_LOST" });
+  expect(run).not.toHaveBeenCalled();
+});
+
 it("does not turn a database error into a refused attempt", async () => {
   const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
   const { Client } = await import("pg");
