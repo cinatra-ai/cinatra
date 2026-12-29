@@ -92,8 +92,10 @@ vi.mock("../db", async () => {
       },
     }),
   });
+  // The run is not parked on a produced review, and no sender holds it.
+  const none = () => Object.assign(Promise.resolve([]), { limit: () => none(), for: () => none() });
   const tx = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
+    { update, insert, select: () => ({ from: () => ({ where: none }) }), execute: async () => ({ rows: [] }) },
     shared.kernelAnswers,
   );
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
@@ -165,6 +167,7 @@ vi.mock("../run-wait-notifier", async (orig) => {
 });
 
 import { transitionRunStatus, type AgentRunStatus } from "../store";
+import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES } from "../run-status";
 // Error identity is asserted by the deterministic `.name` (+ `.reason`/`.code`)
 // via toMatchObject — the same shape the seam suite pins — so the error classes
 // need not be imported here.
@@ -226,11 +229,11 @@ describe("transitionRunStatus — an ended run that goes on keeps its log (cinat
     ["a run that ended again expires", ["stopped", "queued"], ["queued", "stopped"], true],
     ["a run that goes on again is kept", ["queued", "stopped"], ["stopped", "queued"], false],
   ] as const)("%s, also when the change of the writer before comes last", async (_name, first, second, expires) => {
-    let expiry: boolean | null = null;
+    const stored: boolean[] = [];
     let late: (() => void) | undefined;
     const store = (value: boolean) => async () => {
       if (value !== expires) await new Promise<void>((go) => (late = go));
-      expiry = value;
+      stored.push(value);
       return undefined;
     };
     expireRunStream.mockImplementation(store(true));
@@ -240,19 +243,35 @@ describe("transitionRunStatus — an ended run that goes on keeps its log (cinat
       await transitionRunStatus(RUN, first[0], first[1], undefined, SESSION);
       shared.committedStatus = second[1];
       await transitionRunStatus(RUN, second[0], second[1], undefined, SESSION);
-      await vi.waitFor(() => expect(expiry).toBe(expires));
+      await vi.waitFor(() => expect(stored).toEqual([expires]));
       late!();
-      await new Promise((done) => setTimeout(done, 20));
-      expect(expiry).toBe(expires);
+      // The late change is stored, and the right one is stored after it.
+      await vi.waitFor(() => expect(stored).toEqual([expires, !expires, expires]));
     } finally {
       expireRunStream.mockImplementation(async () => undefined);
       shared.keepRunStream.mockImplementation(async () => undefined);
     }
   });
 
-  it("no other edge clears an expiry", async () => {
-    await transitionRunStatus(RUN, "pending_input", "queued", undefined, SESSION);
-    await transitionRunStatus(RUN, "queued", "stopped", undefined, SESSION);
+  // Read from the transition table, so an edge added later is held too.
+  const otherEdges = [...LEGAL_TRANSITIONS]
+    .map((edge) => edge.split("->") as [AgentRunStatus, AgentRunStatus])
+    .filter(([from, to]) => !(TERMINAL_RUN_STATUSES.has(from) && !TERMINAL_RUN_STATUSES.has(to)));
+
+  it("leaves only Retry and Resume out of the other edges", () => {
+    expect(otherEdges).toHaveLength(LEGAL_TRANSITIONS.size - 2);
+  });
+
+  it.each(otherEdges)("%s -> %s clears no expiry", async (from, to) => {
+    shared.committedStatus = to;
+    const meta = to !== "running" ? undefined
+      : from === "queued" ? { dispatch: { attemptId: "att-1" } }
+      : from === "pending_approval" ? { pauseFence: { token: "tok", generation: 1 } } : undefined;
+    await transitionRunStatus(RUN, from, to, meta, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    // The step was taken, and only an end sets an expiry.
+    expect(shared.setPayloads[0]).toMatchObject({ status: to });
+    expect(expireRunStream).toHaveBeenCalledTimes(TERMINAL_RUN_STATUSES.has(to) ? 1 : 0);
     expect(shared.keepRunStream).not.toHaveBeenCalled();
   });
 
