@@ -416,6 +416,21 @@ export const cinatraAgentPackageMetadataSchema = z.object({
   // Optional execution-provider hint in manifest.cinatra.
   // Publishers may omit for non-LangGraph templates.
   executionProvider: agentPackageExecutionProviderSchema.optional(),
+  // What the flow needs (cinatra#7022), written from the flow when the package is
+  // built. A badly formed value reads as absent; the shared check warns about it.
+  llmRequirements: z
+    .array(
+      z
+        .object({
+          preferredProvider: z.string().min(1).optional(),
+          capabilityRequired: z.enum(["media_input", "function_tools", "native_mcp"]).optional(),
+        })
+        .strict()
+        .refine((item) => Object.keys(item).length > 0),
+    )
+    .min(1)
+    .optional()
+    .catch(undefined),
   // Optional marketplace kind and API-version tags allow existing published
   // packages without these fields to continue validating.
   kind: cinatraExtensionKindSchema.optional(),
