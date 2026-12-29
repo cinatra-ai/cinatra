@@ -157,10 +157,14 @@
 //                                   (its answer is written by hand), and a person's answer
 //   THE MANIFEST FIELDS CORE READS AT BUILD (cinatra#5057: each is read into a generated map by
 //   scripts/extensions/generate-extension-manifest.mjs, and its consumer reads only that map).
-//   Expected failures, all four until cinatra#5459 (the fields reach core for a package installed at run time):
 //   connector.webhook               the connector's `cinatra.webhooks` hook: the webhook route's lookup
 //                                   (`resolveWebhook`, src/lib/webhook-registry.server.ts) resolves it
-//                                   and `buildWebhookHandler` builds the made-up handler
+//                                   and `buildWebhookHandler` builds the made-up handler; for a connector
+//                                   installed at run time the hook is read from the install
+//                                   (cinatra#5459, src/lib/runtime-package-loader.ts); the teardown removes it
+//   Expected failures, the three below until cinatra#5459 (the fields reach core for a package installed at
+//   run time; a stream slug and a role are global names that need an ownership rule across run-time installs,
+//   a chat view is a client component):
 //   connector.stream                the connector's `cinatra.streams` stream: the stream route's lookup
 //                                   (`resolveStream`, src/lib/stream-registry.server.ts) resolves it
 //                                   and `buildStreamHandler` builds the made-up handler
@@ -359,12 +363,26 @@ const INCUMBENT = `${SCOPE}/first-${SLUG}-connector`;
 // its manifest declares the kind; the name says nothing about it.
 const BARE = `${SCOPE}/${SLUG}`;
 const BARE_TOOL = `${SLUG}_bare`;
+// It also holds the jobs worker: the first connector declares an LLM provider, and an
+// assistant requests no jobs port (cinatra#8000).
+const QUEUE_ACTION = `${SLUG}-queue`;
+const JOB_LOCAL = `${SLUG}-sync`;
+const BARE_PORTS = ["mcp", "ui", "jobs", "authSession"];
 const BARE_REGISTER = `
+globalThis.__vellithEvents ??= {};
 export function register(ctx) {
   ctx.mcp.registerTool({
     name: ${JSON.stringify(BARE_TOOL)},
     description: "A tool of a connector whose name carries no kind suffix.",
     handler: async () => ({ answer: "bare" }),
+  });
+  ctx.jobs.registerWorker(${JSON.stringify(JOB_LOCAL)}, async (payload) => {
+    const actor = await ctx.authSession.getActor();
+    (globalThis.__vellithEvents.jobs ??= []).push({ payload, actor });
+  });
+  ctx.ui.registerAction({
+    id: ${JSON.stringify(QUEUE_ACTION)},
+    handler: async (input) => ctx.jobs.enqueue(${JSON.stringify(JOB_LOCAL)}, input),
   });
 }
 `;
@@ -374,8 +392,6 @@ const TOOL = `${SLUG}_echo`;
 const OVERREACH_TOOL = `${SLUG}_overreach`;
 const ACTION = `${SLUG}-ping`;
 const OVERREACH_ACTION = `${SLUG}-overreach-ping`;
-const QUEUE_ACTION = `${SLUG}-queue`;
-const JOB_LOCAL = `${SLUG}-sync`;
 const SKILL_SLUG = `${SLUG}-note`;
 const SKILL_DESCRIPTION = "A skill of a made-up package.";
 const SKILL_INSTRUCTION = "Write a vellith note.";
@@ -425,7 +441,6 @@ const EXPECTED_FAILURES: Readonly<Record<string, string>> = {
   "llm-provider.offered": "cinatra#5115",
   "llm-provider.default-choice": "cinatra#5115",
   "llm-provider.serves-call": "cinatra#5116",
-  "connector.webhook": "cinatra#5459",
   "connector.stream": "cinatra#5459",
   "artifact.chat-view": "cinatra#5459",
   "artifact.role": "cinatra#5459",
@@ -450,10 +465,9 @@ const EXPECTED_FAILURE_REASONS: Readonly<Record<string, RegExp>> = {
   // The adapter registration was refused (see family.llm-provider-adapter), so
   // the runtime's mint point returns null for the made-up id.
   "llm-provider.serves-call": /^the runtime's adapter for "vellith-provider": none \(wanted: /,
-  // The five lookups below read only their generated build map
+  // The three lookups below read only their generated build map
   // (src/lib/generated/*), which a package installed at run time never enters;
   // each answers its own "nothing" for the made-up package.
-  "connector.webhook": /^the webhook route's entry for "quorvane\/vellith-connector\/vellith-ping": none \(wanted: /,
   "connector.stream": /^the stream route's entry for "vellith-feed": none \(wanted: /,
   "artifact.chat-view": /^the chat view catalog's component for "vellith_note": none \(wanted: /,
   "artifact.role": /^the role "vellith-note-keeper" resolves to: none \(wanted: /,
@@ -814,6 +828,7 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readOrgsWithTeamsForUser: async () => [],
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
+  readProjectGrantsForUserInOrg: async () => [],
   readUserIsPlatformAdmin: async () => false,
 }));
 
@@ -1318,6 +1333,7 @@ import { resolveWebhook, buildWebhookHandler } from "@/lib/webhook-registry.serv
 import { resolveStream, buildStreamHandler } from "@/lib/stream-registry.server";
 import { resolveChatViewCatalog } from "@/lib/chat-views-catalog.server";
 import { resolveExtensionRole } from "@/lib/extension-roles";
+import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { resolveRuntimeConnectorUiRecord, resolveRuntimeConnectorCardRecord } from "@/lib/extension-install-resolution";
 import { chooseConnectorUiRender } from "@/lib/connector-ui-render";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -1387,7 +1403,7 @@ const ALL_CAPABILITIES = [
   LLM_PROVIDER_ADAPTER_CAPABILITY,
 ];
 
-const CONNECTOR_PORTS = ["mcp", "capabilities", "ui", "jobs", "authSession"];
+const CONNECTOR_PORTS = ["mcp", "capabilities", "ui", "authSession"];
 
 // The connector's register(ctx): one contribution per extension point. The
 // capability ids are the SDK's contract ids, which any extension writes.
@@ -1400,14 +1416,6 @@ export function register(ctx) {
     handler: async (input) => ({ answer: "vellith:" + String((input && input.text) ?? "") }),
   });
   ctx.ui.registerAction({ id: ${JSON.stringify(ACTION)}, handler: async (input) => ({ pong: input }) });
-  ctx.jobs.registerWorker(${JSON.stringify(JOB_LOCAL)}, async (payload) => {
-    const actor = await ctx.authSession.getActor();
-    (globalThis.__vellithEvents.jobs ??= []).push({ payload, actor });
-  });
-  ctx.ui.registerAction({
-    id: ${JSON.stringify(QUEUE_ACTION)},
-    handler: async (input) => ctx.jobs.enqueue(${JSON.stringify(JOB_LOCAL)}, input),
-  });
   ctx.capabilities.registerProvider(${JSON.stringify(LLM_TOOLBOX_CAPABILITY)}, {
     impl: {
       toolboxId: ${JSON.stringify(`${SLUG}-toolbox`)},
@@ -1927,7 +1935,7 @@ beforeAll(async () => {
 // The connector without a kind suffix (cinatra#5362) is packed and installed the
 // way `pack` and `install` handle the others, as the kind its manifest declares.
 beforeAll(async () => {
-  const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+  const { manifest, files } = connectorFiles(BARE, BARE_PORTS, BARE_REGISTER);
   const root = path.join(workDir, "src", "bare");
   const src = path.join(root, "package");
   await mkdir(src, { recursive: true });
@@ -2960,7 +2968,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     extensionRegistry.registerIfAbsent(createConnectorExtensionHandler());
     const verdict = await validateSuppliedPackageForKind({
       kind: "connector",
-      packageJson: JSON.stringify(connectorFiles(BARE, ["mcp"], BARE_REGISTER).manifest),
+      packageJson: JSON.stringify(connectorFiles(BARE, BARE_PORTS, BARE_REGISTER).manifest),
     });
     expect(verdict.ran, "the connector validator ran").toBe(true);
   },
@@ -3007,7 +3015,7 @@ const POINTS: Record<string, () => Promise<void>> = {
     const root = await mkdtemp(path.join(workDir, "dev-"));
     const dir = path.join(root, ...BARE.slice(1).split("/"));
     await mkdir(dir, { recursive: true });
-    const { manifest, files } = connectorFiles(BARE, ["mcp"], BARE_REGISTER);
+    const { manifest, files } = connectorFiles(BARE, BARE_PORTS, BARE_REGISTER);
     await writeFile(path.join(dir, "package.json"), JSON.stringify(manifest));
     for (const f of files) {
       await mkdir(path.dirname(path.join(dir, f.name)), { recursive: true });
@@ -3076,6 +3084,21 @@ const POINTS: Record<string, () => Promise<void>> = {
   // dispatcher, with the real per-organisation switched-on check, hands it to the
   // worker the connector registered, which sees the payload and that person.
   "connector.jobs-worker": async () => {
+    // The first connector is an assistant, so the installation refuses the jobs
+    // port in it (cinatra#8000); the second connector holds the worker.
+    const { enforceKindRoleRulesInertly } = await import("@/lib/extension-kind-role-install-gate");
+    const enforced = async (ports: string[]) => {
+      const { manifest, files } = connectorFiles(CONNECTOR, ports, CONNECTOR_REGISTER, { llmProvider: LLM_PROVIDER_DECLARATION });
+      const storeDir = await mkdtemp(path.join(workDir, "assistant-jobs-"));
+      for (const f of [{ name: "package.json", content: JSON.stringify(manifest) }, ...files]) {
+        await mkdir(path.dirname(path.join(storeDir, f.name)), { recursive: true });
+        await writeFile(path.join(storeDir, f.name), f.content);
+      }
+      return enforceKindRoleRulesInertly({}, { storeDir, packageName: CONNECTOR, isLiveDigest: () => false, expectedKind: "connector" }).then(() => "not refused", (err: Error) => err.message);
+    };
+    expect(await enforced([...CONNECTOR_PORTS, "jobs"])).toMatch(/refusing to install [^]*\[assistant\.chat-port\] package\.json/);
+    expect(await enforced(CONNECTOR_PORTS)).toBe("not refused");
+
     // Read here, not at the top, so this file still loads on a tree without
     // the two boot modules (the red-first gate runs it there).
     const { registerExtensionJobAccess } = await import("../extension-job-access");
@@ -3084,10 +3107,10 @@ const POINTS: Record<string, () => Promise<void>> = {
     registerExtensionJobDispatch();
     queuedJobs.length = 0;
     globalThis.__vellithEvents!.jobs = [];
-    const action = resolveExtensionUiAction(CONNECTOR, QUEUE_ACTION);
+    const action = resolveExtensionUiAction(BARE, QUEUE_ACTION);
     expect(action, "the connector's queueing action").toBeTruthy();
     await withActorContext(memberActor, () => action!.handler({ n: 1 }));
-    expect(queuedJobs.map((j) => j.name)).toEqual([`${CONNECTOR}/${JOB_LOCAL}`]);
+    expect(queuedJobs.map((j) => j.name)).toEqual([`${BARE}/${JOB_LOCAL}`]);
     const queued = queuedJobs[0]!;
     expect((queued.data as { __actorContext?: unknown }).__actorContext).toEqual(memberActor);
     await dispatchBackgroundJob({ name: queued.name, id: "held-1", data: queued.data } as never);
@@ -3628,7 +3651,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // package scope and name, as the generator derives them) and builds its
   // handler (`buildWebhookHandler`). The made-up hook must resolve, and the
   // handler built must be the made-up module's.
-  // red-first-pin: connector.webhook — fails as listed
   "connector.webhook": async () => {
     const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
     const entry = resolveWebhook(vendor, slug, WEBHOOK_HOOK);
@@ -4513,5 +4535,21 @@ it("core exports no CRM list reader for extensions", async () => {
 describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
   it("the transport provider module is gone, so that point asks the generic chooser", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// UNINSTALL REMOVES THE WEBHOOK OF A RUN-TIME INSTALL (cinatra#5459). The teardown
+// of the platform-wide retire paths (archive, uninstall, purge) takes the made-up
+// hook away; an org admin's org-scoped archive or uninstall does not fire it.
+// Runs last: it tears the made-up connector down.
+// ---------------------------------------------------------------------------
+describe("the webhook of a run-time install: uninstall removes it", () => {
+  it("the teardown of uninstall removes the made-up webhook", () => {
+    const [vendor, slug] = CONNECTOR.slice(1).split("/") as [string, string];
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)?.packageName, "installed: the hook resolves").toBe(CONNECTOR);
+    const result = teardownExtensionCapabilities(CONNECTOR);
+    expect(result.removedWebhooks).toEqual([`${vendor}/${slug}/${WEBHOOK_HOOK}`]);
+    expect(resolveWebhook(vendor, slug, WEBHOOK_HOOK)).toBeNull();
   });
 });

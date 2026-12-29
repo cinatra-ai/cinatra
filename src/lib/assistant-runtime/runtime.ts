@@ -104,13 +104,13 @@ import {
   resolveSurfaceExecutionBinding,
 } from "@/lib/execution/surface-execution-session";
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
-import { issueChatMcpActorToken } from "@/lib/chat-mcp-actor-token";
+import { issueChatMcpActorToken, type ChatMcpActor } from "@/lib/chat-mcp-actor-token";
 // cinatra#2771 lever 2 — the stable-head-first system-string composer.
 import {
   composeChatSystemPrompt,
   type ChatSystemPromptFragments,
 } from "./chat-system-prefix";
-import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
+import { issueWidgetMcpActorToken, type WidgetMcpActorTokenInput } from "@/lib/widget-mcp-actor-token";
 // The scripted widget turn's REAL self-MCP dispatcher (cinatra#2683). Imported
 // unconditionally (a module, not a side effect); CONSTRUCTED only inside the
 // scripted branch, which is fenced to an explicit development runtime.
@@ -223,8 +223,18 @@ export type RunChatTurnArgs = {
    */
   runFrame?: string;
   /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. */
+   *  promptly instead of running to completion with nobody listening. It is only
+   *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
+  /** Aborted by a person's Stop of this answer (cinatra#7836, see
+   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  provider: no further model step and no further tool that core runs. A tool
+   *  that already runs is finished first. */
+  stopSignal?: AbortSignal;
+  /** Called after the model was asked, once no further step and no further tool
+   *  can start, before the record of the turn is stored. An `error` frame does not
+   *  say that: an adapter may read on after it. */
+  onAnswerEnded?: () => void;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -863,11 +873,43 @@ function mintTurnActorToken(issue: () => string): TurnActorToken {
   }
 }
 
+/**
+ * The adapter of a turn with these model preferences: the pinned provider, else
+ * the installation's default model, read now. `null` when a pinned provider is
+ * not set up; throws `BoundDefaultProviderUnavailableError` when the default is
+ * not.
+ */
+async function resolveAssistantTurnAdapter(modelPrefs: AssistantRuntimeConfig["modelPrefs"]) {
+  const pinnedProvider = selectAdapterProvider(modelPrefs);
+  return pinnedProvider
+    ? resolveProviderAdapter(pinnedProvider as Parameters<typeof resolveProviderAdapter>[0])
+    : resolveBoundDefaultAdapter();
+}
+
+/**
+ * Does a turn with these model preferences have tools now (cinatra#7915)? Read
+ * from the same adapter the turn resolves. No model set up is `false`; the
+ * scripted development provider runs without an adapter and has tools.
+ */
+export async function assistantTurnHasTools(
+  modelPrefs: AssistantRuntimeConfig["modelPrefs"],
+): Promise<boolean> {
+  assertScriptedProviderNotProduction();
+  if (isScriptedTestProviderEnabled()) return true;
+  try {
+    const adapter = await resolveAssistantTurnAdapter(modelPrefs);
+    return adapter !== null && !isConversationOnlyProvider(adapter.provider);
+  } catch (err) {
+    if (err instanceof BoundDefaultProviderUnavailableError) return false;
+    throw err;
+  }
+}
+
 export async function runAssistantTurn(
   runtimeConfig: AssistantRuntimeConfig,
   args: RunChatTurnArgs,
 ): Promise<void> {
-  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal } = args;
+  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal, stopSignal } = args;
   // S5 (cinatra#1221) — the public-site (WordPress/Drupal) widget path. When
   // present, the caller is the `/api/assistants/chat` broker-auth branch, which
   // has already run the full dual-token fail-closed sequence and built this
@@ -944,6 +986,7 @@ export async function runAssistantTurn(
       // layer refuses an unsealed token, so an omission here would 401 every
       // call and photograph an empty panel.
       turnRunId: args.turnIdentity.runId,
+      assistant: runtimeConfig.assistant,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedWidgetAssistantTurn({
@@ -1020,6 +1063,7 @@ export async function runAssistantTurn(
       userId,
       orgId: sessionOrgId,
       platformRole,
+      assistant: runtimeConfig.assistant,
       onDispatched: (resultText) => dispatchedResults.add(resultText),
     });
     await runScriptedChatAssistantTurn({
@@ -1086,21 +1130,15 @@ export async function runAssistantTurn(
   // WHICH provider is down rather than the useless "No LLM provider configured".
   const { modelPrefs } = runtimeConfig;
   const pinnedProvider = selectAdapterProvider(modelPrefs);
-  let adapter: Awaited<ReturnType<typeof resolveProviderAdapter>> = null;
-  if (pinnedProvider) {
-    adapter = await resolveProviderAdapter(
-      pinnedProvider as Parameters<typeof resolveProviderAdapter>[0],
-    );
-  } else {
-    try {
-      adapter = await resolveBoundDefaultAdapter();
-    } catch (err) {
-      if (err instanceof BoundDefaultProviderUnavailableError) {
-        send("error", { message: err.message });
-        return;
-      }
-      throw err;
+  let adapter: Awaited<ReturnType<typeof resolveAssistantTurnAdapter>>;
+  try {
+    adapter = await resolveAssistantTurnAdapter(modelPrefs);
+  } catch (err) {
+    if (err instanceof BoundDefaultProviderUnavailableError) {
+      send("error", { message: err.message });
+      return;
     }
+    throw err;
   }
   if (!adapter) {
     send("error", {
@@ -1290,7 +1328,7 @@ export async function runAssistantTurn(
       // builder logs before it answers null, as when it minted itself.
       let admission: TurnSelfMcpAdmission;
       if (widgetPrincipal) {
-        const widgetActor: Extract<TurnSelfMcpAdmission, { kind: "widget" }>["actor"] = {
+        const widgetActor: WidgetMcpActorTokenInput & Extract<TurnSelfMcpAdmission, { kind: "widget" }>["actor"] = {
           userId: widgetPrincipal.userId,
           orgId: widgetPrincipal.orgId,
           instanceId: widgetPrincipal.instanceId,
@@ -1302,6 +1340,7 @@ export async function runAssistantTurn(
           // widen them.
           parentJti: widgetPrincipal.parentTokenJti,
           turnRunId: args.turnIdentity.runId,
+          assistant: runtimeConfig.assistant,
           // cinatra#2577 (S8d) — the route's own reading of the consumed
           // `cwu_`. The runtime never re-derives it: one observation,
           // carried.
@@ -1318,11 +1357,12 @@ export async function runAssistantTurn(
           actorToken: mintTurnActorToken(() => issueWidgetMcpActorToken(widgetActor)),
         };
       } else {
-        const chatActor: Extract<TurnSelfMcpAdmission, { kind: "chat" }>["actor"] = {
+        const chatActor: ChatMcpActor = {
           delegation: "chat",
           userId,
           orgId: sessionOrgId,
           platformRole,
+          assistant: runtimeConfig.assistant,
         };
         const catalog = await resolveChatMcpCatalog({
           actorContext,
@@ -1570,8 +1610,9 @@ export async function runAssistantTurn(
   //
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
   // adapter contract — `AbortSignal.any` already composes the caller's signal
-  // with the 120s ceiling, so the guard is a third source on that same wire and
-  // every shipped adapter already honours it.
+  // with the 120s ceiling, so the guard is a third source on that same wire.
+  // Not every adapter passes it on while it streams, so a person's Stop is also
+  // obeyed in the callbacks below (`stopSignal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
   const noProgressAbort = new AbortController();
   // A private sentinel carried as the abort REASON, so this runtime's own
@@ -1741,13 +1782,17 @@ export async function runAssistantTurn(
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
       // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR the no-progress guard (cinatra#2580) so a torn-down or stalled
-      // stream stops LLM/MCP work promptly. The guard's controller never
+      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
+      // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(120_000), noProgressAbort.signal])
-        : AbortSignal.any([AbortSignal.timeout(120_000), noProgressAbort.signal]),
+      signal: AbortSignal.any([
+        ...(signal ? [signal] : []),
+        ...(stopSignal ? [stopSignal] : []),
+        AbortSignal.timeout(120_000),
+        noProgressAbort.signal,
+      ]),
       logLabel: "chat",
       // Only the toolbox identity this turn issued establishes platform loss.
       // Other tools may remain, so this is not a conversation-only transition.
@@ -1762,8 +1807,11 @@ export async function runAssistantTurn(
       } : {}),
       onTextDelta: (delta) => {
         // cinatra#2240 — provider engagement: this can only fire once the
-        // request carrying these skills actually reached the provider.
+        // request carrying these skills actually reached the provider. Noted
+        // before the stop is obeyed: a stopped turn has delivered them too.
         providerResponded = true;
+        // Leaving the callback ends the adapter's read of the stream.
+        stopSignal?.throwIfAborted();
         // Accumulated for the end-of-turn execution-provenance verdict
         // (cinatra#2175); the sink emission itself is unchanged.
         assistantTurnText += delta;
@@ -1777,6 +1825,9 @@ export async function runAssistantTurn(
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
+        // A call with a server label already ran at the provider and is only
+        // reported here. Any other starts after this callback.
+        if (!call.serverLabel) stopSignal?.throwIfAborted();
         // cinatra#2580 — the guard joins arguments to results by call id, so it
         // must see EVERY call, including the hidden ones the sink suppresses (a
         // hidden tool spinning on a dead surface costs exactly as much as a
@@ -1810,6 +1861,7 @@ export async function runAssistantTurn(
         });
       },
       onStepStart: (step) => {
+        stopSignal?.throwIfAborted();
         // cinatra#2240 — a provider step is BEGINNING. Necessary but NOT
         // sufficient on its own; see the dispatch-boundary note above the try.
         providerStepStarted = true;
@@ -1909,6 +1961,7 @@ export async function runAssistantTurn(
     const classified = classifyAssistantRuntimeError(error);
     send("error", { message: classified.message, code: classified.code });
   } finally {
+    args.onAnswerEnded?.();
     // Commit ONLY when a provider request demonstrably carried these skills: a
     // step began AND the provider PRODUCED something. Anything that failed
     // before egress — adapter resolution, MCP/execution injection, attachment

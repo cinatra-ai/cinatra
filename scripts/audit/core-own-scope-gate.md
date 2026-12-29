@@ -6,12 +6,13 @@ Tests: `scripts/audit/__tests__/core-own-scope-gate.test.mjs`.
 
 Core treats a package the same whoever made it. So core's product code does not
 write core's own package scope on its own, and no open name in that scope. The
-check reads what is written, wherever it stands and whatever is done with it.
-The places that stand on main when the check lands are recorded once, each with
-its reason.
+check reads what is written, wherever it stands and whatever is done with it. A
+use of a constant that holds such a text is read as if the text stood there. The
+places and uses that stand on main when the check learns to read them are
+recorded once, each with its reason.
 
 ```
-node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list)
+node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list, here or on the base)
 node scripts/audit/core-own-scope-gate.mjs --census   # print what it finds
 ```
 
@@ -54,12 +55,54 @@ These pieces are not its subject and pass:
 An entry is the file and the piece as it is written, spaces included, with the
 count of equal pieces in the file. A log line is read like any other place.
 
+## Uses of a constant
+
+A constant is a `const` with one name and a value that is all fixed: a string, a
+template or a `+` of fixed texts, or another such constant. Each file is read
+alone. Its uses are read in
+
+- the file that declares it, by the scoping of the language: a parameter or an
+  inner name that is spelled alike is another name;
+- a file that imports it from core with `import { X }` or
+  `const { X } = await import("...")`, also under another name. Here the name
+  alone decides: `X` is a constant that a file of core declares with
+  `export const` and whose text ends in the scope. The module is not looked up.
+  It counts as core when its path begins with `.`, `@/` or `@cinatra-ai/`.
+
+A template or a `+` is read as one text with the constants filled in. Each value
+of a tagged template is read on its own. With
+`const SCOPE = "@cinatra-ai"`:
+
+| Use | Result |
+|---|---|
+| the constant on its own: `scope === SCOPE`, `name.slice(SCOPE.length)`, `value ?? SCOPE` | reported |
+| an open name: `` `${SCOPE}/` ``, `` `${SCOPE}/${slug}` ``, `SCOPE + "/"` | reported |
+| a full package name: `` `${SCOPE}/host` ``, `SCOPE + "/host"` | passes |
+| the scope in the middle of a longer text: `` `a package of ${SCOPE} is meant` `` | passes |
+| a value of a tagged template, which the tag gets on its own: ``sql`${column} = ${SCOPE}` `` | reported |
+| the constant in an import, an export list or a type: `typeof SCOPE` | passes |
+
+An entry of a use is the file and the expression as it is written, with the count
+of equal ones. The place where the constant is written is an entry of its own.
+
 ## The list
 
-An entry holds `file`, `code`, `count` and `reason`. The check fails for a place
-the list does not hold, for a recorded place that is gone, and for an entry
-without a reason. So a cleaned-up place leaves the list with the same change, and
+The list has two sections: `places`, the written pieces, and `uses`, the uses of a
+constant. An entry holds `file`, `code`, `count` and `reason`. The check fails for
+a place or a use the list does not hold, for a recorded one that is gone, and for
+an entry without a reason. So a cleaned-up place leaves the list with the same change, and
 it cannot come back without a new entry.
+
+## Against the base branch
+
+The list only shrinks. It is compared with its copy on the base branch, through
+`scripts/audit/lib/floor-base-guard.mjs`: a new entry or a raised count fails,
+also when the same change writes the place. When the base moved and the change
+does not touch the list, the merge base decides. A list on the base that cannot
+be read fails the run. A base list without the section `uses` was written before
+the check read them: its places are compared, the uses are not. The base is the revision in `CORE_OWN_SCOPE_BASE`, else
+the base of a merge queue group, else the pull request's base branch. A run with
+none of these, such as a push to the main branch, says so and does not compare.
 
 ## Why it is built
 
@@ -68,21 +111,28 @@ it cannot come back without a new entry.
 
 The check reads core only, no extension.
 
-## Next stage
-
-The list is not compared with the base branch yet: a change that writes a new
-place and records it in the same change passes, and the new entry stands in its
-diff. That comparison is the next stage. It needs a base that holds the list.
-
 ## Limits
 
-- No value is followed. A constant that holds the scope is one place, where it
-  is written; its uses are not read.
+- An entry is a file and a written piece. A recorded place that moves to another
+  file, or that is written another way, counts as new against the base.
+- Only the constants above are followed. The next stage is a constant of another
+  file that reaches its use in another way: passed on under another name, through
+  `import * as m` with `m.X`, through a module kept in a constant or loaded in a
+  `Promise.all`, or exported in a list (`export { X }`) in the file that declares it.
+- Not followed either: a `let`, a property of an object, an item of an array, a
+  member of a class or an enum, a value chosen by a condition, a parameter's
+  default, what a function returns, a constant that holds a regular expression, a
+  default export, `require`, and a constant that is written outside the files the
+  check reads.
+- A constant of another file is known by its name, not by its value. If two files
+  of core export a constant of one name and only one of them holds the scope, an
+  import of the other one is reported too.
 - A piece that takes the place of an equal one in the same file keeps the count
   and is not seen.
 - A regular expression that is written as a string is read as a string.
 - Comments and the text between JSX tags are no string pieces.
-- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read.
+- A spelling with escapes or in parts (`"cinatra" + "-ai"`) is not read,
+  also as the value of a constant.
 - A look ahead that completes a name in full (`/^@cinatra-ai\/(?=host$)/`) is
   reported all the same.
 - Other languages (SQL, shell, Python) are not read, also SQL inside a string or

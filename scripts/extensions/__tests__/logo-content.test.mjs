@@ -50,7 +50,7 @@ const NOT_SHOWN = [
   ["holds a script", svg("<script>made()</script>")],
   ["holds a style element", svg("<style>path{fill:red}</style>")],
   ["holds an embedded picture", svg('<image width="8" height="8"/>')],
-  ["holds an element with a prefix", svg("<made:path/>")],
+  ["holds an element with a prefix", svg("<made:path/>", ' xmlns:made="http://www.serif.com/"')],
   ["holds an event handler", svg("", ' onload="made()"')],
   ["holds a link attribute", svg('<path href="#a"/>')],
   ["names an outside address", svg('<path fill="url(https://logo.example/a)"/>')],
@@ -70,15 +70,17 @@ const NOT_SHOWN = [
 ];
 
 const VALID_NOT_SHOWN = [
-  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
-  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["a name outside ASCII", svg('<g étiquette="x"/>')],
+  ["an element that is not in the list", svg("<switch/>")],
 ];
 const SHOWN = [
   ["shapes and an inner gradient", GOOD],
   ["an XML line with a version", `<?xml version="1.0"?>\n${GOOD}`],
   ["spaces around the equals signs", GOOD.replace('viewBox="0 0 8 8"', 'viewBox = "0 0 8 8"').replace('id="g"', 'id =\n"g"')],
-  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://made.example/up" xml:space="preserve"')],
-  ["names outside ASCII", svg('<g id="étoile"><étoile étiquette="x"/></g>')],
+  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://www.serif.com/" xml:space="preserve"')],
+  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
+  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["values and titles outside ASCII", svg('<title>Étoile = star</title><g id="étoile"/>')],
 ];
 
 // References to a gradient of the logo itself, in each written form.
@@ -101,7 +103,6 @@ This package lets a workspace store a short report and open it again later. Each
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
-    cinatra: { sdkAbiRange: "^2" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
@@ -113,7 +114,7 @@ const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) =>
   "README.md": README,
   "package.json": JSON.stringify({
     name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "artifact" ? {} : { sdkAbiRange: "^2" }), ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
   ...OF_KIND[kind].files,
   [FILE]: logo,

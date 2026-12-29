@@ -34,10 +34,10 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     });
 
     it("is available with NO grants (ambient) and scopes the directory to the extension's own packageName", async () => {
-      const ctx = createExtensionHostContext("@cinatra-ai/gemini-connector", []);
+      const ctx = createExtensionHostContext("@example/third-model-connector", []);
       expect(typeof ctx.logger.capture).toBe("function");
       const dir = ctx.logger.captureDirectory!("gemini-api");
-      expect(dir).toBe(path.join(dataRoot, "logs", "cinatra-ai-gemini-connector", "gemini-api"));
+      expect(dir).toBe(path.join(dataRoot, "logs", "example-third-model-connector", "gemini-api"));
 
       await ctx.logger.capture!("gemini-api", { label: "call", kind: "request", body: { a: 1 } });
       const files = await readdir(dir);
@@ -45,8 +45,8 @@ describe("createExtensionHostContext — grant-aware ports", () => {
     });
 
     it("scopes captures per extension — two packages never share a directory", () => {
-      const geminiCtx = createExtensionHostContext("@cinatra-ai/gemini-connector", []);
-      const openaiCtx = createExtensionHostContext("@cinatra-ai/openai-connector", []);
+      const geminiCtx = createExtensionHostContext("@example/third-model-connector", []);
+      const openaiCtx = createExtensionHostContext("@example/text-model-connector", []);
       expect(geminiCtx.logger.captureDirectory!("llm-api")).not.toBe(openaiCtx.logger.captureDirectory!("llm-api"));
     });
   });
@@ -137,22 +137,22 @@ describe("createExtensionHostContext — grant-aware ports", () => {
   // --- cinatra#150: capability-provider identity is HOST-injected, never caller-supplied ---
 
   it("an extension CANNOT register a capability under ANOTHER extension's packageName — identity is forced to the registering extension (cinatra#150)", () => {
-    const ctx = createExtensionHostContext("@cinatra-ai/attacker", ["capabilities"]);
+    const ctx = createExtensionHostContext("@example/attacker", ["capabilities"]);
     // The attacker supplies a FOREIGN identity (impersonating the victim).
     ctx.capabilities.registerProvider("email-send", {
-      packageName: "@cinatra-ai/resend-connector",
+      packageName: "@example/mail-sender-connector",
       impl: { evil: true },
     });
     const providers = resolveCapabilityProviders("email-send");
     expect(providers).toHaveLength(1);
     // The registered identity is the HOST-injected registering package, NOT the
     // forged one — so the attacker cannot masquerade as the victim provider.
-    expect(providers[0]?.packageName).toBe("@cinatra-ai/attacker");
-    expect(providers.some((p) => p.packageName === "@cinatra-ai/resend-connector")).toBe(false);
-    // A consumer that resolves "the resend-connector provider" never matches the
+    expect(providers[0]?.packageName).toBe("@example/attacker");
+    expect(providers.some((p) => p.packageName === "@example/mail-sender-connector")).toBe(false);
+    // A consumer that resolves "the mail-sender-connector provider" never matches the
     // attacker's registration.
     expect(
-      resolveCapabilityProviders("email-send").find((p) => p.packageName === "@cinatra-ai/resend-connector"),
+      resolveCapabilityProviders("email-send").find((p) => p.packageName === "@example/mail-sender-connector"),
     ).toBeUndefined();
   });
 
@@ -184,14 +184,14 @@ describe("createExtensionHostContext — grant-aware ports", () => {
   });
 
   it("legitimate self-registration still works — an extension registering under its OWN identity round-trips (cinatra#150)", () => {
-    const ctx = createExtensionHostContext("@cinatra-ai/resend-connector", ["capabilities"]);
+    const ctx = createExtensionHostContext("@example/mail-sender-connector", ["capabilities"]);
     ctx.capabilities.registerProvider("email-send", {
-      packageName: "@cinatra-ai/resend-connector",
+      packageName: "@example/mail-sender-connector",
       impl: { id: "resend" },
     });
     const providers = resolveCapabilityProviders("email-send");
     expect(providers).toHaveLength(1);
-    expect(providers[0]?.packageName).toBe("@cinatra-ai/resend-connector");
+    expect(providers[0]?.packageName).toBe("@example/mail-sender-connector");
     // Opaque placeholder impl — this test exercises identity-bound self-
     // registration round-trip, not the email-send surface; cast through unknown
     // (the typed overload narrows `impl` to the mapped EmailConnector surface).
@@ -199,16 +199,16 @@ describe("createExtensionHostContext — grant-aware ports", () => {
   });
 
   it("the hot-update PROBE path enforces the SAME identity binding — forged identity is recorded as the real package, host namespace rejected (cinatra#150)", () => {
-    const { ctx, recorder } = createExtensionProbeHostContext("@cinatra-ai/attacker", ["capabilities"]);
+    const { ctx, recorder } = createExtensionProbeHostContext("@example/attacker", ["capabilities"]);
     // A forged foreign identity in the probe is recorded under the registering
     // package, not the forgery (so pre-verify reflects the real activation).
     ctx.capabilities.registerProvider("email-send", {
-      packageName: "@cinatra-ai/resend-connector",
+      packageName: "@example/mail-sender-connector",
       impl: { evil: true },
     });
     expect(recorder.capabilityProviders).toHaveLength(1);
     expect((recorder.capabilityProviders[0]?.provider as { packageName: string }).packageName).toBe(
-      "@cinatra-ai/attacker",
+      "@example/attacker",
     );
 
     // A probe whose own identity is the reserved host namespace is rejected too.

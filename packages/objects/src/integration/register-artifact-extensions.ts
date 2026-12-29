@@ -19,6 +19,8 @@ import {
   parseClaimPublishedFields,
   CLAIM_PUBLISHED_FIELDS_KEYWORD,
   parseClaimRecordAddress,
+  recordAddressPathKeys,
+  valueAtRecordAddressPath,
 } from "../claims";
 import { isTombstonedObjectTypeId } from "../namespace";
 import { parseSemanticArtifactManifest } from "../semantic-manifest";
@@ -100,36 +102,46 @@ function compileClaimValidator(jsonSchema: Record<string, unknown>): z.ZodType<u
 // A claim's RECORD IDENTITY, declared inside the claim's own inline JSON Schema
 // under the keyword `x-cinatra-identity` (a JSON Schema validator ignores an
 // unknown keyword, so the schema validates exactly as before). The declaration
-// is well-formed only as a non-empty list of distinct field names, each a key of
-// the schema's `properties`; anything else answers null.
+// is well-formed only as a non-empty list of distinct fields. A field is a dotted
+// path under the bound of a record address path (cinatra#3092): one key for a field
+// of the record, more for a field inside an object ("destination.id"). Each key
+// stands in the `properties` of the schema it is read from. Anything else answers null.
 const CLAIM_IDENTITY_KEYWORD = "x-cinatra-identity";
 
 function claimIdentityFields(jsonSchema: Record<string, unknown>): readonly string[] | null {
   const declared = jsonSchema[CLAIM_IDENTITY_KEYWORD];
-  const properties = jsonSchema.properties;
   if (!Array.isArray(declared) || declared.length === 0) return null;
-  if (properties === null || typeof properties !== "object" || Array.isArray(properties)) return null;
   const fields: string[] = [];
   for (const field of declared) {
-    if (typeof field !== "string" || fields.includes(field) || !Object.hasOwn(properties, field)) return null;
+    if (typeof field !== "string" || fields.includes(field) || !declaresField(jsonSchema, field)) return null;
     fields.push(field);
   }
   return fields;
 }
 
+function declaresField(jsonSchema: unknown, field: string): boolean {
+  const keys = recordAddressPathKeys(field);
+  if (keys === null) return false;
+  let schema = jsonSchema;
+  for (const key of keys) {
+    schema = valueAtRecordAddressPath(schema, `properties.${key}`);
+  }
+  return schema !== undefined;
+}
+
 // The identity key of a record of a claim-governed type: the declared fields'
-// values, in the declared order, as stored, joined with ':' — null unless every
-// one of them is a string whose trim is not empty.
+// values, in the declared order, as stored — null unless every one of them is a
+// string whose trim is not empty. One field gives its value; several give the
+// JSON text of their list, so two different records never share a key.
 function claimIdentityKey(fields: readonly string[]): (data: unknown) => string | null {
   return (data) => {
-    if (data === null || typeof data !== "object") return null;
     const values: string[] = [];
     for (const field of fields) {
-      const value = (data as Record<string, unknown>)[field];
+      const value = valueAtRecordAddressPath(data, field);
       if (typeof value !== "string" || value.trim() === "") return null;
       values.push(value);
     }
-    return values.join(":");
+    return values.length === 1 ? values[0] : JSON.stringify(values);
   };
 }
 
@@ -381,7 +393,7 @@ function registerDeclaredArtifactTypes(
             `[artifacts:bridge] ${packageName} type '${claim.type}' ` +
               (fields
                 ? "has an uncompilable inline JSON Schema"
-                : `declares a malformed ${CLAIM_IDENTITY_KEYWORD} (it must list distinct field names of the schema's properties)`) +
+                : `declares a malformed ${CLAIM_IDENTITY_KEYWORD} (it must list distinct fields that the schema's properties declare)`) +
               " — not registered as a claim-governed type",
           );
         } else {
@@ -398,6 +410,7 @@ function registerDeclaredArtifactTypes(
               },
               dispositions: claim.dispositions ?? { projection: "artifact-safe" },
               identityKey: claimIdentityKey(fields),
+              identityKeyIsExact: true,
             },
             packageName,
           );

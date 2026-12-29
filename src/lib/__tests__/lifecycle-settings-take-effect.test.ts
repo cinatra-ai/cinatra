@@ -1374,18 +1374,16 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
     expect(r.findings).toEqual([]);
   });
 
-  it("two slots of one kind, the first accumulating, cancel the project-bound assignment of the second and are a finding", async () => {
-    // Each slot has a project-bound assignment at the project scope: the first slot discovers the
-    // second slot's assignment as a project artifact, keeps it within its two items, and the
-    // second slot loses it to the cross-slot dedupe.
+  it("(b) two slots of one kind, the first accumulating: the context assigned to the second reaches the second", async () => {
+    // Each slot has a project-bound assignment at the project scope, so the resolver finds the
+    // second slot's assignment for the first slot too, as a project artifact like any other.
     const flow = flowOf([], [
       slotOf("first", "@example/made-up-notes-artifact", "accumulate", 2),
       slotOf("second", "@example/made-up-notes-artifact", "override"),
     ]);
     const r = await contextFindings(MADE_UP, flow);
-    expect(r.findings).toEqual([
-      `${MADE_UP}: slot second: a @example/made-up-notes-artifact context (bound to the run's project) assigned at the project scope does not reach the run's slot`,
-    ]);
+    expect(r.cases).toBe(2 * 6);
+    expect(r.findings).toEqual([]);
   });
 
   // red-first-pin: (c) outside an optional step a skill chosen at run start reaches a model step whatever it lists
