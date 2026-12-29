@@ -23,9 +23,7 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
 // A connector can answer null for a key it could not read. The saved record of the connection
 // tells the difference: a disconnect removes it, and a registration without one is no connection.
 // Throws when the connection keys are not known or the records cannot be read.
-async function isConnected(provider: string): Promise<boolean> {
-  const packageName = getLlmProviderSurfacePackageName(provider);
-  if (!packageName) throw new Error();
+async function isConnected(packageName: string): Promise<boolean> {
   const { declaredConnectionKeys, readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
   const declared = (await readInstalledConnector(packageName)).map(declaredConnectionKeys);
   if (!declared.length || declared.some((keys) => !keys.length)) throw new Error();
@@ -40,11 +38,14 @@ async function isConnected(provider: string): Promise<boolean> {
 const searchFailed = () => new Error("The indexer key could not be read.");
 
 async function ask(provider: string) {
+  // The key is read only from the one package that owns the provider.
+  const packageName = getLlmProviderSurfacePackageName(provider);
+  if (!packageName) throw new Error();
   const surface = getLlmProviderSurface(provider);
   if (!surface?.getConfiguredAPIKey) throw new Error();
   const key = await surface.getConfiguredAPIKey();
   if (key?.trim()) return key;
-  if (await isConnected(provider)) throw new Error();
+  if (await isConnected(packageName)) throw new Error();
   return null;
 }
 

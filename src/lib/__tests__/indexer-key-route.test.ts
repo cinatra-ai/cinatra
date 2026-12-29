@@ -7,11 +7,16 @@ import { decryptSecret, encryptSecret } from "../instance-secrets";
 const key = "pretend connector password";
 const token = "pretend bridge pass";
 const path = "/api/knowledge-graph/indexer-key";
+const value = "ab".repeat(32);
+/** What a test must not find in the log: the secrets, and every sealed request and answer. */
+const unlogged = new Set<string>();
 const answer = vi.fn();
 vi.mock("@/lib/knowledge-graph-indexer-key", () => ({ readIndexerKey: (providers: string[]) => answer(providers) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  unlogged.clear();
+  for (const secret of [key, token, value]) unlogged.add(secret);
   vi.stubEnv("CINATRA_BRIDGE_TOKEN", token);
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "01".repeat(32));
   answer.mockResolvedValue({ state: "configured", provider: "first", key });
@@ -23,7 +28,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   for (const level of ["log", "warn", "error", "info", "debug"] as const) {
     const lines = vi.mocked(console[level]).mock.calls;
-    for (const secret of [key, token]) {
+    for (const secret of unlogged) {
       expect(lines.flat().map(String).join()).not.toContain(secret);
       expect(JSON.stringify(lines)).not.toContain(secret);
     }
@@ -31,12 +36,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const value = "ab".repeat(32);
 const purpose = "knowledge-graph-indexer-key:request";
 const aad = "knowledge-graph-indexer-key:answer:" + value;
 const image = ["first", "second"];
-const seal = (nonce = value, context = purpose, providers: unknown = image) =>
-  JSON.stringify(encryptSecret(JSON.stringify({ value: nonce, providers }), context));
+function seal(nonce = value, context = purpose, providers: unknown = image) {
+  const sealed = encryptSecret(JSON.stringify({ value: nonce, providers }), context);
+  unlogged.add(sealed.ciphertext);
+  return JSON.stringify(sealed);
+}
 
 function request(url = path, method = "GET", pass = seal(), cookie = "") {
   const headers = new Headers({ cookie });
@@ -58,6 +65,7 @@ async function body(req: Request, status: number) {
   }
   const sealed = JSON.parse(text);
   expect(sealed).toEqual({ ciphertext: expect.any(String), iv: expect.any(String) });
+  unlogged.add(sealed.ciphertext);
   expect(() => decryptSecret(sealed, purpose)).toThrow();
   return JSON.parse(decryptSecret(sealed, aad));
 }

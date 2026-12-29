@@ -1,17 +1,19 @@
+import {
+  LLM_PROVIDER_ABI_VERSION,
+  clearActivatedLlmProviderDeclarationForPackage,
+  recordActivatedLlmProviderDeclaration,
+} from "@cinatra-ai/agents/llm-provider-policy";
+import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { afterEach, expect, it, vi } from "vitest";
+import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 
 const metadata = new Map<string, string>();
-const keys = new Map<string, () => Promise<string | null>>();
 /** The stored list of saved connections, by connection key. */
 let stored: unknown;
-let packageName: string | null = "package";
 let records = [["first"]];
-vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
+vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   buildKnownDefaultCapableProviders: () => ["first", "second", "other"],
-}));
-vi.mock("@/lib/llm-provider-surfaces", () => ({
-  getLlmProviderSurface: (id: string) => keys.has(id) ? { getConfiguredAPIKey: keys.get(id) } : null,
-  getLlmProviderSurfacePackageName: () => packageName,
 }));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async () => records,
@@ -30,19 +32,43 @@ const failed = /^The indexer key could not be read\.$/;
 const key = "pretend connector password";
 const selection = "connector_config:setup_provider_selection";
 const committed = "connector_config:llm_default_provider";
+const read = vi.fn(async (): Promise<string | null> => key);
+
+const declaring = new Set<string>();
+/** The package registers the surface of the provider, whose key is read by this function. */
+function registers(name: string, provider: string, read: () => Promise<string | null>) {
+  registerCapabilityProvider(LLM_PROVIDER_SURFACE_CAPABILITY, {
+    packageName: name, impl: { providerId: provider, getConfiguredAPIKey: read },
+  });
+}
+function declares(name: string, provider: string) {
+  declaring.add(name);
+  recordActivatedLlmProviderDeclaration(name, {
+    abiVersion: LLM_PROVIDER_ABI_VERSION, provider, defaultCapable: true, wizardEligible: true,
+    capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+    models: { default: "model", allowed: ["model"] },
+  });
+}
+/** The one owner of the provider: it registers the surface and declares the provider. */
+function connector(provider: string, read: () => Promise<string | null>) {
+  registers(`${provider} package`, provider, read);
+  declares(`${provider} package`, provider);
+}
 
 afterEach(() => {
-  keys.clear();
+  __resetCapabilityRegistry();
+  for (const name of declaring) clearActivatedLlmProviderDeclarationForPackage(name);
+  declaring.clear();
   metadata.clear();
   stored = undefined;
-  packageName = "package";
   records = [["first"]];
+  read.mockClear();
   vi.useRealTimers();
 });
 
 it("honors setup until a default is committed", async () => {
-  keys.set("first", async () => key);
-  keys.set("second", async () => null);
+  connector("first", async () => key);
+  connector("second", async () => null);
   metadata.set(selection, JSON.stringify("second"));
   expect(await readIndexerKey()).toEqual({ state: "absent", provider: "second" });
   metadata.set(committed, JSON.stringify("other"));
@@ -52,42 +78,55 @@ it("honors setup until a default is committed", async () => {
 });
 
 it("uses the first available key and distinguishes missing connections from unreadable ones", async () => {
-  keys.set("second", async () => null);
+  connector("second", async () => null);
   await expect(readIndexerKey()).rejects.toThrow(failed);
-  keys.set("first", async () => null);
+  connector("first", async () => null);
   expect((await readIndexerKey()).state).toBe("absent");
   stored = { first: [{ connectionId: "one" }] };
   await expect(readIndexerKey()).rejects.toThrow(failed);
-  keys.set("first", async () => { throw Error(key); });
+  connector("first", async () => { throw Error(key); });
   await expect(readIndexerKey()).rejects.toThrow(failed);
-  keys.set("second", async () => key);
+  connector("second", async () => key);
   await expect(readIndexerKey()).rejects.toThrow(failed);
-  keys.set("first", async () => null);
+  connector("first", async () => null);
   await expect(readIndexerKey()).rejects.toThrow(failed);
   // The saved record is gone, as after a disconnect. A registration that is left does not count.
   stored = { first: [] };
   expect((await readIndexerKey()).provider).toBe("second");
-  keys.set("first", async () => key);
+  connector("first", async () => key);
   expect((await readIndexerKey()).provider).toBe("first");
 });
 
-it.each<[string, string | null, string[][]]>([
-  ["no package", null, [["first"]]],
-  ["no install record", "package", []],
-  ["a record without keys", "package", [[]]],
-  ["one of two records without keys", "package", [["first"], []]],
-])("does not take a connection it cannot establish for a missing one: %s", async (_, name, rows) => {
-  keys.set("first", async () => null);
-  keys.set("second", async () => key);
+it.each<[string, () => void]>([
+  ["two packages register it", () => { registers("another package", "first", read); declares("first package", "first"); registers("first package", "first", read); }],
+  ["the owner registers it before another package", () => { connector("first", read); registers("another package", "first", read); }],
+  ["another package registers it than declares it", () => { registers("another package", "first", read); declares("first package", "first"); }],
+  ["two packages declare it", () => { connector("first", read); declares("another package", "first"); }],
+  ["no package declares it", () => registers("first package", "first", read)],
+])("reads no key of a provider without one owner: %s", async (_, arrange) => {
+  connector("second", async () => key);
+  arrange();
+  await expect(readIndexerKey()).rejects.toThrow(failed);
+  metadata.set(committed, JSON.stringify("first"));
+  await expect(readIndexerKey()).rejects.toThrow(failed);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each<[string, string[][]]>([
+  ["no install record", []],
+  ["a record without keys", [[]]],
+  ["one of two records without keys", [["first"], []]],
+])("does not take a connection it cannot establish for a missing one: %s", async (_, rows) => {
+  connector("first", async () => null);
+  connector("second", async () => key);
   expect((await readIndexerKey()).provider).toBe("second");
-  packageName = name;
   records = rows;
   await expect(readIndexerKey()).rejects.toThrow(failed);
 });
 
 it("asks for the connection under every key the connector declares", async () => {
-  keys.set("first", async () => null);
-  keys.set("second", async () => key);
+  connector("first", async () => null);
+  connector("second", async () => key);
   records = [["first", "also first"]];
   expect((await readIndexerKey()).provider).toBe("second");
   stored = { first: [], "also first": [{ connectionId: "one" }] };
@@ -98,8 +137,8 @@ it.each([
   ["the list", "damaged"], ["the list", []], ["the list", null],
   ["the records of a key", { first: "damaged" }], ["the records of a key", { first: null }], ["the records of a key", { first: {} }],
 ])("ends the search when %s cannot be read: %j", async (_, value) => {
-  keys.set("first", async () => null);
-  keys.set("second", async () => key);
+  connector("first", async () => null);
+  connector("second", async () => key);
   expect((await readIndexerKey()).provider).toBe("second");
   stored = value;
   await expect(readIndexerKey()).rejects.toThrow(failed);
@@ -109,7 +148,7 @@ it("reports a silent connector after ten seconds", async () => {
   await readIndexerKey().catch(() => {});
   vi.useFakeTimers();
   metadata.set(committed, JSON.stringify("first"));
-  keys.set("first", () => new Promise(() => {}));
+  connector("first", () => new Promise(() => {}));
   let ended = false;
   const result = expect(readIndexerKey().finally(() => { ended = true; })).rejects.toThrow(failed);
   await vi.advanceTimersByTimeAsync(9999);
@@ -119,10 +158,12 @@ it("reports a silent connector after ten seconds", async () => {
   await result;
 });
 
-it.each([committed, selection])("stops at a damaged %s", async name => {
-  keys.set("first", async () => key);
-  for (const raw of ["{", "null", '""', "false", "42", "[]", "{}"]) {
+it.each([committed, selection])("asks no connector with a damaged %s", async name => {
+  connector("first", read);
+  connector("second", read);
+  for (const raw of ["{", "null", '""', '"unknown"', "false", "42", "[]", "{}"]) {
     metadata.set(name, raw);
-    await expect(readIndexerKey()).rejects.toThrow(failed);
+    await expect(readIndexerKey(), raw).rejects.toThrow(failed);
   }
+  expect(read).not.toHaveBeenCalled();
 });
