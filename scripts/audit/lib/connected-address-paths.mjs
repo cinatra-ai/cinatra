@@ -194,6 +194,12 @@ function addressReader(sf, unwrap, keeping = joined) {
     return ts.isIdentifier(made) && made.text === "URL" ? e.arguments[0] : undefined;
   };
 
+  // A comparison of origins counts for what is written in place. A parameter is not followed to the arguments of
+  // its calls: one call's comparison says nothing about what another call passes.
+  const writtenHere = (symbol, decl) => ts.isParameter(decl)
+    ? [decl.initializer, ...(given.assigned.get(symbol) ?? [])]
+    : valuesOf(symbol, decl, []);
+
   /** The names that hold a URL: `url`, and what the file makes it from, as in `new URL(raw)`. */
   function* holders(expr, names) {
     if (!expr || typeof expr === "symbol" || expr.originOf) return;
@@ -207,7 +213,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     names.add(decl);
     yield e;
     if (!ts.isVariableDeclaration(decl) && !ts.isParameter(decl)) return;
-    for (const value of valuesOf(symbol, decl, [])) yield* holders(value, names);
+    for (const value of writtenHere(symbol, decl)) yield* holders(value, names);
   }
 
   /** The names whose origin a value is: `url.origin`, also under the names and forms that keep an origin. */
@@ -237,7 +243,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const decl = symbol?.valueDeclaration;
     if (!decl || names.has(decl)) return;
     names.add(decl);
-    for (const value of valuesOf(symbol, decl, [])) yield* originSources(value, names);
+    for (const value of writtenHere(symbol, decl)) yield* originSources(value, names);
   }
 
   /** The arguments that calls in this file pass to a parameter. */

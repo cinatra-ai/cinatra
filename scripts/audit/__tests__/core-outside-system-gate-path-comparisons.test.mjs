@@ -179,10 +179,26 @@ it.each([
   expect(paths(`const raw = other; ${guard} return raw.includes("/kites/");`)).toEqual(["/kites/"]);
 });
 
-it("a name compared with the origin and handed on by a function of the file is an address of that system", () => {
-  const outside = "function same(incoming, siteUrl) { return incoming === new URL(siteUrl).origin; }";
-  const body = 'const pasted = new URL(other); if (!same(pasted.origin, siteUrl)) return null; return pasted.pathname.startsWith("/kites/");';
-  expect(paths(body, outside)).toEqual(["/kites/"]);
+// Next stage: a comparison of origins is not carried through a call, so that one call's comparison says nothing
+// about what another call passes.
+const same = "function same(a, b) { return a.origin === b.origin; }";
+
+it.each([
+  ["an origin handed to a function that compares it", "function same(incoming, siteUrl) { return incoming === new URL(siteUrl).origin; }",
+    "const pasted = new URL(other); if (!same(pasted.origin, siteUrl)) return null; return pasted.pathname.startsWith(\"/kites/\");"],
+  ["a URL handed to a function that compares it", same,
+    "const pasted = new URL(other); if (!same(pasted, new URL(siteUrl))) return null; return pasted.pathname.startsWith(\"/kites/\");"],
+  ["a URL that only shares a helper with a call that compares an address", same,
+    "same(new URL(other), new URL(siteUrl)); const local = new URL(other); if (!same(local, new URL(other))) return null; " +
+    "return local.pathname.startsWith(\"/kites/\");"],
+])("a call carries no comparison: %s passes", (_, outside, body) => {
+  expect(paths(body, outside)).toEqual([]);
+});
+
+it("a comparison in a function counts for the names written there, a parameter among them", () => {
+  const source = "function open(pasted, siteUrl) { if (pasted.origin !== new URL(siteUrl).origin) return null; " +
+    "return pasted.pathname.startsWith(\"/kites/\"); }";
+  expect(found(check(source))).toEqual(["+ src/read.ts:1 open /kites/"]);
 });
 
 it("the text of a URL that is assigned later is an address of that system", () => {
