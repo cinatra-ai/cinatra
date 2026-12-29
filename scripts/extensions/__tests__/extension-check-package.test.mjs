@@ -16,6 +16,9 @@ import { runConformanceGate } from "../conformance-gate.mjs";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const PACKAGE_DIR = join(REPO_ROOT, "packages", "extensions", "check");
 const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8"));
+const submission = "src/submission-rules.mjs";
+const detector = "@secretlint/core";
+const detectorLoads = [detector, `${detector}/builtin`];
 
 const bytes = (text) => new TextEncoder().encode(text);
 const fileList = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: bytes(text) }));
@@ -61,7 +64,7 @@ function onDisk(files) {
 const rulesOf = (result) => result.findings.map((f) => f.rule).sort();
 
 /**
- * What `code` (the package file `rel`) loads that the package must not, read from
+ * What `code` (the package file `rel`, written with `/`) loads that the package must not, read from
  * its syntax tree: an import or re-export from outside the folder other than the
  * allowed Node modules, a dynamic `import()`, a `require()` of anything but the
  * parser, and every use of `createRequire` but the load of the parser.
@@ -71,7 +74,8 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
-  if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
+  if (rel === submission) for (const name of detectorLoads) allowed.add(name);
+  if (rel === "src/read-tarball.mjs") allowed.add("tar").add("node:zlib");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -84,6 +88,7 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
+      if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, submission)) refuse(node);
       if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
@@ -119,9 +124,9 @@ function forbiddenLoads(rel, code) {
 }
 
 describe("the extension check package stands alone", () => {
-  it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
+  it("imports no Node module for files, processes or network and keeps the tarball reader and the submission entry separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
-      .map(String)
+      .map((rel) => String(rel).replaceAll("\\", "/"))
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
@@ -132,6 +137,9 @@ describe("the extension check package stands alone", () => {
   });
 
   it.each([
+    ['import "./submission-rules.mjs";'],
+    ['export * from "./submission-rules.mjs";'],
+    ...detectorLoads.map((name) => [`import "${name}";`]),
     ['import fs from "node:fs";'],
     ['  import fs from "node:fs";'],
     ['\timport { readFileSync } from "fs";'],
@@ -176,13 +184,16 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("pins both parsers to the exact versions core installs", () => {
+  it("pins both parsers and the submission detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names.sort()).toEqual(["tar", "typescript"]);
+    expect(names.sort()).toEqual([detector, "tar", "typescript"]);
     for (const name of names) {
       const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
       expect(manifest.dependencies[name]).toBe(installed);
     }
+    expect(manifest.exports["./submission"]).toBe(`./${submission}`);
+    for (const name of detectorLoads) expect(forbiddenLoads(submission, `import "${name}";`)).toEqual([]);
+    expect(forbiddenLoads(submission, `import "${detector}/testing";`)).not.toEqual([]);
   });
 
   it("writes in the values of the SDK sources", () => {

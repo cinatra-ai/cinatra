@@ -34,15 +34,21 @@ describe("reading a package tarball", () => {
   it("strips package/, sorts by code unit and preserves binary and empty files", async () => {
     const input = archive(file("package/a", [0, 255]), good, file("package/Z", "z"));
     expect(await readPackageTarball(input)).toEqual([
-      { path: "Z", bytes: Uint8Array.of(122) },
-      { path: "a", bytes: Uint8Array.of(0, 255) },
-      { path: "ok", bytes: new Uint8Array() },
+      { path: "Z", bytes: Buffer.of(122) },
+      { path: "a", bytes: Buffer.of(0, 255) },
+      { path: "ok", bytes: Buffer.alloc(0) },
     ]);
+  });
+
+  it("gives the files in the form the submission check takes", async () => {
+    const { checkSubmissionFiles } = await import("../../../packages/extensions/check/src/submission-rules.mjs");
+    const files = await readPackageTarball(archive(good, file("package/package.json", JSON.stringify({ scripts: { install: "run" } }))));
+    expect((await checkSubmissionFiles(files)).findings).toMatchObject([{ rule: "install.lifecycle-script", file: "package.json" }]);
   });
 
   it("accepts explicit folders before or after their contents and omits them", async () => {
     const input = archive(folder("package/"), header("package/src/a"), folder("package/src"), folder("package/empty/"));
-    expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: new Uint8Array() }]);
+    expect(await readPackageTarball(input)).toEqual([{ path: "src/a", bytes: Buffer.alloc(0) }]);
   });
 
   it("gives the same result twice", async () => {

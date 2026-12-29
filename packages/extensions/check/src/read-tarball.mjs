@@ -134,7 +134,7 @@ async function scan(input, collect) {
     const path = checkPath(name, directory, seen, parents);
     if (!directory) fileCount++;
     if (collect && !directory) {
-      const bytes = new Uint8Array(size);
+      const bytes = Buffer.alloc(size);
       let offset = 0;
       entry.on("data", (chunk) => {
         bytes.set(chunk, offset);
