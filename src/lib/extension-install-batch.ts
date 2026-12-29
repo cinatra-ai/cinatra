@@ -775,6 +775,10 @@ export type RowScopedCompensationMember = {
  *
  * `actor` is the AUDIT envelope only — targeting is ledger-derived.
  */
+/** The journal namespace of the default row's installs. A copy beside it writes its
+ *  entries under its own version (cinatra#8353). */
+const DEFAULT_JOURNAL_NAMESPACE = "0.0.0";
+
 async function defaultUninstallMemberRowScoped(
   member: RowScopedCompensationMember,
   actor: Actor,
@@ -838,11 +842,11 @@ async function defaultUninstallMemberRowScoped(
     // Best-effort terminalize the member's install-op journal so it can never be
     // mistaken for a live anchor. Never the op of a copy beside it (cinatra#8353).
     try {
-      const { readInstallOp, advanceInstallOpPhase } = await import(
+      const { readInstallOpForVersion, advanceInstallOpPhase } = await import(
         "@/lib/extension-install-ops"
       );
-      const op = await readInstallOp(member.packageName, scope);
-      if (op && !op.ofCopy && op.phase !== "rolled_back") {
+      const op = await readInstallOpForVersion(member.packageName, scope, DEFAULT_JOURNAL_NAMESPACE);
+      if (op && op.phase !== "rolled_back") {
         await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" });
       }
     } catch (err) {
@@ -941,7 +945,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
   const { planDependencyInstall, defaultOrgPlatformChain } = await import(
     "@/lib/extension-dependency-plan"
   );
-  const { readInstallOp } = await import("@/lib/extension-install-ops");
+  const { readInstallOpForVersion } = await import("@/lib/extension-install-ops");
   const batchOps = await import("@/lib/extension-install-batch-ops");
   const { parseManifestDependencyEdges } = await import(
     "@cinatra-ai/extensions/manifest-dependencies"
@@ -1165,7 +1169,8 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const v = (row.source as { version?: string } | null)?.version;
       return { present: true, ...(v ? { version: v } : {}) };
     },
-    readInstallOp: (pkg, orgId) => readInstallOp(pkg, orgId),
+    // The default's own entry only, as readLiveRowVersion reads the default row only.
+    readInstallOp: (pkg, orgId) => readInstallOpForVersion(pkg, orgId, DEFAULT_JOURNAL_NAMESPACE),
     ledger: {
       begin: (i) => batchOps.beginInstallBatch(i),
       setPhase: (id, phase) => batchOps.setInstallBatchPhase(id, phase),

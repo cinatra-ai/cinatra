@@ -23,7 +23,7 @@ type Row = {
 
 const { store, pipeline, journal, agent } = vi.hoisted(() => ({
   agent: { runs: 0 },
-  journal: { readInstallOp: vi.fn(), advanceInstallOpPhase: vi.fn() },
+  journal: { ops: [] as Array<{ version: string; installOpId: string; phase: string }>, advanceInstallOpPhase: vi.fn() },
   store: { rows: [] as Row[] },
   pipeline: vi.fn(),
 }));
@@ -70,7 +70,18 @@ vi.mock("@/lib/extension-install-pipeline", () => ({
   installExtensionFromRegistry: pipeline,
   makeDefaultInstallPipelineDeps: async () => ({}),
 }));
-vi.mock("@/lib/extension-install-ops", async (original) => ({ ...(await original<object>()), ...journal }));
+// The journal in memory, with the two readings of the real one: finished entries
+// first and the default's namespace first among them, or one namespace only.
+vi.mock("@/lib/extension-install-ops", async (original) => ({
+  ...(await original<object>()),
+  advanceInstallOpPhase: journal.advanceInstallOpPhase,
+  readInstallOp: async () => {
+    const finished = journal.ops.filter((op) => op.phase === "finalized");
+    return finished.find((op) => op.version === "0.0.0") ?? finished.at(-1) ?? journal.ops.at(-1) ?? null;
+  },
+  readInstallOpForVersion: async (_name: string, _place: string | null, version: string) =>
+    journal.ops.filter((op) => op.version === version).at(-1) ?? null,
+}));
 vi.mock("@cinatra-ai/agents", () => ({
   withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
   readAgentTemplateByPackageName: async () => (agent.runs > 0 ? { id: "template" } : null),
@@ -142,6 +153,7 @@ const install = (kind: string, version: string) => extensionRegistry.install(kin
 beforeEach(() => {
   vi.clearAllMocks();
   agent.runs = 0;
+  journal.ops = [];
   setExtensionCapabilityTeardownHook(teardown);
   handler.install.mockResolvedValue(undefined);
   handler.update.mockResolvedValue(undefined);
@@ -309,20 +321,65 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     expect(defaults()).toMatchObject([{ version: "0.9.0", status: "active", ...ORGANIZATION }]);
   });
 
+  const copyOp = { version: "0.9.0", installOpId: "copy-op", phase: "finalized" };
+  const defaultOp = { version: "0.0.0", installOpId: "op", phase: "finalized" };
   it.each([
-    { of: "a copy", op: { installOpId: "copy-op", phase: "finalized", digest: "c", ofCopy: true }, marked: [] },
-    { of: "the default", op: { installOpId: "op", phase: "finalized", digest: "d" }, marked: [{ installOpId: "op", phase: "rolled_back" }] },
-  ])("the undo of an install in several steps, journal entry of $of: removes the default it made and marks only the default's entry", async ({ op, marked }) => {
+    { of: "a copy only", ops: [copyOp], marked: [] },
+    { of: "the default and a copy", ops: [defaultOp, copyOp], marked: [{ installOpId: "op", phase: "rolled_back" }] },
+    { of: "a finished copy and an unfinished default", ops: [copyOp, { ...defaultOp, phase: "failed" }], marked: [{ installOpId: "op", phase: "rolled_back" }] },
+  ])("the undo of an install in several steps, journal entries of $of: removes the default it made and marks only the default's entry", async ({ ops, marked }) => {
     const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
     const deps = await makeDefaultInstallBatchSagaDeps();
     given("agent", "live", "live");
-    journal.readInstallOp.mockResolvedValue(op);
+    journal.ops = ops;
     await deps.uninstallMemberRowScoped(
       { typeId: "agent", packageName: PACKAGE, version: "1.0.0", scopeOrgId: "org-1", createdRowIds: ["default"] },
       actor,
     );
     expect(store.rows).toEqual([row("copy", "0.9.0", "agent", "live")]);
     expect(journal.advanceInstallOpPhase.mock.calls.map(([change]) => change)).toEqual(marked);
+  });
+
+  // The whole install in several steps with its real readings of rows and journal.
+  // Doubles: the plan, the installation of a step, and the ledger that is read here.
+  it.each([
+    { left: "only a copy", def: "missing" as const, ops: [copyOp], before: { present: false }, step: {} },
+    { left: "the default and a copy", def: "live" as const, ops: [defaultOp, copyOp], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "finalized" }, step: { installOpId: "op" } },
+    { left: "a finished copy and an unfinished default", def: "live" as const, ops: [copyOp, { ...defaultOp, phase: "failed" }], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "failed" }, step: { installOpId: "op" } },
+  ])("an install in several steps writes the default's state and journal entry to its ledger, never a copy's: $left", async ({ def, ops, before, step }) => {
+    const { makeDefaultInstallBatchSagaDeps, installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+    given("agent", def, "live");
+    journal.ops = ops;
+    const own = { organizationId: "org-1", ownerLevel: "organization" as const, ownerId: "org-1" };
+    const member = (packageName: string) => ({ packageName, version: "1.0.0", typeId: "agent" as const, action: "install" as const, alreadyInstalled: false, requestedBy: [], rowOwnership: own });
+    const members: Array<Record<string, unknown>> = [];
+    const batch = { batchId: "b", rootPackage: "@acme/root", orgId: "org-1", phase: "installing", members, createdAt: "", updatedAt: "" } as never;
+    const written: Array<Record<string, unknown>> = [];
+    await installExtensionWithDependencies({ packageName: "@acme/root", version: "1.0.0", actor }, {
+      ...(await makeDefaultInstallBatchSagaDeps()),
+      isGatekeptInstallEnabled: () => false,
+      withGlobalLifecycleLock: async (run) => run(),
+      withSagaOwnedFanout: async (_root, run) => run(),
+      withPackageInstallLock: async (_name, run) => run(),
+      triggerAgentRuntimeReload: async () => ({ ok: true }) as never,
+      agentRuntimeNotLoaded: async () => null,
+      plan: async () => ({ ordered: [member(PACKAGE), member("@acme/root")], root: { packageName: "@acme/root", version: "1.0.0" }, source: "manifest-walk", memberKinds: new Map() }) as never,
+      installMember: async () => undefined,
+      ledger: {
+        begin: async (input) => {
+          members.push(...(input.members as never[]));
+          return batch;
+        },
+        setPhase: async () => batch,
+        updateMember: async (_id, name, patch) => {
+          if (name === PACKAGE && patch.status === "installed") written.push(patch as Record<string, unknown>);
+          return batch;
+        },
+        listActive: async () => [],
+      },
+    });
+    expect(members.find((m) => m.packageName === PACKAGE)!.preState).toEqual(before);
+    expect(written).toEqual([{ status: "installed", ...step }]);
   });
 
   it("an install in several steps reads the default for its state before, never a copy", async () => {

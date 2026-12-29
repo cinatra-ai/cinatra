@@ -628,18 +628,20 @@ describe.skipIf(!HAS_DB)("cinatra#8353 — a copy beside the default row", () =>
     expect(await rawRowById(def)).toMatchObject({ version: "0.9.0", is_default: true });
   });
 
-  it("the journal names the default's finished entry, also when a copy finished before and after it", async () => {
+  it("an install in several steps reads the default's journal entry only, also when a copy finished before and after it", async () => {
     const ops = await import("@/lib/extension-install-ops");
+    const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+    const { readInstallOp } = await makeDefaultInstallBatchSagaDeps();
     const finish = async (name: string, version?: string) => {
       const installOpId = `${name}-${randomUUID().slice(0, 12)}`;
       await ops.beginInstallOp({ installOpId, packageName: PKG, orgId: ORG_A, digest: name, ...(version ? { version } : {}) });
       await ops.finalizeInstallOp(installOpId);
       return installOpId;
     };
-    const copy = await finish("copy", "0.9.0");
-    expect(await ops.readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: copy, digest: "copy", ofCopy: true });
+    await finish("copy", "0.9.0");
+    expect(await readInstallOp(PKG, ORG_A)).toBeNull();
     const byDefault = await finish("default");
     await finish("later-copy", "2.0.0");
-    expect(await ops.readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: byDefault, digest: "default" });
+    expect(await readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: byDefault, digest: "default" });
   });
 });

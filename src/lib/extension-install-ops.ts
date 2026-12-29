@@ -505,7 +505,7 @@ export async function readInstallOp(
   packageName: string,
   orgId: string | null,
   deps?: InstallOpsDeps,
-): Promise<{ phase: InstallOpPhase; installOpId: string; digest: string | null; ofCopy?: true } | null> {
+): Promise<{ phase: InstallOpPhase; installOpId: string; digest: string | null } | null> {
   const { query, schema } = await resolveDeps(deps);
   const table = qualifiedTable(schema);
   const { clause, value } = orgClause(orgId, 2);
@@ -528,13 +528,7 @@ export async function readInstallOp(
   );
   const row = rows[0] ?? null;
   return row
-    ? {
-        phase: row.phase as InstallOpPhase,
-        installOpId: row.install_op_id,
-        digest: row.digest,
-        // Another namespace than the default's: the op of a copy beside it.
-        ...(row.version === "0.0.0" ? {} : { ofCopy: true as const }),
-      }
+    ? { phase: row.phase as InstallOpPhase, installOpId: row.install_op_id, digest: row.digest }
     : null;
 }
 
