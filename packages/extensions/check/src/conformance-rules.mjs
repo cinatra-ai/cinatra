@@ -39,7 +39,7 @@ import {
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
 import { contextSlotProblemsInFlow } from "./context-slots.mjs";
-import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
+import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 
 /**
  * Does the declared SDK ABI range ADMIT the host ABI? (cinatra#5131)
@@ -339,6 +339,9 @@ export const RULE_DAYS = Object.freeze({
     "flow.environment-placeholder",
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
+  ],
+  "2026-12-30": [
+    "flow.model-step-not-read",
   ],
 });
 
@@ -1752,6 +1755,7 @@ export function programFileInAgentFindings(pkg, shipped) {
 
 /** The rules of a flow document the app refuses at an installation, by the code it shows (./agent-flow.mjs). */
 export const AGENT_FLOW_RULES = Object.freeze({
+  "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
@@ -1780,7 +1784,11 @@ export function agentFlowFindings(pkg, files, readText) {
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    return [...environmentPlaceholderFindings([text, document], String(pkg.name)), ...authoredCatchFindings(document)].map((f) => ({
+    return [
+      ...modelStepPlaceFindings(document),
+      ...environmentPlaceholderFindings([text, document], String(pkg.name)),
+      ...authoredCatchFindings(document),
+    ].map((f) => ({
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));

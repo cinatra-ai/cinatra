@@ -15,7 +15,8 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const NAME = "@example-org/made-up-agent";
 const PLACEHOLDER = "flow.environment-placeholder";
 const CATCH = "flow.catch-node-or-reserved-name";
-const CODES = { "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
+const MODEL = "flow.model-step-not-read";
+const CODES = { "OAS-RUNTIME-016": MODEL, "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
 
 const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "{{ topic }}" }, inputs: [], outputs: [], ...more });
 const flow = (components = {}, more = {}) => ({
@@ -38,6 +39,12 @@ const flow = (components = {}, more = {}) => ({
   },
   ...more,
 });
+
+const REFS = "$.$referenced_components";
+const model = (more = {}) => step({ id: "write", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", ...more });
+/** The flow with an agent step whose agent holds these tools. */
+const withAgent = (tools, components = {}) =>
+  flow({ ask: { component_type: "AgentNode", id: "ask", agent: { component_type: "Agent", id: "helper", tools } }, ...components }, { nodes: [{ $component_ref: "start" }, { $component_ref: "ask" }, { $component_ref: "end" }] });
 
 const roots = [];
 afterEach(() => {
@@ -76,7 +83,26 @@ const CASES = [
   ["a reserved name", flow({ cinatra_optional_x: step({ id: "x" }) }), [[CATCH, "$.$referenced_components.cinatra_optional_x"]]],
   ["two reserved components", flow({ call: step({ id: "cinatra_optional_call" }), cinatra_optional_x: step({ id: "x" }) }), [[CATCH, "$.$referenced_components.call"], [CATCH, "$.$referenced_components.cinatra_optional_x"]]],
   ["a catch node inside the flow of a step", flow({ inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [{ component_type: "CatchExceptionNode", id: "deep" }] } } }), [[CATCH, "$.$referenced_components.inner.subflow.nodes[0]"]]],
+  ["a model step written in place among the flow's nodes", flow({}, { nodes: [{ $component_ref: "start" }, model(), { $component_ref: "end" }] }), [[MODEL, "$.nodes[1]"]]],
+  ["a model step among the tools of an agent", withAgent([model()]), [[MODEL, `${REFS}.ask.agent.tools[0]`]]],
+  ["a model step in the flow of a tool that an agent refers to", withAgent([{ $component_ref: "lookup" }], { lookup: { component_type: "FlowTool", id: "lookup", flow: { component_type: "Flow", id: "sub", nodes: [model()] } } }), [[MODEL, `${REFS}.lookup.flow.nodes[0]`]]],
+  ["a model step in place whose id a step of the run carries too", flow({ call: model() }, { nodes: [{ $component_ref: "start" }, { $component_ref: "call" }, model()] }), [[MODEL, "$.nodes[2]"]]],
+  ["a model step in place whose url has a query", flow({}, { nodes: [model({ url: "/api/llm-bridge/?a=1" })] }), [[MODEL, "$.nodes[0]"]]],
+  ["a model step in place whose url has a fragment", flow({}, { nodes: [model({ url: "/api/llm-bridge#a" })] }), [[MODEL, "$.nodes[0]"]]],
+  ["a model step in place beside a placeholder and a reserved name", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }, { nodes: [model()] }), [[MODEL, "$.nodes[0]"], [PLACEHOLDER, undefined], [CATCH, `${REFS}.call`]]],
   ["both rules", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
+];
+
+/** Flows whose model steps the run reads, and objects that are no model step of a run. */
+const READ_OR_NO_STEP = [
+  ["model steps where the run reads them", flow({
+    call: model(),
+    inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [{ $component_ref: "deep" }], $referenced_components: { deep: model({ id: "deep" }) } } },
+    both: { component_type: "ParallelFlowNode", id: "both", subflows: [{ component_type: "Flow", id: "side", nodes: [{ $component_ref: "wide" }], $referenced_components: { wide: model({ id: "wide" }) } }] },
+  }, { nodes: [{ $component_ref: "start" }, { $component_ref: "call" }, { $component_ref: "inner" }, { $component_ref: "both" }, { $component_ref: "end" }] })],
+  ["a model step among the tools of an agent that no step refers to", flow({ unused: { component_type: "Agent", id: "unused", tools: [model()] } })],
+  ["an object in a payload that looks like a model step", flow({ call: step({ data: { nodes: [model()] } }) })],
+  ["a step in place that calls another address", flow({}, { nodes: [step({ url: "/api/llm-bridge/status" })] })],
 ];
 
 describe("what an installation refuses in a flow is a warning of the check", () => {
@@ -116,6 +142,7 @@ describe("what an installation refuses in a flow is a warning of the check", () 
     ["a sound flow with the base URL and a template input", pack(flow())],
     ["an object in a payload that looks like a catch node", pack(flow({ call: step({ data: { component_type: "CatchExceptionNode", id: "cinatra_optional_x" } }) }))],
     ["the reserved word later in a name", pack(flow({ call: step({ id: "my_cinatra_optional_x" }) }))],
+    ...READ_OR_NO_STEP.map(([name, oas]) => [name, pack(oas)]),
     ["a package of another kind", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { kind: "skill" })],
     ["a document at another path", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { rel: "cinatra/other.json" })],
     ["a document that does not parse", pack("{ \"a\": ")],
@@ -123,5 +150,17 @@ describe("what an installation refuses in a flow is a warning of the check", () 
   ])("nothing for %s", (_, files) => {
     expect(fromList(files)).toEqual([]);
     expect(fromGate(files)).toEqual([]);
+  });
+
+  it.each(READ_OR_NO_STEP)("the installation is silent too for %s", (_, oas) => {
+    expect(scanOasForInstallFindings(oas).filter((f) => f.code in CODES)).toEqual([]);
+  });
+
+  it("says what the run does with the step, and whose declaration would answer when another step carries its id", () => {
+    const detail = (oas) => fromList(pack(oas)).map((f) => f.detail).join("\n");
+    const inPlace = { nodes: [{ $component_ref: "call" }, model()] };
+    // red-first-expect: expected '' to contain
+    expect(detail(flow({}, inPlace))).toContain("Its calls are refused at run time (step_tool_step_unknown).");
+    expect(detail(flow({ call: model() }, inPlace))).toContain(`Its id is also carried by the step at ${REFS}.call`);
   });
 });
