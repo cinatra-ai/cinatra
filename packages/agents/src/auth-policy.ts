@@ -500,6 +500,8 @@ function matchSkillAccessToken(
  *   - organization           → owner {organization, org}, orgId = the skill's REAL
  *                              owning org (`resource.organizationId`), so a
  *                              cross-org org-skill fails the ceiling's org floor.
+ *   - policy names the
+ *     actor's organization   → orgId = that organization, whatever the label says.
  *   - team | workspace       → owner {tier, ownerId}.
  *   - project                → projectId = ownerId (the project id); no owner element.
  *   - personal | agent | ⊥   → owner {user, ownerId} (personal clamps to user tier).
@@ -519,7 +521,10 @@ function skillResourceToCeilingFacets(
   if (level === "system") {
     return { orgId: null, owner: null, projectId: null };
   }
-  const orgId = resource.organizationId ?? actor.organizationId ?? null;
+  // A policy that names the run's organization shares the skill there. The
+  // label holds no organization id for such a skill (cinatra#8305).
+  const namesOwn = Boolean(actor.organizationId) && resource.policy?.includes(`org:${actor.organizationId}`);
+  const orgId = (namesOwn ? actor.organizationId : resource.organizationId) ?? actor.organizationId ?? null;
   if (level === "project") {
     return { orgId, owner: null, projectId: resource.ownerId ?? null };
   }
