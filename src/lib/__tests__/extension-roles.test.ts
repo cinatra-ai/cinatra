@@ -49,4 +49,8 @@ describe("extension-roles — optional-surface role resolution", () => {
       resolveExtensionRole("artifact-fixture-unclaimed" as Parameters<typeof resolveExtensionRole>[0]),
     ).toBeUndefined();
   });
+
+  it("offers no call that requires a role", async () => {
+    expect(await import("@/lib/extension-roles")).not.toHaveProperty("requireExtensionRole");
+  });
 });

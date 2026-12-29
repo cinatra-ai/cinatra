@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import {
   scanInstanceCoupling,
@@ -56,6 +56,7 @@ describe("core-extension-instance-coupling-ban gate", () => {
     // the whole baseline is now EMPTY) and the file is gone (cinatra#4862).
     // The string/path-literal shapes themselves stay counted via a synthetic
     // fixture.
+    expect(existsSync(join(REPO_ROOT, "src/lib/blog/generation.ts"))).toBe(false);
 
     const root = mkdtempSync(join(tmpdir(), "instance-gate-literal-shapes-"));
     try {

@@ -108,6 +108,10 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
     expect(resolveYouTubeConnectionClient()).toBeNull();
   });
 
+  it("offers no WordPress content client", async () => {
+    expect(await import("@/lib/connector-client-providers")).not.toHaveProperty("requireWordPressContentClient");
+  });
+
   it("require*() FAILS LOUD naming the catalog-derived owner when the capability is unresolved", () => {
     expect(() => requireWordPressInstanceAdmin()).toThrow(
       /wordpress-mcp" unavailable[\s\S]*wordpress-mcp-connector/,
