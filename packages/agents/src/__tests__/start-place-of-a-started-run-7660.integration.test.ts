@@ -64,11 +64,13 @@ const TEAM_PLACE = PLACES[2].stored;
 let db: Client;
 let templateId: string;
 
-const placeOf = async (id: string) => {
-  const { rows } = await db.query(`SELECT launch_scope_anchor FROM "${SCHEMA}"."agent_runs" WHERE id = $1`, [id]);
+const readLaunch = async (id: string) => {
+  const { rows } = await db.query(`SELECT launch_producer, launch_scope_anchor FROM "${SCHEMA}"."agent_runs" WHERE id = $1`, [id]);
   expect(rows).toHaveLength(1);
-  return rows[0].launch_scope_anchor as unknown;
+  return rows[0] as { launch_producer: string; launch_scope_anchor: unknown };
 };
+
+const placeOf = async (id: string) => (await readLaunch(id)).launch_scope_anchor;
 
 /** A run that is already there, of this organization and with this start place. */
 async function startingRun(place: unknown, orgId = ORG): Promise<string> {
@@ -152,7 +154,10 @@ describe.skipIf(!hasDb)("the start place of a run, on a real database (cinatra#7
       const template = await readAgentTemplateById(templateId);
       const answer = await createAndTriggerRunWithContext(PERSON, ORG, template!, launchScopeAnchorForScope(scope, PERSON));
       if (!answer.ok) throw new Error(answer.error);
-      expect(await placeOf(answer.runId)).toEqual(stored);
+      expect(await readLaunch(answer.runId)).toEqual({
+        launch_producer: "run_page_create_and_trigger",
+        launch_scope_anchor: stored,
+      });
     });
 
     it.each(BY_A_RUN)("%s: a run started by a run stores it too, and is found at its address", async (producer, field) => {
@@ -161,7 +166,8 @@ describe.skipIf(!hasDb)("the start place of a run, on a real database (cinatra#7
       expect(place).toEqual(stored);
       const path = canonicalRunPath({ agentPackageName: PACKAGE, instanceId: id, anchor: parseLaunchScopeAnchor(place) });
       expect(path).toBe(`${base}/agents/test-7660/agent/${id}`);
-      // The page behind the address reads this run from it.
+      // A personal run has a page of its own; the page behind the other addresses reads this run from them.
+      if (scope.kind === "personal") return;
       const segments = path.slice(`${base}/agents/`.length).split("/");
       expect(resolveScopedAgentRoute(segments)).toMatchObject({ kind: "instance", instanceId: id });
     });

@@ -23,6 +23,7 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -132,16 +133,78 @@ const START_PLACES: Record<string, StartPlace> = {
   agent_builder_in_process: { open: OUTSIDE_ANY_PLACE },
 };
 
+// The producer and anchor must be asserted on the same row.
+function assertsStartPlace(source: string, key: string): boolean {
+  const file = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest);
+
+  function matchesRow(row: ts.Expression): boolean {
+    if (!ts.isObjectLiteralExpression(row)) return false;
+    const fields = row.properties.filter(ts.isPropertyAssignment);
+    const producer = fields.find((field) => ["launch_producer", "launchProducer"].includes(field.name.getText(file)));
+    return !!producer && ts.isStringLiteral(producer.initializer) && producer.initializer.text === key &&
+      fields.some((field) => ["launch_scope_anchor", "launchScopeAnchor"].includes(field.name.getText(file)));
+  }
+
+  function visit(node: ts.Node): true | undefined {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const { expression, name } = node.expression;
+      const expected = node.arguments[0];
+      if (
+        expected && (name.text === "toEqual" || name.text === "toMatchObject") &&
+        ts.isCallExpression(expression) && expression.expression.getText(file) === "expect"
+      ) {
+        const rows = ts.isArrayLiteralExpression(expected) ? expected.elements : [expected];
+        if (rows.some(matchesRow)) return true;
+      }
+    }
+    return ts.forEachChild(node, visit);
+  }
+  return visit(file) ?? false;
+}
+
+function checkStartPlace(key: string, place: StartPlace) {
+  if (place.open !== undefined) expect(place.open.trim().length, `${key} is open without a reason`).toBeGreaterThan(20);
+  if (!("from" in place)) {
+    expect(place, `${key} missing source`).not.toHaveProperty("test");
+    return;
+  }
+  expect(place.from.trim(), `${key} missing source`).not.toBe("");
+  expect(place.test).toMatch(/\.integration\.test\.ts$/);
+  expect(assertsStartPlace(read(place.test), key), `${place.test} missing start place assertion for ${key}`).toBe(true);
+}
+
 describe("the run-producer inventory", () => {
   // red-first-pin: says for every producer where the start place comes from, or names it as open
   it("says for every producer where the start place comes from, or names it as open", () => {
     expect(Object.keys(START_PLACES).sort()).toEqual(RUN_PRODUCERS.map((p) => p.key).sort());
-    for (const [key, place] of Object.entries(START_PLACES)) {
-      if (place.open !== undefined) expect(place.open.length, `${key} is open without a reason`).toBeGreaterThan(20);
-      if (!("from" in place)) continue;
-      // A test that is not there fails the read.
-      expect(executable(read(place.test)), `${place.test} is not about the start place`).toMatch(/launch_?scope_?anchor/i);
-    }
+    for (const [key, place] of Object.entries(START_PLACES)) checkStartPlace(key, place);
+  });
+
+  it.each(["", "  "])("rejects a blank source %j", (from) => {
+    expect(() => checkStartPlace("run_page_create_and_trigger", { from, test: STARTED_RUN_TEST }))
+      .toThrow("missing source");
+  });
+
+  it("requires a source when an open producer also lists a test", () => {
+    const place = { open: OUTSIDE_ANY_PLACE, test: STARTED_RUN_TEST };
+    expect(() => checkStartPlace("run_page_create_and_trigger", place)).toThrow("missing source");
+  });
+
+  it("rejects a test for another producer", () => {
+    expect(() => checkStartPlace("lifecycle_repair", { from: "the repaired run", test: STARTED_RUN_TEST }))
+      .toThrow("missing start place assertion");
+  });
+
+  it("requires both fields on the same expected row", () => {
+    const source = `expect(rows).toEqual([
+      { launch_producer: "lifecycle_repair" },
+      { launch_producer: "chat_or_widget_dispatch", launch_scope_anchor: place },
+    ])`;
+    expect(assertsStartPlace(source, "lifecycle_repair")).toBe(false);
+  });
+
+  it("rejects a padded blank reason", () => {
+    expect(() => checkStartPlace("registry_run_action", { open: " ".repeat(21) })).toThrow("without a reason");
   });
 
   it("names every producer exactly once", () => {

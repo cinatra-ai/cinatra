@@ -166,8 +166,8 @@ it.each([undefined, "", "cinatra", "cinatra_x2928_other"])("refuses to run with 
 
 describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)", () => {
   beforeAll(async () => {
-    await new Promise<void>((ready) => runtime.listen(0, "127.0.0.1", ready));
-    vi.stubEnv("WAYFLOW_BASE_URL", `http://127.0.0.1:${(runtime.address() as AddressInfo).port}`);
+    await new Promise<void>((ready) => runtime.listen(0, "localhost", ready));
+    vi.stubEnv("WAYFLOW_BASE_URL", `http://localhost:${(runtime.address() as AddressInfo).port}`);
     db = new Client({ connectionString: DB_URL });
     await db.connect();
     await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
