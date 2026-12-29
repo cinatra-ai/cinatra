@@ -23,17 +23,20 @@
  */
 import "server-only";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type { ExtensionMcpToolConfig } from "@cinatra-ai/sdk-extensions/mcp-contract";
 import * as auditModule from "@/lib/authz/audit";
 import * as augmentModule from "@/lib/authz/inventory-augment";
+import * as pendingCallStoreModule from "@/lib/connector-instance-pending-call-store";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime-server";
 import {
   mcpRequestContextStorage,
   type McpRequestContext,
 } from "../../../packages/mcp-server/src/request-context";
-import type { CapabilityPlan } from "../../../packages/mcp-server/src/capability-plan";
+import { coreDelegatedChatAdmissionRecords, type CapabilityPlan } from "../../../packages/mcp-server/src/capability-plan";
+import { createDelegatedChatAdmissionSnapshot } from "../../../packages/mcp-server/src/delegated-chat-admission";
 import {
   planExtensionToolDiscovery,
   type ResolveEdgeBoundExtensionDeps,
@@ -170,7 +173,6 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(built.handled).toEqual([TOOL]);
   });
 
-  // red-first-expect: to be 'served'
   it("decides a tool of the host by what its registration states, not by its name", async () => {
     const hostTool = "agent_source_publish";
     const build = async (config: ExtensionMcpToolConfig) => {
@@ -204,6 +206,128 @@ describe("the runtime server hands the boundary the outward declaration of the p
     const statesNot = await build({ title: hostTool, description: hostTool, outward: "none" });
     expect(statesNot.result.content?.[0]?.text).toBe("served");
     expect(statesNot.handled).toEqual([hostTool]);
+  });
+
+  // cinatra#6324: the transport wrapper is the road of the model's own chat
+  // calls. A provider's hosted MCP road hands an error answer back apart from
+  // the call's output, so the held call's answer is an ordinary one.
+  it("holds a declared tool in a chat request: the handler does not run and the answer is the pending call, not an error", async () => {
+    const parkedId = `cipc_${"a".repeat(32)}`;
+    const park = vi.spyOn(pendingCallStoreModule, "parkPendingToolCall").mockResolvedValue({
+      outcome: "parked", id: parkedId, expiresAt: "2099-01-01T00:00:00.000Z", reused: false, argsHash: "b".repeat(64), argsBytes: 2,
+    });
+    const name = "agent_creation_request_edit";
+    const handled: string[] = [];
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-hold-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          name, { title: name, description: name, inputSchema: { id: z.string() }, outward: {} },
+          async () => { handled.push(name); return { content: [] }; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[name]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+    const callInChat = async () =>
+      (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+
+    const result = await callInChat();
+    expect(handled).toEqual([]);
+    expect(park).toHaveBeenCalledTimes(1);
+    expect(park.mock.calls[0]![0]).toMatchObject({
+      toolName: name, args: { id: "acr_1" }, surface: "chat", userId: "user-1", orgId: "org-1",
+    });
+    expect(result.content?.[0]?.text).toMatch(new RegExp(`^pending_confirmation: .*pending call ${parkedId} `));
+    expect(result.isError).toBeUndefined();
+
+    // A call that could not be parked is refused, and stays an error.
+    park.mockResolvedValue({ outcome: "args_too_large" } as never);
+    const refused = await callInChat();
+    expect(refused.isError).toBe(true);
+    expect(refused.content?.[0]?.text).toContain("could not be prepared");
+    expect(handled).toEqual([]);
+  });
+
+  // The SDK calls the handler of a tool without an input schema with one value only, and that value is not the
+  // tool's arguments. Such a tool takes none, so its pending call keeps an empty record.
+  it("parks a chat call of a tool registered without an input schema with no arguments", async () => {
+    const park = vi.spyOn(pendingCallStoreModule, "parkPendingToolCall").mockResolvedValue({
+      outcome: "parked", id: `cipc_${"a".repeat(32)}`, expiresAt: "2099-01-01T00:00:00.000Z", reused: false,
+      argsHash: "b".repeat(64), argsBytes: 2,
+    });
+    const name = "agent_creation_request_edit";
+    const handled: string[] = [];
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-no-schema-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          name, { title: name, description: name, outward: {} }, async () => { handled.push(name); return { content: [] }; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[name]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+
+    const result = (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ requestId: 7 }))) as ToolResult;
+    expect(result.content?.[0]?.text).toMatch(/^pending_confirmation: /);
+    expect(handled).toEqual([]);
+    expect(park).toHaveBeenCalledTimes(1);
+    expect(park.mock.calls[0]![0].args).toEqual({});
+  });
+
+  // A tool's handler can call a tool that is held (`ctx.mcp.callPrimitive`);
+  // the in-process door throws the hold's text.
+  it("answers a hold that the handler's own call met as the held call, and keeps every other failure", async () => {
+    const name = "agent_creation_request_edit";
+    const text = `pending_confirmation: the tool "example_inner_send" was NOT executed. pending call cipc_${"a".repeat(32)} `;
+    let thrown: Error = Object.defineProperty(new Error(text), Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-nested-hold-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          name, { title: name, description: name }, async () => { throw thrown; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[name]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+    const callInChat = async () =>
+      (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+
+    const result = await callInChat();
+    expect(result.content?.[0]?.text).toBe(text);
+    expect(result.isError).toBeUndefined();
+
+    // The same words without the mark, and any other failure, stay errors.
+    thrown = new Error(text);
+    await expect(callInChat()).rejects.toThrow(text);
+    thrown = new Error("the store is down");
+    await expect(callInChat()).rejects.toThrow("the store is down");
   });
 
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
