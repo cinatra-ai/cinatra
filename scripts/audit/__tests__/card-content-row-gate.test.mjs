@@ -46,8 +46,10 @@ const LIST = "scripts/audit/card-content-row-gate.recorded.json";
 const GATE = "scripts/audit/card-content-row-gate.mjs";
 const NAME = "@example-org/notice-agent";
 const ITEM = `${NAME}: cinatra/oas.json send body`;
+const BESIDE_NAME = "@example-org/other-agent";
+const BESIDE_ITEM = `${BESIDE_NAME}: cinatra/oas.json send body`;
 
-const node = (component_type, id, beside = {}) => ({ component_type, id, name: id, ...beside });
+const node = (component_type, id, beside = {}) => ({ component_type, id, name: `${id} step`, ...beside });
 /** What a read of one item sends. */
 const ONE = { artifactId: "{{ artifactId }}", representationRevisionId: "{{ revision }}", objectType: "{{ objectType }}" };
 /** A passthrough step; `asText` writes its data as the text of the same object. */
@@ -72,14 +74,17 @@ const BODY = [{ label: "Body", input: "body" }];
 const TEXTS = [{ kind: "list", label: "Texts", input: "body", columns: [{ label: "Shown", field: "text" }] }];
 
 const ref = (id) => ({ $component_ref: id });
-/** What a step has of its own, whether an edge uses it or not: its inputs and its outputs. */
+/** What a step has of its own, whether an edge uses it or not: the inputs its texts, its rows and its review name, and the outputs of such a step. */
 function ownEnds({ component_type: type, data, template, output_values, metadata }) {
-  const named = [...JSON.stringify([data, template]).matchAll(/\{\{\s*(\w+)/g)].map(([, name]) => name);
-  const rows = (metadata?.cinatra?.publishRows ?? []).map(({ input }) => input);
-  const outputs = { InputMessageNode: ["answer"], PluginTemplateNode: ["output"], ApiNode: rows.length ? [] : ["text", "contents", "artifactId"] }[type] ?? [];
-  return { inputs: [...named, ...rows, ...(type === "PluginExtractNode" ? ["text"] : [])], outputs: [...outputs, ...Object.keys(output_values ?? {})] };
+  const texts = JSON.stringify([data, template]);
+  const named = [...texts.matchAll(/\{\{\s*(\w+)/g)].map(([, name]) => name);
+  const { publishRows, artifactReview } = metadata?.cinatra ?? {};
+  const read = texts.includes("references") ? ["contents"] : ["artifactId", "representationRevisionId", "text", "truncated"];
+  const outputs = { InputMessageNode: ["answer"], PluginTemplateNode: ["output"], ApiNode: publishRows ? [] : read }[type] ?? [];
+  const inputs = [...named, ...(publishRows ?? []).map(({ input }) => input), artifactReview?.targetsInput, type === "PluginExtractNode" ? "text" : undefined];
+  return { inputs: inputs.filter(Boolean), outputs: [...outputs, ...Object.keys(output_values ?? {})] };
 }
-/** A flow of `nodes`; each edge is "from.output > to.input". A step declares all it has and all its edges use. */
+/** A flow of `nodes`; each edge is "from.output > to.input". A step declares what it has of its own and what its edges use. */
 function flow(nodes, edges) {
   const ends = edges.map((edge) => edge.split(" > "));
   const declared = (own, id, side) => [...new Set([...own, ...ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title)])].map((title) => ({ title, type: "string" }));
@@ -103,6 +108,11 @@ function flow(nodes, edges) {
     $referenced_components: Object.fromEntries(all.map((n) => [n.id, n])),
   };
 }
+/** The same flow as the sub-flow of an outer one. */
+const inside = (oas) => {
+  const outer = flow([node("FlowNode", "inner", { subflow: ref(oas.id) })], []);
+  return { ...outer, id: "outer", name: "outer", $referenced_components: { ...outer.$referenced_components, [oas.id]: oas } };
+};
 /** The other inputs a listed template names, beside the one for the review's answer. */
 const othersOf = ({ template, answer }) => [...template.matchAll(/\{\{ (\w+)/g)].map(([, name]) => name).filter((name) => name !== answer);
 const [OTHER] = othersOf(STEP);
@@ -121,20 +131,27 @@ const notice = ({ nodes = [], template, query = REVIEWED, outputs = {}, read = r
 const several = (references, extra = [], outputs) =>
   notice({ outputs, read: readOf({ references, objectType: "@example-org/notice-artifact:notice" }), rows: TEXTS, edges: [...ADDRESS, ...extra, "read.contents > send.body"] });
 
-function makeRoot({ oas, list = [], absent = false, required = false, root }) {
-  const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
-  if (!root) roots.push(at);
-  const base = join(at, "extensions", NAME.slice(1));
-  writeFile(join(base, "package.json"), { name: NAME, version: "1.0.0", cinatra: { kind: "agent" } });
+/** Writes a pack with this flow in a git repository of its own, and gives its pin. */
+function writePack(at, name, oas) {
+  const base = join(at, "extensions", name.slice(1));
+  writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
   writeFile(join(base, "cinatra", "oas.json"), oas);
   git(base, "init", "-q");
   git(base, "add", "-A");
   git(base, "commit", "-qm", "pin");
-  const pin = [{ packageName: NAME, resolvedSha: git(base, "rev-parse", "HEAD") }];
-  if (absent) rmSync(base, { recursive: true, force: true });
+  return { packageName: name, resolvedSha: git(base, "rev-parse", "HEAD") };
+}
+
+/** `beside` is the flow of a second pack, pinned for development and always checked out. */
+function makeRoot({ oas, list = [], absent = false, required = false, root, beside }) {
+  const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
+  if (!root) roots.push(at);
+  const pin = [writePack(at, NAME, oas)];
+  const more = beside ? [writePack(at, BESIDE_NAME, beside)] : [];
+  if (absent) rmSync(join(at, "extensions", NAME.slice(1)), { recursive: true, force: true });
   writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: required ? pin : [] });
-  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: required ? [] : pin });
-  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: { [NAME]: "https://example.invalid/x.git" } } });
+  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: [...(required ? [] : pin), ...more] });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: Object.fromEntries([...pin, ...more].map(({ packageName }) => [packageName, "https://example.invalid/x.git"])) } });
   writeFile(join(at, LIST), { note: "fixture", findings: list });
   return at;
 }
@@ -149,6 +166,10 @@ describe("a row that repeats the approved item", () => {
     ...STEPS.map((step, n) => [`the step ${n + 1} of the list`, notice({ query: step.query, template: step.template, edges: [...toCheck(step), "check.artifactId > read.artifactId", SHOWN] })]),
     ["the last of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
     ["the first of two ways into the row", notice({ edges: [...ADDRESS, SHOWN, "start.body > send.body"] })],
+    ["one of three ways into the address of the read", notice({ edges: [...TO_CHECK, "start.first > read.artifactId", "check.artifactId > read.artifactId", "start.last > read.artifactId", SHOWN] })],
+    ["one of three ways into the text of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "start.first > check.text", TO_CHECK.at(-1), "start.last > check.text", "check.artifactId > read.artifactId", SHOWN] })],
+    ["one of three ways into the answer in the template", notice({ edges: [`start.first > wrap.${STEP.answer}`, TO_CHECK[0], `start.last > wrap.${STEP.answer}`, ...ADDRESS.slice(1), SHOWN] })],
+    ["the steps of a sub-flow", inside(notice())],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
     ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
@@ -171,7 +192,7 @@ describe("a row that does not repeat it", () => {
     ["a step that does not say that it publishes", notice({ publishes: null }), { approvedReads: 1, rowsRead: 0 }],
     ["the output of a step that is no request", notice({ read: { ...readOf(), component_type: "PluginTemplateNode" } }), { approvedReads: 0, rowsRead: 1 }],
     ["the answer of another tool", notice({ read: call("read", "example_lookup") }), { approvedReads: 0, rowsRead: 1 }],
-    ["the answer of a step that calls another address", notice({ read: { ...readOf(), url: "https://example.invalid/read" } }), { approvedReads: 0, rowsRead: 1 }],
+    ["the answer of a step that calls another address", notice({ read: { ...readOf(), url: "https://example.invalid/api/agents/passthrough" } }), { approvedReads: 0, rowsRead: 1 }],
     // The tool is the value of the key `tool` at the top of `data`, as the product takes it.
     ["a text that calls another tool and names the read in an argument", notice({ read: readText('{"tool": "example_lookup", "input": {"about": "artifact_content_read", "row": {{ row | tojson }}}}') }), { approvedReads: 0, rowsRead: 1 }],
     ["a text that calls another tool and has a key `tool` in its input", notice({ read: readText('{"tool": "example_lookup", "input": {"tool": "artifact_content_read", "row": {{ row | tojson }}}}') }), { approvedReads: 0, rowsRead: 1 }],
@@ -191,8 +212,11 @@ describe("a row that does not repeat it", () => {
     expect([...r.found.keys(), ...r.otherForms]).toEqual([]);
   }, 120_000);
 
-  it("passes in an agent without a review of its own, which is not judged", async () => {
-    const r = await check(makeRoot({ oas: flow([question, wrap(), extract("check", { artifactId: REVIEWED }), readOf(), send(BODY)], [`question.answer > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN]) }));
+  it.each([
+    ["with a question that is no review", question],
+    ["with a review marker that names no input", { ...question, metadata: { cinatra: { artifactReview: {} } } }],
+  ])("passes in an agent without a review of its own, which is not judged: %s", async (_what, asked) => {
+    const r = await check(makeRoot({ oas: flow([asked, wrap(), extract("check", { artifactId: REVIEWED }), readOf(), send(BODY)], [...ADDRESS, SHOWN].map((edge) => edge.replace("review.", "question."))) }));
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts).toMatchObject({ agentsRead: 1, agentsJudged: 0, rowsRead: 0 });
   }, 120_000);
@@ -276,6 +300,15 @@ describe("the list and the packs", () => {
     const missing = await check(makeRoot({ oas: notice(), absent: true, required: true }));
     expect(missing.ok).toBe(false);
     expect(text(missing)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
+  }, 120_000);
+
+  it.each([
+    ["is not checked out", { oas: notice(), absent: true }],
+    ["has its row in a form that is not read", { oas: notice({ query: OWN_QUERY }) }],
+  ])("a recorded item that is gone fails also while another pack %s", async (_what, first) => {
+    const r = await check(makeRoot({ ...first, beside: notice({ rows: [] }), list: [...listed, { item: BESIDE_ITEM, issue: "cinatra#1" }] }));
+    expect(r.ok, text(r)).toBe(false);
+    expect(r.lines.filter((line) => line.startsWith("  - "))).toEqual([`  - ${BESIDE_ITEM}`]);
   }, 120_000);
 
   it("on a pull request's run, the change that brings the list in passes, and with a script on the base it does not", async () => {
