@@ -8,9 +8,8 @@
 // form, never per-connector layout … splits into two columns: a wider left
 // column holding the configuration fields, and a narrower right column holding
 // the Connection status card", with "the status badge with both icon and label
-// plus the Check action beneath it", and the pair that "sit[s] side by side,
-// never stacked", where "Disconnect is disabled until the connector is
-// connected".
+// plus the Check action beneath it", and the buttons side by side, never
+// stacked: only those that work at the moment (cinatra#8417).
 //
 // The host used to draw that shape ONLY for a connector that declares a
 // `status-probe` field; a probe-less connector fell through to a bare
@@ -200,38 +199,17 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     expect(check!.disabled).toBe(false);
   });
 
-  it("renders Connect and Disconnect side by side, never stacked (item 5)", async () => {
-    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE) });
-    const row = container.querySelector<HTMLElement>('[data-testid="connection-actions"]');
-    expect(row).toBeTruthy();
-    const connect = row!.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]');
-    const disconnect = row!.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]');
-    expect(connect).toBeTruthy();
-    expect(disconnect).toBeTruthy();
-    // One row, both buttons in it, Connect first — a flex row, not a stack.
-    expect(row!.className).toContain("flex");
-    expect(connect!.compareDocumentPosition(disconnect!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Each carries its own glyph (the joined plug / the unplug).
-    expect(connect!.querySelector("svg")).toBeTruthy();
-    expect(disconnect!.querySelector("svg")).toBeTruthy();
-  });
-
-  it("disables Disconnect while the connector is not connected (item 6)", async () => {
-    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected: false });
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')!.disabled,
-    ).toBe(true);
-    // Connect is always available (the drawing says so in as many words).
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-testid="connector-connect"]')!.disabled,
-    ).toBe(false);
-  });
-
-  it("enables Disconnect once the connector is connected (item 6)", async () => {
-    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected: true });
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-testid="connector-disconnect"]')!.disabled,
-    ).toBe(false);
+  it.each([
+    [false, ["Connect"]],
+    [true, ["Disconnect", "Save"]],
+  ])("renders the buttons that work side by side (connected: %s; items 5 and 6)", async (connected, names) => {
+    await renderSetup({ surface: surfaceOf(PROBE_LESS_SURFACE), connected });
+    const row = container.querySelector<HTMLElement>('[data-testid="connection-actions"]')!;
+    const buttons = [...row.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(names);
+    // One flex row, not a stack; every button has its glyph and can be pressed.
+    expect(row.className).toContain("flex");
+    expect(buttons.every((b) => b.querySelector("svg") && !b.disabled)).toBe(true);
   });
 
   it("opens the drawn confirmation dialog on Disconnect — never a bare prompt (item 7)", async () => {
