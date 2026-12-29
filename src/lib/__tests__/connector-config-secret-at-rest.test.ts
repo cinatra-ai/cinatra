@@ -256,7 +256,6 @@ describe("settings paths", () => {
     expect(db.rawRow("palette")).toEqual({ colors: [{}, { tint: "" }] });
   });
 
-  // red-first-expect: a value of the wrong form is not stored
   it("reads a plain value in a list as absent and stores no value of the wrong form", () => {
     const db = makeFakeDb();
     db.kv.set("connector_config:case", JSON.stringify({ pens: [{ ink: "blue", cap: 1 }] }));
