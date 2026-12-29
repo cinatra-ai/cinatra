@@ -107,8 +107,7 @@ function isModelPriceListProvider(impl: unknown): impl is ModelPriceListProvider
  * picks first and the read is checked after, so a provider without the read
  * never makes the host turn to one nobody chose. "not-installed" (nothing
  * registers the capability) and "none-usable" (several and none chosen, or the
- * picked one has no read) stay apart, because the price sync reads its own
- * source only in the first case.
+ * picked one has no read) have different error messages.
  */
 export function chooseModelPriceListProvider(): ModelPriceListProvider | "not-installed" | "none-usable" {
   const choice = chosenCapabilityProviderId(MODEL_PRICE_LIST_CAPABILITY);
