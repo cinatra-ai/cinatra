@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
-  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), readAgain: vi.fn(), stopReading: vi.fn(), requestAnswerStop: vi.fn(),
+  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), hasEnded: vi.fn(), readAgain: vi.fn(), stopReading: vi.fn(), requestAnswerStop: vi.fn(),
 }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
@@ -27,7 +27,7 @@ type Produce = Parameters<typeof startAnswer>[0]["produce"];
 async function run(produce: Produce) {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
+    threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
   });
   if (answer.kind !== "started") throw new Error(`expected a new answer, got ${answer.kind}`);
   return answer;
@@ -53,6 +53,19 @@ const hangs: Produce = async (send) => {
   send("text", { content: "Half an answer" });
   await new Promise(() => {});
 };
+/** An assistant that says all of its answer at once. */
+const all: Produce = async (send) => {
+  send("text", { content: "All of it" });
+  send("done", {});
+};
+/** The reason and the text of each try to write the end. */
+const texts = () => store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content?.content ?? null]);
+/** What a promise gave, or null as long as it is open. */
+function settles<Result>(work: Promise<Result>): () => Result | null {
+  let result: Result | null = null;
+  void work.then((given) => { result = given; });
+  return () => result;
+}
 /** What a reader finds: its server renews the answer, or says nothing any more. */
 const [alive, silent] = [{ lease: "lease-1", alive: true }, { lease: "lease-1", alive: false }];
 const types = () => log.xaddRunEvent.mock.calls.map(([, event]) => (event as { type: string }).type);
@@ -66,6 +79,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
     store.endAnswer.mockResolvedValue(true);
+    store.hasEnded.mockResolvedValue(false);
     store.stopReading.mockResolvedValue(undefined);
     log.xaddRunEvent.mockResolvedValue("1-0");
     log.expireRunStream.mockResolvedValue(undefined);
@@ -138,7 +152,7 @@ describe("the run of an answer", () => {
     store.claimAnswer.mockResolvedValue({ kind: "taken", runId: "r-other" });
     const produce = vi.fn();
     const answer = await startAnswer({
-      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
+      threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", produce,
     });
     expect(answer).toEqual({ kind: "taken", runId: "r-other" });
     expect(produce).not.toHaveBeenCalled();
@@ -285,6 +299,82 @@ describe("the run of an answer", () => {
     await answer.ended;
   });
 
+  it("is renewed within its lease when a connection to the database never replies", async () => {
+    // One of its first questions falls silent. The next ones have another connection.
+    for (const silentAt of [1, 2, 3]) {
+      const renewed: number[] = [];
+      let asked = 0;
+      store.checkAnswer.mockImplementation((_run: string, { renew }: { renew: boolean }) => {
+        asked += 1;
+        if (asked === silentAt) return new Promise(() => {});
+        if (renew) renewed.push(Date.now());
+        return Promise.resolve("go-on");
+      });
+      const from = Date.now();
+      const assistant = deaf();
+      const answer = await run(assistant.produce);
+      await vi.advanceTimersByTimeAsync(40_000);
+      // Its lease has 20 s, and the first one began with the claim.
+      const pauses = renewed.map((at, n) => at - (renewed[n - 1] ?? from));
+      expect(pauses.length).toBeGreaterThan(5);
+      expect(Math.max(...pauses)).toBeLessThan(17_000);
+      expect(assistant.heard.signal?.aborted).toBe(false);
+      assistant.more();
+      await answer.ended;
+    }
+  });
+
+  it("has two open questions at most while the database is silent, and goes on when it replies again", async () => {
+    let [open, most, asked] = [0, 0, 0];
+    store.checkAnswer.mockImplementation(() => {
+      open += 1;
+      asked += 1;
+      most = Math.max(most, open);
+      // The connection is given up only after this time.
+      return new Promise((_resolve, reject) => setTimeout(() => { open -= 1; reject(new Error("Query read timeout")); }, 30_000));
+    });
+    const assistant = deaf();
+    const refused: string[] = [];
+    const answer = await run(async (send, signal, identity, beforeTool) => {
+      await Promise.all([1, 2, 3].map(() => beforeTool().catch((err: Error) => refused.push(err.message))));
+      await assistant.produce(send, signal, identity, beforeTool);
+    });
+    answer.leave();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(asked).toBe(2);
+    expect(refused).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(most).toBe(2);
+    store.checkAnswer.mockReset().mockResolvedValue("go-on");
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(store.checkAnswer).toHaveBeenCalledWith("r-1", { renew: true, left: true });
+    expect(assistant.heard.signal?.aborted).toBe(false);
+    assistant.more();
+    await answer.ended;
+  });
+
+  it("lets every tool ask when many start at the same time", async () => {
+    const started: number[] = [];
+    store.checkAnswer.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve("go-on"), 100)));
+    const answer = await run(async (_send, _signal, _identity, beforeTool) => {
+      await Promise.all([1, 2, 3, 4, 5].map((n) => beforeTool().then(() => started.push(n))));
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(started).toEqual([1, 2, 3, 4, 5]);
+    await answer.ended;
+  });
+
+  it("starts no tool, and does not wait for long, when the database does not reply", async () => {
+    let said: string | null = null;
+    const answer = await run(async (_send, _signal, _identity, beforeTool) => {
+      store.checkAnswer.mockReturnValue(new Promise(() => {}));
+      await beforeTool().catch((err: Error) => { said = err.message; });
+    });
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(said).toBe("The tool did not start: the state of this answer is not known.");
+    await answer.ended;
+  });
+
   it("ends at once when its answer was closed, whatever its assistant does or says", async () => {
     store.checkAnswer.mockResolvedValue("ended");
     store.endAnswer.mockResolvedValue(false);
@@ -369,45 +459,106 @@ describe("the run of an answer", () => {
     });
   });
 
-  it("is no complete answer when only its end could be stored, and not its text", async () => {
-    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockRejectedValueOnce(new Error("database away"));
-    const answer = await run(async (send) => {
-      send("text", { content: "All of it" });
-      send("done", {});
-    });
+  it.each<[string, () => Error]>([
+    ["Postgres does not take its data", () => Object.assign(new Error("unsupported Unicode escape sequence"), { code: "22P05" })],
+    ["it is too deep for Postgres", () => Object.assign(new Error("stack depth limit exceeded"), { code: "54001" })],
+    ["it cannot become JSON", () => new RangeError("Maximum call stack size exceeded")],
+  ])("ends at once without its text when the answer itself cannot be stored: %s", async (_why, refusal) => {
+    store.endAnswer.mockRejectedValueOnce(refusal());
+    const answer = await run(all);
+    await vi.advanceTimersByTimeAsync(0);
     await expect(answer.ended).resolves.toEqual({ logComplete: true });
-    expect(store.endAnswer.mock.calls.map(([end]) => [end.reason, end.content?.content ?? null])).toEqual([
-      ["done", "All of it"], ["done", "All of it"], ["error", null],
-    ]);
+    expect(texts()).toEqual([["done", "All of it"], ["error", null]]);
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
-  it("is renewed until its end is stored, and does not try for ever", async () => {
-    // Each try waits for as long as one question to the database may take.
-    store.endAnswer.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 15_000));
-      throw new Error("database away");
+  it("stores the whole text when the database was silent for two tries", async () => {
+    store.endAnswer.mockReturnValueOnce(new Promise(() => {})).mockReturnValueOnce(new Promise(() => {}));
+    const answer = await run(all);
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(13_900);
+    expect(ended()).toBe(null);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ended()).toEqual({ logComplete: true });
+    expect(texts()).toEqual([["done", "All of it"], ["done", "All of it"], ["done", "All of it"]]);
+    expect(types().at(-1)).toBe("RUN_FINISHED");
+  });
+
+  it.each([["the connection is refused", "ECONNREFUSED"], ["it starts again", "57P03"], ["it has no free place", "53300"]])(
+    "stores the whole text when the database refuses for a while and then comes back: %s", async (_why, code) => {
+      const back = Date.now() + 15_000;
+      store.endAnswer.mockImplementation(async () => {
+        if (Date.now() < back) throw Object.assign(new Error("not now"), { code });
+        return true;
+      });
+      const answer = await run(all);
+      const ended = settles(answer.ended);
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(ended()).toBe(null);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(ended()).toEqual({ logComplete: true });
+      expect(new Set(texts().map(([, text]) => text))).toEqual(new Set(["All of it"]));
+      // It waits between two tries.
+      expect(store.endAnswer.mock.calls.length).toBeLessThanOrEqual(17);
+      expect(types().at(-1)).toBe("RUN_FINISHED");
     });
-    const answer = await run(async (send) => { send("text", { content: "All of it" }); send("done", {}); });
-    await vi.advanceTimersByTimeAsync(14_000);
-    expect(store.checkAnswer.mock.calls.filter(([, asked]) => asked.renew)).toHaveLength(4);
-    await vi.advanceTimersByTimeAsync(17_000);
-    await expect(answer.ended).resolves.toEqual({ logComplete: true });
-    expect(store.endAnswer).toHaveBeenCalledTimes(2);
+
+  it("is renewed until its end is stored, and does not try for ever when nobody replies", async () => {
+    store.endAnswer.mockReturnValue(new Promise(() => {}));
+    const answer = await run(all);
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(19_900);
+    expect(store.checkAnswer.mock.calls.filter(([, asked]) => asked.renew)).toHaveLength(6);
+    expect(ended()).toBe(null);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ended()).toEqual({ logComplete: true });
+    // One of them never drops the text: nobody said that it cannot be stored.
+    expect(texts()).toEqual([["done", "All of it"], ["done", "All of it"], ["done", "All of it"]]);
+    expect(types().at(-1)).toBe("RUN_ERROR");
     store.checkAnswer.mockClear();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(store.checkAnswer).not.toHaveBeenCalled();
   });
 
-  it("tries again to write the end, at last without the text, never throws, and claims no good end", async () => {
-    store.endAnswer.mockRejectedValue(new Error("database away"));
-    const answer = await run(async (send) => {
-      send("text", { content: "All of it" });
-      send("done", {});
+  it.each<[string, () => Promise<never>]>([
+    ["the connection breaks", () => Promise.reject(new Error("Connection terminated unexpectedly"))],
+    ["it says nothing any more", () => new Promise(() => {})],
+  ])("says the good end when it is stored and only the reply to that was lost: %s", async (_how, noReply) => {
+    // As the store does it: the first try writes, and every later one finds no running answer.
+    let stored: string | null = null;
+    store.endAnswer.mockImplementation(({ reason }: { reason: string }) => {
+      if (stored !== null) return Promise.resolve(false);
+      stored = reason;
+      return noReply();
     });
-    await expect(answer.ended).resolves.toEqual({ logComplete: true });
-    const text = expect.objectContaining({ content: "All of it" });
-    expect(store.endAnswer.mock.calls.map(([end]) => end.content)).toEqual([text, text, null]);
+    store.hasEnded.mockImplementation(async (_run: string, reason: string) => stored === reason);
+    // Its next look finds an answer that has ended. That was this run itself.
+    store.checkAnswer.mockImplementation(async () => (stored === null ? "go-on" : "ended"));
+    const answer = await run(all);
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(7_100);
+    expect(ended()).toEqual({ logComplete: true });
+    expect(store.checkAnswer.mock.results.length).toBeGreaterThan(0);
+    expect(types().filter((type) => type.startsWith("RUN_"))).toEqual(["RUN_STARTED", "RUN_FINISHED"]);
+    expect(store.hasEnded).toHaveBeenCalledExactlyOnceWith("r-1", "done");
+  });
+
+  it("does not take the end of somebody else for its own when a reply was lost", async () => {
+    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue(false);
+    const answer = await run(all);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await answer.ended;
+    expect(store.hasEnded).toHaveBeenCalledOnce();
+    expect(types().at(-1)).toBe("RUN_ERROR");
+  });
+
+  it("gives up in time when the database refuses every connection, never throws, and claims no good end", async () => {
+    store.endAnswer.mockRejectedValue(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+    const answer = await run(all);
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(20_100);
+    expect(ended()).toEqual({ logComplete: true });
+    expect(new Set(texts().map(([, text]) => text))).toEqual(new Set(["All of it"]));
     expect(types().at(-1)).toBe("RUN_ERROR");
   });
 
@@ -431,6 +582,17 @@ describe("the run of an answer", () => {
     let closed = false;
     void readFromElsewhere("r-other", new AbortController().signal).then(() => { closed = true; });
     await vi.advanceTimersByTimeAsync(14_900);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(closed).toBe(true);
+  });
+
+  it("goes on asking for that reader when one question gets no reply", async () => {
+    expect(readFromElsewhere, "a second reader is known to the answer").toBeTypeOf("function");
+    store.readAgain.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(silent);
+    let closed = false;
+    void readFromElsewhere("r-other", new AbortController().signal).then(() => { closed = true; });
+    await vi.advanceTimersByTimeAsync(13_900);
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
     expect(closed).toBe(true);

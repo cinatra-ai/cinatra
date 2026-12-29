@@ -2,10 +2,10 @@ import "server-only";
 
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import { findAssistantTurnByRunId, getAssistantThread } from "@/lib/assistant-thread-store";
-import { missingEnd, READER_WAITS_MS, readFromElsewhere } from "@/lib/assistant-runtime/answer-run";
+import { readAnswerLog } from "@/lib/assistant-runtime/answer-log";
+import { missingEnd, readFromElsewhere } from "@/lib/assistant-runtime/answer-run";
 import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
-import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
 import { verifyWidgetChatResumeToken } from "@/lib/widget-chat-resume-token";
 import { readWidgetTokenParentLiveness } from "@/lib/widget-session-binding";
 import { isWidgetBrokerSessionLive } from "@/lib/widget-broker-liveness";
@@ -248,11 +248,7 @@ export async function GET(request: Request, context: RouteContext) {
 
       try {
         void readFromElsewhere(decodedRunId, tail.signal).then(() => tail.abort());
-        for await (const { id, event } of subscribeToAgUiEventsWithId(decodedRunId, {
-          signal: tail.signal,
-          inactivityTimeoutMs: READER_WAITS_MS,
-          fromId,
-        })) {
+        for await (const { id, event } of readAnswerLog(decodedRunId, { signal: tail.signal, fromId })) {
           if (closed) break;
           sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
           const frame = id

@@ -68,6 +68,7 @@ const INPUT: WidgetMcpActorTokenInput = {
   jti: "turn-nonce-1",
   parentJti: "cwu-row-1",
   turnRunId: "run-of-this-turn",
+  assistant: "assistant-1",
 };
 
 const PRIOR_SECRET = process.env.BETTER_AUTH_SECRET;
@@ -115,6 +116,7 @@ describe("a live turn under a live sign-in authorizes, unchanged", () => {
       jti: "turn-nonce-1",
       parentJti: "cwu-row-1",
       turnRunId: "run-of-this-turn",
+      assistant: "assistant-1",
       platformRole: "member",
       // cinatra#2577 (S8d) — the `lcr` grant claim. This INPUT mints none, so
       // the verifier reads it as NO grant; the authorization layer neither
@@ -165,6 +167,7 @@ describe("the transport-shaped resolver", () => {
       kind: "wordpress",
       jti: "turn-nonce-1",
       platformRole: "member",
+      assistant: "assistant-1",
       lifecycleRead: false,
       connectorInstancePin: { connectorKey: "wordpress", instanceId: "inst-canonical" },
     });

@@ -12,10 +12,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { Client } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { Client, type PoolClient } from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { buildSupersedeRunBoundTurnsQuery } from "@/lib/assistant-turn-supersede";
+import { getPostgresAsyncPool } from "@/lib/postgres-async";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { buildAssistantThreadMirrorDeleteQuery } from "@/lib/project-inheritance";
 
@@ -34,15 +36,20 @@ let db: Client;
 let store: Store;
 const running: Array<() => void> = [];
 
-async function conversation(): Promise<string> {
-  const id = `t-${randomUUID()}`;
-  await db.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
+type Checked = Parameters<Store["claimAnswer"]>[0]["checked"];
+/** What a caller reads about a conversation when it checks who may write there. */
+const NOBODY: Checked = { ownerUserId: null, teamId: null, orgId: null, assistantUserId: null };
+const MINE: Checked = { ...NOBODY, ownerUserId: "u-1" };
+
+async function conversation(of: Checked = MINE, id = `t-${randomUUID()}`): Promise<string> {
+  await db.query(`INSERT INTO ${THREADS} (id, owner_user_id, team_id, org_id, assistant_user_id) VALUES ($1, $2, $3, $4, $5)`,
+    [id, of.ownerUserId, of.teamId, of.orgId, of.assistantUserId]);
   return id;
 }
 
 const claim = (threadId: string, over: Partial<Parameters<Store["claimAnswer"]>[0]> = {}) =>
   store.claimAnswer({
-    threadId, assistantUserId: null, messageId: `m-${randomUUID()}`, promptMessageId: "p-1",
+    threadId, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId: `m-${randomUUID()}`, promptMessageId: "p-1",
     slot: store.CONVERSATION_SLOT, leaseMs: LEASE_MS, ...over,
   });
 
@@ -79,7 +86,7 @@ async function otherServer(threadId: string, blockMs = 0): Promise<{ child: Chil
   const code = `
     const store = await import(${JSON.stringify(path.join(ROOT, "src/lib/assistant-answer-store.ts"))});
     globalThis.__cinatraPostgresSchemaInitialized = true;
-    const got = await store.claimAnswer({ threadId: ${JSON.stringify(threadId)}, assistantUserId: null,
+    const got = await store.claimAnswer({ threadId: ${JSON.stringify(threadId)}, checked: ${JSON.stringify(MINE)}, askedBy: "u-1", assistantUserId: null,
       messageId: "m-other", promptMessageId: "p-1", slot: store.CONVERSATION_SLOT, leaseMs: ${LEASE_MS} });
     console.log("RUN " + got.runId);
     setInterval(() => void store.checkAnswer(got.runId, { renew: true, leaseMs: ${LEASE_MS} }), 150);
@@ -138,7 +145,6 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     for (const stop of running.splice(0)) stop();
   });
   afterAll(async () => {
-    const { getPostgresAsyncPool } = await import("@/lib/postgres-async");
     await getPostgresAsyncPool(DB_URL).end();
     await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
     await db.end();
@@ -291,6 +297,63 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await waiting).toEqual({ kind: "gone" });
   });
 
+  it("checks the owner again at each try of a claim that waits", async () => {
+    const threadId = await conversation();
+    await start(threadId, { leaseMs: 60_000 });
+    const waiting = claim(threadId);
+    await delay(400); // It has looked twice.
+    deleteOnTheSynchronousRoad(threadId);
+    await conversation({ ...NOBODY, ownerUserId: "u-2" }, threadId);
+    await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id, message_id, answer_slot, lease_expires_at)
+      VALUES ($1, $1, $1, 'm-2', $2, now() - interval '1 second')`, [threadId, store.CONVERSATION_SLOT]);
+    expect(await waiting).toEqual({ kind: "gone" });
+    // Nothing of the conversation of the other owner has changed.
+    const turns = await db.query(`SELECT id, status, end_reason FROM ${TURNS} WHERE thread_id = $1`, [threadId]);
+    expect(turns.rows).toEqual([{ id: threadId, status: "running", end_reason: null }]);
+  });
+
+  it("checks the owner in the statement that writes the answer", async () => {
+    const threadId = await conversation();
+    const other = new Client({ connectionString: DB_URL });
+    await other.connect();
+    try {
+      // The other change is not visible yet when the claim begins, and is when it writes.
+      await other.query("BEGIN");
+      await other.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
+      await other.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-2')`, [threadId]);
+      const waiting = claim(threadId);
+      await delay(300);
+      await other.query("COMMIT");
+      expect(await waiting).toEqual({ kind: "gone" });
+    } finally {
+      await other.end();
+    }
+    expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
+  });
+
+  it.each<[string, Checked, Checked]>([
+    ["another owner has it", MINE, { ...MINE, ownerUserId: "u-2" }],
+    ["it had no owner, and now another one has it", NOBODY, { ...NOBODY, ownerUserId: "u-2" }],
+    ["another team has it", { ...NOBODY, teamId: "team-1" }, { ...NOBODY, teamId: "team-2" }],
+    ["it had no owner, and now a team has it", NOBODY, { ...NOBODY, teamId: "team-2" }],
+    ["it is in another organization", { ...MINE, orgId: "org-1" }, { ...MINE, orgId: "org-2" }],
+    ["the asker was its assistant and is not any more", { ...NOBODY, ownerUserId: "u-9", orgId: "org-1", assistantUserId: "u-1" }, { ...NOBODY, ownerUserId: "u-9", orgId: "org-1" }],
+  ])("does not claim in a conversation that is not the checked one: %s", async (_name, checked, now) => {
+    const threadId = await conversation(now);
+    expect(await claim(threadId, { checked })).toEqual({ kind: "gone" });
+    expect((await db.query(`SELECT 1 FROM ${TURNS} WHERE thread_id = $1`, [threadId])).rowCount).toBe(0);
+  });
+
+  it.each<[string, Checked, Checked]>([
+    ["an administrator asks in the conversation of another person", { ...MINE, ownerUserId: "u-9" }, { ...MINE, ownerUserId: "u-9" }],
+    ["it belongs to a team", { ...NOBODY, teamId: "team-1" }, { ...NOBODY, teamId: "team-1" }],
+    ["it has no owner", NOBODY, NOBODY],
+    ["its first save gave it to the asker", NOBODY, { ...MINE, orgId: "org-1" }],
+    ["its first save gave it an organization", { ...MINE, ownerUserId: "u-9" }, { ...MINE, ownerUserId: "u-9", orgId: "org-1" }],
+  ])("claims in the conversation that was checked: %s", async (_name, checked, now) => {
+    expect((await claim(await conversation(now), { checked })).kind).toBe("started");
+  });
+
   it("frees the conversation when a stopped answer never ends", async () => {
     const threadId = await conversation();
     const first = await start(threadId);
@@ -337,6 +400,17 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const content = { content: "a\u0000b \ud83d", parts: [{ text: "\\u0000 stays", args: { "na\u0000me \ud83d": 1 } }] };
     expect(await store.endAnswer({ runId, reason: "done", content })).toBe(true);
     expect((await row(runId)).content).toEqual({ content: "ab \ufffd", parts: [{ text: "\\u0000 stays", args: { "name \ufffd": 1 } }] });
+  });
+
+  it("loses no value of an answer when a name in it cannot be stored as it is", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId);
+    const args = { "na\u0000me": 1, name: 2, "name\u0000": 3, "half \ud83d": 4, "half \ud83c": 5, "half \ufffd": 6 };
+    expect(await store.endAnswer({ runId, reason: "done", content: { args } })).toBe(true);
+    const stored = (await row(runId)).content.args;
+    expect(Object.values(stored).sort()).toEqual([1, 2, 3, 4, 5, 6]);
+    // A name that can be stored as it is keeps its value.
+    expect(stored).toMatchObject({ name: 2, "half \ufffd": 6 });
   });
 
   it("gives a new answer to that message when the first one was lost", async () => {
@@ -541,6 +615,80 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(old.rows).toEqual([{ status: "running", end_reason: null }, { status: "running", end_reason: null }]);
   });
 
+  it("gives no place to an old running row that is read again, and calls it alive as long as it can be", async () => {
+    const threadId = await conversation();
+    const old = `old-${threadId}`;
+    await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id) VALUES ($1, $2, $1)`, [old, threadId]);
+    // Its server is of before and renews nothing. It lives, so its reader must not get an error.
+    expect(await store.readAgain(old, "reader-1")).toEqual({ lease: null, alive: true });
+    expect((await claim(threadId, { signal: AbortSignal.timeout(5_000) })).kind).toBe("started");
+    expect(await row(old)).toMatchObject({ status: "running" });
+    // No answer of such a server takes that long.
+    await db.query(`UPDATE ${TURNS} SET created_at = now() - interval '11 minutes' WHERE id = $1`, [old]);
+    expect(await store.readAgain(old, "reader-1")).toMatchObject({ alive: false });
+  });
+
+  it.each([
+    ["the answer was written", 2],
+    ["everything was read", 3],
+  ])("leaves nothing behind when the reply to a claim is lost after %s, and is asked again", async (_when, statement) => {
+    const threadId = await conversation();
+    // Another answer of this conversation runs in another place. It must stay.
+    const { runId: other } = await start(threadId, { slot: null });
+    const pool = getPostgresAsyncPool(DB_URL);
+    const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
+    vi.spyOn(pool, "connect").mockImplementationOnce((async () => {
+      const client = await connect();
+      const query = client.query.bind(client) as (...given: unknown[]) => Promise<unknown>;
+      let asked = 0;
+      client.query = (async (...given: unknown[]) => {
+        const reply = await query(...given);
+        asked += 1;
+        if (asked < statement) return reply;
+        client.query = query as never;
+        throw new Error("Connection terminated unexpectedly");
+      }) as never;
+      return client;
+    }) as never);
+    // Long, so that the end of a lease does not help.
+    const again = { messageId: "m-1", withQuestion: true, leaseMs: 60_000, signal: AbortSignal.timeout(5_000) };
+    await expect(claim(threadId, again)).rejects.toThrow("terminated");
+    expect((await claim(threadId, again)).kind).toBe("started");
+    expect(await row(other)).toMatchObject({ status: "running" });
+    const { rows } = await db.query(`SELECT role FROM ${TURNS} WHERE thread_id = $1 AND run_id IS DISTINCT FROM $2 ORDER BY created_at, id`, [threadId, other]);
+    expect(rows).toEqual([{ role: "user" }, { role: "assistant" }]);
+  });
+
+  it("knows the end that a run wrote, also when nobody read it, and no other one", async () => {
+    expect(store.hasEnded, "a run can ask for its end").toBeTypeOf("function");
+    const end = async (reason: "done" | "error", left = false) => {
+      const { runId } = await start(await conversation());
+      expect(await store.hasEnded(runId, reason)).toBe(false);
+      await store.endAnswer({ runId, reason, left, content: { content: "Four" } });
+      return runId;
+    };
+    const [done, gone, failed] = [await end("done"), await end("done", true), await end("error")];
+    expect([await store.hasEnded(done, "done"), await store.hasEnded(gone, "done"), await store.hasEnded(failed, "error")]).toEqual([true, true, true]);
+    expect(await store.hasEnded(failed, "done")).toBe(false);
+    const lost = await end("error");
+    await db.query(`UPDATE ${TURNS} SET end_reason = 'lost' WHERE run_id = $1`, [lost]);
+    expect(await store.hasEnded(lost, "error")).toBe(false);
+  });
+
+  it("keeps an answer away that the person removed while it still ran, also after its end", async () => {
+    const threadId = await conversation();
+    const [{ runId }, { runId: other }] = [await start(threadId, { slot: null }), await start(threadId, { slot: null })];
+    const { text, values } = buildSupersedeRunBoundTurnsQuery({
+      schema: SCHEMA, threadId, keptIds: [], removedIds: [], removedRunIds: [runId], mirrorPrefix: "legacy:", actorUserId: "u-1",
+    });
+    await db.query(text, values);
+    for (const ends of [runId, other]) {
+      await store.endAnswer({ runId: ends, reason: "done", content: { format: "assistant-turn-v1", content: "Four" } });
+    }
+    const { rows } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND superseded_at IS NULL`, [threadId]);
+    expect(rows).toEqual([{ run_id: other }]);
+  });
+
   it("tells the run when its conversation was deleted", async () => {
     const threadId = await conversation();
     const { runId } = await start(threadId);
@@ -555,7 +703,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const lock = { text: `SELECT 1 FROM ${THREADS} WHERE id = $1 FOR KEY SHARE`, values: [threadId] };
     const send = (words: string, ...more: { text: string; values: unknown[] }[]) => {
       const { turnId, queries, read } = store.buildAnswerClaim(
-        { threadId, assistantUserId: null, messageId: words, promptMessageId: "p-1", slot: store.CONVERSATION_SLOT });
+        { threadId, checked: MINE, askedBy: "u-1", assistantUserId: null, messageId: words, promptMessageId: "p-1", slot: store.CONVERSATION_SLOT });
       const mark = {
         text: `UPDATE ${THREADS} SET title = $2 WHERE id = $1 AND EXISTS (SELECT 1 FROM ${TURNS} WHERE id = $3)`,
         values: [threadId, words, turnId],
@@ -571,7 +719,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(send("second")).toMatchObject({ kind: "held", sameMessage: false, running: true });
     expect(await title()).toBe("first");
     await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
-    expect(() => send("third")).toThrow(/foreign key/);
+    expect(send("third")).toEqual({ kind: "gone" });
   });
 
   it("stops waiting when nobody waits for the claim any more", async () => {

@@ -182,7 +182,6 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
     "src/lib/assistant-answer-store.ts",
-    "src/lib/thread-write-version.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -228,10 +227,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7964: close a lost answer, insert the new one and its question,
-      // renew, end, two for a reader, ask to stop.
-      "src/lib/assistant-answer-store.ts": 8,
-      "src/lib/thread-write-version.ts": 1,
+      // cinatra#7964: close a lost answer, insert the new one and its question, take both
+      // back, renew, end, two for a reader, ask to stop.
+      "src/lib/assistant-answer-store.ts": 9,
     });
   });
 
@@ -347,10 +345,9 @@ describe("newly registered stores — writer-set lockstep", () => {
     expect(registryWriters("src/lib/assistant-turn-supersede.ts")).toEqual(detected);
   });
 
-  it("the running answer and the version of a conversation: every DML export stays registered (cinatra#7964)", () => {
+  it("the running answer of a conversation: every DML export stays registered (cinatra#7964)", () => {
     const pinned: Record<string, string[]> = {
       "src/lib/assistant-answer-store.ts": ["buildAnswerClaim", "checkAnswer", "endAnswer", "readAgain", "requestAnswerStop", "stopReading"],
-      "src/lib/thread-write-version.ts": ["buildThreadWriteVersionQuery"],
     };
     for (const [file, writers] of Object.entries(pinned)) {
       expect(existsSync(file), file).toBe(true);

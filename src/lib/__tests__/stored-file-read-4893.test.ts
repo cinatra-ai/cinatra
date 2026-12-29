@@ -5,8 +5,6 @@
  * Who may read what, and a right that ends while the file is read, is proved on real rows in
  * src/lib/artifacts/__tests__/extension-artifact-reads.integration.test.ts.
  */
-// The function is new, so on the code before it every test fails on calling it.
-// red-first-expect: is not a function
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -122,6 +120,19 @@ describe("readStoredFileForRun", () => {
       mimeType: "image/png",
       bytesRead: BYTES.length,
     });
+  });
+
+  // red-first-expect: promise resolved
+  it.each(["text/csv", "application/csv", "application/markdown"])("refuses a stored %s, which is a text", async (mime) => {
+    h.resolveVersion.mockReturnValue({ ...VERSION, mime });
+    await expect(read({ ...request(), mimeTypes: [mime] })).rejects.toMatchObject({ code: "not-binary" });
+    expect(h.openRange).not.toHaveBeenCalled();
+  });
+
+  it("hands over a binary file whose type only begins like a text type", async () => {
+    const mime = "application/csv+cbor";
+    h.resolveVersion.mockReturnValue({ ...VERSION, mime });
+    await expect(read({ ...request(), mimeTypes: [mime] })).resolves.toMatchObject({ mimeType: mime, bytes: BYTES });
   });
 
   it("refuses a run that ended while its package's manifest was fetched", async () => {

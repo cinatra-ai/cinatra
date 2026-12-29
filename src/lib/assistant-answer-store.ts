@@ -28,13 +28,18 @@ import "server-only";
  * its place, or takes it back when it is still free. When it is not free, both answers
  * go on: the older one runs anyway, and nothing starts twice.
  *
- * WHO MAY DO IT is the question of the caller: nothing here checks a person.
+ * WHO MAY DO IT is the question of the caller. A claim checks at each try that the
+ * conversation is still the one that the caller checked: it can wait, and meanwhile the
+ * same id can belong to somebody else. Nothing else here checks a person: a run is named
+ * by its own id, and ends with its conversation.
  * Asynchronous throughout: a run renews its row while it also streams its text.
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { runPostgresQueriesAsync } from "@/lib/postgres-async";
+import { LEASE_OVER, LONGER_WHEN_LEFT, LONGER_WHEN_LEFT_MS } from "@/lib/assistant-thread-schema";
+import type { AssistantThread } from "@/lib/assistant-thread-store";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 
@@ -48,32 +53,45 @@ export const ANSWER_RENEW_MS = 3_000;
 /** The same for an answer without a place. It holds up nobody, so this is long: no
  *  living server stands still for that time. When its server is gone, a claim after
  *  that time closes it. */
-export const LEFT_LEASE_MS = 600_000;
+export const LEFT_LEASE_MS = ANSWER_LEASE_MS + LONGER_WHEN_LEFT_MS;
 /** How long one word of a reader counts. */
 const READER_MS = 10_000;
+/** How long a claim waits at most. An answer whose server says nothing has lost its place
+ *  before that. */
+const CLAIM_MS = 30_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
 const RETRY_MS = 250;
-const FOREIGN_KEY_VIOLATION = "23503";
 const UNIQUE_VIOLATION = "23505";
 const SCHEMA = `"${postgresSchema.replaceAll('"', '""')}"`;
 const TURNS = `${SCHEMA}."assistant_turns"`;
+const THREADS = `${SCHEMA}."assistant_threads"`;
 /** Later than now, by the milliseconds in the named parameter. */
 const inMs = (parameter: string) => `clock_timestamp() + ${parameter}::int * interval '1 millisecond'`;
 /** Several assistants answer in this conversation. Only its stored state says so: what a
  *  request says would let anybody start a second answer beside the first. */
 const several = (thread: string) =>
-  `COALESCE((SELECT scalars->>'slackMode' FROM ${SCHEMA}."assistant_threads" WHERE id = ${thread}) = 'true', false)`;
-/** How much longer the lease of an answer whose page went away is. It is renewed as often
- *  as the others. A last renewal from before its page went can still have given it the short one. */
-const LONGER_WHEN_LEFT = `CASE WHEN end_reason = 'left' AND lease_expires_at > clock_timestamp() + ${ANSWER_LEASE_MS} * interval '1 millisecond'
-  THEN ${LEFT_LEASE_MS - ANSWER_LEASE_MS} ELSE 0 END * interval '1 millisecond'`;
+  `COALESCE((SELECT scalars->>'slackMode' FROM ${THREADS} WHERE id = ${thread}) = 'true', false)`;
 /** Another request than the one that started it reads this answer. */
 const IS_READ = "EXISTS (SELECT 1 FROM jsonb_each_text(read_by) reader WHERE reader.value::timestamptz > clock_timestamp())";
 
+/** The conversation with the id in `thread` is still the one that was `checked`: it has the
+ *  same owner and team, and what else was set is the same. Its first save can have filled
+ *  what was empty, and given a conversation without an owner to the one who asks. */
+const isChecked = (thread: string, checked: string, askedBy: string) => `id = ${thread}
+  AND jsonb_build_object('ownerUserId', owner_user_id, 'teamId', team_id, 'orgId', org_id, 'assistantUserId', assistant_user_id)
+      @> jsonb_strip_nulls(${checked}::jsonb)
+  AND (owner_user_id = ${askedBy} OR (owner_user_id, team_id)
+      IS NOT DISTINCT FROM (${checked}::jsonb->>'ownerUserId', ${checked}::jsonb->>'teamId'))`;
+
 export type AnswerRequest = {
   threadId: string;
+  /** The conversation as it was when the caller checked who may write there. What the
+   *  caller did not look at stays away. */
+  checked: Pick<AssistantThread, "ownerUserId" | "teamId"> & Partial<Pick<AssistantThread, "orgId" | "assistantUserId">>;
+  /** Who asks: the person that the caller checked. */
+  askedBy: string;
   /** Who answers; null for the built-in assistant. */
   assistantUserId: string | null;
   /** The message that will show the answer. */
@@ -97,7 +115,7 @@ export type AnswerClaim =
   | { kind: "joined"; runId: string; turnId: string; reader: string }
   /** Another answer runs in this conversation. */
   | { kind: "taken"; runId: string }
-  /** The conversation was deleted. */
+  /** The conversation was deleted, or is not the one that was checked any more. */
   | { kind: "gone" };
 
 /** What one try finds. `held`: the answer that is in the way, or the one that
@@ -105,6 +123,7 @@ export type AnswerClaim =
 type AnswerTry =
   | { kind: "started"; runId: string; turnId: string }
   | { kind: "held"; runId: string; turnId: string; sameMessage: boolean; running: boolean; stopping: boolean; lease: string }
+  | { kind: "gone" }
   | null;
 
 /**
@@ -120,23 +139,26 @@ type AnswerTry =
  * - Its first statement is `SELECT 1 ... FOR KEY SHARE` on the conversation.
  *   Without it, the close of a lost answer and a delete on another server can wait
  *   for each other.
- * - A deleted conversation is a failure there: that road hands on the text of
- *   Postgres (a violated foreign key) and no code.
  */
 export function buildAnswerClaim(request: AnswerRequest): {
   runId: string;
   turnId: string;
   queries: { text: string; values: unknown[] }[];
+  /** Takes back what the statements wrote, for a caller that got no reply to them. */
+  undo: { text: string; values: unknown[] };
   read: (results: ReadonlyArray<{ rows: Array<Record<string, unknown>>; rowCount: number }>) => AnswerTry;
 } {
-  const turnId = randomUUID();
-  const runId = randomUUID();
+  const [turnId, runId, questionId] = [randomUUID(), randomUUID(), randomUUID()];
+  const { ownerUserId, teamId, orgId, assistantUserId } = request.checked;
+  const checked = [JSON.stringify({ ownerUserId, teamId, orgId, assistantUserId }), request.askedBy];
+  // The lock: the conversation stays the checked one until the answer is in it.
   const claim = `INSERT INTO ${TURNS}
                    (id, thread_id, run_id, assistant_user_id, role, status,
                     message_id, prompt_message_id, answer_slot, lease_expires_at)
-                 VALUES ($1, $2, $3, $4, 'assistant', 'running', $5, $6,
+                 SELECT $1, id, $3, $4, 'assistant', 'running', $5, $6,
                    CASE WHEN ${several("$2")} THEN NULL ELSE $7 END,
-                   ${inMs("$8")})
+                   ${inMs("$8")}
+                   FROM ${THREADS} WHERE ${isChecked("$2", "$9", "$10")} FOR KEY SHARE
                  ON CONFLICT DO NOTHING RETURNING id, thread_id, created_at`;
   return {
     runId,
@@ -145,8 +167,9 @@ export function buildAnswerClaim(request: AnswerRequest): {
       {
         text: `UPDATE ${TURNS}
                   SET status = 'error', end_reason = 'lost', updated_at = now()
-                WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()`,
-        values: [request.threadId],
+                WHERE thread_id = $1 AND status = 'running' AND lease_expires_at < clock_timestamp()
+                  AND EXISTS (SELECT 1 FROM ${THREADS} WHERE ${isChecked("$1", "$2", "$3")})`,
+        values: [request.threadId, ...checked],
       },
       {
         // With the question it is one statement: a claim whose question cannot be
@@ -154,34 +177,40 @@ export function buildAnswerClaim(request: AnswerRequest): {
         text: request.withQuestion
           ? `WITH claimed AS (${claim})
              INSERT INTO ${TURNS} (id, thread_id, role, status, created_at)
-             SELECT $9, thread_id, 'user', 'completed', created_at - interval '1 millisecond' FROM claimed`
+             SELECT $11, thread_id, 'user', 'completed', created_at - interval '1 millisecond' FROM claimed`
           : claim,
         values: [
           turnId, request.threadId, runId, request.assistantUserId,
-          request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS,
-          ...(request.withQuestion ? [randomUUID()] : []),
+          request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS, ...checked,
+          ...(request.withQuestion ? [questionId] : []),
         ],
       },
       {
         // An answer that was lost does not stand for its message any more. One whose page
         // went away does: its page can ask again, and two answers would do everything twice.
-        text: `SELECT id, run_id, lease_expires_at::text AS lease,
-                      status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
-                      COALESCE(message_id = $2, false) AS same_message
-                 FROM ${TURNS}
-                WHERE thread_id = $1 AND run_id IS NOT NULL
-                  AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
-                       OR (answer_slot = $3 AND status = 'running'))
-                ORDER BY same_message DESC LIMIT 1`,
-        values: [request.threadId, request.messageId, request.slot],
+        // No row: the conversation is gone. A row without a run: nothing is in the way.
+        text: `SELECT held.*
+                 FROM ${THREADS} conversation LEFT JOIN LATERAL (
+                   SELECT id AS turn_id, run_id, lease_expires_at::text AS lease,
+                          status = 'running' AS running, stop_requested_at IS NOT NULL AS stopping,
+                          COALESCE(message_id = $2, false) AS same_message
+                     FROM ${TURNS}
+                    WHERE thread_id = conversation.id AND run_id IS NOT NULL
+                      AND ((message_id = $2 AND end_reason IS DISTINCT FROM 'lost')
+                           OR (answer_slot = $3 AND status = 'running'))
+                    ORDER BY same_message DESC LIMIT 1) held ON true
+                WHERE ${isChecked("$1", "$4", "$5")}`,
+        values: [request.threadId, request.messageId, request.slot, ...checked],
       },
     ],
+    undo: { text: `DELETE FROM ${TURNS} WHERE id = ANY($1::text[])`, values: [[turnId, questionId]] },
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
       const other = found?.rows[0];
-      if (!other) return null;
+      if (!other) return { kind: "gone" };
+      if (other.run_id === null) return null;
       return {
-        kind: "held", runId: String(other.run_id), turnId: String(other.id), lease: String(other.lease),
+        kind: "held", runId: String(other.run_id), turnId: String(other.turn_id), lease: String(other.lease),
         sameMessage: other.same_message === true, running: other.running === true, stopping: other.stopping === true,
       };
     },
@@ -203,27 +232,35 @@ export function buildAnswerClaim(request: AnswerRequest): {
  *
  * The same message asked again waits for a sign of life in the same way, and counts as a
  * reader from its first look on. So the answer cannot lose its place meanwhile.
+ *
+ * It ends after {@link CLAIM_MS} whatever the other row says. When the database gives no
+ * reply, it can have written the answer all the same, and nobody runs that one. So the claim
+ * takes it back: the message is asked again at once, and its question stands there once.
  */
 export async function claimAnswer(
   /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
-  const { runId: reader, queries, read } = buildAnswerClaim(request);
+  const { runId: reader, queries, undo, read } = buildAnswerClaim(request);
+  const run = (statements: typeof queries) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: statements });
   const from = performance.now();
   let alive = false;
   let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
-    let found: AnswerTry;
-    try {
-      // No transaction: see buildAnswerClaim.
-      found = read(await runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries }));
-    } catch (error) {
-      if ((error as { code?: unknown }).code === FOREIGN_KEY_VIOLATION) return { kind: "gone" };
+    // No transaction: see buildAnswerClaim.
+    const found = read(await run(queries).catch((error: unknown) => {
+      void run([undo]).catch(() => {}); // Else it ends with its lease.
       throw error;
+    }));
+    if (found?.kind === "started" || found?.kind === "gone") return found;
+    if (performance.now() - from >= CLAIM_MS) {
+      if (!found) throw new Error("The claim of an answer came to no end.");
+      const { runId, turnId } = found;
+      return found.sameMessage ? { kind: "joined", runId, turnId, reader } : { kind: "taken", runId };
     }
-    if (found?.kind === "started") return found;
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
       const running = await readAgain(found.runId, reader);
       if (running === null) continue; // It ended since: look again at once.
@@ -255,7 +292,8 @@ export type AnswerOrder =
  *
  * With `left`, the page that started it is gone, and the renewal also gives up the place
  * unless another request reads the answer. Every renewal of such an answer says it, so it
- * is no loss when one of them fails.
+ * is no loss when one of them fails. A renewal from before the page went that comes late
+ * leaves the lease as it is.
  */
 export async function checkAnswer(
   runId: string,
@@ -269,7 +307,7 @@ export async function checkAnswer(
   const set = options.left
     ? `lease_expires_at = CASE WHEN ${IS_READ} THEN ${inMs("$2")} ELSE ${inMs("$3")} END,
        answer_slot = CASE WHEN ${IS_READ} THEN answer_slot END, end_reason = CASE WHEN ${IS_READ} THEN end_reason ELSE 'left' END`
-    : `lease_expires_at = ${inMs("$2")}`;
+    : `lease_expires_at = CASE WHEN end_reason = 'left' THEN lease_expires_at ELSE ${inMs("$2")} END`;
   const renew = {
     text: `UPDATE ${TURNS} SET ${set} WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL`,
     values: [runId, lease, ...(options.left ? [options.leaseMs ?? LEFT_LEASE_MS] : [])],
@@ -284,6 +322,23 @@ export async function checkAnswer(
 }
 
 /**
+ * Does this answer still run? For everybody who is not its run. An answer that has to stop
+ * counts as ended, and so does one that no server renews any more: the end of an answer can
+ * fail to be stored, and then its lease is the end.
+ */
+export async function answerRuns(runId: string): Promise<boolean> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{
+      text: `SELECT 1 FROM ${TURNS}
+              WHERE run_id = $1 AND status = 'running' AND stop_requested_at IS NULL AND (${LEASE_OVER}) IS NOT TRUE`,
+      values: [runId],
+    }],
+  });
+  return found?.rows.length === 1;
+}
+
+/**
  * Another request than the one that started this answer reads it, under the name `reader`.
  * It says so every {@link ANSWER_RENEW_MS}, and gets the lease, and whether a living server
  * renews it. Null: the answer does not run any more.
@@ -291,6 +346,10 @@ export async function checkAnswer(
  * The first page can be gone, and the server of the answer with it. So the answer has its
  * place again if nobody took it, and its lease is as long as every other one after its last
  * renewal: nobody waits ten minutes for a server that says nothing.
+ *
+ * An answer without a lease runs on a server of before, which renews nothing. It gets no
+ * place, because nobody could close it there. It counts as alive for {@link LEFT_LEASE_MS}
+ * from its start on.
  */
 export async function readAgain(runId: string, reader: string): Promise<{ lease: string; alive: boolean } | null> {
   const read = (place: string) =>
@@ -300,8 +359,10 @@ export async function readAgain(runId: string, reader: string): Promise<{ lease:
         {
           text: `UPDATE ${TURNS} AS mine
                     SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($3::text, ${inMs("$2")}),
-                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
-                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease, lease_expires_at > clock_timestamp() AS alive`,
+                        end_reason = NULL, answer_slot = CASE WHEN lease_expires_at IS NOT NULL THEN ${place} END,
+                        lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
+                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease,
+                        COALESCE(lease_expires_at, created_at + ${LEFT_LEASE_MS} * interval '1 millisecond') > clock_timestamp() AS alive`,
           values: [runId, READER_MS, reader],
         },
       ],
@@ -333,7 +394,16 @@ const storableText = (text: string) => text.replaceAll("\0", "").toWellFormed();
 const storable = (_key: string, value: unknown) => {
   if (typeof value === "string") return storableText(value);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  return Object.fromEntries(Object.entries(value).map(([name, inside]) => [storableText(name), inside]));
+  // Two names can become the same one. Then the changed one gets a number behind it.
+  const used = new Set(Object.keys(value));
+  return Object.fromEntries(Object.entries(value).map(([name, inside]) => {
+    const stored = storableText(name);
+    if (stored === name) return [name, inside];
+    let free = stored;
+    for (let number = 2; used.has(free); number += 1) free = `${stored} (${number})`;
+    used.add(free);
+    return [free, inside];
+  }));
 };
 
 /**
@@ -368,6 +438,18 @@ export async function endAnswer(input: {
     ],
   });
   return closed?.rowCount === 1;
+}
+
+/** The stored end of this answer is the one that its run wrote, for a run that got no reply. */
+export async function hasEnded(runId: string, reason: "done" | "stopped" | "error"): Promise<boolean> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{
+      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left')`,
+      values: [runId, reason === "error" ? "error" : "completed", reason],
+    }],
+  });
+  return found?.rowCount === 1;
 }
 
 /**

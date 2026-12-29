@@ -88,7 +88,7 @@ const state = vi.hoisted(() => ({
 
 // Assertion 8: the answer of a conversation without its database and its log.
 const answers = vi.hoisted(() => ({
-  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), requestAnswerStop: vi.fn(),
+  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), hasEnded: vi.fn(), requestAnswerStop: vi.fn(),
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
@@ -1116,6 +1116,7 @@ async function mintRealChatBearerAt(instant: string): Promise<string> {
       userId: "u-wire-gate",
       orgId: "org-wire-gate",
       platformRole: "member",
+      assistant: "cinatra",
     })}`;
   } finally {
     vi.useRealTimers();
@@ -1155,6 +1156,11 @@ describe("prefix stability (GATED — cinatra#2771 lever 2)", () => {
     expect(captured.length, "no provider request reached the wire").toBeGreaterThan(0);
     return cacheablePrefixProjection(captured[0].body);
   }
+
+  it("the bearer of the prefix names the assistant that answers (cinatra#7915)", async () => {
+    const [, claims] = (await mintRealChatBearerAt(MINT_T0)).split(".");
+    expect(JSON.parse(Buffer.from(claims, "base64url").toString("utf8")).asst).toBe("cinatra");
+  });
 
   it("the cacheable projection is BYTE-IDENTICAL across two turns 90 s apart", async () => {
     const first = await projectionForTurnMintedAt(MINT_T0);
@@ -1304,7 +1310,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     expect(startAnswer, "an answer runs on its own").toBeTypeOf("function");
     const spoke = door();
     const answer = await startAnswer({
-      threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
+      threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
       produce: (send, stopSignal, turnIdentity, beforeTool) =>
         (turnOver = runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
           ...turnArgs((event, data) => { send(event, data); if (event === "text") spoke.open(); }, surfaces()[0]),

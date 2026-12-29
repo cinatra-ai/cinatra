@@ -300,23 +300,12 @@ function isAssistantThreadByIdPath(pathname: string) {
 //
 // WHY THIS SHAPE IS THE NARROWEST HONEST ONE. A run id is always minted from
 // `randomUUID()`, at the call sites that create a run, and carried into the one
-// creation perimeter (`createAgentRun` in `packages/agents/src/store.ts`). Those
-// call sites mint TWO shapes, and the matcher admits exactly those two:
+// creation perimeter (`createAgentRun` in `packages/agents/src/store.ts`). The
+// call sites whose runs a widget can show mint one shape, the BARE uuid.
 //
-//   · the BARE uuid — `packages/agents/src/actions.ts`,
-//     `packages/agents/src/a2a-actions.ts`,
-//     `packages/agents/src/mcp/agent-tools-registry.ts`;
-//   · `run_<uuid>` — the two mint sites in
-//     `src/lib/host-content-editor-dispatch.ts`.
-//
-// A matcher that admitted only the bare form would leave every
-// content-editor run answering the widget with the 307 this entry exists to
-// remove — the defect would survive for exactly the runs a customer's site is
-// most likely to reference.
-//
-// THE RESIDUAL, STATED. `run-<uuid>` (hyphen) is admitted alongside them because
+// THE RESIDUAL, STATED. `run-<uuid>` and `run_<uuid>` are admitted alongside it because
 // the run-id column is opaque `text` with no shape constraint, and the model
-// layer already reads that form off a turn (`AGENT_RUN_ID_PATTERN` in
+// layer already reads the hyphen form off a turn (`AGENT_RUN_ID_PATTERN` in
 // `packages/llm/src/scripted-test-provider.ts`, whose own note records a
 // deployment keyed that way). It widens nothing else: all three alternatives are
 // one segment of fixed length and fixed alphabet, and the matcher terminates
@@ -341,13 +330,6 @@ const AGENT_RUN_BY_ID_PATH =
 function isAgentRunByIdPath(pathname: string) {
   return AGENT_RUN_BY_ID_PATH.test(pathname);
 }
-
-const SETUP_PATH_PREFIXES = [
-  "/setup",
-  "/configuration/llm/initial-setup",
-  "/configuration/llm/openai",
-  "/configuration/apps/openai",
-];
 
 function isPublicPath(pathname: string, method: string) {
   if (pathname.startsWith("/_next")) {
@@ -432,10 +414,6 @@ function isPublicPath(pathname: string, method: string) {
   }
 
   return PUBLIC_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-}
-
-function isSetupPath(pathname: string) {
-  return SETUP_PATH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 // cinatra#1221 S5 Lane B §7 — apply the per-request `frame-ancestors` CSP to the

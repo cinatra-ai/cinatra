@@ -351,11 +351,13 @@ export function createScriptedSelfMcpDispatch(params: {
    * a run id this module made up would name no row and be refused.
    */
   turnRunId: string;
+  /** The assistant that answers the turn (cinatra#7915), as on the production mint. */
+  assistant: string;
   onDispatched?: OnDispatched;
   /** Transport-suite only; production takes the shipped budgets. */
   timeouts?: { handshakeMs: number; callMs: number };
 }): ScriptedSelfMcpDispatch {
-  const { widgetPrincipal, turnRunId, onDispatched } = params;
+  const { widgetPrincipal, turnRunId, assistant, onDispatched } = params;
   return createDispatchWithBearer({
     mintToken: (mcpUrl) =>
       issueWidgetMcpActorToken(
@@ -370,6 +372,7 @@ export function createScriptedSelfMcpDispatch(params: {
           // turn's run id.
           parentJti: widgetPrincipal.parentTokenJti,
           turnRunId,
+          assistant,
           lifecycleRead: widgetPrincipal.lifecycleRead,
         },
         // Signed for the URL this dispatch calls (see createDispatchWithBearer).
@@ -404,15 +407,17 @@ export function createScriptedChatSelfMcpDispatch(params: {
   orgId: string | null;
   /** The session's platform role, unfloored and uninvented. */
   platformRole: "platform_admin" | "member";
+  /** The assistant that answers the turn (cinatra#7915), as on the production mint. */
+  assistant: string;
   /** The run of this answer, which the real token names too (cinatra#7964). */
   turnRunId: string | undefined;
   onDispatched?: OnDispatched;
 }): ScriptedSelfMcpDispatch {
-  const { userId, orgId, platformRole, turnRunId, onDispatched } = params;
+  const { userId, orgId, platformRole, assistant, turnRunId, onDispatched } = params;
   return createDispatchWithBearer({
     mintToken: (mcpUrl) =>
       issueChatMcpActorToken(
-        { delegation: "chat", userId, orgId, platformRole },
+        { delegation: "chat", userId, orgId, platformRole, assistant },
         // Signed for the URL this dispatch calls (see createDispatchWithBearer).
         { audience: mcpUrl, turnRunId },
       ),

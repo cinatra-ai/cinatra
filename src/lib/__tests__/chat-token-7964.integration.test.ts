@@ -25,7 +25,7 @@ const RUN = process.env.CINATRA_SERVER_OWNED_ANSWER_REALDB === "1";
 const SCHEMA = `t7964e_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const THREADS = `"${SCHEMA}"."assistant_threads"`;
 const MCP_URL = "http://localhost:3000/api/mcp";
-const PERSON = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member" } as const;
+const PERSON = { delegation: "chat", userId: "u-1", orgId: "org-1", platformRole: "member", assistant: "assistant-1" } as const;
 
 describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
   let db: Client;
@@ -84,7 +84,7 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     const id = threadId ?? `t-${randomUUID()}`;
     if (!threadId) await db.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-1')`, [id]);
     const claim = await store.claimAnswer({
-      threadId: id, assistantUserId: null, messageId: randomUUID(), promptMessageId: null, slot: store.CONVERSATION_SLOT,
+      threadId: id, checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: randomUUID(), promptMessageId: null, slot: store.CONVERSATION_SLOT,
     });
     if (claim.kind !== "started") throw new Error(`expected a new answer, got ${claim.kind}`);
     const token = tokens.issueChatMcpActorToken(PERSON, { audience: MCP_URL, turnRunId: claim.runId });
@@ -157,6 +157,30 @@ describe.skipIf(!RUN)("a tool that the provider calls for an answer", () => {
     expect(await callTool(token)).toBe("the tool ran");
     await store.endAnswer({ runId, reason: "done", left: true, content: null });
     expect(await callTool(token)).toBe("401");
+  });
+
+  it.each([
+    ["its page is there", false, "20 seconds"],
+    ["its page went away", true, "20 seconds"],
+    ["its page went away, and its long lease is nearly over", true, "590 seconds"],
+  ])("does not start for an answer that no server renews any more, also without a stored end: %s", async (_name, left, since) => {
+    const { readAssistantTurnActivityByRunId } = await import("@/lib/assistant-thread-store");
+    const { runId, token } = await answer();
+    await store.checkAnswer(runId, { renew: true, left });
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["the tool ran", "active"]);
+    // The last renewal was so long ago.
+    await db.query(`UPDATE "${SCHEMA}"."assistant_turns" SET lease_expires_at = lease_expires_at - $2::interval WHERE run_id = $1`, [runId, since]);
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["401", "ended"]);
+    // Its server only stood still, and nobody closed the answer meanwhile.
+    await store.checkAnswer(runId, { renew: true, left });
+    expect([await callTool(token), readAssistantTurnActivityByRunId(runId)]).toEqual(["the tool ran", "active"]);
+  });
+
+  it("runs for an answer whose page went away, also when a renewal from before comes after that", async () => {
+    const { runId, token } = await answer();
+    await store.checkAnswer(runId, { renew: true, left: true });
+    await store.checkAnswer(runId, { renew: true });
+    expect(await callTool(token)).toBe("the tool ran");
   });
 
   it("does not stop the whole process while the database does not reply", async () => {

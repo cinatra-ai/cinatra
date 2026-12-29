@@ -683,7 +683,7 @@ describe("cinatra#7836 — a page that goes away does not end the answer", () =>
     const { streamAgUiChatTurn } = await import("../ag-ui-stream-route");
     page.response = await streamAgUiChatTurn({
       request: new Request("http://localhost/chat", { signal: page.request.signal }),
-      threadId: "thread-1", mirrorOrgId: null, needsStructuredRow: false, userId: "u1", isAdmin: false,
+      threadId: "thread-1", mirrorOrgId: null, needsStructuredRow: false, checked: { ownerUserId: "u1", teamId: null }, userId: "u1", isAdmin: false,
       container: { assistantPackage: "@example/assistant", instanceId: null },
       runProducer: (send, stopSignal, turnIdentity) =>
         runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send, { stopSignal, turnIdentity })),

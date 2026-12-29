@@ -373,7 +373,8 @@ async function resolveRuntimeConfigForTarget(
   const linked = await resolveTemplateLinkedAssistantConfig(target.assistantUserId);
   if (linked.kind === "ok") {
     // P1.3 forward path: build from the persisted sidecar with defaults.
-    return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(linked.config) };
+    const runtimeConfig = buildAssistantRuntimeConfig(linked.config, { assistant: target.assistantUserId });
+    return { ok: true, runtimeConfig };
   }
   if (linked.kind === "invalid") {
     // A corrupt linked sidecar fails CLOSED — never fall back to the reference
@@ -590,6 +591,8 @@ async function handleSend(input: unknown) {
   // and the running assistant turn (one AG-UI run); a refused message writes nothing.
   const claim = await claimAnswer({
     threadId: thread.id,
+    checked: thread,
+    askedBy: caller.userId,
     assistantUserId: target.assistantUserId,
     messageId: null,
     promptMessageId: null,
@@ -629,9 +632,11 @@ async function handleSend(input: unknown) {
     }
 
     // Best-effort history for a continuation (see reconstructThreadMessages doc).
-    // Read after the claim: it can have waited for the answer before this one.
-    const history = continued
-      ? await inTime(reconstructThreadMessages(listAssistantTurns(thread.id).filter((turn) => turn.id !== turnId)))
+    // Read after the claim: it can have waited for the answer before this one. The turn of
+    // this answer is among them as long as the conversation is the one that was claimed.
+    const turns = continued ? listAssistantTurns(thread.id) : [];
+    const history = turns.some((turn) => turn.id === turnId)
+      ? await inTime(reconstructThreadMessages(turns.filter((turn) => turn.id !== turnId)))
       : [];
 
     // Drive the turn. driveTurn OWNS all terminal persistence (turn row + event

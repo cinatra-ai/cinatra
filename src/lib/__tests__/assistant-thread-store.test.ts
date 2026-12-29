@@ -1564,10 +1564,10 @@ describe("thread binding (AC#4)", () => {
     });
     // A package with no instance scope: instanceId null.
     const pkgOnly = mapAssistantThreadRow(
-      threadRow({ assistant_package: "@cinatra-ai/cinatra-assistant", instance_id: null }),
+      threadRow({ assistant_package: "@example/helper-assistant", instance_id: null }),
     );
     expect(threadBindingOf(pkgOnly)).toEqual({
-      assistantPackage: "@cinatra-ai/cinatra-assistant",
+      assistantPackage: "@example/helper-assistant",
       instanceId: null,
     });
     // Unbound thread → null (implicit-@cinatra default).
@@ -1591,9 +1591,9 @@ describe("thread binding (AC#4)", () => {
 
   it("bindAssistantThread clears the instance scope to null when instanceId omitted", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
-    bindAssistantThread("th1", { assistantPackage: "@cinatra-ai/cinatra-assistant" });
+    bindAssistantThread("th1", { assistantPackage: "@example/helper-assistant" });
     const q = runPostgresQueriesSync.mock.calls[0][0].queries[0];
-    expect(q.values).toEqual(["@cinatra-ai/cinatra-assistant", null, "th1"]);
+    expect(q.values).toEqual(["@example/helper-assistant", null, "th1"]);
   });
 
   it("bind → read round-trips the binding (write then read the persisted row)", () => {
@@ -1683,7 +1683,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
     org_id: "org1",
     title: "Weekly sync",
     context_id: null,
-    assistant_package: "@cinatra-ai/cinatra-assistant",
+    assistant_package: "@example/helper-assistant",
     instance_id: null,
     title_slug: null,
     created_at: "2026-07-10T10:00:00.000Z",
@@ -1692,14 +1692,14 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
   });
 
   it("returns null for a non-UUID-shaped value WITHOUT hitting the DB", () => {
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, "not-a-uuid");
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, "not-a-uuid");
     expect(t).toBeNull();
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
   it("returns the thread when the id resolves inside the EXACT container", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [row()] }]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t?.id).toBe(UUID);
   });
 
@@ -1707,7 +1707,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
     runPostgresQueriesSync.mockReturnValue([
       { rows: [row({ assistant_package: "@cinatra-ai/wordpress-assistant" })] },
     ]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t).toBeNull();
   });
 
@@ -1721,7 +1721,7 @@ describe("getAssistantThreadByIdInContainer (cinatra#2562)", () => {
 
   it("returns null when no thread carries the id", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [] }]);
-    const t = getAssistantThreadByIdInContainer("@cinatra-ai/cinatra-assistant", null, UUID);
+    const t = getAssistantThreadByIdInContainer("@example/helper-assistant", null, UUID);
     expect(t).toBeNull();
   });
 
@@ -1884,6 +1884,14 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
   it("`ended` as soon as somebody asked the turn to stop (cinatra#7964)", () => {
     runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: new Date() }] }]);
     expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+  });
+
+  it("`ended` once no server renews the turn any more, also without a stored end (cinatra#7964)", () => {
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: true }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("ended");
+    // A turn that never had a lease ends with its status only.
+    runPostgresQueriesSync.mockReturnValue([{ rows: [{ status: "running", stop_requested_at: null, lease_over: null }] }]);
+    expect(readAssistantTurnActivityByRunId("run-1")).toBe("active");
   });
 
   it("`ended` for a run id no row carries, and for an unusable one — without a query", () => {

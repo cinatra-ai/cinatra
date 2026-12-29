@@ -216,18 +216,34 @@ export async function readRecentRunEventsReverse(
 export type StreamReadOptions = A2UiEntryBoundOptions & {
   /**
    * Lower bound for XRANGE catch-up. The reader yields events with IDs
-   * STRICTLY GREATER than this value. Use "0" (or omit) to yield the full
+   * STRICTLY GREATER than this value. Use "0" or "0-0" (or omit) to yield the full
    * stream history.
    */
   fromId?: string;
-  /** Abort the generator — cancels live-tail loop. */
+  /** Abort the generator — cancels live-tail loop, and any wait for a Redis that
+   *  does not reply (cinatra#7964). */
   signal?: AbortSignal;
+  /** Called when the entry after which the reading goes on is not in the stream any
+   *  more: entries behind it can be lost too (cinatra#7964). Whether the stream still
+   *  has its beginning is a question of its content. */
+  onGap?: () => void;
   /**
    * Inactivity timeout — if no events arrive within this window the
    * generator returns. Default: 5 minutes.
    */
   inactivityMs?: number;
 };
+
+/** What `work` gives, or null when the signal aborts first. */
+function orAborted<Result>(work: Promise<Result>, signal: AbortSignal | undefined): Promise<Result | null> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = (): void => resolve(null);
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
 
 /**
  * Yield events from `fromId` (exclusive) onward, then live-tail until the
@@ -264,16 +280,25 @@ export async function* readRunEvents(
 
   let closed = false;
   let wakeUp: (() => void) | null = null;
+  /** A notify came while nobody waited for one. */
+  let missed = false;
 
-  const onMessage = (incomingChannel: string): void => {
-    if (incomingChannel !== nChan) return;
+  const readAgain = (): void => {
     if (wakeUp) {
       const w = wakeUp;
       wakeUp = null;
       w();
+    } else {
+      missed = true;
     }
   };
+  const onMessage = (incomingChannel: string): void => {
+    if (incomingChannel === nChan) readAgain();
+  };
   subscriber.on("message", onMessage);
+  // Its connection broke and is there again: nobody repeats what was said meanwhile, also
+  // not what was said before it subscribed again.
+  const onReady = (): void => void subscriber.subscribe(nChan).then(readAgain, () => {});
 
   const onAbort = (): void => {
     closed = true;
@@ -293,16 +318,25 @@ export async function* readRunEvents(
   // to Redis's exclusive syntax on first read, then track our own
   // last-yielded ID and use "(<id>" for subsequent XRANGE calls.
   let lastYieldedId: string | null =
-    opts.fromId && opts.fromId !== "0" ? opts.fromId : null;
+    opts.fromId && opts.fromId !== "0" && opts.fromId !== "0-0" ? opts.fromId : null;
 
   try {
-    await subscriber.subscribe(nChan);
+    await orAborted(subscriber.subscribe(nChan), opts.signal);
+    subscriber.on("ready", onReady);
 
     while (!closed) {
-      const start = lastYieldedId ? `(${lastYieldedId}` : "-";
-      const entries = (await reader.xrange(sKey, start, "+")) as Array<
+      missed = false;
+      // With `onGap` the last entry is read again: it says whether the stream still keeps it.
+      const again = opts.onGap ? "" : "(";
+      const start = lastYieldedId ? `${again}${lastYieldedId}` : "-";
+      const entries = ((await orAborted(reader.xrange(sKey, start, "+"), opts.signal)) ?? []) as Array<
         [string, string[]]
       >;
+      if (closed) return;
+      if (opts.onGap && lastYieldedId) {
+        if (entries[0]?.[0] === lastYieldedId) entries.shift();
+        else opts.onGap();
+      }
       for (const [id, fields] of entries) {
         if (closed) return;
         // fields is flat: [key, value, key, value, ...] — find "data".
@@ -329,6 +363,8 @@ export async function* readRunEvents(
       }
 
       if (closed) return;
+      // Its entry can have come after the read above.
+      if (missed) continue;
 
       // Wait for a notify or the inactivity timeout.
       let timeoutHandle: NodeJS.Timeout | null = null;
@@ -349,17 +385,20 @@ export async function* readRunEvents(
     }
   } finally {
     subscriber.off("message", onMessage);
+    subscriber.off("ready", onReady);
     if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
     try {
-      await subscriber.unsubscribe(nChan);
+      await orAborted(subscriber.unsubscribe(nChan), opts.signal);
     } catch {
       /* best-effort */
     }
     try {
-      await subscriber.quit();
+      await orAborted(subscriber.quit(), opts.signal);
     } catch {
       /* best-effort */
     }
+    // Without a reply, the connection would stay open.
+    if (opts.signal?.aborted) subscriber.disconnect();
   }
 }
 

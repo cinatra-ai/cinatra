@@ -57,7 +57,7 @@ import {
 import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
-import { editAndResend as runEditAndResend } from "./message-edit-flow";
+import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import { stopAnswers } from "./stop-answer";
 import {
@@ -76,6 +76,7 @@ import {
   collectNewlyTaggedIds,
   resolveDispatchPlan,
 } from "./chat-routing";
+import { useConversationOnPage } from "./conversation-on-page";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
 // The unified AG-UI wire (cinatra#1218, epic #1216 S2): the headless client
 // drives the full turn lifecycle over the S3 reducer behind a small UI port
@@ -135,6 +136,10 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // above.
 // ---------------------------------------------------------------------------
 
+/** The conversation that the reader has open. Kept outside the page, because a page
+ *  that another one replaced still ends what it began (cinatra#8188). */
+let openThreadId: string | null = null;
+
 export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
   const mode = useMode();
@@ -147,13 +152,14 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   );
   const isCreateAgentMode = initialMode === "create-agent";
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(initialThreadId ?? null);
+  // The open conversation, and the messages on the page with the conversation they belong to (./conversation-on-page).
+  const { onPage, openConversation, setMessages } = useConversationOnPage<Message>(initialThreadId ?? null, () => recallThreadTranscript(userId ?? null, initialThreadId) as Message[]);
+  const { open: activeThreadId, list: messages } = onPage;
   // Emit the active thread's name so AppShell can show it in the breadcrumb
   // (cinatra#4453; the order of its sources is in ./thread-crumb-name).
   const startThreadNameRead = useThreadCrumbName({ activeThreadId, threads, setThreads, initialThreadId, initialThreadName });
   const { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer } =
     useChatUrlSync(threads, initialAssistantPackage, initialInstanceId);
-  const [messages, setMessages] = useState<Message[]>(() => recallThreadTranscript(userId ?? null, initialThreadId) as Message[]);
   // Streaming registry: one AbortController per in-flight streamResponse call.
   // Replaces the single boolean flag so N concurrent streams can coexist.
   const [streamingCount, setStreamingCount] = useState(0);
@@ -217,9 +223,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }, [taggedAssistantUserIds]);
 
   const skipNextThreadLoadRef = useRef(false);
-  // Tracks the thread whose data is currently rendered. Prevents the persist
-  // effect from saving stale messages to a new activeThreadId while the async
-  // load is still in flight.
+  // The thread that the two values below were loaded for. The persist effect waits for them.
   const loadedThreadIdRef = useRef<string | null>(initialThreadId ?? null);
   // Fingerprint of the message list as it was last LOADED for the active
   // thread. The persist effect compares the current fingerprint against this to
@@ -237,9 +241,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const loadedThreadCreatedAtRef = useRef<string | null>(null);
   // In-flight turns + ended-but-uncommitted ones (./turn-stream-registry).
   const streams = useMemo(() => createTurnStreamRegistry(), []);
-  // Latest-value ref for messages so re-entrant senders never read a stale
+  // Latest-value ref for the messages and whose they are, so re-entrant senders never read a stale
   // snapshot when building the next request's context.
-  const messagesRef = useRef<Message[]>([]);
+  const onPageRef = useRef(onPage);
+  const messagesNow = () => (onPageRef.current.of === activeThreadId ? onPageRef.current.list : messages);
   // RunId-keyed registry of OPEN inline HITL gates (cinatra#853 — the
   // chat/run gate concern lives in inline-hitl-classify's pure factory).
   // useState initializer → ONE registry instance for the component lifetime,
@@ -278,13 +283,18 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Latest-value ref for the active thread id so in-flight streamResponse coroutines
   // can detect thread switches after an await and no-op their patches.
   const activeThreadIdRef = useRef<string | null>(null);
+  const setActiveThreadId = useCallback((id: string | null) => {
+    activeThreadIdRef.current = openThreadId = id; // at once, not only when it is drawn
+    openConversation(id);
+  }, [openConversation]);
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
-  const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
+  const { takeAttachments, startNewChat, handleAttachmentsSelected, refusalNoticeOf } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
+  const refusalNotice = refusalNoticeOf(activeThreadId);
 
   // Check if the last assistant message has an embedded widget.
   const lastAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant");
@@ -323,9 +333,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
 
     function handleNewChat() {
-      const wasInThread = !!activeThreadIdRef.current || messagesRef.current.length > 0;
+      const wasInThread = !!activeThreadIdRef.current || onPageRef.current.list.length > 0;
       setActiveThreadId(null);
-      setMessages([]);
+      startNewChat();
       resetSlackMode();
       promptRef.current?.clear();
       // Only change the greeting when leaving an active thread — avoids visible flicker
@@ -342,7 +352,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         setActiveThreadId(restored);
       } else {
         setActiveThreadId(null);
-        setMessages([]);
+        startNewChat();
         resetSlackMode();
         setGreeting(getGreeting());
       }
@@ -366,23 +376,23 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
   }, []);
 
-  // Keep messagesRef in sync so re-entrant callers read the latest value — and,
+  // Keep onPageRef in sync so re-entrant callers read the latest value — and,
   // on the same commit, release the BUBBLE-ID half of every ended turn this
   // transcript carries, which leaves no window in which a turn is nameable from
   // neither source. The RUN half waits for a save that LANDED (the registry).
   useEffect(() => {
-    messagesRef.current = messages;
+    onPageRef.current = onPage;
     streams.noteCommittedTranscript(messages);
-  }, [messages, streams]);
+  }, [onPage, messages, streams]);
   // cinatra#3062: a fresh mount of this page draws the transcript the page it replaces still holds until its own load answers.
-  const { shownMessages, releaseHeldTranscript } = useHeldChatTranscript(userId, activeThreadId, initialThreadId, messages, loadedThreadIdRef);
+  const { shownMessages, releaseHeldTranscript } = useHeldChatTranscript(userId, activeThreadId, initialThreadId, messages, useMemo(() => ({ current: onPage.of }), [onPage.of]));
 
-  // Keep activeThreadIdRef in sync so streamResponse can detect thread switches.
+  // The conversation this page was opened with; each later one is noted by setActiveThreadId.
   // (The auto-scroll lock release that used to sit here moved into
   // ConversationColumn with the lock itself — cinatra#2683.)
   useEffect(() => {
-    activeThreadIdRef.current = activeThreadId;
-  }, [activeThreadId]);
+    activeThreadIdRef.current = openThreadId = activeThreadId;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Notify ChatThreadPanel of the active thread so it can highlight without router navigation.
   useEffect(() => {
@@ -390,6 +400,45 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       new CustomEvent("cinatra:chat:active-changed", { detail: { threadId: activeThreadId } }),
     );
   }, [activeThreadId]);
+
+  // What the first answer of an opened thread brings: of its load, or of a regular read (`regular`) that is faster or comes
+  // after a failed load. Like every regular read, that one keeps a longer list of this thread.
+  const takeLoad = useCallback((threadId: string, thread: Thread, regular = false) => {
+    // Backfill missing ids — threads stored before the id field was added won't have them,
+    // causing key={undefined} in the messages list and React's missing-key warning.
+    // Build the loaded array ONCE and reuse it for both setMessages and the
+    // activity fingerprint: re-mapping a second time would mint different
+    // backfilled ids and make a pure open look like real activity (#283).
+    const loadedMessages = thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
+    const own = regular && onPageRef.current.of === threadId;
+    setMessages(threadId, own ? (prev) => (loadedMessages.length <= prev.length ? prev : loadedMessages) : loadedMessages);
+    adoptThreadBinding(thread); // keep New chat/URL in this container (#1878 W3)
+    // Restore active assistant handle so subsequent messages route correctly.
+    setActiveAssistantHandle(thread.activeAssistantHandle);
+    // Synchronise Slack-mode state on cold reload. Set prevIsSlackModeRef.current
+    // BEFORE setTaggedAssistantUserIds so the transition-detection useEffect does
+    // not detect a false→true transition on mount (no animation on cold load).
+    const slackIds = thread.taggedAssistantUserIds ?? [];
+    // slackMode flag overrides the taggedAssistantUserIds heuristic — threads
+    // that entered Slack mode via a @human-user mention (no assistantUserId) have
+    // slackIds=[] but slackMode=true, so the mode is correctly restored on reload.
+    const restoredSlack = (thread as unknown as { slackMode?: boolean }).slackMode ?? (slackIds.length > 0);
+    prevIsSlackModeRef.current = restoredSlack; // skip animation on cold load
+    setTaggedAssistantUserIds(slackIds);
+    setIsSlackMode(restoredSlack);
+    setPausedParticipants((thread as unknown as { pausedParticipants?: string[] }).pausedParticipants ?? []);
+    // Snapshot the loaded messages' fingerprint so the persist effect can
+    // tell this load echo apart from real activity and NOT bump updatedAt
+    // (and the sidebar position) on a plain open (#283). Uses the SAME
+    // loadedMessages array that was handed to setMessages.
+    loadedFingerprintRef.current = fingerprintMessages(loadedMessages);
+    // Remember the thread's immutable createdAt so a later persist never
+    // rewrites it even if the threads-summary list has not loaded yet.
+    loadedThreadCreatedAtRef.current =
+      (thread as unknown as { createdAt?: string }).createdAt ?? null;
+    // Unblocks the persist effect.
+    loadedThreadIdRef.current = threadId;
+  }, [adoptThreadBinding, setMessages]);
 
   // Load thread messages when activeThreadId changes.
   useEffect(() => {
@@ -399,9 +448,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // ever release them. The registry decides that on the THREAD, not on the
     // stream count: an ended turn stays nameable until its reveal commits, so
     // the ledger outlives the last stream and a switch made after it still has
-    // to drop it (convergence round 2). The stillOnOriginThread guard inside
-    // streamResponse short-circuits any late setMessages chunks arriving after
-    // this point, so an aborted stream cannot mutate the new thread's list.
+    // to drop it (convergence round 2). Every change of the messages
+    // names its conversation (./conversation-on-page) and counts only while that
+    // one is open, so an aborted stream cannot mutate the new thread's list.
     if (streams.resetForThread(activeThreadId)) setStreamingCount(0);
     if (skipNextThreadLoadRef.current) {
       skipNextThreadLoadRef.current = false;
@@ -411,7 +460,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       loadedThreadIdRef.current = null;
       loadedFingerprintRef.current = "";
       loadedThreadCreatedAtRef.current = null;
-      setMessages([]);
       setIsSlackMode(false);
       setAnimating(false);
       setTaggedAssistantUserIds([]);
@@ -423,43 +471,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     void fetchThreadById(activeThreadId).then((thread) => {
       releaseHeldTranscript(); // cinatra#3062: the page's own read has answered — its own list is drawn from here on.
       noteThreadName(thread);
-      if (thread) {
-        // Backfill missing ids — threads stored before the id field was added won't have them,
-        // causing key={undefined} in the messages list and React's missing-key warning.
-        // Build the loaded array ONCE and reuse it for both setMessages and the
-        // activity fingerprint: re-mapping a second time would mint different
-        // backfilled ids and make a pure open look like real activity (#283).
-        const loadedMessages = thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
-        setMessages(loadedMessages);
-        adoptThreadBinding(thread); // keep New chat/URL in this container (#1878 W3)
-        // Restore active assistant handle so subsequent messages route correctly.
-        setActiveAssistantHandle(thread.activeAssistantHandle);
-        // Synchronise Slack-mode state on cold reload. Set prevIsSlackModeRef.current
-        // BEFORE setTaggedAssistantUserIds so the transition-detection useEffect does
-        // not detect a false→true transition on mount (no animation on cold load).
-        const slackIds = thread.taggedAssistantUserIds ?? [];
-        // slackMode flag overrides the taggedAssistantUserIds heuristic — threads
-        // that entered Slack mode via a @human-user mention (no assistantUserId) have
-        // slackIds=[] but slackMode=true, so the mode is correctly restored on reload.
-        const restoredSlack = (thread as unknown as { slackMode?: boolean }).slackMode ?? (slackIds.length > 0);
-        prevIsSlackModeRef.current = restoredSlack; // skip animation on cold load
-        setTaggedAssistantUserIds(slackIds);
-        setIsSlackMode(restoredSlack);
-        setPausedParticipants((thread as unknown as { pausedParticipants?: string[] }).pausedParticipants ?? []);
-        // Snapshot the loaded messages' fingerprint so the persist effect can
-        // tell this load echo apart from real activity and NOT bump updatedAt
-        // (and the sidebar position) on a plain open (#283). Uses the SAME
-        // loadedMessages array that was handed to setMessages.
-        loadedFingerprintRef.current = fingerprintMessages(loadedMessages);
-        // Remember the thread's immutable createdAt so a later persist never
-        // rewrites it even if the threads-summary list has not loaded yet.
-        loadedThreadCreatedAtRef.current =
-          (thread as unknown as { createdAt?: string }).createdAt ?? null;
-        // Mark this thread's data as fully loaded — unblocks the persist effect.
-        loadedThreadIdRef.current = activeThreadId;
-      }
+      if (thread && activeThreadIdRef.current === activeThreadId) takeLoad(activeThreadId, thread);
     });
-  }, [activeThreadId, releaseHeldTranscript, startThreadNameRead]);
+  }, [activeThreadId, releaseHeldTranscript, startThreadNameRead, takeLoad]);
 
   // Poll the active thread for externally-written messages (e.g. from the
   // chat_thread_send MCP tool). Uses window.setInterval per codebase convention.
@@ -471,12 +485,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const noteThreadName = startThreadNameRead(activeThreadId);
       void fetchThreadById(activeThreadId).then((thread) => {
         noteThreadName(thread); // a rename or a deletion by another writer reaches the crumb
-        if (!thread) return;
-        setMessages((prev) => {
-          if (thread.messages.length <= prev.length) return prev;
-          // Backfill missing ids — same pattern as the thread-load effect.
-          return thread.messages.map((m) => ({ ...m, id: m.id || generateId() }));
-        });
+        if (!thread || activeThreadIdRef.current !== activeThreadId) return;
+        // `of` too: a new chat and this thread again, before either is drawn, leave it without messages and without a load.
+        if (loadedThreadIdRef.current !== activeThreadId || onPageRef.current.of !== activeThreadId) return takeLoad(activeThreadId, thread, true);
+        // Backfill missing ids — same pattern as the thread-load effect.
+        setMessages(activeThreadId, (prev) => (thread.messages.length <= prev.length ? prev : thread.messages.map((m) => ({ ...m, id: m.id || generateId() }))));
         // Sync tagged assistant IDs so externally-added tags (e.g. via MCP) are reflected.
         const serverIds = thread.taggedAssistantUserIds ?? [];
         if (serverIds.length > 0) {
@@ -491,7 +504,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [activeThreadId, hasActiveStream, startThreadNameRead]);
+  }, [activeThreadId, hasActiveStream, startThreadNameRead, setMessages, takeLoad]);
 
   // Clear the pending-external-reply state as soon as an assistant message arrives
   // (either from the external assistant via polling, or from the @cinatra fallback).
@@ -553,9 +566,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   useEffect(() => {
     if (!activeThreadId || messages.length === 0) return;
     if (hasActiveStream) return; // Wait until streaming finishes.
-    // Bail out if the thread load is still in flight — prevents saving stale
-    // messages (from the previous thread) to the newly-selected activeThreadId.
-    if (loadedThreadIdRef.current !== activeThreadId) return;
+    // Only this thread's own messages, and only after its load.
+    if (onPage.of !== activeThreadId || loadedThreadIdRef.current !== activeThreadId) return;
     // Bail out if the messages are identical to what was loaded for this thread
     // — i.e. this effect fired only because opening/selecting the thread set the
     // messages. A passive open must NOT advance updatedAt or reorder the sidebar
@@ -598,8 +610,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   // Keep this thread's turns where a REBUILT page can redraw them (./thread-activity).
   useEffect(() => {
-    rememberThreadTranscript(userId ?? null, activeThreadId, loadedThreadIdRef.current, messages);
-  }, [activeThreadId, messages]);
+    rememberThreadTranscript(userId ?? null, activeThreadId, onPage.of, messages);
+  }, [activeThreadId, onPage.of, messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Acquired immediately before streamResponse's try, so the finally is sure.
   // `anchorMessageId` is the PROMPT this turn answers — how the intent tells a turn BELOW an edit point from one above it.
@@ -619,10 +631,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
     const assistantId = generateId();
     const abortController = new AbortController();
-    // The ORIGIN thread this turn was dispatched FOR (captured BEFORE the handshake
-    // await — re-reading the ref would guard the WRONG thread after a mid-await switch).
-    const originThreadId = threadId;
-    const stillOnOriginThread = () => activeThreadIdRef.current === originThreadId;
     const token = beginStream(assistantId, abortController, anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
     try {
       await driveAssistantChatTurn({
@@ -643,8 +651,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // screen, so an ordinary turn's request body is unchanged.
         ...(boundCard ? { boundCard } : {}),
         ui: {
-          updateMessages: (updater) =>
-            setMessages((prev) => (stillOnOriginThread() ? updater(prev) : prev)),
+          updateMessages: (updater) => setMessages(threadId, updater),
           setTypingIndicator: (on) =>
             setTypingIndicators((prev) => {
               const m = new Map(prev);
@@ -675,8 +682,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // negotiation surfaces a turn error on a never-blank assistant bubble —
   // there is no legacy fallback to retry over. Externals are webhook-polled
   // and never touch this dispatcher.
-  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
-    const threadId = activeThreadIdRef.current;
+  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current) {
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -686,25 +692,24 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (!(await ensureAssistantChatWireNegotiated())) {
       // Fail-closed per S1 CONTRACT.md §5 — surface the failure, never blank.
       const assistantId = generateId();
-      setMessages((prev) =>
-        activeThreadIdRef.current === threadId
-          ? [...prev, {
-              id: assistantId,
-              role: "assistant" as const,
-              content: "",
-              ...(authorUserId ? { authorUserId } : {}),
-              error: "The assistant stream is unavailable (contract negotiation failed). Reload the page and try again.",
-            }]
-          : prev,
-      );
+      setMessages(threadId, (prev) => [...prev, {
+        id: assistantId,
+        role: "assistant" as const,
+        content: "",
+        ...(authorUserId ? { authorUserId } : {}),
+        error: "The assistant stream is unavailable (contract negotiation failed). Reload the page and try again.",
+      }]);
       return;
     }
     return streamAgUiResponse(contextMessages, threadId, handle, authorUserId, endpoint, assistant, anchorMessageId, boundCard);
   }
 
   async function submitEmbed() {
+    // Started for the conversation its messages belong to; it ends when another one is open by then.
+    const threadId = activeThreadId;
+    if (onPage.of !== threadId) return;
     const ok = await widgetSubmitRef.current?.submit();
-    if (!ok) return;
+    if (!ok || activeThreadIdRef.current !== threadId) return;
 
     // Determine which widget was just saved.
     const currentWidget = activeWidgets[0];
@@ -717,41 +722,43 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // Advance to next wizard step — embed the next widget directly, no API call.
       const embedTag = `[widget:${nextWidgetId}:${resourceId}]`;
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: `${label}\n\n${embedTag}` };
-      setMessages((prev) => [...prev, confirmMsg]);
+      setMessages(threadId, (prev) => [...prev, confirmMsg]);
     } else if (resourceId && widgetRuntime.isWizardStep(currentWidgetId)) {
       // Last wizard step — show confirmation prompt using manifest config.
       const manifest = widgetRuntime.getWizardManifest(currentWidgetId);
       const confirmType = manifest?.wizard?.confirmation.resourceType ?? "resource";
       const confirmTag = `[confirm-${confirmType}:${resourceId}]`;
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: `${label}\n\n${confirmTag}` };
-      setMessages((prev) => [...prev, confirmMsg]);
+      setMessages(threadId, (prev) => [...prev, confirmMsg]);
     } else {
       // Non-wizard widget — confirm and let the model continue.
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
       const updatedMessages = [...messages, confirmMsg];
-      setMessages(updatedMessages);
+      setMessages(threadId, updatedMessages);
       await streamResponse(updatedMessages);
     }
   }
 
   async function activateResource(resourceType: string, resourceId: string) {
     const manifest = widgetRuntime.findManifestByConfirmationResourceType(resourceType);
-    if (!manifest?.wizard) return;
+    const threadId = activeThreadId;
+    if (!manifest?.wizard || onPage.of !== threadId) return; // as in submitEmbed
 
     const endpoint = manifest.wizard.confirmation.activateEndpoint.replace("{resourceId}", resourceId);
     const response = await fetch(endpoint, { method: "POST" });
     if (!response.ok) {
       const errorMsg: Message = { id: generateId(), role: "assistant", content: "Failed to create. Please try again." };
-      setMessages((prev) => [...prev, errorMsg]);
+      setMessages(threadId, (prev) => [...prev, errorMsg]);
       return;
     }
 
     const result = await response.json().catch(() => ({})) as { resourceId?: string };
+    if (activeThreadIdRef.current !== threadId) return;
     const realId = result.resourceId ?? resourceId;
     const successMessage = `${manifest.wizard.confirmation.successMessage} The ${resourceType} ID is ${realId}. Continue with the next steps.`;
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
     const updatedMessages = [...messages, confirmMsg];
-    setMessages(updatedMessages);
+    setMessages(threadId, updatedMessages);
     await streamResponse(updatedMessages);
   }
 
@@ -762,8 +769,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     await runEditAndResend(
       {
         messages,
-        currentMessages: () => messagesRef.current,
-        setMessages,
+        currentMessages: messagesNow,
+        setMessages: (next) => setMessages(activeThreadId, next),
         isSlackMode,
         hasActiveStream,
         removableTurnIds: () => streams.removableTurnIds(),
@@ -797,6 +804,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // In ChatGPT mode, the existing single-stream block is preserved.
     if (!isSlackMode && hasActiveStream) return;
 
+    // Until the opened conversation has loaded, the messages are those of another one: the text stays in the field.
+    if (onPage.of !== activeThreadId) return;
+
     // Create thread if needed.
     let threadId = activeThreadId;
     if (!threadId) {
@@ -808,11 +818,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // race condition where the empty write can arrive at the server second.
       skipNextThreadLoadRef.current = true;
       loadedThreadIdRef.current = threadId;
-      // Pin the latest-value ref SYNCHRONOUSLY (the sync effect confirms it on
-      // the next render): the AG-UI dispatcher reads the ref for the turn's
-      // thread binding, and the routing await below is not guaranteed to span
-      // a render flush.
-      activeThreadIdRef.current = threadId;
       // New thread — reset pause state so stale participants from previous thread don't bleed in.
       setPausedParticipants([]);
       setActiveThreadId(threadId);
@@ -823,8 +828,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // Snapshot + clear pending attachments so this message owns the refs and
     // the next prompt starts empty.
-    const attachmentsForThisMessage = pendingAttachments;
-    if (attachmentsForThisMessage.length > 0) clearPendingAttachments();
+    const attachmentsForThisMessage = takeAttachments(threadId, !activeThreadId);
     const userMessage: Message = {
       id: generateId(),
       role: "user",
@@ -833,9 +837,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         ? { attachments: attachmentsForThisMessage }
         : {}),
     };
-    // Read from messagesRef to avoid stale-closure races: a previous Slack submit may
+    // Read from onPageRef to avoid stale-closure races: a previous Slack submit may
     // have appended an assistant bubble after this handler's closure was captured.
-    const baseMessages = messagesRef.current;
+    const baseMessages = messagesNow();
     const currentMessages = [...baseMessages, userMessage];
     // For any @mention, switch to Slack mode NOW — in the same synchronous batch as
     // setMessages — so the message is never rendered in normal (right-aligned) mode.
@@ -850,7 +854,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       if (baseMessages.length === 0) prevIsSlackModeRef.current = true;
       setIsSlackMode(true);
     }
-    setMessages(currentMessages);
+    setMessages(threadId, currentMessages);
     promptRef.current?.clear();
 
     // Auto-update thread title from "The agent's name is: <name>" in existing threads.
@@ -959,6 +963,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         handleMap: Object.fromEntries(assistantHandleMap),
       },
     );
+    // The answer is for this message in this conversation only (cinatra#8188): the
+    // reader may have opened another one, in this page or in one built after it, or
+    // edited the message, meanwhile. The turns below name the conversation themselves.
+    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
+    if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
@@ -975,7 +984,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (routing.activeHandle !== undefined) setActiveAssistantHandle(nextActiveHandle);
 
     // Attach the routed mention chips (pending external, or in-band host-runtime).
-    setMessages((prev) => attachRoutingMentionsToMessage(prev, userMessage.id, routing));
+    setMessages(threadId, (prev) => attachRoutingMentionsToMessage(prev, userMessage.id, routing));
 
     const plan = resolveDispatchPlan(routing, nextActiveHandle);
 
@@ -993,7 +1002,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
@@ -1008,11 +1017,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
       const displayHandle = nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
-      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined).finally(settleTheClaimedCards);
+      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.
       try {
-        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined);
+        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId);
       } finally {
         settleTheClaimedCards();
       }
@@ -1110,6 +1119,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // `/chat` states its host EXPLICITLY: the first-party cookie surface.
         host={chatHostAdapter}
         messages={shownMessages}
+        messagesOf={onPage.of}
         isSlackMode={isSlackMode}
         animating={animating}
         theme={theme}
@@ -1127,7 +1137,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         onEditStarted={handleEditStarted}
         streamingCount={streamingCount}
         isStreaming={isStreaming}
-        onEditAndResend={(id, content) => void editAndResend(id, content)}
+        // Not taken while the messages are those of another conversation: the edit field then keeps its text.
+        onEditAndResend={(id, content) => (onPage.of === activeThreadId ? void editAndResend(id, content) : false)}
         onActivateResource={(resourceType, resourceId) => void activateResource(resourceType, resourceId)}
         widgetRuntime={widgetRuntime}
         widgetSubmitRef={widgetSubmitRef}
