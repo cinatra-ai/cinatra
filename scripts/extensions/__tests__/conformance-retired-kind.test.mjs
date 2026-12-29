@@ -17,7 +17,7 @@ const RULES = [KIND, DEPENDENCY, UNKNOWN, MALFORMED];
 const entry = (kind, more = {}) => ({ packageName: "@example-org/other", edgeType: "runtime", requirement: "required", versionConstraint: { kind: "semver-range", range: "*" }, ...(kind === undefined ? {} : { kind }), ...more });
 const packed = (cinatra) => ({
   "package.json": JSON.stringify({ name: "@example-org/sample", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", ...cinatra } }),
-  "README.md": "# Sample\n",
+  "README.md": `# Sample\n\n${"This made-up package shows what the check says about a retired kind. ".repeat(4)}\n\n## Capabilities\n\n- Shows a retired kind.\n- Shows an entry of a retired kind.\n`,
 });
 const check = (cinatra) => checkExtensionFiles(Object.entries(packed(cinatra)).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings.filter((f) => RULES.includes(f.rule));
 const found = (cinatra) => check(cinatra).map((f) => [f.rule, f.severity ?? "error"]);
@@ -46,8 +46,11 @@ describe("the kind of a dependency entry", () => {
     expect(f.item).toBe("dependencies[0]");
   });
   it("each entry of the retired kind has its own warning", () => {
-    const findings = check({ kind: "skill", dependencies: [entry("workflow"), entry("agent"), entry("workflow", { packageName: "@example-org/flow" })] });
-    expect(findings.map((f) => [f.rule, f.severity, f.item])).toEqual([[DEPENDENCY, "advisory", "dependencies[0]"], [DEPENDENCY, "advisory", "dependencies[2]"]]);
+    const findings = check({ kind: "skill", dependencies: [entry("workflow"), entry("agent", { packageName: "@example-org/drafter" }), entry("workflow", { packageName: "@example-org/flow" })] });
+    expect(findings.map((f) => [f.rule, f.severity, f.item, f.detail.split(" ")[0]])).toEqual([
+      [DEPENDENCY, "advisory", "dependencies[0]", "cinatra.dependencies[0]"],
+      [DEPENDENCY, "advisory", "dependencies[2]", "cinatra.dependencies[2]"],
+    ]);
   });
   it.each(["agent", "connector", "artifact", "skill", undefined])("%s is no finding", (kind) => expect(of(entry(kind))).toEqual([]));
   it.each([null, "", "plugin", "Workflow", ["workflow"]])("%j is the same error as before", (kind) => expect(of(entry(kind))).toEqual([[MALFORMED, "error"]]));
