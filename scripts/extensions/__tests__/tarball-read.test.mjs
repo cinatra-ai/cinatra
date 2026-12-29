@@ -41,7 +41,8 @@ describe("reading a package tarball", () => {
   });
 
   it("gives the files in the form the submission check takes", async () => {
-    const { checkSubmissionFiles } = await import("../../../packages/extensions/check/src/submission-rules.mjs");
+    const { checkSubmissionFiles } = await import("../../../packages/extensions/check/src/submission-rules.mjs").catch(() => ({}));
+    expect(checkSubmissionFiles, "the check package has the submission check").toBeTypeOf("function");
     const files = await readPackageTarball(archive(good, file("package/package.json", JSON.stringify({ scripts: { install: "run" } }))));
     expect((await checkSubmissionFiles(files)).findings).toMatchObject([{ rule: "install.lifecycle-script", file: "package.json" }]);
   });
