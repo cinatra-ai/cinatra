@@ -99,8 +99,11 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.22.0: added the optional connector manifest field `cinatra.signInMethods`
  *   — the ids of the sign-in methods whose OAuth client the connector supplies.
  *   The host checks and stores them at install. Core does not read them yet
- *   (cinatra#4526). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.22.0" as const;
+ *   (cinatra#4526).
+ * 2.23.0: added the optional `toolAnswerInput` on LLM adapters, its check, and
+ *   two functions for core: one gives the text of a plain tool answer, one sorts
+ *   the text, image and file parts of an answer for a model (cinatra#7742). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.23.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
