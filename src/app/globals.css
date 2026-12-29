@@ -537,6 +537,13 @@ body {
   margin-inline-end: -0.08em;
 }
 
+/* A toast has the font of the page. The library names system fonts on its
+   container, from a stylesheet it adds at run time, so this selector is one
+   attribute stronger. */
+[data-sonner-toaster][data-sonner-theme] {
+  font-family: inherit;
+}
+
 /* THE TOAST'S CLOSE SITS BESIDE COPY, INSIDE THE TOAST.
    The ratified drawing describes a toast as the popover surface, a
    status-coloured border and matching text, the type's icon leading, and Copy
@@ -636,12 +643,13 @@ select {
 
 /* Hide the placeholder while the field is focused so it doesn't fight with
    the user's cursor. It returns on blur when the field is empty (native
-   placeholder behavior). Fade for a calmer transition. */
+   placeholder behavior). Fade for a calmer transition.
+   The search in an open list keeps it: that field has the focus from the start. */
 input::placeholder,
 textarea::placeholder {
   transition: color 120ms ease-out, opacity 120ms ease-out;
 }
-input:focus::placeholder,
+input:focus:not([data-slot="command"] *)::placeholder,
 textarea:focus::placeholder {
   color: transparent;
 }

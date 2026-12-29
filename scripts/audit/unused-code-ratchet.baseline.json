@@ -1337,11 +1337,6 @@
     ],
     [
       "types",
-      "src/lib/authz/audit.ts",
-      "AuditEvent"
-    ],
-    [
-      "types",
       "src/lib/connector-instance-site-inventory-contract.ts",
       "WpSiteInventoryTransport"
     ],
