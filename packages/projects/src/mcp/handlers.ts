@@ -24,6 +24,9 @@ import {
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
+import { actorHoldsProjectGrant } from "@/lib/authz/project-read-gate";
+import { hasBorrowedUserId, ownRolesCountIn } from "@cinatra-ai/agents/frame-role-hints";
+import { readProjectGrantsForUserInOrg, readTeamsForUser } from "@/lib/better-auth-db";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { ProjectGrant, ProjectRole, ProjectAccessSource } from "@/lib/authz/actor-context";
 // Agent-run OBO scope-ceiling enforcement (W2/#1051) for the NON-kernel project
@@ -242,6 +245,52 @@ function buildProjectResourceCheck(row: {
   };
 }
 
+/**
+ * `projects_get` shows the project that its page shows to the same person, read
+ * with the caller's own rights in the project's organization: the grant of the
+ * page (`actorHoldsProjectGrant`), for a run the grant of its person. A person's
+ * own project and the project that the limit of a run names need none. A caller
+ * that is not the person it is recorded under is shown what belongs to the
+ * organization itself. Grants that could not be read count as none, for a
+ * person's own project too.
+ */
+async function assertShownOnProjectPage(
+  row: { id: string; ownerLevel: string; ownerId: string; organizationId: string | null },
+  actor: PrimitiveActorContext,
+): Promise<void> {
+  const { userId, orgId } = getActorExt(actor);
+  if (!row.organizationId || row.organizationId === orgId) {
+    if (actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === row.id)) return;
+    if (hasBorrowedUserId(actor)) {
+      if (row.ownerLevel === "organization" && row.ownerId === orgId) return;
+    } else if (userId) {
+      const projectGrants = orgId ? await grantsOfCall(actor, userId, orgId) : [];
+      if (projectGrants && row.ownerLevel === "user" && row.ownerId === userId) return;
+      if (actorHoldsProjectGrant({ projectGrants }, row.id)) return;
+    }
+  }
+  throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+}
+
+/**
+ * The project grants of the person of the call: a personal call states them
+ * (./registry), a run does not. Grants that could not be read are `undefined`.
+ */
+async function grantsOfCall(
+  actor: PrimitiveActorContext,
+  userId: string,
+  orgId: string,
+): Promise<ProjectGrant[] | undefined> {
+  const { projectGrants } = actor as { projectGrants?: ProjectGrant[] };
+  if (projectGrants || ownRolesCountIn(orgId, actor)) return projectGrants;
+  try {
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    return await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+  } catch {
+    return undefined;
+  }
+}
+
 export function createProjectsPrimitiveHandlers() {
   return {
     "projects_get": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -254,6 +303,7 @@ export function createProjectsPrimitiveHandlers() {
         request.actor,
         "project.read",
       );
+      if (row) await assertShownOnProjectPage(row, request.actor);
       return { project: row };
     },
 
