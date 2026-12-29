@@ -125,7 +125,9 @@ describe.skipIf(!enabled)("the project skills of a call", () => {
     });
 
     it.each(["studio", "office"])("the same for skills shared by an access policy, in %s", async (id) => {
+      // The label of each names no project of anybody: only the access policy can grant it.
       const shared = projects.map((project) => skill(project, {
+        scope: "a-project-without-grants",
         accessPolicy: { runListVisibility: [`project:${project}`], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
       }));
       expect(await skillsIn(frame(id), shared)).toEqual(kinds.map((kind) => `${id}-${kind}`));
