@@ -50,6 +50,17 @@ describe("auth-route-guard - the deleted setup status address is no longer open 
   });
 });
 
+describe("auth-route-guard - the deleted provider status address is no longer open (cinatra#5114)", () => {
+  it("answers a visitor without a session as it answers an unknown address", async () => {
+    const deleted = await guardAppRoute(fakeRequest("/api/openai/connection-status"));
+    const unknown = await guardAppRoute(fakeRequest("/api/openai/no-such-address"));
+    expect(deleted.status).toBe(307);
+    expect(unknown.status).toBe(307);
+    expect(deleted.headers.get("location")).toContain("/sign-in");
+    expect(unknown.headers.get("location")).toContain("/sign-in");
+  });
+});
+
 describe("auth-route-guard PUBLIC_PATH_PREFIXES - WayFlow ApiNode bridge routes", () => {
   it("contains /api/llm-bridge (existing pattern)", () => {
     expect(guardSource).toMatch(/"\/api\/llm-bridge"/);

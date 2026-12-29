@@ -157,11 +157,6 @@
       "reason": "cinatra#4519 removes the hardcoded connector address from the API key settings link."
     },
     {
-      "rule": "connector-short-name-in-core-address",
-      "key": "src/lib/auth-route-guard.ts::address /api/openai/connection-status names openai",
-      "reason": "cinatra#5114 removes the route of one provider that the route guard names."
-    },
-    {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
@@ -245,11 +240,6 @@
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/webhook/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
-    },
-    {
-      "rule": "core-page-imports-vendor-named-module",
-      "key": "src/app/api/openai/connection-status/route.ts::imports src/lib/openai-connection-store.ts (file openai-connection-store carries openai)",
-      "reason": "A standing core route that imports a module core names after one vendor: the provider key store of one vendor. cinatra#5114 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
@@ -4092,11 +4082,6 @@
     },
     {
       "rule": "vendor-name-in-permitted-value",
-      "key": "src/lib/auth-route-guard.ts::list PUBLIC_EXACT_PATHS value /api/openai/connection-status carries openai",
-      "reason": "The address of a status route for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
-    },
-    {
-      "rule": "vendor-name-in-permitted-value",
       "key": "src/lib/auth-route-guard.ts::list PUBLIC_PATH_PREFIXES value /api/nango/webhook carries nango",
       "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
@@ -4329,11 +4314,6 @@
       "rule": "vendor-name-in-call-argument",
       "key": "packages/skills/src/skill-source.ts::argument github: of startsWith carries github",
       "reason": "The name of the source a skill's text came from. It stays in core: keeping skills in a chosen repository is core's own function (cinatra#7326)."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "src/app/api/openai/connection-status/route.ts::argument openai of getLlmProviderSurface carries openai",
-      "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
     },
     {
       "rule": "vendor-name-in-call-argument",
@@ -6994,11 +6974,6 @@
       "rule": "vendor-short-name-in-core-name",
       "key": "src/app/api/nango::route nango carries nango",
       "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-name",
-      "key": "src/app/api/openai::route openai carries openai",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: a provider key store, notice, route or host service of one vendor. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
