@@ -21,10 +21,11 @@
 //   `BEGIN ... PRIVATE KEY` with at most one word of up to 20 capitals and digits before
 //   PRIVATE, then the encoded body, of which 40 characters stand at once. Between the
 //   two may stand up to 200 marks that are no letter and no digit. A line end or tab
-//   that is written with a backslash (`\n`, `\r`, `\t`, or the number of a line end as
-//   in `\u000a`, `\x0a` and `\012`) and a word that begins a comment line (REM or dnl)
-//   count as one mark. There may stand up to five headers of an encrypted key, each on
-//   its line with up to 200 characters and again up to 200 such marks behind it;
+//   that is written with a backslash (`\n`, `\r`, `\t`, or their numbers as in `\u000a`,
+//   `\x0a` and `\012`) and a word that begins a comment line (REM or dnl) count as one
+//   mark, and no part of it is read as the start of the body. There may stand up to five
+//   headers of an encrypted key, each on its line with up to 200 characters and again up
+//   to 200 such marks behind it;
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json, at any depth;
 // - machine code: `binding.gyp` and `*.node` by their names, and a compiled
@@ -78,11 +79,11 @@ const CONFIG = { rules: DETECTORS.map((rule) => ({ id: rule.meta.id, rule })) };
 
 // The first line of a private key block, up to the start of its encoded body, as stated above.
 // A plus sign or a slash of the body can be written with a backslash or as a number, as in JSON.
-const LINE_END = String.raw`\\(?:[nrt]|u000[adAD]|x0[adAD]|01[25])`;
+const LINE_END = String.raw`\\(?:[nrt]|u000[9adAD]|x0[9adAD]|01[125])`;
 const COMMENT_WORD = String.raw`(?:[Rr][Ee][Mm]|dnl)(?=[ \t])`;
 const WRITTEN_SIGN = String.raw`\\{1,7}u002[bBfF]`;
 const SIGN = String.raw`(?:\\{0,7}[+/]|${WRITTEN_SIGN})`;
-const BETWEEN = `(?:${LINE_END}|${COMMENT_WORD}|[^A-Za-z0-9]){0,200}`;
+const BETWEEN = `(?:${LINE_END}|${COMMENT_WORD}|(?!${LINE_END})[^A-Za-z0-9]){0,200}`;
 const HEADER = String.raw`[A-Za-z][A-Za-z-]{0,39}: [^\r\n\\]{1,200}(?=[\r\n\\])`;
 const KEY_BLOCK = new RegExp(`-{5}BEGIN (?:[A-Z0-9]{1,20} )?PRIVATE KEY-{5}${BETWEEN}(?:${HEADER}${BETWEEN}){0,5}(?=(?:[A-Za-z0-9]|${SIGN}){40})(?=${SIGN}{0,39}[A-Za-z0-9])`, "g");
 

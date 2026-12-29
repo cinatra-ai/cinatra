@@ -251,7 +251,7 @@ describe("private key blocks", () => {
     ["a key whose slashes have a backslash", [keyBlock()[0], "Ab/9".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("/", "\\/")],
     ["a key whose signs are written as numbers", [keyBlock()[0], "+Ab/".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("+", "\\u002B").replaceAll("/", "\\u002f")],
     ["a key whose line ends are written as bytes", keyBlock().join("\\x0a")],
-    ...["\\r\\n", "\\t\\n", "\\012 "].map((end) => [`a key whose lines are parted by ${end}`, keyBlock().join(end)]),
+    ...["\\r\\n", "\\t\\n", "\\012 ", "\\u0009"].map((end) => [`a key whose lines are parted by ${end}`, keyBlock().join(end)]),
     ["a key in the comments of a Basic program", keyBlock().map((line) => `Rem ${line}`).join("\n")],
     // 30 bytes are 40 characters, the shortest body that is read.
     ...["+", "/", "+/+"].map((start) => [`the shortest key, starting with ${start}`, [keyBlock()[0], start + keyBlock("", 30)[1].slice(start.length), keyBlock().at(-1)].join("\n")]),
@@ -265,10 +265,13 @@ describe("private key blocks", () => {
     }
   });
 
-  it("reports each of two keys, and one in a README and in a test file", async () => {
+  it("reports each of two keys, and one in a README and in a test file, also when it is marked as an example", async () => {
     const two = [...keyBlock(), ...keyBlock("RSA ")].join("\n");
     expect(await scan("a.txt", two)).toEqual([secret("a.txt", 1), secret("a.txt", keyBlock().length + 1)]);
-    for (const path of ["README.md", "src/a.test.ts"]) expect(await scan(path, keyBlock().join("\n"))).toEqual([secret(path, 1)]);
+    const marked = keyBlock().with(1, `example${keyBlock()[1].slice(7)}`);
+    for (const path of ["README.md", "src/a.test.ts"]) {
+      for (const block of [keyBlock(), marked]) expect(await scan(path, block.join("\n"))).toEqual([secret(path, 1)]);
+    }
   });
 
   const [first, ...rest] = keyBlock();
@@ -278,6 +281,8 @@ describe("private key blocks", () => {
     ["the first line alone", first],
     ["code that looks for the first line", `if (text.includes("${first}")) return readTheWholeFileOfTheMadeUpExampleAndNothingElse(text);`],
     ["a body of 39 characters", [first, keyBlock("", 30)[1].slice(1), rest.at(-1)].join("\n")],
+    // The last sign of the written mark would be the 40th.
+    ...["\\n", "\\r", "\\t", "\\u000a", "\\x0D", "\\012", "\\u0009"].map((mark) => [`a body of 39 characters behind a written ${mark}`, `${first}${mark}${keyBlock("", 30)[1].slice(1)}${mark}${rest.at(-1)}`]),
     ["a line of plus signs and slashes in place of the key", [first, "+/".repeat(32), rest.at(-1)].join("\n")],
     ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
     // Stated limits: line ends that are written in another way.
@@ -336,11 +341,13 @@ describe("the road", () => {
   });
 });
 
-// Two packages that differ only in the value get the same output, so no text of a file is in it.
+// Two packages that differ only in the value get the same output, so no text of a file is in it. The two values differ
+// from their first sign on, apart from what makes them a token, an address or a key block.
+const otherCase = (line) => line.replace(/[a-z]/gi, (sign) => (sign === sign.toLowerCase() ? sign.toUpperCase() : sign.toLowerCase()));
 describe.each([
-  ["a token", token(), token().replaceAll("Zq", "Yp")],
+  ["a token", token(), token().replaceAll("a8Zq1R", "k3Yp7T")],
   ["a password in an address", address("https", "reader", PASSWORD, "sub.made-up.net"), address("https", "mallory", "Zk5vRt2x", "other.made-up.net")],
-  ["a private key", keyBlock().join("\n"), keyBlock("", 121).join("\n")],
+  ["a private key", keyBlock().join("\n"), keyBlock().map((line) => (line.startsWith("-") ? line : otherCase(line))).join("\n")],
 ])("no output holds text of a file with %s", (_what, one, other) => {
   const outcome = (list) => checkSubmissionFiles(list).then((result) => JSON.stringify(result), (reason) => {
     expect(reason).toBeInstanceOf(ScannerError);
