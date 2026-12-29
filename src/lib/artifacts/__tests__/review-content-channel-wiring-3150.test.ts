@@ -47,13 +47,13 @@ function portsFor(bytes: string | null): PrepareReviewPorts {
     }),
     readArtifact: (id) => ({
       kind: "ok",
-      artifact: { artifactId: id, objectType: "@cinatra-ai/markdown-artifact:document" } as unknown as ArtifactSummary,
+      artifact: { artifactId: id, objectType: "@example/plain-note-artifact:document" } as unknown as ArtifactSummary,
     }),
     revisionMember: () => ({ mime: "text/markdown", form: "file" }),
     resolveMount: () => ({
       kind: "build-map",
-      packageName: "@cinatra-ai/markdown-artifact",
-      generatedKey: "@cinatra-ai/markdown-artifact::detail",
+      packageName: "@example/plain-note-artifact",
+      generatedKey: "@example/plain-note-artifact::detail",
     }),
     buildProps: async (input) => {
       const content = await buildArtifactContentProjection(
@@ -72,7 +72,7 @@ function portsFor(bytes: string | null): PrepareReviewPorts {
         artifact: {
           id: input.artifact.artifactId,
           title: "Launch notes",
-          objectType: "@cinatra-ai/markdown-artifact:document",
+          objectType: "@example/plain-note-artifact:document",
           mime: "text/markdown",
           size: SAVED.length,
           createdAt: "",
@@ -83,7 +83,7 @@ function portsFor(bytes: string | null): PrepareReviewPorts {
         },
         representation: { revisionId: input.representationRevisionId, mime: input.mime },
         urls: { preview: null, download: null },
-        identity: { kind: "extension", extension: "@cinatra-ai/markdown-artifact" },
+        identity: { kind: "extension", extension: "@example/plain-note-artifact" },
         actions: { download: null, openInSource: null },
         content,
       } as unknown as ArtifactRendererProps;

@@ -20,7 +20,7 @@ import {
 } from "../connector-access-config-gate.mjs";
 import { safeParseAssistantDeclaration } from "../../../packages/sdk-extensions/src/assistant-declaration.ts";
 
-const PKG = "@cinatra-ai/cinatra-assistant";
+const PKG = "@example/helper-assistant";
 const GATE = resolve(process.cwd(), "scripts/audit/connector-access-config-gate.mjs");
 
 /** A minimal VALID assistant block. */
@@ -139,7 +139,7 @@ describe("assistant-declaration-gate — mirror rules", () => {
 function runGateOnAgent(configJson, { files } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "asst-gate-"));
   try {
-    const dir = join(tmp, "extensions", "cinatra-ai", "cinatra-assistant");
+    const dir = join(tmp, "extensions", "example", "helper-assistant");
     mkdirSync(join(dir, "cinatra"), { recursive: true });
     const pkg = { name: PKG, version: "0.0.0", cinatra: { kind: "agent" } };
     if (files) pkg.files = files;

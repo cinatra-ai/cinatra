@@ -17,7 +17,7 @@ const { resolvedEdgeToRowValues, edgeRowToResolved } = __test;
 
 function edge(over: Partial<ResolvedDependencyEdge> = {}): ResolvedDependencyEdge {
   return {
-    packageName: "@cinatra-ai/blog-idea-matcher-skill",
+    packageName: "@example/topic-idea-matcher-skill",
     kind: "skill",
     edgeType: "runtime",
     versionConstraint: { kind: "semver-range", range: "*" },

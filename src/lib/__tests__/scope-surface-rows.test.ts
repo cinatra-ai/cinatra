@@ -146,9 +146,9 @@ describe("the Assistants tab's rows", () => {
    *  eligibility filter gates the INSTALLED assistant packages only, and the
    *  built-in row is folded in with no install behind it. */
   const builtin = {
-    packageName: "@cinatra-ai/cinatra-assistant",
-    vendor: "cinatra-ai",
-    slug: "cinatra-assistant",
+    packageName: "@example/helper-assistant",
+    vendor: "example",
+    slug: "helper-assistant",
     displayName: "Cinatra",
     isBuiltin: true,
     remoteCapable: false,
@@ -156,9 +156,9 @@ describe("the Assistants tab's rows", () => {
   };
 
   it.each(SCOPES)("folds the BUILT-IN assistant in with NO eligible install on %o", (scope) => {
-    const assistant = { vendor: "cinatra-ai", slug: "cinatra-assistant" };
+    const assistant = { vendor: "example", slug: "helper-assistant" };
     const [row] = buildScopeSurfaceAssistantRows(scope, [builtin], []);
-    expect(row!.packageName).toBe("@cinatra-ai/cinatra-assistant");
+    expect(row!.packageName).toBe("@example/helper-assistant");
     expect(row!.displayName).toBe("Cinatra");
     expect(row!.chatHref).toBe(scopeSurfaceAssistantLaunchHref(scope, assistant));
     expect(row!.settingsHref).toBe(scopeSurfaceAssistantSettingsHref(scope, assistant));

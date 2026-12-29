@@ -1,20 +1,11 @@
 import "server-only";
 
-import { createNotification } from "@/lib/notifications";
 import {
-  createBlogPostsProject,
   deleteWordPressDraftReference,
   getDefaultBlogPostImageGenerationState,
-  readSelectedTranscriptOptions,
-  saveLinkedInDraftReference,
-  saveGeneratedBlogPostDraft,
-  saveGeneratedIdeas,
-  saveWordPressDraftReference,
-  updateLinkedInDraftReference,
   updateBlogPostDraftGenerationState,
   updateBlogPostIdeaGenerationState,
   updateBlogPostLinkedInDraftGenerationState,
-  updateBlogPostWordPressDraftGenerationState,
   updateWordPressDraftReference,
   getDefaultBlogPostDraftGenerationState,
   getDefaultBlogPostIdeaGenerationState,
@@ -22,19 +13,6 @@ import {
   getDefaultBlogPostWordPressDraftState,
   readBlogPostsProjectById,
 } from "./store";
-import { publishBlogPostDraftToWordPress } from "./wordpress";
-// The LinkedIn transport call routes through @cinatra-ai/social-media-connector.
-// The asset-blog `blog_post_publish_linkedin_*` primitives remain compatibility
-// wrappers: only the actual provider/transport call routes through the facade;
-// project state and HITL lifecycle stay in asset-blog.
-// The facade resolves through the capability registry at call time
-// (lazy/guarded host-access cutover): `social-media-system` for the LinkedIn
-// publish step. Absence fails that pipeline step with a descriptive error
-// (existing failure paths).
-import { requireSocialMediaSystem } from "@/lib/social-media-system-provider";
-// The post body lives in a semantic artifact; resolve via the reader helper
-// when WordPress publishing or LinkedIn publishing flows need the body string.
-import { readBlogPostBodyArtifactBytes } from "@/lib/blog-post-artifact-materializer";
 // The WordPress client is CONNECTOR-owned since cinatra#975 Wave 3 — the
 // draft status/delete flows resolve the relocated client lazily and FAIL LOUD
 // (descriptive error through the existing failure paths) when the owning
@@ -43,20 +21,7 @@ import {
   requireWordPressContentClient,
   requireWordPressInstanceAdmin,
 } from "@/lib/connector-client-providers";
-import {
-  BACKGROUND_JOB_NAMES,
-  cancelBackgroundJob,
-  enqueueBackgroundJob,
-  isBackgroundJobActive,
-  registerBackgroundJobAbortController,
-  unregisterBackgroundJobAbortController,
-} from "@/lib/background-jobs";
-
-function throwIfAborted(signal: AbortSignal) {
-  if (signal.aborted) {
-    throw new Error("Background process stopped.");
-  }
-}
+import { cancelBackgroundJob } from "@/lib/background-jobs";
 
 // RETIRED. Text job 1 (`BLOG_POST_IDEA_GENERATION`) is replaced by
 // `blog-idea-generator-agent` via `blog-pipeline-agent` `idea_flow`. The
@@ -102,211 +67,6 @@ export async function readBlogPostsProjectGenerationState(projectId: string) {
     wordpressDraftGeneration: project?.wordpressDraftGeneration ?? getDefaultBlogPostWordPressDraftState(),
     linkedinDraftGeneration: project?.linkedinDraftGeneration ?? getDefaultBlogPostLinkedInDraftState(),
   };
-}
-
-export async function startWordPressDraftCreation(input: {
-  projectId: string;
-  postId: string;
-  wordpressInstanceId: string;
-}) {
-  const project = await readBlogPostsProjectById(input.projectId);
-  if (!project) {
-    throw new Error("Blog posts project not found.");
-  }
-
-  if (project.wordpressDraftGeneration.status === "running") {
-    if (project.wordpressDraftGeneration.jobId && (await isBackgroundJobActive(project.wordpressDraftGeneration.jobId))) {
-      return project.wordpressDraftGeneration;
-    }
-    await updateBlogPostWordPressDraftGenerationState(project.id, getDefaultBlogPostWordPressDraftState());
-  }
-
-  const post = project.posts.find((entry) => entry.id === input.postId);
-  if (!post) {
-    throw new Error("Blog post draft not found.");
-  }
-
-  // Idempotent no-op: if a prior WordPress draft already exists
-  // for this {projectId,postId,wordpressInstanceId}, do NOT enqueue a new job.
-  // Surface a succeeded envelope carrying the prior draft's refs so the
-  // publish-agent's poll of the project state resolves on the existing state.
-  const existingDraft = post.wordpressDrafts?.find(
-    (d) => d.wordpressInstanceId === input.wordpressInstanceId && d.status !== "deleted",
-  );
-  if (existingDraft) {
-    const idempotentState = {
-      status: "succeeded" as const,
-      message: "Existing WordPress draft reused (idempotent).",
-      updatedAt: new Date().toISOString(),
-      postId: post.id,
-      postTitle: post.title,
-      wordpressInstanceId: input.wordpressInstanceId,
-      wordpressInstanceName: existingDraft.wordpressInstanceName,
-      adminUrl: existingDraft.adminUrl,
-      idempotentNoop: true,
-      wordpressDraftId: existingDraft.id,
-      wordpressPostId: existingDraft.wordpressPostId,
-    };
-    await updateBlogPostWordPressDraftGenerationState(project.id, idempotentState);
-    return idempotentState;
-  }
-
-  const jobId = await enqueueBackgroundJob(BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION, {
-    projectId: project.id,
-    postId: post.id,
-    wordpressInstanceId: input.wordpressInstanceId,
-  });
-
-  const runningState = {
-    status: "running" as const,
-    message: "Loading the latest published WordPress post.",
-    updatedAt: new Date().toISOString(),
-    jobId,
-    postId: post.id,
-    postTitle: post.title,
-    wordpressInstanceId: input.wordpressInstanceId,
-    wordpressInstanceName: undefined,
-    adminUrl: undefined,
-  };
-  await updateBlogPostWordPressDraftGenerationState(project.id, runningState);
-
-  return runningState;
-}
-
-export async function runWordPressDraftCreationJob(
-  input: { projectId: string; postId: string; wordpressInstanceId: string },
-  _jobId: string,
-) {
-  const project = await readBlogPostsProjectById(input.projectId);
-  if (!project) {
-    throw new Error("Blog posts project not found.");
-  }
-
-  const post = project.posts.find((entry) => entry.id === input.postId);
-  if (!post) {
-    throw new Error("Blog post draft not found.");
-  }
-
-  const runningState = {
-    status: "running" as const,
-    message: "Loading the latest published WordPress post.",
-    updatedAt: new Date().toISOString(),
-    jobId: _jobId,
-    postId: post.id,
-    postTitle: post.title,
-    wordpressInstanceId: input.wordpressInstanceId,
-    wordpressInstanceName: undefined,
-    adminUrl: undefined,
-  };
-  const controller = new AbortController();
-  registerBackgroundJobAbortController(_jobId, controller);
-
-  try {
-    throwIfAborted(controller.signal);
-
-    // Resolve body bytes via the post-body-artifact reader before handing off
-    // to the WordPress publisher.
-    const postBodyBytes =
-      post.postArtifactId && post.postRepresentationRevisionId
-        ? await readBlogPostBodyArtifactBytes({
-            artifactId: post.postArtifactId,
-            representationRevisionId: post.postRepresentationRevisionId,
-          })
-        : null;
-    const resolvedPostBody = postBodyBytes?.body ?? "";
-
-    // The post goes out as it is stored: the markdown body, not HTML. This is
-    // what the removed content-convert tool always returned, since no
-    // converter was ever registered (cinatra#4862).
-    const published = await publishBlogPostDraftToWordPress({
-      wordpressInstanceId: input.wordpressInstanceId,
-      companyUrl: project.companyUrl,
-      postTitle: post.title,
-      postExcerpt: post.excerpt,
-      blogPostContent: resolvedPostBody,
-      contentIsHtml: false,
-      imageArtifactId: post.imageArtifactId,
-      imageRepresentationRevisionId: post.imageRepresentationRevisionId,
-      // cinatra#2022 — thread the job id into the invoker's audit rows for
-      // the re-pointed legs (create-post/update-post-meta/get-posts).
-      causation: _jobId,
-      onProgress: async (message, instanceName) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        await updateBlogPostWordPressDraftGenerationState(project.id, {
-          ...runningState,
-          message,
-          wordpressInstanceName: instanceName,
-        });
-      },
-    });
-    throwIfAborted(controller.signal);
-
-    await updateBlogPostWordPressDraftGenerationState(project.id, {
-      ...runningState,
-      message: "Saving the WordPress draft link.",
-      wordpressInstanceName: published.instance.name,
-    });
-
-    await saveWordPressDraftReference({
-      projectId: project.id,
-      postId: post.id,
-      wordpressInstanceId: published.instance.id,
-      wordpressInstanceName: published.instance.name,
-      wordpressPostId: published.createdDraft.wordpressPostId,
-      adminUrl: published.createdDraft.adminUrl,
-      publicUrl: published.createdDraft.publicUrl,
-      status: "draft",
-    });
-
-    await updateBlogPostWordPressDraftGenerationState(project.id, {
-      status: "succeeded",
-      message: `Created a WordPress draft in ${published.instance.name}.`,
-      updatedAt: new Date().toISOString(),
-      jobId: _jobId,
-      postId: post.id,
-      postTitle: post.title,
-      wordpressInstanceId: published.instance.id,
-      wordpressInstanceName: published.instance.name,
-      adminUrl: published.createdDraft.adminUrl,
-    });
-
-    await createNotification({
-      title: "WordPress draft created",
-      body: `Created a draft for "${post.title}" in ${published.instance.name}.`,
-      kind: "success",
-      href: published.createdDraft.adminUrl,
-    });
-  } catch (error) {
-    if (controller.signal.aborted) {
-      await updateBlogPostWordPressDraftGenerationState(project.id, {
-        status: "stopped",
-        message: "WordPress draft creation stopped.",
-        updatedAt: new Date().toISOString(),
-        jobId: _jobId,
-        postId: post.id,
-        postTitle: post.title,
-        wordpressInstanceId: input.wordpressInstanceId,
-        wordpressInstanceName: undefined,
-        adminUrl: undefined,
-      });
-      return;
-    }
-    await updateBlogPostWordPressDraftGenerationState(project.id, {
-      status: "failed",
-      message: error instanceof Error ? error.message : "Unable to create the WordPress draft.",
-      updatedAt: new Date().toISOString(),
-      jobId: _jobId,
-      postId: post.id,
-      postTitle: post.title,
-      wordpressInstanceId: input.wordpressInstanceId,
-      wordpressInstanceName: undefined,
-      adminUrl: undefined,
-    });
-  } finally {
-    unregisterBackgroundJobAbortController(_jobId);
-  }
 }
 
 // RETIRED. Text job 5 (`BLOG_POST_LINKEDIN_DRAFT_CREATION`) is replaced by
@@ -405,147 +165,6 @@ export async function deleteWordPressDraft(input: {
   });
 }
 
-// Runs a publish job queued by an older version. Nothing queues one any more.
-export async function runLinkedInDraftPublishJob(input: { projectId: string; postId: string; draftId: string }, _jobId: string) {
-  const project = await readBlogPostsProjectById(input.projectId);
-  if (!project) {
-    throw new Error("Blog posts project not found.");
-  }
-
-  const post = project.posts.find((entry) => entry.id === input.postId);
-  const draft = post?.linkedinDrafts?.find((entry) => entry.id === input.draftId);
-  if (!post || !draft) {
-    throw new Error("LinkedIn draft not found.");
-  }
-
-  const runningState = {
-    status: "running" as const,
-    message: "Preparing the LinkedIn post for publishing.",
-    updatedAt: new Date().toISOString(),
-    jobId: _jobId,
-    operation: "publish" as const,
-    postId: post.id,
-    postTitle: post.title,
-    linkedinAccountId: draft.linkedinAccountId,
-    linkedinAccountName: draft.linkedinAccountName,
-    linkedinUserId: draft.linkedinUserId,
-    destinationType: draft.destinationType,
-    destinationId: draft.destinationId,
-    destinationName: draft.destinationName,
-    linkedinPostUrl: undefined,
-  };
-  const controller = new AbortController();
-  registerBackgroundJobAbortController(_jobId, controller);
-
-  try {
-    throwIfAborted(controller.signal);
-    await updateBlogPostLinkedInDraftGenerationState(project.id, {
-      ...runningState,
-      message: "Publishing the LinkedIn post.",
-    });
-
-    // Resolve LinkedIn copy bytes via the post-body artifact reader.
-    const draftContentBytes =
-      draft.contentArtifactId && draft.contentRepresentationRevisionId
-        ? await readBlogPostBodyArtifactBytes({
-            artifactId: draft.contentArtifactId,
-            representationRevisionId: draft.contentRepresentationRevisionId,
-          })
-        : null;
-
-    const published = await requireSocialMediaSystem().publishPost(
-      {
-        accountId: draft.linkedinAccountId,
-        destinationType: draft.destinationType,
-        destinationId: draft.destinationId,
-        content: draftContentBytes?.body ?? "",
-      },
-      {
-        userId: draft.linkedinUserId,
-      },
-    );
-    throwIfAborted(controller.signal);
-
-    await updateBlogPostLinkedInDraftGenerationState(project.id, {
-      ...runningState,
-      message: "Saving the LinkedIn post link.",
-      linkedinPostUrl: published.providerPostUrl,
-    });
-
-    await updateLinkedInDraftReference({
-      projectId: project.id,
-      postId: post.id,
-      draftId: draft.id,
-      status: "published",
-      linkedinPostUrn: published.providerPostId,
-      linkedinPostUrl: published.providerPostUrl,
-      publishedAt: published.publishedAt,
-    });
-
-    await updateBlogPostLinkedInDraftGenerationState(project.id, {
-      status: "succeeded",
-      message: `Published the LinkedIn post for ${draft.destinationName}.`,
-      updatedAt: new Date().toISOString(),
-      jobId: _jobId,
-      operation: "publish",
-      postId: post.id,
-      postTitle: post.title,
-      linkedinAccountId: draft.linkedinAccountId,
-      linkedinAccountName: draft.linkedinAccountName,
-      linkedinUserId: draft.linkedinUserId,
-      destinationType: draft.destinationType,
-      destinationId: draft.destinationId,
-      destinationName: draft.destinationName,
-      linkedinPostUrl: published.providerPostUrl,
-    });
-
-    await createNotification({
-      title: "LinkedIn post published",
-      body: `Published the LinkedIn post for "${post.title}".`,
-      kind: "success",
-      href: published.providerPostUrl,
-    });
-  } catch (error) {
-    if (controller.signal.aborted) {
-      await updateBlogPostLinkedInDraftGenerationState(project.id, {
-        status: "stopped",
-        message: "LinkedIn publishing stopped.",
-        updatedAt: new Date().toISOString(),
-        jobId: _jobId,
-        operation: "publish",
-        postId: post.id,
-        postTitle: post.title,
-        linkedinAccountId: draft.linkedinAccountId,
-        linkedinAccountName: draft.linkedinAccountName,
-        linkedinUserId: draft.linkedinUserId,
-        destinationType: draft.destinationType,
-        destinationId: draft.destinationId,
-        destinationName: draft.destinationName,
-        linkedinPostUrl: undefined,
-      });
-      return;
-    }
-    await updateBlogPostLinkedInDraftGenerationState(project.id, {
-      status: "failed",
-      message: error instanceof Error ? error.message : "Unable to publish the LinkedIn post.",
-      updatedAt: new Date().toISOString(),
-      jobId: _jobId,
-      operation: "publish",
-      postId: post.id,
-      postTitle: post.title,
-      linkedinAccountId: draft.linkedinAccountId,
-      linkedinAccountName: draft.linkedinAccountName,
-      linkedinUserId: draft.linkedinUserId,
-      destinationType: draft.destinationType,
-      destinationId: draft.destinationId,
-      destinationName: draft.destinationName,
-      linkedinPostUrl: undefined,
-    });
-  } finally {
-    unregisterBackgroundJobAbortController(_jobId);
-  }
-}
-
 export async function stopBlogPostIdeaGeneration(projectId: string) {
   const project = await readBlogPostsProjectById(projectId);
   if (!project) {
@@ -575,23 +194,6 @@ export async function stopBlogPostDraftGeneration(projectId: string) {
     ...project.postGeneration,
     status: "stopped",
     message: "Blog post generation stopped.",
-    updatedAt: new Date().toISOString(),
-  });
-  return await readBlogPostsProjectById(projectId);
-}
-
-export async function stopWordPressDraftCreation(projectId: string) {
-  const project = await readBlogPostsProjectById(projectId);
-  if (!project) {
-    throw new Error("Blog posts project not found.");
-  }
-  if (project.wordpressDraftGeneration.jobId) {
-    await cancelBackgroundJob(project.wordpressDraftGeneration.jobId);
-  }
-  await updateBlogPostWordPressDraftGenerationState(project.id, {
-    ...project.wordpressDraftGeneration,
-    status: "stopped",
-    message: "WordPress draft creation stopped.",
     updatedAt: new Date().toISOString(),
   });
   return await readBlogPostsProjectById(projectId);

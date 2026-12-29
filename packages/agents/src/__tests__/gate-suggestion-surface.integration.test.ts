@@ -53,7 +53,6 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-2572";
 
 let gateStore: typeof import("../artifact-review-gate-store");
-let snapStore: typeof import("../gate-suggestion-snapshot-store");
 let decisionStore: typeof import("../suggestion-decision-store");
 let dbMod: typeof import("../db");
 
@@ -104,11 +103,11 @@ async function gateWithSuggestions(): Promise<GateFixture> {
     reviewTaskId,
     targets: [target],
   });
-  const written = await snapStore.writeGateSuggestionSnapshot({
-    gateId: emitted.gateId,
-    payload: producedPayload(target),
-  });
-  if (written.status !== "written") throw new Error(`snapshot not written: ${written.status}`);
+  await pool(
+    `INSERT INTO "${q(TEST_SCHEMA)}"."gate_suggestion_snapshots" (id, gate_id, payload)
+     VALUES ($1, $2, $3::jsonb)`,
+    [`gsug_${randomUUID()}`, emitted.gateId, JSON.stringify(producedPayload(target))],
+  );
   const surfaced = await decisionStore.readSurfacedSuggestionsForGate(runId, reviewTaskId);
   if (!surfaced) throw new Error("snapshot not readable");
   return {
@@ -174,7 +173,6 @@ beforeAll(async () => {
     true;
 
   gateStore = await import("../artifact-review-gate-store");
-  snapStore = await import("../gate-suggestion-snapshot-store");
   decisionStore = await import("../suggestion-decision-store");
   dbMod = await import("../db");
 }, 90_000);
