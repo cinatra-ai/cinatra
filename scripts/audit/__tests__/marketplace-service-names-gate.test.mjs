@@ -114,12 +114,14 @@ describe("the names written in the two places", () => {
   it("a new name passes once it is recorded with a reason", async () => {
     const record = { ...RECORD, stays: [submit, { name: "state", service: "submission_state", reason: "Showing the state: reads the status of one submission" }] };
     const files = { [CLIENT]: client("  state(): Promise<string>;"), [HTTP]: http('  state: () => callMarketplaceTool("submission_state", {}),') };
+    expect(await run({ files })).toMatchObject({ ok: false, findings: ["+ function state", "+ service submission_state"] });
     expect(await run({ files, record })).toMatchObject({ ok: true, findings: [] });
   });
 
   it("a recorded name that is gone fails until its entry goes", async () => {
     const record = { stays: [submit], leaving: [approve, { name: "reject", service: "submission_reject", issue: "cinatra#1", fields: 2 }] };
     expect(await run({ record })).toMatchObject({ ok: false, findings: ["- function reject", "- service submission_reject"] });
+    expect(await run({ record: { ...record, leaving: [approve] } })).toMatchObject({ ok: true, findings: [] });
   });
 });
 
@@ -366,6 +368,8 @@ describe("the input fields of the functions", () => {
     const files = { [CLIENT]: client().replace("submit(input: MarketplaceSubmitInput)", '"extension.submit"(input: { packageName: string })') };
     const r = await run({ files, record: { ...RECORD, stays: [{ ...submit, name: "extension.submit" }] } });
     expect(r).toMatchObject({ ok: false, findings: ['- field "version" of "extension.submit"'] });
+    const stays = [{ ...submit, name: "extension.submit", fields: { packageName: submit.fields.packageName } }];
+    expect(await run({ files, record: { ...RECORD, stays } })).toMatchObject({ ok: true, findings: [] });
   });
 
   it("a dot in a name does not make the field of one function the field of another", async () => {
@@ -388,13 +392,16 @@ describe("the input fields of the functions", () => {
   });
 
   it("a recorded field that is gone fails until it goes from the record", async () => {
-    const r = await run({ files: { [TYPES]: types().replace("; version?: string", "") } });
-    expect(r).toMatchObject({ ok: false, findings: ['- field "version" of "submit"'] });
+    const files = { [TYPES]: types().replace("; version?: string", "") };
+    expect(await run({ files })).toMatchObject({ ok: false, findings: ['- field "version" of "submit"'] });
+    const stays = [{ ...submit, fields: { packageName: submit.fields.packageName } }];
+    expect(await run({ files, record: { ...RECORD, stays } })).toMatchObject({ ok: true, findings: [] });
   });
 
   it("a function that has to leave takes fewer fields than recorded: its number has to go down", async () => {
-    const r = await run({ files: { [CLIENT]: client().replace("input: { id: string }", "") } });
-    expect(r).toMatchObject({ ok: false, findings: ["- fields of approve (1 recorded, 0 written)"] });
+    const files = { [CLIENT]: client().replace("input: { id: string }", "") };
+    expect(await run({ files })).toMatchObject({ ok: false, findings: ["- fields of approve (1 recorded, 0 written)"] });
+    expect(await run({ files, record: { ...RECORD, leaving: [{ ...approve, fields: 0 }] } })).toMatchObject({ ok: true, findings: [] });
   });
 
   it.each([
@@ -405,9 +412,9 @@ describe("the input fields of the functions", () => {
     ["an alias in the file of the types", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "SubmitAlias)"), [TYPES]: `${types()}export type SubmitAlias = { packageName: string; version?: string };\n` }, "a parameter of submit"],
     ["an input type that is not in the file of the types", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplacePriceInput)") }, "a parameter of submit"],
     ["a type put together", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput & { price: number })") }, "a parameter of submit"],
-    ["an input type with a type handed to it", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "MarketplaceSubmitInput<{ price: number }>)") }, "a parameter of submit"],
+    ["an input type with a type handed to it", { [CLIENT]: client().replace("MarketplaceSubmitInput)", "Wrapped<{ price: number }>)"), [TYPES]: `${types()}export interface Wrapped<T> { packageName: string; version?: T }\n` }, "a parameter of submit"],
     ["a parameter without a type", { [CLIENT]: client().replace("input: MarketplaceSubmitInput)", "input)") }, "a parameter of submit"],
-    ["an input type that extends another", { [TYPES]: types("", " extends Priced") }, "MarketplaceSubmitInput extends another type"],
+    ["an input type that extends another", { [TYPES]: `${types("", " extends Priced")}export interface Priced { price: number }\n` }, "MarketplaceSubmitInput extends another type"],
     ["a field without a written name", { [TYPES]: types("; [name: string]: unknown") }, "a field of MarketplaceSubmitInput has no written name"],
     ["a field written in place without a written name", { [CLIENT]: client().replace("{ id: string }", "{ id: string; [name: string]: unknown }") }, "a field of approve has no written name"],
   ])("%s is refused", async (_, files, why) => {
@@ -432,10 +439,10 @@ describe("the input fields of the functions", () => {
 });
 
 describe("against the base branch what has to leave only shrinks", () => {
-  async function against(baseRecord, headRecord, { gate = "// the check\n", head = {} } = {}) {
+  async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: baseRecord }) },
+      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: baseRecord }), ...base },
       head: { [RECORDED]: headRecord, ...head },
     });
     cleanups.push(repo.cleanup);
@@ -491,7 +498,8 @@ describe("against the base branch what has to leave only shrinks", () => {
     ["no number", undefined],
     ["the number 0", 0],
   ])("the only function that has to leave has %s on the base and takes a field now", async (_, fields) => {
-    const r = await against({ ...RECORD, leaving: [{ ...approve, fields }] }, RECORD);
+    const base = { [CLIENT]: client().replace("input: { id: string }", "") };
+    const r = await against({ ...RECORD, leaving: [{ ...approve, fields }] }, RECORD, { base, head: { [CLIENT]: client() } });
     expect(r.ok).toBe(false);
     expect(r.text).toContain("leaving fields of approve (0 before, 1 now)");
   });
@@ -501,13 +509,17 @@ describe("against the base branch what has to leave only shrinks", () => {
     const reject = { name: "reject", issue: "cinatra#1", fields: 2 };
     const shared = { ...pair("MarketplaceDecisionInput", "MarketplaceDecisionInput"), [TYPES]: `${types()}export interface MarketplaceDecisionInput { id: string; reason?: string }\n` };
     const base = { ...RECORD, leaving: [approve, reject] };
-    const same = await against(base, base, { head: shared });
+    const own = pair("{ id: string }", "{ id: string; reason?: string }");
+    expect((await against(base, base, { base: own, head: own })).ok).toBe(true);
+    const same = await against(base, base, { base: own, head: shared });
     expect(same.ok).toBe(false);
     expect(same.text).toContain("+ fields of approve (1 recorded, 2 written)");
-    const raised = await against(base, { ...RECORD, leaving: [{ ...approve, fields: 2 }, reject] }, { head: shared });
+    expect(same.text).not.toContain("of reject");
+    const raised = await against(base, { ...RECORD, leaving: [{ ...approve, fields: 2 }, reject] }, { base: own, head: shared });
     expect(raised.ok).toBe(false);
     expect(raised.text).toContain("leaving fields of approve (1 before, 2 now)");
-    const hidden = await against(base, { ...RECORD, leaving: [{ ...approve, fields: undefined }, reject] }, { head: shared });
+    expect(raised.text).not.toContain("of reject");
+    const hidden = await against(base, { ...RECORD, leaving: [{ ...approve, fields: undefined }, reject] }, { base: own, head: shared });
     expect(hidden.ok).toBe(false);
     expect(hidden.text).toContain("how many input fields it has");
   });

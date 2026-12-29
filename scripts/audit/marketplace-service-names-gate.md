@@ -96,7 +96,8 @@ for themselves.
 - A field name that a second parameter of the same function repeats: the names of all
   its parameters count once.
 - Fields that an input type gets in another file, by a module augmentation.
-- The file that a type of that name is imported from.
+- The file that a type of that name is imported from or declared in: the interface of
+  that name in `src/types.ts` is read.
 - What stands inside an input field, such as `publicContact` of `vendorApply`.
 - A field that is added in `src/http-client.ts` where the request is sent.
 - Whether what the record says of a field is true: a person reads it in the review.
