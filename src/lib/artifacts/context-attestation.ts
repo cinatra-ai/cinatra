@@ -24,14 +24,9 @@ import { readContextMarker, readContextMarkers } from "@cinatra-ai/agents/artifa
 // isolation. The IO caller (context-route-io.ts) supplies the
 // key, the trusted contextId, the request headers, and the flow stored with the run.
 //
-// SECURITY BOUNDARY — the node id STRING is NOT trusted for its shape. The
-// authority is the STRUCTURE of the run's stored flow: `resolveContextNodeProvenance`
-// re-anchors the attested nodeId to the marked owner call-site (the same
-// context marker structure #825 keys on) and
-// fails closed on an unknown, duplicated (id-collision), or ambiguous node.
-// So a child that plants/executes a node whose id merely LOOKS like a sibling's
-// (`ctx-<siblingSlot>-*`) does not pass unless that exact id is the unique,
-// marked, package-bound context node for that slot in that flow.
+// v1/v2 bind the executing node to an author-placed marker in the flow stored
+// for the run. v3 binds it to the embedded slot record verified in
+// context-route-support.
 // ---------------------------------------------------------------------------
 
 export const CONTEXT_ATTESTATION_VERSION = "v1";
@@ -53,14 +48,13 @@ export const CONTEXT_ATTESTATION_HEADER = "x-cinatra-context-attestation";
 // the non-atomic two-image (Next app vs wayflow container) deploy. v1 acceptance
 // is TRANSITIONAL — set CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0 to enforce v2-only once
 // the wayflow image has rolled (see evaluateContextAttestation `acceptLegacyV1`).
-// v1 stays unforgeable (key-signed); post-rollout the minter emits only v2, so no
-// v1 pair exists to capture. Removing v1 acceptance folds into the run-token spine
-// that supersedes this whole path.
+// A context step of an embedded agent that declares its slots uses v3 with the
+// same expiry window. The signed material ends with a newline and the encoded record.
 
-/** Grace applied to a v2 expiry for verifier/minter clock skew — a token that
+/** Grace applied to a v2/v3 expiry for verifier/minter clock skew — a token that
  *  expired within this window is still accepted. */
 export const CONTEXT_ATTESTATION_SKEW_MS = 60_000;
-/** Reject a v2 expiry further in the future than this (defense-in-depth: even a
+/** Reject a v2/v3 expiry further in the future than this (defense-in-depth: even a
  *  key-holding minter cannot mint a long-lived token). Comfortably exceeds the
  *  minter TTL (_CONTEXT_ATTESTATION_TTL_SECONDS in agent_loader.py) + skew. */
 export const CONTEXT_ATTESTATION_MAX_FUTURE_MS = 600_000;
@@ -116,10 +110,10 @@ export function computeContextAttestationV2(
 }
 
 /** Parsed `X-Cinatra-Context-Attestation` header — a discriminated union over
- *  the protocol version. v1: `v1:<hex>`; v2: `v2:<expiryEpochSeconds>:<hex>`. */
+ *  the protocol version. v1: `v1:<hex>`; v2/v3: `version:<expiryEpochSeconds>:<hex>`. */
 export type ParsedContextAttestation =
   | { version: "v1"; sigHex: string }
-  | { version: "v2"; sigHex: string; expiryEpochSeconds: number };
+  | { version: "v2" | "v3"; sigHex: string; expiryEpochSeconds: number };
 
 function isHexSignature(s: string): boolean {
   return s.length > 0 && /^[0-9a-f]+$/i.test(s);
@@ -127,7 +121,7 @@ function isHexSignature(s: string): boolean {
 
 /** Parse the `X-Cinatra-Context-Attestation` header value. Returns the parsed
  *  shape for a supported version, or null on any malformed / unknown-version
- *  input (caller fails closed). A v2 expiry must be a non-negative safe integer
+ *  input (caller fails closed). A v2/v3 expiry must be a non-negative safe integer
  *  (digits only — no sign, dot, NaN, or overflow). */
 export function parseContextAttestationHeader(
   raw: string | null,
@@ -141,7 +135,7 @@ export function parseContextAttestationHeader(
     if (!isHexSignature(rest)) return null;
     return { version: "v1", sigHex: rest.toLowerCase() };
   }
-  if (version === CONTEXT_ATTESTATION_VERSION_V2) {
+  if (version === CONTEXT_ATTESTATION_VERSION_V2 || version === "v3") {
     const secondColon = rest.indexOf(":");
     if (secondColon <= 0) return null;
     const expStr = rest.slice(0, secondColon);
@@ -150,14 +144,14 @@ export function parseContextAttestationHeader(
     const expiryEpochSeconds = Number(expStr);
     if (!Number.isSafeInteger(expiryEpochSeconds)) return null;
     if (!isHexSignature(sig)) return null;
-    return { version: "v2", sigHex: sig.toLowerCase(), expiryEpochSeconds };
+    return { version, sigHex: sig.toLowerCase(), expiryEpochSeconds };
   }
   return null;
 }
 
 /** Constant-time compare of two hex signatures. Length-mismatch short-circuits
  *  false (timingSafeEqual requires equal-length buffers). */
-function constantTimeHexEqual(providedHex: string, expectedHex: string): boolean {
+export function constantTimeHexEqual(providedHex: string, expectedHex: string): boolean {
   const providedBuf = Buffer.from(providedHex, "utf8");
   const expectedBuf = Buffer.from(expectedHex, "utf8");
   if (providedBuf.length !== expectedBuf.length) return false;
@@ -216,6 +210,29 @@ export function verifyContextAttestationSignatureV2(input: {
 
 // Re-exported for scripts/audit/copied-context-step-gate.mjs (cinatra#5941).
 export { readContextMarkers };
+
+/** ApiNode suffixes in the loader's context template. */
+const INJECTED_NODE_SUFFIXES: ReadonlyArray<readonly [string, ContextNodeKind]> = [
+  ["-resolve_context", "resolve"],
+  ["-finalize_interactive", "finalize"],
+  ["-finalize_autonomous", "finalize"],
+];
+
+/** Parse a nodeId under the deterministic injection grammar
+ *  `ctx-<slotId>-<kind>`. Returns null for anything else. */
+export function parseInjectedContextNodeId(
+  nodeId: string,
+): { slotId: string; kind: ContextNodeKind } | null {
+  if (!nodeId.startsWith("ctx-")) return null;
+  const rest = nodeId.slice(4);
+  for (const [suffix, kind] of INJECTED_NODE_SUFFIXES) {
+    if (rest.endsWith(suffix)) {
+      const slotId = rest.slice(0, -suffix.length);
+      if (slotId) return { slotId, kind };
+    }
+  }
+  return null;
+}
 
 /** A Flow definition owns child components — it carries an `id` plus flow
  *  structure. Mirrors context-route-support.isFlowDefinition so the enclosing-
@@ -309,6 +326,21 @@ export function resolveContextNodeProvenance(
 // the request headers + env and maps a failure to ContextRouteError(403).
 // ---------------------------------------------------------------------------
 
+export function contextExpiryFailure(expirySeconds: number, nowMs: number) {
+  const expiryMs = expirySeconds * 1000;
+  if (nowMs > expiryMs + CONTEXT_ATTESTATION_SKEW_MS) {
+    return { ok: false, code: "attestation_expired", message: "context attestation has expired" } as const;
+  }
+  if (expiryMs > nowMs + CONTEXT_ATTESTATION_MAX_FUTURE_MS) {
+    return {
+      ok: false,
+      code: "attestation_expired",
+      message: "context attestation expiry is implausibly far in the future",
+    } as const;
+  }
+  return null;
+}
+
 export type ContextAttestationResult =
   | {
       ok: true;
@@ -364,7 +396,7 @@ export function evaluateContextAttestation(input: {
   }
   const nodeId = nodeIdHeader;
   const parsed = parseContextAttestationHeader(attestationHeader);
-  if (!nodeId || !parsed) {
+  if (!nodeId || !parsed || parsed.version === "v3") {
     return {
       ok: false,
       code: "attestation_missing",
@@ -419,22 +451,8 @@ export function evaluateContextAttestation(input: {
         message: "context attestation signature did not verify",
       };
     }
-    const expiryMs = parsed.expiryEpochSeconds * 1000;
-    if (nowMs > expiryMs + CONTEXT_ATTESTATION_SKEW_MS) {
-      return {
-        ok: false,
-        code: "attestation_expired",
-        message: "context attestation has expired",
-      };
-    }
-    if (expiryMs > nowMs + CONTEXT_ATTESTATION_MAX_FUTURE_MS) {
-      return {
-        ok: false,
-        code: "attestation_expired",
-        message:
-          "context attestation expiry is implausibly far in the future",
-      };
-    }
+    const failure = contextExpiryFailure(parsed.expiryEpochSeconds, nowMs);
+    if (failure) return failure;
   }
 
   const prov = runOas ? resolveContextNodeProvenance(runOas, nodeId) : null;

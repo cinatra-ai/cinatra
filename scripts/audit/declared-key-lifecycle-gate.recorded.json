@@ -278,6 +278,10 @@
           "tests": [
             {
               "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
+              "name": "a call of an embedded agent's step binds the declaring package and its signed slots on both routes"
+            },
+            {
+              "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
               "name": "accepts the mounted %s step without a parent install"
             }
           ]

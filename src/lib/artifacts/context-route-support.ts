@@ -1,14 +1,20 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readContextMarker } from "@cinatra-ai/agents/artifact-binding";
-import type { AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import {
+  constantTimeHexEqual,
+  contextExpiryFailure,
+  parseContextAttestationHeader,
+  parseInjectedContextNodeId,
+  type ContextNodeKind,
+} from "./context-attestation";
+import { readAgentContextSlotsFromOas, type AgentContextSlot } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import type { ResolvedContextRef } from "./context-resolver";
 
 // ---------------------------------------------------------------------------
 // Pure support logic for /api/context-resolve and /api/context-finalize.
 //
-// This module is intentionally dependency-light (type-only imports, and the
-// flow grammar of @cinatra-ai/agents/artifact-binding) so it can
-// be unit-tested in isolation. The heavy IO (auth, run, actor, resolver,
+// Verification uses the shared marker reader and slot schema.
+// The heavy IO (auth, run, actor, resolver,
 // installed-extension discovery, OAS load) lives in `context-route-io.ts`.
 //
 // Per the frozen contract:
@@ -360,12 +366,7 @@ export function buildSelectionRows(input: {
 // ---------------------------------------------------------------------------
 // #822/#825 — compiled-workflow slot binding.
 //
-// An orchestrator agent composes context-using child agents. At
-// /api/context-resolve callback time there is no execution-state signal for
-// WHICH child is active (children run inside the parent's WayFlow on a
-// shared, run-scoped auth), so the trusted slot source is derived from the
-// STRUCTURE of the flow stored with the run instead.
-//
+// Author-placed steps use the marker in the flow stored with the run to bind their package.
 // Ground truth (verified against blog-pipeline-agent's compiled cinatra/oas.json):
 // an orchestrator's flow inlines each composed child's context-resolution
 // FlowNode, whose `metadata.cinatra.purpose` is the context marker for the slot
@@ -462,6 +463,84 @@ export function findBoundChildPackageForSlot(
   for (const defId of markedDefinitionIds) {
     for (const pkg of packageByDefinitionId.get(defId) ?? []) owners.add(pkg);
   }
-  if (owners.size !== 1) return null;
-  return [...owners][0] ?? null;
+  return owners.size === 1 ? [...owners][0] : null;
+}
+
+/** Verify the executing mount's embedded slot declarations before using them. */
+export function verifyContextRecord(input: {
+  key: string | undefined | null;
+  contextId: string | null;
+  nodeIdHeader: string | null;
+  attestationHeader: string | null;
+  record: string | null;
+  packageName: string;
+  slotId: string;
+  expectedKind: ContextNodeKind;
+  nowMs?: number;
+}): { ok: true; slots: AgentContextSlot[] } | { ok: false; code: string; message: string } {
+  const { key, contextId, nodeIdHeader: node, record: encoded, slotId } = input;
+  if (!contextId) {
+    return { ok: false, code: "attestation_context_required", message: "missing context id" };
+  }
+  if (!key) {
+    return { ok: false, code: "attestation_unconfigured", message: "missing context attestation key" };
+  }
+  const proof = parseContextAttestationHeader(input.attestationHeader);
+  if (!node || !encoded || proof?.version !== "v3") {
+    return { ok: false, code: "attestation_missing", message: "missing v3 context record or proof" };
+  }
+  const signature = createHmac("sha256", key)
+    .update(["v3", contextId, node, proof.expiryEpochSeconds, encoded].join("\n"))
+    .digest("hex");
+  if (!constantTimeHexEqual(proof.sigHex, signature)) {
+    return { ok: false, code: "attestation_invalid", message: "context attestation signature did not verify" };
+  }
+  const failure = contextExpiryFailure(proof.expiryEpochSeconds, input.nowMs ?? Date.now());
+  if (failure) return failure;
+
+  const parsed = parseInjectedContextNodeId(node);
+  if (!parsed) {
+    return { ok: false, code: "attestation_node_unrecognized", message: "unknown context node" };
+  }
+  if (parsed.slotId !== slotId) {
+    return { ok: false, code: "attestation_slot_mismatch", message: "context node owns a different slot" };
+  }
+  if (parsed.kind !== input.expectedKind) {
+    return { ok: false, code: "attestation_kind_mismatch", message: "wrong context endpoint" };
+  }
+
+  const invalid = { ok: false, code: "context_record_invalid", message: "invalid context record" } as const;
+  let record: Record<string, unknown>;
+  try {
+    const bytes = Buffer.from(encoded, "base64url");
+    if (bytes.toString("base64url") !== encoded) return invalid;
+    record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return invalid;
+  }
+  if (
+    !record || typeof record !== "object" || Array.isArray(record) ||
+    Object.keys(record).length !== 3 ||
+    !["packageName", "slotId", "slots"].every((key) => Object.hasOwn(record, key))
+  ) {
+    return invalid;
+  }
+  if (record.packageName !== input.packageName) {
+    return { ok: false, code: "package_mismatch", message: "context record names a different package" };
+  }
+  if (record.slotId !== slotId) {
+    return { ok: false, code: "attestation_slot_mismatch", message: "context record names a different slot" };
+  }
+  // The reader throws for a wrong list: a signed record with one is refused like any other.
+  let slots: AgentContextSlot[];
+  try {
+    slots = readAgentContextSlotsFromOas({
+      metadata: { cinatra: { contextSlots: record.slots } },
+    });
+  } catch {
+    return invalid;
+  }
+  const ids = new Set(slots.map((slot) => slot.slotId));
+  if (ids.size !== slots.length || !ids.has(slotId)) return invalid;
+  return { ok: true, slots };
 }

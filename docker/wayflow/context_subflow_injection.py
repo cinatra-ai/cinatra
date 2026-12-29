@@ -22,6 +22,9 @@ its resolve step and the allocationToken field wired from that output into
 every finalize body the subflow sends, read from the template. A definition
 that already carries the token is untouched.
 
+An EMBEDDED agent that declares slots leaves its context steps to the loader
+(cinatra#5944): one among its own nodes or components is refused at mount.
+
 Fail posture (converged with Codex, 2026-07-10):
   - absent / null / empty ``contextSlots`` → no-op;
   - PRESENT-but-malformed declaration → ``ContextInjectionError`` → the
@@ -33,8 +36,11 @@ Fail posture (converged with Codex, 2026-07-10):
     document, missing/ambiguous owner package, unsupported definition shape,
     no start successors, consumer ambiguity, zero consumers) → mount error.
 
-The runtime signs the executing ApiCallStep's id. The server checks its
-marker in the flow stored for the run.
+All ids follow the EXISTING grammar (``context-<slotId>-subflow``,
+``context_<slotId>``, ``ctx-<slotId>-<kind>``): the runtime signs the executing
+ApiCallStep's own id and, for a step injected into an embedded agent, the slot
+record of that agent (cinatra#5944). For an author-placed step the server checks
+the marker in the flow stored for the run.
 """
 
 from __future__ import annotations
@@ -927,7 +933,7 @@ def _inject_into_definition(
     all_ids: set,
     satisfied_slots: Optional[set] = None,
     hand_down: Optional[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = None,
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Inject every not-yet-carried declared slot into one Flow definition.
 
     ``satisfied_slots`` are this definition's OWN slots a parent already answers
@@ -937,8 +943,10 @@ def _inject_into_definition(
     definition) pairs, wired from the injected parent node into the node that
     runs the child.
 
-    Returns report entries. Mutates ``definition`` (a deep copy owned by the
-    caller) and updates ``all_ids`` with the injected ids.
+    Returns ``(report entries, injected steps)``. An injected step is one slot
+    this call added a subflow for: its ``slot``, the ``packageName`` it asks as
+    and the ``calls`` (ids of its API steps). Mutates ``definition`` (a deep copy
+    owned by the caller) and updates ``all_ids`` with the injected ids.
     """
     def_id = definition.get("id")
     def_label = f"definition '{def_id}'" if isinstance(def_id, str) else "root flow"
@@ -978,7 +986,7 @@ def _inject_into_definition(
             )
 
     if not pending:
-        return []
+        return [], []
 
     owner_package = _resolve_owner_package(doc, definition, def_label)
 
@@ -1032,6 +1040,7 @@ def _inject_into_definition(
             injected_ids.add(new_id)
 
     report: List[Dict[str, Any]] = []
+    injected: List[Dict[str, Any]] = []
     consumer_edges: List[Dict[str, Any]] = []
     prev_node_id = start_ref
     for slot in pending:
@@ -1043,6 +1052,14 @@ def _inject_into_definition(
         refs[subflow_def["id"]] = subflow_def
         refs[node_id] = flow_node
         nodes.append({"$component_ref": node_id})
+        inner = subflow_def["$referenced_components"].values()
+        injected.append(
+            {
+                "slot": slot,
+                "packageName": owner_package,
+                "calls": [n["id"] for n in inner if n.get("component_type") == "ApiNode"],
+            }
+        )
 
         # Chain: start → ctx1 → … → ctxN (original successors retargeted below).
         cfc.append(
@@ -1121,7 +1138,7 @@ def _inject_into_definition(
             }
         )
     all_ids.update(injected_ids)
-    return report
+    return report, injected
 
 
 # ---------------------------------------------------------------------------
@@ -1217,6 +1234,41 @@ def _referenced_flow_definitions(doc: Dict[str, Any], key: str) -> List[Any]:
 
     walk(doc)
     return hits
+
+
+def _refuse_placed_steps(definition: Dict[str, Any]) -> None:
+    """An embedded agent that declares slots places no context step itself: the
+    loader signs no slot record for such a step. Read are the agent's own nodes
+    and components.
+    """
+    own = [
+        *(definition.get("$referenced_components") or {}).values(),
+        *(definition.get("nodes") or []),
+    ]
+    for node in own:
+        slot_id = _marker_slot(node) if isinstance(node, dict) else None
+        if slot_id is not None:
+            raise ContextInjectionError(
+                f"definition {definition.get('id')!r} declares context slots and places a "
+                f"context step for slot {slot_id!r}. An embedded agent that declares slots "
+                "places no context step: the loader adds one for each slot."
+            )
+
+
+def _slot_records(injected: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """API step id -> slot record, for the steps ``_inject_into_definition`` added
+    to one embedded agent. All its records share the one ordered slot list.
+    """
+    records: Dict[str, Dict[str, Any]] = {}
+    slots = [step["slot"] for step in injected]
+    for step in injected:
+        record = {
+            "packageName": step["packageName"],
+            "slotId": step["slot"]["slotId"],
+            "slots": slots,
+        }
+        records.update({call: record for call in step["calls"]})
+    return records
 
 
 def _plan_token_fill(
@@ -1362,11 +1414,13 @@ def _fill_allocation_token_plumbing(
 
 
 def inject_context_subflows(
-    doc: Dict[str, Any], label: str
+    doc: Dict[str, Any], label: str, *, records: Optional[Dict[str, Dict[str, Any]]] = None
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Inject the canonical context subflow for every declared-but-not-carried
     slot in ``doc`` (the parsed, PRE-placeholder-substitution OAS).
 
+    If supplied, ``records`` receives the slot record of each step injected into
+    an embedded agent, by step id.
     Returns ``(document, report)``. When no slot needed injection and no
     marked subflow lacked the allocation token, the ORIGINAL ``doc`` object is
     returned untouched with an empty report — the caller keeps the raw-text
@@ -1404,6 +1458,9 @@ def inject_context_subflows(
     # validated there, so a malformed or unkeepable declaration fails the mount
     # before anything is copied.
     satisfied_by_definition = _satisfied_child_slots(doc, label)
+    for definition, _ in validated:
+        if definition is not doc:
+            _refuse_placed_steps(definition)
     declares_hand_down = any(
         _read_parent_satisfied_lines(definition, label) for definition, _ in carriers
     )
@@ -1469,14 +1526,11 @@ def inject_context_subflows(
                 if line["childSlotId"] in slot_ids:
                     hand_down.append((line, candidate))
                     break
-        report.extend(
-            _inject_into_definition(
-                composed,
-                definition,
-                slots,
-                all_ids,
-                copy_satisfied.get(id(definition), set()),
-                hand_down,
-            )
+        satisfied = copy_satisfied.get(id(definition), set())
+        entries, injected = _inject_into_definition(
+            composed, definition, slots, all_ids, satisfied, hand_down
         )
+        report.extend(entries)
+        if definition is not composed and records is not None:
+            records.update(_slot_records(injected))
     return composed, fill_report + report
