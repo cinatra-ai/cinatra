@@ -667,7 +667,7 @@ export function resolveUpsertAccessConfig(
   ownerUserId: string | undefined,
 ): { accessPolicy: PersistedSkill["accessPolicy"]; level: SkillLevel; scope: string | undefined } {
   const isShared = isPersonal && existingSkill?.level != null && existingSkill.level !== "personal";
-  const scopeIsOwner = isPersonal && existingSkill?.level === "personal" && !ownerUserId;
+  const scopeIsOwner = inputType === "personal" && existingSkill?.level === "personal" && !ownerUserId;
   const keepsTuple = Boolean(existingSkill?.accessPolicy) || isShared || scopeIsOwner;
   return {
     accessPolicy: existingSkill?.accessPolicy ?? undefined,
@@ -676,59 +676,42 @@ export function resolveUpsertAccessConfig(
   };
 }
 
-/**
- * Ownership authorization for the personal-skill write path (upsertCustomSkill),
- * cinatra#1416 AC1. Throws (fail-closed) when the caller may not update the
- * existing row. `existing` is the already-read catalog row (undefined = create,
- * always allowed). Defense-in-depth behind the action layer.
- *
- * Fail closed in three cases:
- *   1. The row is NOT user-authored (a package/team/org row) — reassigning it
- *      through the personal path would silently downgrade its ownership level
- *      and let an authenticated user claim it via a forged form skillId.
- *   2. The row is user-authored but carries NO verifiable owner identity.
- *   3. The row is user-authored but owned by someone other than the caller.
- */
+export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
+
+/** Visibility can change, and a team package can share the personal package id. */
+export function isPersonalSkill(
+  skill: Pick<PersistedSkill, "isCustomSkill" | "level" | "packageId" | "sourcePath" | "source">,
+) {
+  if (isExtensionRegisteredSkill(skill)) return false;
+  if (skill.isCustomSkill === true) return true;
+  if (skill.level !== "personal" || skill.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) return false;
+  // Personal files end in personal/<owner>/<slug>/SKILL.md.
+  return !skill.sourcePath || skill.sourcePath.split(/[/\\]/).at(-4) === "personal";
+}
+
+export function personalSkillOwner(skill: Pick<PersistedSkill, "ownerUserId" | "level" | "scope">) {
+  return skill.ownerUserId || (skill.level === "personal" ? skill.scope : undefined);
+}
+
 export function assertPersonalSkillOwnership(
   existing: PersistedSkill | undefined,
   callerUserId: string,
   skillId: string,
 ): void {
-  // DURABLE personal-skill identity: a user-authored skill is recognized by its
-  // persisted `isCustomSkill` flag / `ownerUserId` — NOT by the mutable
-  // (level, scope) tuple, which the access-policy projection rewrites when the
-  // owner broadens the skill (a shared personal skill may carry level
-  // "team"/"organization"/"workspace" while remaining personally owned and
-  // personally editable).
-  const isUserAuthored =
-    existing !== undefined &&
-    (existing.isCustomSkill === true || existing.level === "personal");
-  if (existing && !isUserAuthored) {
+  if (!existing) return;
+  const owner = personalSkillOwner(existing);
+  if (existing.level === "personal" || existing.isCustomSkill) {
+    if (!owner) {
+      throw new Error(`upsertCustomSkill: personal skill ${skillId} has no owner identity — refusing to update.`);
+    }
+    if (owner !== callerUserId) {
+      throw new Error(`upsertCustomSkill: caller ${callerUserId} is not the owner of personal skill ${skillId}.`);
+    }
+  }
+  if (!isPersonalSkill(existing)) {
     throw new Error(
       `upsertCustomSkill: skill ${skillId} is level "${existing.level}", not a personal skill — refusing update through personal-skill code path.`,
     );
-  }
-  if (existing && isUserAuthored) {
-    // Owner identity: the durable ownerUserId when present; the legacy `scope`
-    // back-fill ONLY for old rows that never persisted ownerUserId (for those,
-    // scope still holds the owner id — the projection never ran on them; consult
-    // scope only when level is still "personal", i.e. the tuple was never projected).
-    const ownerIdentity =
-      typeof existing.ownerUserId === "string" && existing.ownerUserId.length > 0
-        ? existing.ownerUserId
-        : existing.level === "personal" && typeof existing.scope === "string" && existing.scope.length > 0
-          ? existing.scope
-          : null;
-    if (ownerIdentity === null) {
-      throw new Error(
-        `upsertCustomSkill: personal skill ${skillId} has no owner identity — refusing to update.`,
-      );
-    }
-    if (ownerIdentity !== callerUserId) {
-      throw new Error(
-        `upsertCustomSkill: caller ${callerUserId} is not the owner of personal skill ${skillId}.`,
-      );
-    }
   }
 }
 
@@ -1037,7 +1020,8 @@ export function buildPrivateSkillUnchangedGuard(
         `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
         `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
         `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
-        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `WHERE k.id = $1 AND COALESCE(NULLIF(r.j->>'ownerUserId', ''), CASE WHEN r.j->>'level' = 'personal' THEN r.j->>'scope' END) = $2 ` +
+        `AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
         `AND COALESCE(r.j->>'description', '') = $6 ` +
         // The same reading of a stored row as in the check before: without a level, its scope says nothing.
         `AND ${skillIsPersonalSqlPredicate("k")} AND (r.j->>'level' IS DISTINCT FROM 'personal' OR COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2) ` +

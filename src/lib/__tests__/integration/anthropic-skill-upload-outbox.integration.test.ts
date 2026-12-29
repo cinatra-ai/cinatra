@@ -784,6 +784,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
 
   it.each([
     ["has no access policy", {}, {}, undefined],
+    ["records the owner in personal scope", { ownerUserId: undefined, scope: "u1" }, {}, undefined],
     ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
     ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
     ["lists only its owner as co-owner", {}, {}, "u1"],
@@ -800,6 +801,8 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["has another name", { name: "Other" }, {}, undefined],
     ["has another agent", { agentId: "other-agent" }, {}, undefined],
     ["has another owner", { ownerUserId: "u2" }, {}, undefined],
+    ["has a different owner from scope", { ownerUserId: "u2", scope: "u1" }, {}, undefined],
+    ["has scope without a level or owner", { ownerUserId: undefined, scope: "u1", level: undefined, isCustomSkill: true }, {}, undefined],
     ["is at team level", { level: "team" }, {}, undefined],
     ["is a personal skill at team level", { level: "team", isCustomSkill: true }, {}, undefined],
     ["has no level and no personal mark", { level: undefined }, {}, undefined],
@@ -1102,6 +1105,16 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored(id)).toMatchObject(kept);
       expect(await author(id), "the author must be the administrator who edits, never the owner").toBe("draft-admin");
     }, 120_000);
+
+  it("a run saves a private skill owned through scope", async () => {
+    const { id, sourcePath } = await draft("Scope draft");
+    replaceSkill(id, { ownerUserId: undefined, isCustomSkill: undefined });
+    expect(stored(id).scope).toBe(skillOwner);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context: runContext }))
+      .toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ ownerUserId: skillOwner, scope: skillOwner, agentId, sourcePath, content });
+    expect(await author(id)).toBe(skillOwner);
+  }, 120_000);
 
   it("a revision names no author when the user id of the request is not the caller's own", async () => {
     const { id } = await draft("Service draft");

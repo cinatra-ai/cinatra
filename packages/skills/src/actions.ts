@@ -7,6 +7,7 @@ import { z } from "zod";
 // `system-*` runtime templates so a directly-POSTed system agentId is rejected
 // the same as it is hidden from the dropdown.
 import { readAgentsForSkillMatching } from "@/lib/agents-store";
+import { isPersonalSkill } from "./skill-packages";
 import { selectAttachableAgents } from "./attachable-agents";
 // Auth-session is resolved via dynamic import so unit tests can vi.doMock it
 // without dragging in the full app-server module graph (e.g.
@@ -138,33 +139,11 @@ export async function savePersonalSkillAction(formData: FormData) {
   const { requireActorContext } = await import("@/lib/auth-session");
   const actor = await requireActorContext();
 
-  // Action-layer authz re-check for the update path. The hidden `skillId`
-  // field is attacker-controllable via direct POST to the server action; we
-  // cannot trust the form's claim that the id refers to a personal skill the
-  // actor owns. Walk the catalog row + reject anything that isn't a personal
-  // skill the actor can manage. Two reject conditions:
-  //   1. Existing row's `level` is not "personal" — never replace a
-  //      team/org/workspace/project skill through the personal-skill code
-  //      path. Even an actor with `manage` access on the existing scope must
-  //      NOT downgrade the row via this action.
-  //   2. requireResourceAccess(actor, ..., "manage") denies — the actor is
-  //      not the personal-skill owner. Same "Skill not found." leak surface
-  //      as case 1 so existence isn't disclosed via redirect text.
+  // Check personal identity before manage access, even for an owner-only package.
   if (parsed.data.skillId) {
     const { getInstalledSkillById } = await import("./skills-registry");
     const existing = await getInstalledSkillById(parsed.data.skillId);
-    // DURABLE personal-skill identity (cinatra#1416, AC1): a user-authored skill
-    // is recognized by its persisted `isCustomSkill` flag — NOT by the mutable
-    // (level, scope) tuple, which the access-policy projection rewrites to the
-    // granted locus (team/organization/project/workspace) when the owner
-    // broadens the skill. Gating on `level === "personal"` here would reject the
-    // owner's own metadata edit right after they shared it ("share → edit"
-    // returns not-found). Still reject any non-user-authored (package/team/org)
-    // row so a forged skillId can't downgrade it through the personal path.
-    const isUserAuthored =
-      existing !== null &&
-      (existing.isCustomSkill === true || existing.level === "personal");
-    if (!existing || !isUserAuthored) {
+    if (!existing || !isPersonalSkill(existing)) {
       redirect(`${editorPath}?error=skill-not-found`);
     }
     const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");
@@ -241,14 +220,7 @@ export async function personalSkillSaveAction(input: {
   if (input.skillId) {
     const { getInstalledSkillById } = await import("./skills-registry");
     const existing = await getInstalledSkillById(input.skillId);
-    // DURABLE personal-skill identity (cinatra#1416, AC1): recognize a
-    // user-authored skill by its persisted `isCustomSkill` flag, NOT the mutable
-    // (level, scope) tuple — otherwise the owner's save is rejected right after
-    // they broaden the skill (the projection rewrites `level` to team/org/etc.).
-    const isUserAuthored =
-      existing !== null &&
-      (existing.isCustomSkill === true || existing.level === "personal");
-    if (!existing || !isUserAuthored) {
+    if (!existing || !isPersonalSkill(existing)) {
       throw new Error(`personalSkillSaveAction: skill ${input.skillId} not found.`);
     }
     const { requireResourceAccess, buildSkillResourceRef } = await import("@cinatra-ai/agents/auth-policy");

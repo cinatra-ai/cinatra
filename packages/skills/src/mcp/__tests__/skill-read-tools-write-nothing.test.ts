@@ -116,10 +116,14 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
     session: { activeOrganizationId: null },
   })),
   isPlatformAdmin: vi.fn(() => true),
+  getActorContext: async () => ({ principalType: "HumanUser", principalId: "admin-1" }),
+  requireActorContext: async () => ({ principalType: "HumanUser", principalId: "admin-1" }),
 }));
 
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { createSkillsPrimitiveHandlers } from "../handlers";
-import { syncInstalledSkillsToDatabase, upsertSkill } from "../../skills-store";
+import { OWNER_ONLY_SKILL_ACCESS } from "../../skill-packages";
+import { syncInstalledSkillsToDatabase, updateSkillVisibility, upsertCustomSkill, upsertSkill, writeSkillAccessPolicy } from "../../skills-store";
 
 const TEAM_SKILL = "custom:acme:house-style";
 const DISK_SKILL = "installed:demo-pack:writing";
@@ -379,12 +383,12 @@ describe("installed skill edits", () => {
     };
     pkg.accessPolicy = accessPolicy;
     const identity = {
-      isCustomSkill: true, ownerUserId: "admin-1", agentId: "writer",
+      isCustomSkill: marked, ownerUserId: "admin-1", agentId: "writer",
       level, scope: level === "personal" ? "admin-1" : "editors",
       packageId: row.packageId, packageName: row.packageName, packageSlug: row.packageSlug,
       sourcePath: row.sourcePath, slug: row.slug,
     };
-    Object.assign(row, identity, { isCustomSkill: marked, prefillText: "-" });
+    Object.assign(row, identity, { prefillText: "-" });
     const before = files();
     const content = "Use short headings.";
     expect(await call("skills_installed_upsert", { skillId: TEAM_SKILL, content })).toMatchObject({ content });
@@ -404,7 +408,103 @@ describe("installed skill edits", () => {
     expect(h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)?.content).toBe(row.content);
   });
 
-  it("keeps a personal owner recorded only in scope", async () => {
+  const runEdit = (skillId: string, content: string) =>
+    mcpRequestContextStorage.run({ runId: "run" }, () => call("skills_installed_upsert", { skillId, content }));
+
+  it.each(["Acme", "Personal Skills"])("keeps owner-only package skills in %s", async (packageName) => {
+    const { id, packageId, sourcePath } = await upsertSkill({
+      type: "team", packageName, name: "Notes", content: "Short notes.", ownerUserId: "admin-1",
+    });
+    const { accessPolicy } = OWNER_ONLY_SKILL_ACCESS;
+    await writeSkillAccessPolicy(id, accessPolicy);
+    const row = () => h.catalog.skills.find((entry) => entry.id === id)!;
+    expect(row().level).toBe("personal");
+    expect(await runEdit(id, "Run edit.")).toHaveProperty("error");
+    expect(row().content).toBe("Short notes.");
+    const content = "Use headings.";
+    expect(await call("skills_installed_upsert", { skillId: id, content })).toMatchObject({ content });
+    expect(row()).toMatchObject({ packageId, sourcePath, accessPolicy, ownerUserId: "admin-1", scope: "admin-1" });
+    expect(row().isCustomSkill).not.toBe(true);
+  });
+
+  it("checks package identity on personal saves", async () => {
+    const row = h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)!;
+    Object.assign(row, { level: "personal", ownerUserId: "admin-1", scope: "admin-1" });
+    await expect(upsertCustomSkill({
+      skillId: TEAM_SKILL, ownerUserId: "admin-1", agentId: "writer", name: "Notes", content: "Use headings.",
+    })).rejects.toThrow(/not a personal skill/);
+  });
+
+  it.each(["form", "programmatic"])("checks package identity in the %s action", async (action) => {
+    const { savePersonalSkillAction, personalSkillSaveAction } = await import("../../actions");
+    const row = h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)!;
+    Object.assign(row, { level: "personal", ownerUserId: "admin-1", scope: "admin-1" });
+    const input = { skillId: TEAM_SKILL, agentId: "demo-agent", name: "Notes", content: "Use headings." };
+    if (action === "form") {
+      const form = new FormData();
+      for (const [key, value] of Object.entries(input)) form.set(key, value);
+      await expect(savePersonalSkillAction(form)).rejects.toMatchObject({ digest: expect.stringContaining("skill-not-found") });
+    } else {
+      await expect(personalSkillSaveAction(input)).rejects.toThrow(/not found/);
+    }
+  });
+
+  it.each(["policy", "visibility"])("keeps the scope owner when sharing by %s", async (method) => {
+    const { id } = await upsertSkill({
+      type: "personal", ownerUserId: "admin-1", packageName: "Drafts", name: "Notes", content: "Short notes.",
+    });
+    const row = h.catalog.skills.find((entry) => entry.id === id)!;
+    delete row.ownerUserId;
+    delete row.isCustomSkill;
+    if (method === "policy") {
+      await writeSkillAccessPolicy(id, {
+        runListVisibility: ["workspace"], runDataVisibility: ["workspace"],
+        runExecuteVisibility: ["workspace"], allowRunSharing: false,
+      });
+    } else {
+      await updateSkillVisibility(id, "workspace");
+    }
+    expect(h.catalog.skills.find((entry) => entry.id === id)).toMatchObject({
+      ownerUserId: "admin-1", isCustomSkill: true, level: "workspace",
+    });
+  });
+
+  it("keeps extension provenance with owner-only visibility", async () => {
+    const { id, sourcePath } = await upsertSkill({
+      type: "workspace", extensionRegistered: true, packageName: "Extension", name: "Notes",
+      storagePackagePath: "vendor/extension", content: "Short notes.",
+    });
+    const row = h.catalog.skills.find((entry) => entry.id === id)!;
+    Object.assign(row, { level: "personal", prefillText: "-" });
+    expect(await call("skills_installed_upsert", { skillId: id, content: "Use headings." })).toMatchObject({
+      sourcePath, isCustom: false, source: { origin: "extension" },
+    });
+  });
+
+  it("uses the registered level when an extension has no policy", async () => {
+    const input = {
+      type: "workspace" as const, extensionRegistered: true, packageName: "Extension", name: "Notes", content: "Short notes.",
+    };
+    const { id } = await upsertSkill(input);
+    await updateSkillVisibility(id, "owner");
+    expect(await upsertSkill({ ...input, skillId: id })).toMatchObject({ level: "workspace" });
+  });
+
+  it("writes a legacy personal file to the canonical store", async () => {
+    const { id, slug, sourcePath } = await upsertSkill({
+      type: "personal", ownerUserId: "admin-1", packageName: "Drafts", name: "Notes", content: "Short notes.",
+    });
+    const legacy = path.join(h.storage.dataPath, "personal", "admin-1", slug, "SKILL.md");
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "Old notes.");
+    h.catalog.skills.find((entry) => entry.id === id)!.sourcePath = legacy;
+    const before = files();
+    const content = "Use headings.";
+    expect(await call("skills_installed_upsert", { skillId: id, content })).toMatchObject({ content, sourcePath });
+    expect(files()).toEqual({ ...before, [path.relative(root, sourcePath!)]: content });
+  });
+
+  it.each(["person", "run"])("keeps a personal owner recorded only in scope for a %s", async (caller) => {
     const { id } = await upsertSkill({
       type: "personal", ownerUserId: "admin-1", agentId: "writer",
       packageName: "Drafts", name: "Outline", content: "Use headings.",
@@ -413,8 +513,10 @@ describe("installed skill edits", () => {
     delete row.ownerUserId;
     expect(row.scope).toBe("admin-1");
     const content = "Use short headings.";
-    expect(await call("skills_installed_upsert", { skillId: id, content })).toMatchObject({ content });
+    const result = caller === "run" ? await runEdit(id, content) : await call("skills_installed_upsert", { skillId: id, content });
+    expect(result).toMatchObject({ content });
     expect(h.catalog.skills.find((entry) => entry.id === id)).toMatchObject({
+      ownerUserId: "admin-1",
       level: "personal", scope: "admin-1", sourcePath: row.sourcePath, content,
     });
   });

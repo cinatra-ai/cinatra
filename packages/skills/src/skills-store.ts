@@ -5,7 +5,7 @@ import path from "path";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase, readSkillCatalogFromDatabase, replaceSkillCatalogInDatabase } from "@/lib/database";
 import { getExtensionStoreSkillRootPath } from "./extension-store-root";
 // installedSkillPackages + canonical access-policy helpers (W4, #1073) live in ./skill-packages (already graph-reachable): 0 route-graph delta, size-ratchet headroom.
-import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
+import { addSkillCoOwner, addSkillPackageCoOwner, assertPersonalSkillOwnership, catalogSignature, DEFAULT_CUSTOM_SKILL_PACKAGE_ID, isPersonalSkill, personalSkillOwner, EXTENSION_SKILL_SOURCE_ORIGIN, installedSkillPackages, isExtensionRegisteredSkill, normalizeStoredAccessPolicy, OWNER_ONLY_SKILL_ACCESS, projectSelectionToLevelScope, readSkillCoOwners, readSkillPackageCoOwners, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, retryWhileSkillCatalogMoves, removeAllPolymorphicSkillPermissionsForPackage, removeAllSkillCoOwnersForPackage, removeAllSkillPackageCoOwners, removeSkillCoOwner, removeSkillPackageCoOwner, resolveUpsertAccessConfig, sortCatalog, visibilityToLevelScope } from "./skill-packages";
 export { resolveEffectiveSkillAccessPolicy } from "./skill-packages";
 import { commitSkillChange } from "./storage/git-commit";
 import { buildSkillSourceForWrite, buildUpsertRevisionWrite, isSkillSource, resolveSkillSource, type RevisionSource, type SkillSource, type UpsertBundleFile } from "./skill-source";
@@ -1138,15 +1138,18 @@ export async function upsertSkill(input: {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
 
-  const isPersonal = input.type === "personal";
   const existingSkill = input.skillId
     ? existingCatalog.skills.find((entry) => entry.id === input.skillId)
     : undefined;
-  const personalEdit = isPersonal ? existingSkill : undefined;
-  const packageName = personalEdit?.packageName ??
+  // Personal visibility also applies to package skills. Keep their storage and provenance.
+  const storedEdit = input.type === "personal" ? existingSkill : undefined;
+  const packageEdit = storedEdit && !isPersonalSkill(storedEdit) ? storedEdit : undefined;
+  const isPersonal = input.type === "personal" && !packageEdit;
+  const extension = input.extensionRegistered === true || (packageEdit && isExtensionRegisteredSkill(packageEdit));
+  const packageName = storedEdit?.packageName ??
     (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_NAME : input.packageName.trim() || "Custom Skills");
-  const packageSlug = personalEdit?.packageSlug ?? (slugify(packageName) || "custom-skills");
-  const packageId = personalEdit?.packageId ?? (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`);
+  const packageSlug = storedEdit?.packageSlug ?? (slugify(packageName) || "custom-skills");
+  const packageId = storedEdit?.packageId ?? (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`);
 
   // Derive a stable slug base for ID generation.
   const requestedSlugBase =
@@ -1165,8 +1168,8 @@ export async function upsertSkill(input: {
 
   // Agent ids and package names can use different namespaces.
   let skillSlug: string;
-  if (personalEdit) {
-    skillSlug = personalEdit.slug;
+  if (storedEdit) {
+    skillSlug = storedEdit.slug;
   } else if (input.type === "agent") {
     const lastColon = skillId.lastIndexOf(":");
     skillSlug = lastColon >= 0 ? skillId.slice(lastColon + 1) : skillId;
@@ -1207,14 +1210,16 @@ export async function upsertSkill(input: {
   if (input.type === "agent" && !input.storagePackagePath) {
     agentStoragePath = deriveAgentStoragePathFromPackageName(input.packageName);
   }
-  const storedPath = personalEdit?.sourcePath;
+  const storedPath = storedEdit?.sourcePath;
   if (storedPath && path.basename(storedPath) !== "SKILL.md") {
     throw new Error("Invalid personal skill file name.");
   }
   const storagePath = input.storagePackagePath ?? agentStoragePath ?? packageSlug;
-  const skillDiskDir = storedPath
+  const legacyPersonal = isPersonal && storedPath && input.ownerUserId &&
+    path.resolve(storedPath) === path.join(getSkillsDataRootPath(), "personal", input.ownerUserId, skillSlug, "SKILL.md");
+  const skillDiskDir = storedPath && !legacyPersonal
     ? path.dirname(storedPath)
-    : getSkillDiskDir(input.type, storagePath, skillSlug, input.ownerUserId);
+    : getSkillDiskDir(packageEdit ? "workspace" : input.type, storagePath, skillSlug, input.ownerUserId);
   const skillFilePath = path.join(skillDiskDir, "SKILL.md");
 
   // Strict write-side containment (js/path-injection). The disk segments are
@@ -1295,15 +1300,15 @@ export async function upsertSkill(input: {
       content: input.content,
       // RECORDED, never derived: the `custom:` packageId minted above would
       // otherwise classify an extension's own bundle as a custom skill.
-      origin: input.extensionRegistered === true ? EXTENSION_SKILL_SOURCE_ORIGIN : undefined,
+      origin: extension ? EXTENSION_SKILL_SOURCE_ORIGIN : undefined,
     }),
     usedBy: [],
     // cinatra#2398: an extension registrar's row is not user-authored; it is
     // preserved across the rebuild by its recorded provenance instead.
-    isCustom: input.extensionRegistered !== true,
-    isCustomSkill: isPersonal || undefined,
-    ownerUserId: input.ownerUserId,
-    agentId: input.agentId,
+    isCustom: !extension,
+    isCustomSkill: isPersonal || packageEdit?.isCustomSkill,
+    ownerUserId: packageEdit ? packageEdit.ownerUserId : input.ownerUserId,
+    agentId: packageEdit ? packageEdit.agentId : input.agentId,
     // Access-configuration preservation on an existing-skill upsert
     // (cinatra#1416, AC1/AC8) - carry the canonical accessPolicy + projected
     // (level, scope) forward so a metadata/markdown edit never narrows grants.
@@ -1370,7 +1375,6 @@ export async function createSkillFromTemplate(input: {
   return upsertSkill({ type: "team", ...input });
 }
 
-export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
 const DEFAULT_CUSTOM_SKILL_PACKAGE_NAME = "Custom Skills";
 
 export async function upsertCustomSkill(input: {
@@ -2330,10 +2334,11 @@ export async function uninstallSkillPackage(packageId: string) {
 // size ratchet.
 // ---------------------------------------------------------------------------
 
-/**
- * Persist an access-policy change for an installed skill.
- * Only updates level + scope; all other fields are preserved.
- */
+// Record personal identity before a visibility change replaces the owner scope.
+function preservePersonalIdentity(skill: PersistedSkill) {
+  return isPersonalSkill(skill) ? { ...skill, isCustomSkill: true, ownerUserId: personalSkillOwner(skill) } : skill;
+}
+
 export async function updateSkillVisibility(
   skillId: string,
   visibility: string,
@@ -2342,8 +2347,8 @@ export async function updateSkillVisibility(
   const existing = existingCatalog.skills.find((s) => s.id === skillId);
   if (!existing) return;
 
-  const { level, scope } = visibilityToLevelScope(visibility, existing.ownerUserId);
-  const updated: PersistedSkill = { ...existing, level, scope };
+  const skill = preservePersonalIdentity(existing);
+  const updated = { ...skill, ...visibilityToLevelScope(visibility, skill.ownerUserId) };
 
   replaceSkillCatalogInDatabase({
     skillPackages: existingCatalog.skillPackages,
@@ -2591,7 +2596,7 @@ export async function writeSkillAccessPolicy(
   const catalog = await readSkillsCatalog();
   const idx = catalog.skills.findIndex((s) => s.id === skillId);
   if (idx < 0) return { ok: false };
-  const existing = catalog.skills[idx]!;
+  const existing = preservePersonalIdentity(catalog.skills[idx]!);
   const updated: PersistedSkill = { ...existing, accessPolicy: policy };
   if (policy) {
     // Compatibility projection — write legacy (level, scope) so readers that

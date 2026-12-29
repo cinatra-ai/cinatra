@@ -6,7 +6,6 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
-  DEFAULT_CUSTOM_SKILL_PACKAGE_ID,
   readSkillContent,
   uninstallSkillPackage,
   listCustomSkills,
@@ -23,6 +22,9 @@ import {
 // it makes, so it writes no row and queues no job (cinatra#6471).
 import {
   buildPrivateSkillUnchangedGuard,
+  DEFAULT_CUSTOM_SKILL_PACKAGE_ID,
+  isPersonalSkill,
+  personalSkillOwner,
   PRIVATE_SKILL_CHANGED,
   readSkillsCatalogSnapshot,
   rebuildSkillsCatalog,
@@ -1008,6 +1010,8 @@ export function createSkillsPrimitiveHandlers() {
       // project, workspace). WRITE path uses mode "manage". Workspace skills
       // are READABLE by every workspace user, but only org_admin/org_owner (or
       // platform_admin) may MUTATE them.
+      const isPersonal = isPersonalSkill(existing);
+      const ownerUserId = isPersonal ? personalSkillOwner(existing) : existing.ownerUserId;
       const accessPolicy = resolveEffectiveSkillAccessPolicy(existing, checked.skillPackages);
       const orgId = await resolveOrgIdFromSession(
         request.actor as { orgId?: string | null } | undefined,
@@ -1027,7 +1031,7 @@ export function createSkillsPrimitiveHandlers() {
             // via skills_installed_upsert; a granted-scope member gets read/use
             // only. Without ownerUserId the durable-owner short-circuit and the
             // owned-skill manage denial in requireResourceAccess cannot fire.
-            ownerUserId: existing.ownerUserId ?? null,
+            ownerUserId: ownerUserId ?? null,
             // Effective policy (W4): skill override else parent package's.
             accessPolicy,
           }),
@@ -1040,10 +1044,9 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
-      const { ownerUserId } = existing;
       if (inRun) {
         // A run changes only a skill that its owner alone reads.
-        if (existing.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
+        if (!isPersonal || existing.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
           return { error: "This skill comes from a package, so it was not changed." };
         }
         if (!ownerUserId || !(await isReadByItsOwnerOnly(existing, ownerUserId, checked.skillPackages))) {
@@ -1073,8 +1076,6 @@ export function createSkillsPrimitiveHandlers() {
       };
       let updated;
       try {
-        // A shared personal skill can have a non-personal level.
-        const isPersonal = existing.isCustomSkill === true || existing.level === "personal";
         updated = await upsertSkill({
           skillId: existing.id,
           ...(isPersonal
