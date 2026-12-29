@@ -158,6 +158,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_runs_start_later",
+      "file": "src/app/api/agents/passthrough/route.ts",
+      "road": "passthrough"
+    },
+    {
       "primitiveName": "agent_runs_stop",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
