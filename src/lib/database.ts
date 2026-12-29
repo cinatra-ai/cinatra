@@ -1101,8 +1101,8 @@ export function readChatThreadForClassifier(input: {
   // tenant-sensitive TOCTOU between "read ownership" and "check membership").
   // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
   // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
+  // the messages are reconstructed from the durable assistant_turns.content below,
+  // and only from a thread that still has this owner, team and organization.
   const [threadRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
