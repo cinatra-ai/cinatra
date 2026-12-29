@@ -24,7 +24,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { avatarAccentProps } from "@/lib/user-avatar";
@@ -89,21 +89,25 @@ export function PrimitiveWaveConformanceFixtures() {
       </div>
 
       {/* Alert — "tinted bg + border", "12–14px text", "icon-led",
-          "destructive = red", and the mustard/indigo roles. */}
+          "destructive = red", and the mustard/indigo roles. Each tone brings its icon. */}
       <div className="flex flex-col gap-2" data-wave-seam="alert">
-        {STATUS_VARIANTS.map((variant) => (
+        {(["default", ...STATUS_VARIANTS] as const).map((variant) => (
           <StatusAlert key={variant} tone={variant} data-wave-variant={variant}>
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <circle cx="12" cy="12" r="9" fill="currentColor" />
-            </svg>
             <AlertTitle>Approval expired.</AlertTitle>
             <AlertDescription>The hold window closed at 15:30.</AlertDescription>
+            {variant === "destructive" && <AlertAction>×</AlertAction>}
           </StatusAlert>
         ))}
-        <Alert data-wave-variant="default">
+        <StatusAlert data-wave-variant="description">
+          <AlertDescription>The hold window closed at 15:30.</AlertDescription>
+        </StatusAlert>
+        <StatusAlert data-wave-variant="custom">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" fill="currentColor" />
+          </svg>
           <AlertTitle>Approval expired.</AlertTitle>
           <AlertDescription>The hold window closed at 15:30.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       </div>
 
       {/* Avatar — "36–40px square", "random accent ground", "italic 800

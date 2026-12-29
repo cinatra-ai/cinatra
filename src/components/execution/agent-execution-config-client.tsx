@@ -20,7 +20,7 @@
 // affordances replaced by the reason it is not editable.
 
 import { useState, useTransition } from "react";
-import { AlertTriangle, PlusCircle, PowerOff } from "lucide-react";
+import { OctagonXIcon, PlusCircle, PowerOff } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
@@ -108,7 +108,7 @@ export function AgentExecutionConfigClient({
 
       {view.errors.length > 0 ? (
         <Alert variant="destructive" data-slot="execution-declaration-errors">
-          <AlertTriangle aria-hidden="true" />
+          <OctagonXIcon aria-hidden="true" />
           <AlertTitle>This environment declaration is not usable</AlertTitle>
           <AlertDescription>
             <ul className="flex list-disc flex-col gap-1 pl-4">
@@ -276,7 +276,7 @@ export function AgentExecutionConfigClient({
 
       {errors.length > 0 ? (
         <Alert variant="destructive" data-slot="execution-config-errors">
-          <AlertTriangle aria-hidden="true" />
+          <OctagonXIcon aria-hidden="true" />
           <AlertTitle>This configuration was not saved</AlertTitle>
           <AlertDescription>
             <ul className="flex list-disc flex-col gap-1 pl-4">
