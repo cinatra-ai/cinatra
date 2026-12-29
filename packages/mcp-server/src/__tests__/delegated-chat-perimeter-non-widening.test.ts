@@ -36,6 +36,10 @@ const CALLABLE_BEFORE_2817: readonly string[] = [
   "agent_creation_request_get",
   "agent_creation_request_list",
   "agent_creation_request_propose",
+  // cinatra#6427 — reach the chat did NOT have before, granted deliberately:
+  // an author takes their own open proposal back from the chat that filed it.
+  // The handler refuses every other member and decides nothing.
+  "agent_creation_request_withdraw",
   "agent_get",
   "agent_list",
   "agent_registry_list",
@@ -153,11 +157,11 @@ describe("the perimeter swap did not change what is callable", () => {
     const added = now.filter((name) => !CALLABLE_BEFORE_2817.includes(name));
     // Named rather than counted: a failure must say WHICH primitive the swap
     // exposed, because that is the whole content of the security review.
-    // red-first-expect: expected [ 'blog_project_get' ] to deeply equal []
     expect(added).toEqual([]);
   });
 
   it("admits EXACTLY the pre-#2817 core surface — no silent withdrawals", () => {
+    // red-first-expect: expected [ 'agent_creation_request_withdraw' ] to deeply equal []
     const now = [...coreDelegatedChatAdmittedNames()];
     const removed = CALLABLE_BEFORE_2817.filter((name) => !now.includes(name));
     // A withdrawal is not a security regression, but it IS a silent breakage of
@@ -173,10 +177,11 @@ describe("the perimeter swap did not change what is callable", () => {
   // grants. Each of the last two carries its own comment above saying which it
   // is: reach that already existed, or reach granted here on purpose. 84 since
   // cinatra#4862 deleted core's blog project list and get tools; the chat reads
-  // those records through the generic `objects_list`.
-  it("the frozen list is the real one (84 names), not an empty set passing vacuously", () => {
-    expect(CALLABLE_BEFORE_2817).toHaveLength(84);
-    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(84);
+  // those records through the generic `objects_list`. 85 with cinatra#6427's
+  // withdrawal of an author's own open proposal, granted on purpose (see its entry).
+  it("the frozen list is the real one (85 names), not an empty set passing vacuously", () => {
+    expect(CALLABLE_BEFORE_2817).toHaveLength(85);
+    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(85);
     expect([...CALLABLE_BEFORE_2817]).toEqual([...CALLABLE_BEFORE_2817].sort());
   });
 });

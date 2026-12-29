@@ -13,10 +13,11 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
  * One tool's registration data. `outward: {}` states that the tool acts outward
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
  * agent run's frame it is served only with the person's recorded decision
- * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * (src/lib/authz/mcp-boundary.ts). `outward: "none"` states that the tool does
+ * not act outward. The registry hands it to the registration.
  * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> | "none"; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -833,7 +834,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z
       .object({
         status: z
-          .enum(["draft", "proposed", "approved", "rejected", "published", "all"])
+          .enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"])
           .optional(),
         authorId: z.string().optional().describe("Admin-only filter."),
       })
@@ -844,6 +845,18 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     description: "Read one agent creation request by id (author or admin).",
     inputSchema: z.object({ id: z.string() }).strict(),
     annotations: { title: "Read an agent proposal", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  "agent_creation_request_withdraw": {
+    description:
+      "The author withdraws their own agent proposal while it waits for a decision (status 'proposed'). " +
+      "The request moves to 'withdrawn' (final): it no longer counts against the open-proposal limits, it " +
+      "cannot be approved or edited, and its published proposed version can neither be " +
+      "listed nor installed. Only the author can withdraw; an administrator decides on an open proposal " +
+      "instead. Review runs it already used stay counted.",
+    inputSchema: z.object({ id: z.string().describe("agent_creation_request id.") }).strict(),
+    // It writes only this instance's own request row and its audit record.
+    outward: "none",
+    annotations: { title: "Withdraw an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_creation_request_decide": {
     outward: {},

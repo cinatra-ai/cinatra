@@ -212,6 +212,10 @@ async function startRegistry(): Promise<void> {
       tagged["dist-tags"][tagWrite[2]] = JSON.parse(await bodyOf(req)) as string;
       return answer(201, { ok: true });
     }
+    // Every package, as the listings ask for them (cinatra#6427).
+    if (pathname === "-/all") {
+      return answer(200, Object.fromEntries([...registry.packages.keys()].map((listed) => [listed, { name: listed }])));
+    }
     const [name = "", tarball] = pathname.split("/-/");
     if (req.method === "PUT") {
       const body = await bodyOf(req);
@@ -972,5 +976,211 @@ describe.skipIf(!hasDb)("cinatra#6317 — a chat-created agent is updated, archi
     expect(out.error).toMatch(/package-name collision/i);
     expect(out.request).toBeUndefined();
     expect(await installedState(first.packageName, slug)).toEqual(before);
+  }, 180_000);
+});
+
+describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in the database, and no road to its version", () => {
+  beforeAll(async () => {
+    const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
+    road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+  });
+  afterAll(async () => {
+    road.handlers = null;
+    const skillStore = path.join(process.cwd(), "data", "skill-store", "workspace", "~agents");
+    await rm(path.join(skillStore, INSTANCE_VENDOR), { recursive: true, force: true });
+  });
+
+  const AUTHOR = { actorType: "human", source: "ui", userId: AUTHOR_ID, organizationId: ORG_ID };
+  const ADMIN = { ...AUTHOR, userId: ADMIN_ID, platformRole: "platform_admin" };
+  type Answer = {
+    error?: string;
+    code?: string;
+    structuredContent?: { request?: { id: string; status: string; snapshotHash: string }; buildError?: unknown };
+  };
+  type Handler = "handleAgentCreationRequestPropose" | "handleAgentCreationRequestDecide" | "handleAgentCreationRequestWithdraw";
+  async function call(handler: Handler, input: Record<string, unknown>, actor: Record<string, unknown>): Promise<Answer> {
+    const handlers = (await import("../mcp/agent-creation-request-handlers")) as unknown as Record<
+      string,
+      ((req: unknown) => Promise<Answer>) | undefined
+    >;
+    expect(handlers[handler], `${handler} exists`).toBeTypeOf("function");
+    return handlers[handler]!({ primitiveName: handler, input, actor, mode: "deterministic" });
+  }
+
+  /** The author files a version from the chat's tool: it is built and published under `proposed`. */
+  async function propose(slug: string, version: string, author: Record<string, unknown> = AUTHOR) {
+    const packageName = `@${INSTANCE_VENDOR}/${slug}`;
+    const out = await call(
+      "handleAgentCreationRequestPropose",
+      {
+        packageSlug: slug,
+        packageName,
+        packageVersion: version,
+        oas: smallestAgent(slug),
+        packageJson: { name: packageName, version, license: "MIT", description: slug },
+        skillMd: null,
+      },
+      author,
+    );
+    expect(out.error).toBeUndefined();
+    expect(out.structuredContent?.buildError).toBeUndefined();
+    expect(registry.packages.get(packageName)?.["dist-tags"].proposed).toBe(version);
+    return { packageName, ...out.structuredContent!.request! };
+  }
+
+  const stored = async (id: string) =>
+    (
+      await pg<Record<string, unknown>>(
+        `SELECT status, decided_by, decided_at IS NOT NULL AS decided FROM cinatra.agent_creation_request WHERE id = $1`,
+        [id],
+      )
+    )[0];
+  const records = (id: string) =>
+    pg<Record<string, unknown>>(
+      `SELECT organization_id, actor_principal_id, operation, decision, metadata->>'packageName' AS package
+         FROM cinatra.audit_events WHERE resource_type = 'agent_creation_request' AND resource_id = $1 AND operation = 'withdraw'`,
+      [id],
+    );
+
+  /** What each road that finds a version answers for the package. */
+  async function found(packageName: string) {
+    const registries = await import("@cinatra-ai/registries");
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    const config = await loadVerdaccioConfigForServer();
+    const seenBy = { query: packageName, viewerScope: `@${INSTANCE_VENDOR}` };
+    const versionsOf = (rows: Array<{ packageName: string; packageVersion: string }>) =>
+      rows.filter((row) => row.packageName === packageName).map((row) => row.packageVersion);
+    return {
+      // The Extensions screen, the search tool, and the environment page.
+      extensions: versionsOf(await registries.listExtensionPackages(seenBy, config)),
+      // The agent registry list, and the same page's agents.
+      agents: versionsOf(await registries.listAgentPackages(seenBy, { ...config, packageScope: `@${INSTANCE_VENDOR}` })),
+      // A name without a version: "the latest".
+      latest: (await registries.getPublishedExtensionSummary({ packageName }, config)).resolvedVersion,
+      // A dependency range, for both planners.
+      range: await registries.resolveMaxSatisfyingVersion({ packageName, range: ">=0.0.0" }, config),
+    };
+  }
+
+  /** Each road that installs, asked for the version by its number and by the names that point at it. */
+  async function installs(packageName: string, version: string, rootAction?: "update") {
+    const { loadVerdaccioConfigForServer } = await import("@/lib/verdaccio-config");
+    const config = { ...(await loadVerdaccioConfigForServer()), token: REGISTRY_CREDENTIAL };
+    await import("@cinatra-ai/extensions/handler-bootstrap");
+    const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+    const { installAgentPackageWithDependencies } = await import("../install-package-with-dependencies");
+    const answers: Record<string, string> = {};
+    const attempt = async (name: string, run: () => Promise<unknown>) => {
+      answers[name] = await run().then(
+        () => "installed",
+        (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    };
+    for (const wanted of [version, "proposed"]) {
+      await attempt(`pipeline ${wanted}`, () =>
+        installExtensionWithDependencies({
+          packageName,
+          version: wanted,
+          ...(rootAction ? { rootAction } : {}),
+          actor: { actorType: "human", source: "ui", userId: ADMIN_ID, orgId: ORG_ID },
+          rowOwnership: { ownerLevel: "organization", ownerId: ORG_ID, organizationId: ORG_ID },
+        }),
+      );
+      await attempt(`agent tree ${wanted}`, () =>
+        installAgentPackageWithDependencies({ packageName, packageVersion: wanted, orgId: ORG_ID }, config),
+      );
+    }
+    return answers;
+  }
+  // Refused because the instance never recorded an approval of these bytes, not for another reason.
+  const NOT_APPROVED = /^refused: .*(is not a trusted activation host|whose exact bytes this instance published)/;
+  async function installedVersions(packageName: string) {
+    const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
+    const { readAgentTemplateByPackageName } = await import("../store");
+    return {
+      rows: (await listInstalledExtensions({}))
+        .filter((row) => row.packageName === packageName)
+        .map((row) => (row.source as { version?: string }).version),
+      template: (await readAgentTemplateByPackageName(packageName))?.packageVersion ?? null,
+    };
+  }
+
+  it("moves the row and writes its audit record together, once, and only for the author", async () => {
+    const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
+    expect((await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, ADMIN)).code).toBe("not_the_author");
+    expect(await stored(proposal.id)).toMatchObject({ status: "proposed" });
+
+    // A record that cannot be written takes the withdrawal back with it.
+    await pg(`ALTER TABLE cinatra.audit_events ADD CONSTRAINT no_withdraw_6427 CHECK (operation <> 'withdraw') NOT VALID`);
+    try {
+      await expect(call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR)).rejects.toThrow(/no_withdraw_6427/);
+    } finally {
+      await pg(`ALTER TABLE cinatra.audit_events DROP CONSTRAINT no_withdraw_6427`);
+    }
+    expect(await stored(proposal.id)).toMatchObject({ status: "proposed" });
+    expect(await records(proposal.id)).toEqual([]);
+
+    const out = await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR);
+    expect(out.structuredContent?.request?.status).toBe("withdrawn");
+    expect(await stored(proposal.id)).toEqual({ status: "withdrawn", decided_by: null, decided: true });
+    const record = {
+      organization_id: ORG_ID,
+      actor_principal_id: AUTHOR_ID,
+      operation: "withdraw",
+      decision: "allowed",
+      package: proposal.packageName,
+    };
+    expect(await records(proposal.id)).toEqual([record]);
+
+    // Again, and an approval after it: neither lands, and neither leaves a record.
+    expect((await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR)).code).toBe("not_open");
+    const approval = await call(
+      "handleAgentCreationRequestDecide",
+      { id: proposal.id, decision: "approve", expectedSnapshotHash: proposal.snapshotHash, accessTarget: { level: "team", id: TEAM_ID } },
+      ADMIN,
+    );
+    expect(approval.error).toMatch(/withdrawn/);
+    expect(await stored(proposal.id)).toMatchObject({ status: "withdrawn" });
+    expect(await records(proposal.id)).toEqual([record]);
+  }, 120_000);
+
+  it("a withdrawn version is not listed, not found and not installed on any road, though its tags name it", async () => {
+    const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
+    const withdrawn = await call("handleAgentCreationRequestWithdraw", { id: proposal.id }, AUTHOR);
+    expect(withdrawn.structuredContent?.request?.status).toBe("withdrawn");
+
+    expect(registry.packages.get(proposal.packageName)?.["dist-tags"].proposed).toBe("0.1.0");
+    expect(await found(proposal.packageName)).toEqual({ extensions: [], agents: [], latest: null, range: null });
+    for (const [name, answer] of Object.entries(await installs(proposal.packageName, "0.1.0"))) {
+      expect(answer, name).toMatch(NOT_APPROVED);
+    }
+    expect(await installedVersions(proposal.packageName)).toEqual({ rows: [], template: null });
+  }, 180_000);
+
+  it("a withdrawn new version leaves the approved one as the only one offered and installed", async () => {
+    const slug = `uat6427-${randomUUID().slice(0, 8)}`;
+    const first = await propose(slug, "0.1.0");
+    const approved = await call(
+      "handleAgentCreationRequestDecide",
+      { id: first.id, decision: "approve", expectedSnapshotHash: first.snapshotHash, accessTarget: { level: "team", id: TEAM_ID } },
+      ADMIN,
+    );
+    expect(approved.error).toBeUndefined();
+    // The control: the same roads do offer a version that was approved.
+    const offered = { extensions: ["0.1.0"], agents: ["0.1.0"], latest: "0.1.0", range: "0.1.0" };
+    expect(await found(first.packageName)).toEqual(offered);
+
+    expect(new Set(Object.values(await installs(first.packageName, "0.1.0", "update")))).toEqual(new Set(["installed"]));
+
+    // A new version of an installed agent is filed by somebody who may update it.
+    const second = await propose(slug, "0.2.0", ADMIN);
+    const withdrawn = await call("handleAgentCreationRequestWithdraw", { id: second.id }, ADMIN);
+    expect(withdrawn.structuredContent?.request?.status).toBe("withdrawn");
+    expect(registry.packages.get(first.packageName)?.["dist-tags"].proposed).toBe("0.2.0");
+    expect(await found(first.packageName)).toEqual(offered);
+    for (const [name, answer] of Object.entries(await installs(first.packageName, "0.2.0", "update"))) {
+      expect(answer, name).toMatch(NOT_APPROVED);
+    }
+    expect(await installedVersions(first.packageName)).toEqual({ rows: ["0.1.0"], template: "0.1.0" });
   }, 180_000);
 });

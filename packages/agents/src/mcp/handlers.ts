@@ -115,6 +115,7 @@ import {
   handleAgentCreationRequestList,
   handleAgentCreationRequestGet,
   handleAgentCreationRequestDecide,
+  handleAgentCreationRequestWithdraw,
   handleAgentCreationRequestRetryPublish,
   refuseSkillMdInAgentPackage,
   installPublishedAgentThroughPipeline,
@@ -5604,9 +5605,8 @@ export function createAgentBuilderPrimitiveHandlers(): Record<
     agent_creation_request_get: (req) =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (handleAgentCreationRequestGet as any)(req),
-    agent_creation_request_decide: (req) =>
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (handleAgentCreationRequestDecide as any)(req),
+    agent_creation_request_decide: (req) => handleAgentCreationRequestDecide(req as never),
+    agent_creation_request_withdraw: (req) => handleAgentCreationRequestWithdraw(req as never),
     agent_creation_request_retry_publish: (req) =>
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (handleAgentCreationRequestRetryPublish as any)(req),

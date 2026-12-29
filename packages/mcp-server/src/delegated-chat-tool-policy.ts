@@ -108,6 +108,10 @@ const ALLOWED_PROPOSAL_OVERRIDE = new Set<string>([
   "agent_creation_request_edit",
   "agent_creation_request_list",
   "agent_creation_request_get",
+  // cinatra#6427 — the author takes their own open proposal back. It writes
+  // only the author's own row in the isolated request store (proposed →
+  // withdrawn) and decides nothing: the handler refuses any other member.
+  "agent_creation_request_withdraw",
   // ---------------------------------------------------------------------
   // cinatra#2932 (lifecycle-b W5a) — THE ONE LIFECYCLE DECISION EXCEPTION, and
   // it is here rather than hidden because the plan requires it to be readable:

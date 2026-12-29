@@ -265,6 +265,7 @@ const CORE_PROPOSAL_OVERRIDE = {
   agent_creation_request_edit: "dispatch",
   agent_creation_request_list: "read",
   agent_creation_request_get: "read",
+  agent_creation_request_withdraw: "dispatch",
   // cinatra#2932 (lifecycle-b W5a, merged in from main as cinatra#2988) — the
   // LENT ACTION.
   //

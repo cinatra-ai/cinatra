@@ -7,6 +7,7 @@ import {
   listAgentCreationRequests,
   editRejectedRequest,
   decideAgentCreationRequestCas,
+  withdrawAgentCreationRequestCas,
   markAgentCreationRequestPublished,
   markAgentCreationRequestNotificationSent,
   recordAgentCreationRequestProposalPackage,
@@ -181,7 +182,7 @@ const EditInput = z.object({
 });
 
 const ListInput = z.object({
-  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "all"]).optional(),
+  status: z.enum(["draft", "proposed", "approved", "rejected", "published", "withdrawn", "all"]).optional(),
   authorId: z.string().min(1).optional(),
 });
 
@@ -862,7 +863,7 @@ function checkAgentCreationLimits(input: {
       error:
         `You already have ${limits.maxOpenProposalsPerAuthor} agent proposals waiting for a decision, ` +
         "the most one person may have open. Wait until an administrator approves or rejects one of them, " +
-        `then send this again. An administrator can raise the limit (maxOpenProposalsPerAuthor in ${setting}).`,
+        `or withdraw one of them, then send this again. An administrator can raise the limit (maxOpenProposalsPerAuthor in ${setting}).`,
     };
   }
 
@@ -887,7 +888,7 @@ function checkAgentCreationLimits(input: {
       error:
         `This organization has ${open} agent proposals waiting for an administrator's decision; it may have at ` +
         `most ${limits.maxOpenProposalsPerOrganization} open. A slot frees only when an administrator approves or ` +
-        "rejects one of the open proposals. Ask an administrator to decide on them, then send this again. " +
+        "rejects one of the open proposals, or its author withdraws it. Ask an administrator to decide on them, then send this again. " +
         `An administrator can also raise the limit (maxOpenProposalsPerOrganization in ${setting}).`,
     };
   }
@@ -1709,6 +1710,66 @@ export async function handleAgentCreationRequestRetryPublish(req: PrimitiveReq):
     publishResult: result.publishResult,
   });
   return toEnvelope(published, { accessDecision: { mode: "scoped", target: accessTarget } });
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#6427 — agent_creation_request_withdraw: the author takes their own
+// open proposal back.
+//
+// Only the author, and only while the proposal waits for a decision. Another
+// member, an administrator included, cannot withdraw it: an administrator
+// decides on it instead (approve or reject). The row moves to `withdrawn`,
+// which is final; the review runs it used stay counted, because they ran.
+//
+// THE REGISTRY IS NOT TOUCHED. The version a proposal was built as may be in
+// the instance's own registry, and its `proposed` dist-tag may name it, as after
+// a rejection. No road offers or installs a version by its presence or its tag:
+// each asks for the approval's record (`localRegistryVersionAdmission`, the
+// install pipeline's trust check), which only an approval writes, and a
+// withdrawn row can no longer reach one.
+// ---------------------------------------------------------------------------
+
+const WithdrawInput = z.object({ id: z.string().min(1) });
+
+export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Promise<unknown> {
+  const input = WithdrawInput.parse(req.input);
+  const userId = actorUserIdOrThrow(req.actor);
+  const orgId = actorOrgIdOrThrow(req.actor as ActorEnvelope & { organizationId?: string });
+
+  const cur = readAgentCreationRequestById(input.id, orgId);
+  if (!cur) return { error: `agent_creation_request '${input.id}' not found`, code: "not_found" };
+  if (cur.authorId !== userId) {
+    return {
+      error:
+        "Only the author of a proposal can withdraw it. An administrator decides on an open proposal instead " +
+        "(approve or reject).",
+      code: "not_the_author",
+    };
+  }
+  const after = withdrawAgentCreationRequestCas({
+    id: cur.id,
+    orgId,
+    authorId: userId,
+    audit: {
+      organizationId: orgId,
+      actorPrincipalId: userId,
+      actorPrincipalType: "human",
+      authSource: "ui",
+      resourceType: "agent_creation_request",
+      resourceId: cur.id,
+      operation: "withdraw",
+      decision: "allowed",
+      metadata: { snapshotHash: cur.snapshotHash, packageName: cur.packageName },
+    },
+  });
+  if (!after) {
+    const status = readAgentCreationRequestById(cur.id, orgId)?.status ?? "gone";
+    return {
+      error: `This proposal is '${status}', not waiting for a decision, so it was not withdrawn.`,
+      code: "not_open",
+    };
+  }
+  return toEnvelope(after);
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import {
   ensurePostgresSchema,
   postgresSchema,
 } from "@/lib/database";
+import { auditEventInsertQuery, type AuditEventInput } from "@/lib/authz/audit";
 
 // ---------------------------------------------------------------------------
 // agent_creation_request store.
@@ -14,7 +15,8 @@ import {
 // Pending creation proposals for the non-admin authoring path. Pending state
 // lives ONLY here; agent_templates is created/updated only when admin approval
 // dispatches the existing gated publish. CAS via snapshot_hash; state machine
-// draft → proposed → approved → published + reopenable rejected → proposed.
+// draft → proposed → approved → published + reopenable rejected → proposed,
+// and proposed → withdrawn by its author (final; cinatra#6427).
 //
 // `proposal_snapshot` shape (single SKILL.md to
 // match the existing agent_source_write_files handler signature):
@@ -32,7 +34,9 @@ export type AgentCreationRequestStatus =
   | "proposed"
   | "approved"
   | "rejected"
-  | "published";
+  | "published"
+  // cinatra#6427 — the author took the open proposal back (final).
+  | "withdrawn";
 
 export type AgentCreationRequestSnapshot = {
   oas: Record<string, unknown>;
@@ -487,6 +491,43 @@ WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 
     ],
   });
   return (res?.rowCount ?? 0) === 1;
+}
+
+/** cinatra#6427 — the author withdraws their own OPEN proposal: proposed →
+ *  withdrawn. One statement moves the row and writes its audit record, so there
+ *  is no withdrawal without a record and no record of one that did not land. The
+ *  update is guarded by the organization, the author and the status: a decision
+ *  that lands first wins. A withdrawn row is final: the open-proposal limits
+ *  count `proposed`, a decision needs `proposed`, an edit needs `rejected`, and
+ *  the record of its proposal package needs `proposed` or `approved`.
+ *  `decided_at` is the time of the withdrawal; `decided_by` stays empty, because
+ *  no administrator decided. Null when the withdrawal did not land. */
+export function withdrawAgentCreationRequestCas(input: {
+  id: string;
+  orgId: string;
+  authorId: string;
+  audit: AuditEventInput;
+}): AgentCreationRequestRow | null {
+  ensurePostgresSchema();
+  const record = auditEventInsertQuery(postgresSchema, input.audit, "withdrawn");
+  const n = record.values.length;
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `WITH withdrawn AS (
+  UPDATE "${q()}"."agent_creation_request"
+  SET status = 'withdrawn', decided_by = NULL, decided_at = now(), updated_at = now()
+  WHERE id = $${n + 1} AND org_id = $${n + 2} AND author_id = $${n + 3} AND status = 'proposed'
+  RETURNING id
+)
+${record.text}`,
+        values: [...record.values, input.id, input.orgId, input.authorId],
+      },
+    ],
+  });
+  if ((res?.rowCount ?? 0) !== 1) return null;
+  return readAgentCreationRequestById(input.id, input.orgId);
 }
 
 export function countPendingAgentCreationRequests(orgId: string): number {

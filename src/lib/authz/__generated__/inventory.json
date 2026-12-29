@@ -43,6 +43,11 @@
       "road": "mcp"
     },
     {
+      "primitiveName": "agent_creation_request_withdraw",
+      "file": "packages/agents/src/mcp/schemas.ts",
+      "road": "mcp"
+    },
+    {
       "primitiveName": "agent_delete",
       "file": "packages/agents/src/mcp/schemas.ts",
       "road": "mcp"
