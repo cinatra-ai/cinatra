@@ -70,7 +70,8 @@ jobs:
               # file read the whole tree and stay unconditional): the dashboards and
               # sdk-dashboard default suites, the toolbar-tokens parser tests, the
               # vendor-byline suites in packages/extensions, src/lib and
-              # src/components, and the two border steps (the three floor gates
+              # src/components, the MCP advertised-URL test (packages/mcp-server
+              # and src/app/api/mcp), and the two border steps (the three floor gates
               # and their floors under scripts/audit/**; the core/extension
               # border gate with its ledger, the legacy list and the two
               # extension locks it reads) — plus the workspace install inputs
@@ -129,6 +130,9 @@ jobs:
               - '.dockerignore'
               - 'docker/**/.dockerignore'
               - 'docker/**/*.py'
+              # cinatra#7328 stage 5 reads the pin records and the <name>.Dockerfile files under docker/
+              - 'docker/**/pins.lock'
+              - 'docker/**/*.Dockerfile'
               - 'Makefile'
               # cinatra#5360 stage 2 reads the migration ledger fragments
               - 'migrations/manifest.d/**'
@@ -157,7 +161,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -354,13 +358,22 @@ jobs:
           node --test scripts/audit/__tests__/sdk-abi-readme-gate.test.mjs
           node --test scripts/audit/__tests__/sdk-public-surface-ban.test.mjs
 
-  # The three micro-gates that need a workspace install share ONE install here
-  # instead of three: dashboards-suite-gate (whole workflow) and the `tests`
-  # jobs of toolbar-tokens-gate / vendor-byline-gate. Full `--frozen-lockfile`
-  # install (a superset of the two sources' --ignore-scripts variant). Commands
-  # are verbatim from the retired workflows.
+      # Check pin format only. SHA-to-tag correspondence is verified upstream.
+      - name: Pin-format gate
+        if: ${{ !cancelled() }}
+        run: node scripts/audit/actions-pinned-gate.mjs
+
+      - name: Parser and impact-selection tests
+        if: ${{ !cancelled() }}
+        run: node --test scripts/audit/__tests__/actions-pinned-gate.test.mjs scripts/ci/__tests__/ci-impact.test.mjs
+
+      - name: MCP machine-flow route banned gate
+        if: ${{ !cancelled() }}
+        run: node scripts/audit/administration-mcp-machine-flow-banned.mjs
+
+  # The dashboards, toolbar, vendor-byline and MCP suites share one install.
   # The only path-guarded job in this file: it installs the workspace and runs
-  # five vitest suites, and every one of them reads a bounded set of packages
+  # six vitest suites, and every one of them reads a bounded set of packages
   # (see the `pnpm_suites` filter above). After the suites, two steps guard the
   # border floors against the base branch (cinatra#3827, cinatra#3831):
   # "Border floors — base guard" runs the application, connector and host
@@ -399,12 +412,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'pnpm'
@@ -501,6 +514,10 @@ jobs:
           pnpm exec next typegen
           node scripts/audit/unused-code-ratchet.mjs
 
+      - name: MCP advertised-URL route shape test
+        if: ${{ !cancelled() }}
+        run: cd packages/mcp-server && pnpm exec vitest run src/__tests__/advertised-url-routes.test.ts --no-coverage
+
   # Every pinned design conformance manifest still matches the one that is
   # published. Its OWN job, not a step in `gates`: `gates` is a required
   # context, and cinatra#3057 lands this warn-first — a red here must be
@@ -528,7 +545,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -595,7 +612,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -612,7 +629,7 @@ jobs:
       - name: Mint the design-source read token
         id: design-token
         continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.CINATRA_AGENT_APP_ID }}
           private-key: ${{ secrets.CINATRA_AGENT_APP_PRIVATE_KEY }}
@@ -692,7 +709,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -709,7 +726,7 @@ jobs:
       - name: Mint the design-source read token
         id: design-token
         continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.CINATRA_AGENT_APP_ID }}
           private-key: ${{ secrets.CINATRA_AGENT_APP_PRIVATE_KEY }}

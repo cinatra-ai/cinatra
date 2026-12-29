@@ -35,6 +35,8 @@ vi.mock("next/cache", () => ({ revalidatePath: () => undefined }));
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getAuthSession: async () => state.session,
+  // The person of these cases is in no team and no project.
+  resolveActorGrantsForUserInOrg: async () => ({ teamIds: [], projectGrants: [] }),
 }));
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),

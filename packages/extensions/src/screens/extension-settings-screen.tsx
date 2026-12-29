@@ -14,6 +14,7 @@ import "server-only";
 import type { ReactNode } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireAdminSession } from "@/lib/auth-session";
+import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
 import { readOrgsWithTeamsForUserActiveOnly, readProjectsForUser } from "@/lib/better-auth-db";
 import type { AvailableScopes } from "@/components/access-scope";
 import { readMarketplaceVendorStatus } from "@/app/configuration/environment/marketplace-publish-actions";
@@ -32,6 +33,7 @@ import {
   isRegisteredMarketplaceVendor,
   resolveServingState,
   resolveSettingsAffordances,
+  resolveShownAccessVisibility,
   resolveUpdateRow,
 } from "./extension-settings-model";
 // §V Maintenance · Update — the SAME state derivation the §III card chip uses
@@ -311,7 +313,10 @@ export async function ExtensionSettingsScreen({
     "use server";
     const result = await submitExtensionForReviewAction({ packageName, packageVersion });
     if (!result.ok) {
-      throw new Error(`The marketplace submission of ${packageName} failed: ${result.code}`);
+      const error = "message" in result
+        ? result.message
+        : `The marketplace submission of ${packageName} failed: ${result.code}`;
+      return { ok: false as const, error };
     }
     redirect(MARKETPLACE_SUBMISSIONS_PATH);
   }
@@ -402,7 +407,13 @@ export async function ExtensionSettingsScreen({
     }
     permissions = (
       <ExtensionAccessControl
-        initialValue={effective.runListVisibility}
+        initialValue={resolveShownAccessVisibility(
+          extKind,
+          stored?.runListVisibility ?? null,
+          DEFAULT_EXTENSION_ACCESS_POLICY.runListVisibility,
+          canonical.accessDeclaration,
+          () => connectorCatalogDefaultVisibility(packageName),
+        )}
         scopes={scopes}
         save={saveAccess}
       />

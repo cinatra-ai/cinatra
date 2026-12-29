@@ -1085,6 +1085,50 @@ afterAll(async () => {
     });
   });
 
+  // cinatra#7954: read against the real tables, a completed run whose last decision was "Allow" says that it ended
+  // after its review, and still names the review for the rail.
+  it("SLOT: a completed run says that it ended after Allow", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const templateId = `tmpl-${randomUUID()}`;
+    await store.createAgentTemplate({
+      id: templateId,
+      name: "Allow end test",
+      sourceNl: "test",
+      compiledPlan: [],
+      inputSchema: {},
+      approvalPolicy: { steps: [] },
+      packageName: `@test/${templateId}`,
+      orgId: ORG,
+    });
+    await store.createAgentRun(
+      { id: runId, templateId, inputParams: {}, orgId: ORG, runBy: RUN_OWNER },
+      { orgId: ORG, can: () => true },
+    );
+    await client!.query(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET status = 'completed' WHERE id = $1`, [runId]);
+    await gateStore.emitArtifactReviewGate({
+      runId, orgId: ORG, reviewTaskId,
+      targets: [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }],
+    });
+    await client!.query(
+      `UPDATE "${q(TEST_SCHEMA)}"."artifact_review_gates"
+          SET status = 'resolved', disposition = 'approve', fingerprint = 'fp-end-test',
+              resolved_at = now(), resolved_by = 'user-end-test'
+        WHERE run_id = $1`,
+      [runId],
+    );
+    const plain = { reviewTaskId, awaiting: false, parkedOnProducedReview: false };
+    expect(await gateStore.readRunReviewSlot(runId)).toMatchObject(plain);
+    await client!.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_run_publish_decisions"
+         (id, run_id, node_id, gate_task_id, status, surfaced_values, decided_by, decided_at, created_at, expires_at)
+       SELECT $2, run_id, 'publish', 'publish-gate', 'released', '{}', 'user-end-test', now(),
+              created_at + interval '1 second', 'infinity'
+         FROM "${q(TEST_SCHEMA)}"."artifact_review_gates" WHERE run_id = $1`,
+      [runId, randomUUID()],
+    );
+    expect(await gateStore.readRunReviewSlot(runId)).toMatchObject({ ...plain, endedAfterAllow: true });
+  });
+
   // A RUN CAN OWE A SECOND REVIEW. The first gate is decided, the run produces
   // again, and the new outbox row is pending — so the slot must say BOTH: here is
   // the gate you can still see, AND another review question is open. A reader
