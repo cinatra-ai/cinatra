@@ -5,6 +5,8 @@ import {
 } from "@/lib/widget-conversation-door";
 import { WIDGET_ATTACHMENT_UPLOAD_GRANT } from "@/lib/widget-conversation-grants";
 import { createUploadedArtifact } from "@/lib/artifacts/artifact-service";
+import { resolveChatUploadOwnership } from "@/lib/artifacts/upload-place";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 // `ArtifactCreationDisabledError` is not an expected upload failure; upload
 // creation is enabled on the semantic model. BlobTooLargeError remains as the
 // only expected artifact-service throw handled by this route.
@@ -75,13 +77,18 @@ async function* webStreamToAsyncIterable(
 //
 // The fix is not a widget upload path. It is this door: the widget presents its
 // `cwu_`, the WIDGET PRINCIPAL becomes the owner, and the artifact is created by
-// the same service call with the same private, user-owned visibility an in-app
-// upload gets. There is no widget-shaped artifact.
+// the same service call, private and owned by the person, as every in-app
+// upload outside a team or a project. There is no widget-shaped artifact.
 //
 // The branch is decided by the presented credential and never falls back.
 async function resolveUploader(
   request: Request,
-): Promise<{ orgId: string | null | undefined; userId: string | undefined } | null> {
+): Promise<{
+  orgId: string | null | undefined;
+  userId: string | undefined;
+  /** The chat window on another website: its files stay private to the person. */
+  viaWidget: boolean;
+} | null> {
   if (isWidgetBranchRequest(request)) {
     const authed = await authenticateWidgetConversationRequest(
       request,
@@ -90,15 +97,16 @@ async function resolveUploader(
     if (!authed) return null;
     // The org the TOKEN is bound to, and the user it names. Never a session's
     // active org — the widget has no business reading one.
-    return { orgId: authed.claims.orgId, userId: authed.claims.userId };
+    return { orgId: authed.claims.orgId, userId: authed.claims.userId, viaWidget: true };
   }
   const session = await getAuthSession();
   if (!session) return null;
   return {
     orgId: session.session?.activeOrganizationId,
-    // The uploading user — owner of the upload (private, #1885 C1) AND the
-    // recipient of the refusal advisory (cinatra#1890).
+    // The uploading user, and the recipient of the refusal advisory
+    // (cinatra#1890).
     userId: session.user?.id ?? undefined,
+    viaWidget: false,
   };
 }
 
@@ -110,15 +118,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!uploader) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
-  const { orgId, userId } = uploader;
+  const { orgId, userId, viaWidget } = uploader;
   if (!orgId) {
     return Response.json(
       { ok: false, error: "No active organization" },
       { status: 400 },
     );
   }
-  // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an upload is
-  // owned by the SESSION USER and PRIVATE to them — never organization-wide.
   // The session is gated above, so a user id is present; guard defensively so
   // ownership is never derived from a missing subject.
   if (!userId) {
@@ -159,19 +165,25 @@ export async function POST(request: Request): Promise<Response> {
       : undefined;
 
   try {
-    const result = await createUploadedArtifact({
+    // A file added in a chat belongs to the place that is stored with the chat
+    // (cinatra#7751); without one it is private to the person (#1885 C1). The
+    // request names the chat only, never an owner, a visibility or a project.
+    const ownership = await resolveChatUploadOwnership({
+      threadId: viaWidget ? undefined : chatThreadId,
+      userId,
+      orgId,
+    });
+    if (!ownership) {
+      return Response.json(
+        { ok: false, error: "You cannot add files in the team or project of this chat" },
+        { status: 403 },
+      );
+    }
+    const { projectId, ...owner } = ownership;
+    const write = () => createUploadedArtifact({
       orgId,
       createdBy: userId,
-      // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an
-      // upload is owned by the SESSION USER and PRIVATE to them — never
-      // organization-wide. Any project refinement is server-derived ONLY (the
-      // request-context project frame the write path reads); this route sets no
-      // frame and accepts NO client-supplied project input, so uploads land at
-      // substrate (project_id null) until a server-derived surface context is
-      // plumbed. Canonical visibility vocabulary only (cinatra#1428).
-      ownerLevel: "user",
-      ownerId: userId,
-      visibility: "private",
+      ...owner,
       declaredMime: request.headers.get("content-type") ?? undefined,
       title: title ?? undefined,
       originKind: "upload",
@@ -181,6 +193,10 @@ export async function POST(request: Request): Promise<Response> {
       maxBytes: MAX_UPLOAD_BYTES,
       ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
     });
+    // The writer takes the project of a row from the request frame.
+    const result = projectId
+      ? await mcpRequestContextStorage.run({ projectContext: { projectId } }, write)
+      : await write();
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
     // name-based check too: robust across module duplication / realms

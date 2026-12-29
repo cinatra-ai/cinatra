@@ -8,9 +8,19 @@ const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
 
+// cinatra#7751: the place of a file is read from the stored chat, and the rights
+// of the person from the organization of the upload.
+const storedChats: Record<string, { ownerUserId: string | null; teamId: string | null; projectId: string | null }> = {};
+const grants = { teamIds: [] as string[], projectGrants: [] as Array<{ projectId: string; effectiveRole: string }> };
+
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
+  resolveActorGrantsForUserInOrg: async () => grants,
 }));
+vi.mock("@/lib/assistant-thread-store", () => ({
+  getAssistantThread: (id: string) => storedChats[id] ?? null,
+}));
+vi.mock("@/lib/better-auth-db", () => ({ readProjectGrantsForUserInOrg: async () => [] }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
   createUploadedArtifact: (i: unknown) => writeUploadedArtifact(i),
 }));
@@ -21,6 +31,13 @@ vi.mock("@/lib/artifacts/upload-refusal-advisory", () => ({
   notifyUploadRefusal: (a: unknown) => notifyUploadRefusal(a),
   buildUploadRefusalMarketplaceHref: (mime: string) =>
     `/configuration/marketplace?accepts=${encodeURIComponent(mime)}`,
+}));
+
+// The chat window on another website: a request that carries its own sign-in.
+const widgetPerson = vi.fn();
+vi.mock("@/lib/widget-conversation-door", () => ({
+  isWidgetBranchRequest: (r: Request) => r.headers.has("x-test-widget"),
+  authenticateWidgetConversationRequest: () => widgetPerson(),
 }));
 
 /** Build the structured upload type-refusal the service throws (cinatra#1785 /
@@ -47,6 +64,7 @@ async function POST(
     filename?: string;
     contentLength?: string;
     chatThreadId?: string;
+    widget?: boolean;
   },
 ) {
   const { POST: handler } = await import("../route");
@@ -56,6 +74,7 @@ async function POST(
   if (opts?.contentLength) headers.set("content-length", opts.contentLength);
   if (opts?.chatThreadId)
     headers.set("x-artifact-chat-thread-id", opts.chatThreadId);
+  if (opts?.widget) headers.set("x-test-widget", "1");
   if (body != null) headers.set("content-type", "text/plain");
   const req = new Request("http://localhost:3000/api/artifacts/upload", {
     method: "POST",
@@ -232,6 +251,45 @@ describe("POST /api/artifacts/upload", () => {
     // Org boundary still carried, never client-supplied project input.
     expect(call?.orgId).toBe("org1");
     expect(call?.projectId).toBeUndefined();
+  });
+
+  describe("a file added in a stored chat (cinatra#7751)", () => {
+    beforeEach(() => {
+      getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: { activeOrganizationId: "org1" } });
+      writeUploadedArtifact.mockResolvedValue({ artifactId: "a1" });
+      storedChats["of-team"] = { ownerUserId: null, teamId: "t1", projectId: null };
+    });
+    afterEach(() => {
+      delete storedChats["of-team"];
+      grants.teamIds = [];
+    });
+
+    it("belongs to the team of the chat", async () => {
+      grants.teamIds = ["t1"];
+      expect((await POST("hi", { filename: "a.txt", chatThreadId: "of-team" })).status).toBe(201);
+      expect(writeUploadedArtifact.mock.calls[0]?.[0]).toMatchObject({
+        orgId: "org1", createdBy: "u1", ownerLevel: "team", ownerId: "t1", visibility: "team",
+      });
+    });
+
+    it("stays private to the person in the chat window on another website", async () => {
+      grants.teamIds = ["t1"];
+      widgetPerson.mockResolvedValue({ claims: { orgId: "org1", userId: "u2" } });
+      const res = await POST("hi", { filename: "a.txt", chatThreadId: "of-team", widget: true });
+      expect(res.status).toBe(201);
+      expect(writeUploadedArtifact.mock.calls[0]?.[0]).toMatchObject({
+        ownerLevel: "user", ownerId: "u2", visibility: "private",
+      });
+    });
+
+    it("is refused with a sentence, and not written, for a person outside the team", async () => {
+      const res = await POST("hi", { filename: "a.txt", chatThreadId: "of-team" });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "You cannot add files in the team or project of this chat",
+      );
+      expect(writeUploadedArtifact).not.toHaveBeenCalled();
+    });
   });
 
   it("session without a user id is Unauthorized (uploader ownership requires a user)", async () => {
