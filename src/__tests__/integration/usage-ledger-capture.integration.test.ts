@@ -298,7 +298,8 @@ const IDEMPOTENCY_INDEX_DDL = `
   CREATE UNIQUE INDEX usage_events_idempotency_key_idx
     ON "%SCHEMA%"."usage_events" (idempotency_key)`;
 
-const pricedModel = { provider: "openai", model: "gpt-5.5" } as const;
+/** A made-up model: core holds no price for a real one, so the table stores this one. */
+const pricedModel = { provider: "openai", model: "priced-model" } as const;
 const MODEL_PRICING_DDL = `
   CREATE TABLE "%SCHEMA%"."model_pricing" (
     id                      text PRIMARY KEY,
@@ -542,7 +543,7 @@ describe.skipIf(!HAS_REAL_DB)(
       function streamingAdapter() {
         return {
           provider: "openai" as const,
-          defaultModel: "gpt-5.5",
+          defaultModel: pricedModel.model,
           generate: async () => {
             throw new Error("unused in this test");
           },
@@ -559,7 +560,7 @@ describe.skipIf(!HAS_REAL_DB)(
 
         await withUsageAttribution(
           { agentLabel: "chat", skillLabel: "blog-draft-writer", effectiveProvider: "openai" },
-          () => adapter.stream({ model: "gpt-5.5", logLabel: "chat-turn" } as never),
+          () => adapter.stream({ model: pricedModel.model, logLabel: "chat-turn" } as never),
         );
 
         const rows = await settledRows(STEPS.length);
@@ -579,7 +580,7 @@ describe.skipIf(!HAS_REAL_DB)(
         for (const row of rows) {
           expect(row.source).toBe("llm");
           expect(row.provider).toBe("openai");
-          expect(row.model).toBe("gpt-5.5");
+          expect(row.model).toBe(pricedModel.model);
           expect(row.operation).toBe("stream");
           // The frame's agent label WINS over the adapter input's transport label.
           expect(row.agent_label).toBe("chat");
@@ -802,8 +803,8 @@ describe.skipIf(!HAS_REAL_DB)(
       it("books one COUNTED, UNPRICED row per image, through the production seam", async () => {
         const adapter = await mintAdapter({
           provider: "openai",
-          defaultModel: "gpt-5.5",
-          generate: async () => ({ text: "ok", model: "gpt-5.5", usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, reasoningOutputTokens: 0 } }),
+          defaultModel: pricedModel.model,
+          generate: async () => ({ text: "ok", model: pricedModel.model, usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, reasoningOutputTokens: 0 } }),
           stream: async () => undefined,
           generateImage: async () => ({ imageData: "aGVsbG8=", mimeType: "image/png" }),
         });
@@ -833,7 +834,7 @@ describe.skipIf(!HAS_REAL_DB)(
           // model to price.
           model: "unknown",
         });
-        // NULL, never 0. `gpt-5.5` is priced; had the row carried that model
+        // NULL, never 0. The default model is priced; had the row carried that model
         // through the per-token card it would have stored $0.00000000 and read
         // as "this image was free".
         expect(rows[0]!.cost_usd).toBeNull();
@@ -870,10 +871,10 @@ describe.skipIf(!HAS_REAL_DB)(
         // in the group so the cell can say what the number leaves out.
         const adapter = await mintAdapter({
           provider: "openai",
-          defaultModel: "gpt-5.5",
+          defaultModel: pricedModel.model,
           generate: async () => ({
             text: "ok",
-            model: "gpt-5.5",
+            model: pricedModel.model,
             usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0, reasoningOutputTokens: 0 },
           }),
           stream: async () => undefined,
@@ -881,7 +882,7 @@ describe.skipIf(!HAS_REAL_DB)(
         });
 
         // SAME agent label on both calls — that is what puts them in one group.
-        await adapter.generate({ model: "gpt-5.5", logLabel: "blog-pipeline" } as never);
+        await adapter.generate({ model: pricedModel.model, logLabel: "blog-pipeline" } as never);
         await (adapter.generateImage as (input: {
           prompt: string;
           logLabel?: string;
@@ -972,7 +973,7 @@ describe.skipIf(!HAS_REAL_DB)(
           {
             customId: "mixed-1",
             status: "succeeded" as const,
-            model: "gpt-5.5",
+            model: pricedModel.model,
             usage: { inputTokens: 300, outputTokens: 70, cachedInputTokens: 0, reasoningOutputTokens: 0 },
           },
         ];
@@ -981,8 +982,8 @@ describe.skipIf(!HAS_REAL_DB)(
         // production seam — the batch orchestrator resolves this same adapter.
         const chat = await mintAdapter({
           provider: "openai",
-          defaultModel: "gpt-5.5",
-          generate: async () => ({ text: "ok", model: "gpt-5.5", usage: SYNC }),
+          defaultModel: pricedModel.model,
+          generate: async () => ({ text: "ok", model: pricedModel.model, usage: SYNC }),
           stream: async (input: { onUsageData?: (usage: unknown) => void }) => {
             for (const step of CHAT_STEPS) input.onUsageData?.(step);
           },
@@ -1000,8 +1001,8 @@ describe.skipIf(!HAS_REAL_DB)(
           listAvailableModels: async () => ["gpt-5.5"],
         };
 
-        await chat.stream({ model: "gpt-5.5", logLabel: "chat-turn" } as never);
-        await chat.generate({ model: "gpt-5.5", logLabel: "assistant-turn" } as never);
+        await chat.stream({ model: pricedModel.model, logLabel: "chat-turn" } as never);
+        await chat.generate({ model: pricedModel.model, logLabel: "assistant-turn" } as never);
         await (chat.generateImage as (input: {
           prompt: string;
           logLabel?: string;
