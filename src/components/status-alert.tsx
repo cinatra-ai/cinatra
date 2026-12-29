@@ -1,3 +1,4 @@
+import { CircleCheck, Info, OctagonXIcon, TriangleAlert } from "lucide-react";
 import * as React from "react";
 
 import { Alert } from "@/components/ui/alert";
@@ -9,6 +10,9 @@ import { cn } from "@/lib/utils";
  * status tones of the application (warning, success, info) are host classes
  * on the stock alert: a tinted ground, a border and a text in the status
  * token, in each pack.
+ *
+ * Each tone brings its icon. An icon that the caller supplies takes its place.
+ * The icon is added here so the stock file stays identical to the registry.
  */
 export type StatusAlertTone = "default" | "destructive" | "warning" | "success" | "info";
 
@@ -19,15 +23,31 @@ export const STATUS_ALERT_TONE: Record<"warning" | "success" | "info", string> =
   info: "border-info/30 bg-info/10 text-info *:data-[slot=alert-description]:text-info/90",
 };
 
+const STATUS_ALERT_ICON = {
+  default: Info,
+  info: Info,
+  success: CircleCheck,
+  warning: TriangleAlert,
+  destructive: OctagonXIcon,
+};
+
 export function StatusAlert({
   tone = "default",
   className,
+  children,
   ...props
 }: Omit<React.ComponentProps<typeof Alert>, "variant"> & { tone?: StatusAlertTone }) {
-  if (tone === "default" || tone === "destructive") {
-    return <Alert variant={tone} className={className} {...props} />;
-  }
-  return <Alert data-tone={tone} className={cn(STATUS_ALERT_TONE[tone], className)} {...props} />;
+  const Icon = STATUS_ALERT_ICON[tone];
+  const status =
+    tone === "default" || tone === "destructive"
+      ? { variant: tone, className }
+      : { "data-tone": tone, className: cn(STATUS_ALERT_TONE[tone], className) };
+  return (
+    <Alert {...status} {...props}>
+      <Icon data-slot="alert-icon" aria-hidden="true" className="size-4 has-[~svg]:hidden" />
+      {children}
+    </Alert>
+  );
 }
 
 /**

@@ -24,14 +24,14 @@ import { PageHeader } from "@/components/page-header";
 const withMeta = renderToStaticMarkup(
   <PageHeader
     title="quarterly-chart.png"
-    meta="@cinatra-ai/image-artifact:image · revision rev_11b8… · Team · Private · image/png · 2.4 MB · updated 8 minutes ago"
+    meta="@example/picture-artifact:image · revision rev_11b8… · Team · Private · image/png · 2.4 MB · updated 8 minutes ago"
   />,
 );
 const withoutMeta = renderToStaticMarkup(<PageHeader title="quarterly-chart.png" />);
 
 describe("the header draws the meta line it is handed", () => {
   it("draws every cell of the line, in one line", () => {
-    expect(withMeta).toContain("@cinatra-ai/image-artifact:image");
+    expect(withMeta).toContain("@example/picture-artifact:image");
     expect(withMeta).toContain("revision rev_11b8…");
     expect(withMeta).toContain("Team");
     expect(withMeta).toContain("Private");
@@ -40,13 +40,13 @@ describe("the header draws the meta line it is handed", () => {
   });
 
   it("draws it mono, as the drawing draws it", () => {
-    const line = withMeta.match(/<[a-z]+ class="([^"]*)"[^>]*>@cinatra-ai/);
+    const line = withMeta.match(/<[a-z]+ class="([^"]*)"[^>]*>@example/);
     expect(line?.[1] ?? "").toContain("font-mono");
   });
 
   it("draws it beneath the title", () => {
     expect(withMeta.indexOf("quarterly-chart.png")).toBeLessThan(
-      withMeta.indexOf("@cinatra-ai/image-artifact:image"),
+      withMeta.indexOf("@example/picture-artifact:image"),
     );
   });
 

@@ -9,7 +9,7 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 /**
  * `/api/oas-lint/scan-all` — internal lint endpoint dispatched by
  * `@cinatra-ai/lint-policy-agent` (the deterministic policy agent). Returns
- * a normalized `ReviewFinding[]` with `source: "agent-lint-policy"`.
+ * a normalized `ReviewFinding[]` with `source: "rule-check"`.
  *
  * Auth: bridge-token only, matching `/api/llm-bridge` and the rest of
  * the WayFlow-runtime-to-Cinatra internal call surface.
@@ -27,7 +27,7 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
  * Response shape:
  *   {
  *     ok: true,
- *     source: "agent-lint-policy",
+ *     source: "rule-check",
  *     rulesRun: string[],
  *     findings: ReviewFinding[]
  *   }
@@ -66,7 +66,7 @@ function asObject(value: string | Record<string, unknown> | undefined): Record<s
 }
 
 /**
- * Normalize every finding's `source` to "agent-lint-policy" so callers
+ * Normalize every finding's `source` to "rule-check" so callers
  * have a single authoritative source for blockers. The inline scanners
  * stamp `source: "deterministic"` historically; the endpoint rewrites
  * them at the boundary so downstream consumers can rely on the agent
@@ -74,7 +74,7 @@ function asObject(value: string | Record<string, unknown> | undefined): Record<s
  * the finding.
  */
 function stampSource(findings: ReviewFinding[]): ReviewFinding[] {
-  return findings.map((f) => ({ ...f, source: "agent-lint-policy" as const }));
+  return findings.map((f) => ({ ...f, source: "rule-check" as const }));
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -128,7 +128,7 @@ export async function POST(req: Request): Promise<Response> {
   // here would type-mismatch against the ApiNode's declared output type.
   return NextResponse.json({
     ok: true,
-    source: "agent-lint-policy" as const,
+    source: "rule-check" as const,
     rulesRun: LINT_POLICY_RULES_RUN,
     findings: JSON.stringify(stamped),
   });

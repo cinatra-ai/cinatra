@@ -81,7 +81,7 @@ beforeEach(() => {
   });
   loadTrustedSlot.mockResolvedValue({
     slotId: SLOT_ID,
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "override",
     minItems: 1,

@@ -62,7 +62,7 @@ describe("getGoogleOAuthSettings post-activation", () => {
   it("prefers the live Nango integration credentials over the DB row", async () => {
     configRows.set("google_oauth", { clientId: "db-id", clientSecret: "db-secret" });
     registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-      packageName: "@cinatra-ai/nango-connector",
+      packageName: "@example/vault-connector",
       impl: {
         isNangoConfigured: () => true,
         getNangoStatus: () => ({ status: "connected", detail: "" }),
