@@ -2528,6 +2528,7 @@ const EQUALITY_TOKENS = new Set([
 const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
 const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
 const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isNullish = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
 const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
 
 /** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
@@ -4651,8 +4652,8 @@ function productModuleReader({ repoRoot, options }) {
 /** What a written value stands for: the value itself, or what a name or a property leads to. A name is
  *  followed by TypeScript's own checker in the scopes of its file, through `const` declarations and
  *  imports, to a value, a function declaration, a whole module (`import * as`) or OUTSIDE_PICTURE. A
- *  property is read from the object literal, or from the module, that stands before it. Nothing else is
- *  followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
+ *  property is read from the object literal, or from the module, that what stands before it gives (givenBy).
+ *  Nothing else is followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
  *  productModuleReader; `path` holds the declarations on the way, so a circle ends. */
 function standsFor(node, modules, path = []) {
   const n = node && unwrap(node);
@@ -4664,7 +4665,7 @@ function standsFor(node, modules, path = []) {
   }
   const key = ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) ? stringValue(n.argumentExpression) : null;
   if (key === null) return [n];
-  return standsFor(n.expression, modules, path).flatMap((owner) => {
+  return givenBy(n.expression, modules, path).flatMap((owner) => {
     if (owner === OUTSIDE_PICTURE) return IMAGE_ADDRESS_KEYS.has(key) ? [owner] : [];
     if (owner === PICTURE_MODULE) return [OUTSIDE_PICTURE];
     if (owner === REACT_MODULE) return key === "createElement" ? [OUTSIDE_PICTURE] : [];
@@ -4672,6 +4673,37 @@ function standsFor(node, modules, path = []) {
     const member = ts.isObjectLiteralExpression(owner) ? owner.properties.find((m) => memberKey(m) === key) : null;
     return member && !path.includes(member) ? standsFor(memberValue(member), modules, [...path, member]) : [];
   });
+}
+
+/** What a value gives when a property of it is read: what it stands for, and behind `await`, a choice, `&&`,
+ *  `||`, `??`, a call of a product function and a getter, what those give. */
+function givenBy(node, modules, path) {
+  return standsFor(node, modules, path).flatMap((value) => {
+    if (typeof value === "symbol") return [value];
+    if (path.includes(value)) return [];
+    const from = (...nodes) => nodes.flatMap((x) => givenBy(x, modules, [...path, value]));
+    if (ts.isAwaitExpression(value)) return from(value.expression);
+    if (ts.isConditionalExpression(value)) return from(value.whenTrue, value.whenFalse);
+    if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return from(value.right);
+    if (isLogical(value) || isNullish(value)) return from(value.left, value.right);
+    if (ts.isGetAccessorDeclaration(value)) return from(...returnedBy(value.body));
+    if (!ts.isCallExpression(value)) return [value];
+    return from(value.expression).flatMap((called) => (ts.isFunctionLike(called) ? from(...returnedBy(called.body)) : []));
+  });
+}
+
+/** What the body of a function, or a statement, returns; a function inside it has its own. */
+function returnedBy(body) {
+  if (!body) return [];
+  if (!ts.isBlock(body) && !ts.isStatement(body)) return [body];
+  const out = [];
+  const visit = (x) => {
+    if (ts.isFunctionLike(x)) return;
+    if (ts.isReturnStatement(x) && x.expression) out.push(x.expression);
+    ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return out;
 }
 
 /** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
@@ -4747,19 +4779,10 @@ function isPicture(node, seen, modules) {
   if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
     return holds(n.body);
   }
-  if (ts.isBlock(n) || ts.isStatement(n)) {
-    let found = false;
-    const visit = (x) => {
-      if (found || ts.isFunctionLike(x)) return;
-      if (ts.isReturnStatement(x)) found = holds(x.expression);
-      ts.forEachChild(x, visit);
-    };
-    visit(n);
-    return found;
-  }
+  if (ts.isBlock(n) || ts.isStatement(n)) return returnedBy(n).some(holds);
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
   if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return holds(n.right);
-  if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
+  if (ts.isBinaryExpression(n) && (isLogical(n) || isNullish(n))) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;
@@ -4790,16 +4813,19 @@ function conditionOf(n) {
 
 /** Whether what an expression gives is only asked, and not used: it is the condition of an `if`, a choice, `&&` or
  *  a loop, or stands under `!`, `typeof`, an equality or `Boolean(…)`. An expression that hands it on (a branch of
- *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. */
-function isOnlyAsked(n) {
+ *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. A
+ *  property of it that holds no picture gives none, and one that does is asked in its place too. */
+function isOnlyAsked(n, holdsPicture) {
   const { parent } = n;
   if (conditionOf(parent)[0] === n || isNot(parent) || isEquality(parent) || ts.isTypeOfExpression(parent)) return true;
   if (ts.isWhileStatement(parent) || ts.isDoStatement(parent)) return true;
   if (ts.isForStatement(parent)) return parent.condition === n;
   if (ts.isCallExpression(parent)) return parent.arguments[0] === n && ts.isIdentifier(parent.expression) && parent.expression.text === "Boolean";
-  const handsOn = unwrap(parent) !== parent || ts.isAwaitExpression(parent) || ts.isConditionalExpression(parent) || isLogical(parent) ||
-    (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
-  return handsOn && isOnlyAsked(parent);
+  const property = ts.isPropertyAccessExpression(parent) || (ts.isElementAccessExpression(parent) && parent.expression === n);
+  if (property && !holdsPicture(parent)) return true;
+  const handsOn = property || unwrap(parent) !== parent || ts.isAwaitExpression(parent) || ts.isConditionalExpression(parent) ||
+    isLogical(parent) || isNullish(parent);
+  return handsOn && isOnlyAsked(parent, holdsPicture);
 }
 
 /** The texts a condition asks for with `===` or `==`, alone or joined by `&&` and `||`. */
@@ -4845,9 +4871,9 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
         if (name !== null && names.has(name) && n.properties.some((o) => o !== a && holdsPicture(attributeValue(o)))) report(a, name, "JSX properties");
       }
     }
-    const [condition, then] = ts.isExpression(n) && isOnlyAsked(n) ? [] : conditionOf(n);
+    const [condition, then] = conditionOf(n);
     for (const name of new Set(condition ? comparedTexts(condition) : [])) {
-      if (names.has(name) && name !== name.toLowerCase() && holdsPicture(then)) report(n, name, "condition");
+      if (names.has(name) && name !== name.toLowerCase() && holdsPicture(then) && !(ts.isExpression(n) && isOnlyAsked(n, holdsPicture))) report(n, name, "condition");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {

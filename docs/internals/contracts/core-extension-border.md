@@ -2046,7 +2046,8 @@ picture:
   `if (name === "LinkedIn" && mark.blurDataURL) return "available"` and
   `(name === "LinkedIn" ? mark.src : null) === undefined` pass. Only asked for means: in the condition of
   an `if`, a choice, `&&` or a loop, under `!` or `typeof`, beside `===`, `!==`, `==` or `!=`, or in
-  `Boolean(…)`.
+  `Boolean(…)`. A property that holds no picture gives none either: `(name === "LinkedIn" ? mark : other).width`
+  passes.
 
 The names are compared exactly, never by a part of a word, and come from every package the two locks pin,
 whatever its name ends in. Read for each: its package name. For a package whose manifest says
@@ -2079,6 +2080,7 @@ spelled decides nothing. TypeScript's own checker finds the declaration in the s
 | An import from another product file, through the path alias and from a workspace package too | yes, to what that file exports |
 | A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
 | A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
+| A property of what `await`, a choice, `&&`, `\|\|`, `??`, a getter or a call of a product function gives, `(await readLogo()).src`, `(dark ? a : b).src` | yes, to that member |
 | A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
 | A property of an imported image | its address only: `mark.src`, `mark.blurDataURL` |
 | A property of an icon | no |
@@ -2108,23 +2110,31 @@ check cannot tell the network from the connector. So is an icon beside `Google` 
 that is the display name of a pinned connector. A component or a function of core that returns JSX is
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside. A condition that gives a picture to a name or to a function is refused as well, even when
-that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`.
+that name or function only asks for it: `const has = name === "LinkedIn" && mark.src`. So is one whose result
+is compared with `<` or `>`.
 
 Path data as text (`"M4.98 3.5…"`) is not read either. The one table that core holds in this form is the
 row of share buttons (`src/components/svg-icons/share-network-icons.tsx`). It draws the networks a page can
 be shared on, `linkedin` among them, and gives no extension a logo.
 
-Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
+Stated limits. In product code no extension's name stands beside a picture in one of these forms (searched by
+syntax in all files this rule reads):
 
 - An image address in a JSON file, a picture from a `.cjs` module, or one from `require(…)`, `import(…)` or
   `new URL(…)`.
 - A picture that a library function hands on: `memo(…)`, `forwardRef(…)`, `lazy(…)`, `useMemo(…)`,
-  `Object.freeze(…)`, `Promise.all(…)`, `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
+  `Object.freeze(…)`, `React.cloneElement(…)`, `Promise.all(…)`, `Promise.resolve(…)`, `.then(…)`,
+  `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
+- A text method on an image address: `(name === "LinkedIn" ? "/marks/x.svg" : "").trim()`.
+- A picture as a child of a component that has the name as a property: `<Tile name="LinkedIn"><Mark /></Tile>`.
+  The one such element of product code is the settings dialog of a model provider; it holds a form, no picture.
+- A name that two `export *` of one file both pass on: the first product file is read. One from a file that this
+  rule does not read counts as an icon when an icon package stands beside it.
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
 - A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
 - A `switch` on a display name that returns a picture.
-- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`). Product code has this
-  form only without an extension's name.
+- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`).
+- A condition that asks for the name inside a call: `Boolean(name === "LinkedIn") && <Mark />`.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
 - An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
