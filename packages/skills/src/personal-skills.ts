@@ -216,22 +216,24 @@ async function guardPageSkillWrite(
   packageName: string,
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+  catalog: import("./skill-packages").SkillsCatalogSnapshot,
 ) {
   const { PRIVATE_SKILL_CHANGED } = await import("./skill-packages");
   if ((await pageSkillKeyFor(packageName)) !== (read.agentId ?? "")) throw new Error(PRIVATE_SKILL_CHANGED);
-  return guardPrivateSkillWrite(ownerUserId, read);
+  return guardPrivateSkillWrite(ownerUserId, read, catalog);
 }
 
 async function guardPrivateSkillWrite(
   ownerUserId: string,
   read: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+  catalog: import("./skill-packages").SkillsCatalogSnapshot,
 ) {
   const { buildPrivateSkillUnchangedGuard } = await import("./skill-packages");
   const { postgresSchema } = await import("@/lib/database");
   return buildPrivateSkillUnchangedGuard(postgresSchema, {
     id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
-    description: read.description,
-  });
+    description: read.description, packageId: read.packageId,
+  }, catalog);
 }
 
 /** Reads the access policy (its own or its package's), the access labels and the co-owners. */
@@ -240,9 +242,9 @@ async function isReadByItsOwnerOnly(
   ownerUserId: string,
   packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
 ) {
-  const { readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
+  const { policyGrantsOnlyTheOwner, readSkillCoOwners, readSkillsCatalogSnapshot, resolveEffectiveSkillAccessPolicy } = await import("./skill-packages");
   const policy = resolveEffectiveSkillAccessPolicy(skill, packages ?? (await readSkillsCatalogSnapshot()).skillPackages ?? []);
-  if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return false;
+  if (!policyGrantsOnlyTheOwner(policy)) return false;
   if (skill.level !== "personal" || (skill.scope && skill.scope !== ownerUserId)) return false;
   return (await readSkillCoOwners(skill.id)).every((row) => row.userId === ownerUserId);
 }
@@ -562,7 +564,7 @@ export async function createOrUpdateCustomSkillForAgent(input: {
   try {
     return await upsertCustomSkill({
       ...write,
-      guardWrite: () => guardPageSkillWrite(input.agentId, ownerId, pageSkill),
+      guardWrite: (catalog) => guardPageSkillWrite(input.agentId, ownerId, pageSkill, catalog),
     });
   } catch (err) {
     if (!(err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED))) throw err;
@@ -637,7 +639,8 @@ export async function createOrUpdateChatCaptureSkill(input: {
   const { readSkillsCatalogSnapshot, buildSkillAbsentGuard, runSkillGuard, PRIVATE_SKILL_CHANGED, retryWhileSkillCatalogMoves } =
     await import("./skill-packages");
   const skillId = buildChatCaptureSkillId(ownerUserId);
-  const { skills, skillPackages } = await readSkillsCatalogSnapshot();
+  const snapshot = await readSkillsCatalogSnapshot();
+  const { skills, skillPackages } = snapshot;
   const existing = skills.find((skill) => skill.id === skillId);
   const shared = !!existing && (
     existing.ownerUserId !== ownerUserId ||
@@ -645,12 +648,12 @@ export async function createOrUpdateChatCaptureSkill(input: {
   );
   if (shared) return null;
 
-  const guardWrite = async () => existing
-    ? guardPrivateSkillWrite(ownerUserId, existing)
+  const guardWrite = async (catalog: typeof snapshot) => existing
+    ? guardPrivateSkillWrite(ownerUserId, existing, catalog)
     : buildSkillAbsentGuard((await import("@/lib/database")).postgresSchema, skillId);
   const guardRefused = (err: unknown) => err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED);
   try {
-    await runSkillGuard(await guardWrite());
+    await runSkillGuard(await guardWrite(snapshot));
   } catch (err) {
     if (guardRefused(err)) return null;
     throw err;
