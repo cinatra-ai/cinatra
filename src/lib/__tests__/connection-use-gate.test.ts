@@ -490,9 +490,10 @@ describe("required preflight preserves canonical shared ambiguity", () => {
 
 
 describe("a connection without its saved record is no candidate", () => {
-  const before = row({ id: "row-before", connectionId: "before" });
-  const now = row({ id: "row-now", connectionId: "now" });
-  const start = () => hasRequiredConnectorConnectionForUse({ packageId: "@cinatra-ai/github-connector", actor });
+  const pack = { connectorPackageId: "@example/connector" };
+  const before = row({ ...pack, id: "row-before", connectionId: "before" });
+  const now = row({ ...pack, id: "row-now", connectionId: "now" });
+  const start = () => hasRequiredConnectorConnectionForUse({ packageId: pack.connectorPackageId, actor });
   const use = async () => (await resolveConnectionForUse({ connectorKey: "github", actor })).connectionId;
   const records = (...ids: unknown[]) => ({ connections: { github: ids.map((connectionId) => ({ connectionId, providerConfigKey: "cinatra-github" })) } });
   const rows = (...list: NangoConnectionIdentity[]) => {
