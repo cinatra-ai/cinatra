@@ -12,7 +12,7 @@ import { Marked, type Token, type Tokens } from "marked";
 
 /** A tag with lower-case names and double-quoted attributes, or text without a `<`. Inside a tag only the white space of
  *  HTML parts the names: any other sign belongs to a name for a browser. */
-const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:[ \t\n]+[a-z]+="[^"<]*")*)[ \t\n]*\/?>|[^<]+/y;
+const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:[ \t\n]+[a-z]+="[^"<]*")*)[ \t\n]*(\/?)>|[^<]+/y;
 const ATTRIBUTE = /([a-z]+)="([^"<]*)"/g;
 const BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "br",
   "table", "thead", "tbody", "tr", "th", "td"]);
@@ -75,11 +75,12 @@ function partsOf(html: string): Part[] | null {
   };
   const open: string[] = [];
   let preformatted = 0;
+  let paragraph = false;
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < html.length) {
     const match = TOKEN.exec(html);
     if (!match) return null;
-    const [all, slash, tag, written] = match;
+    const [all, slash, tag, written, selfClosed] = match;
     if (tag === undefined) {
       const text = oneSpelling(all);
       if (text === null) return null;
@@ -87,14 +88,19 @@ function partsOf(html: string): Part[] | null {
       continue;
     }
     if (!BLOCKS.has(tag) && !INLINE.has(tag)) return null;
+    // A browser ignores a slash at the end of a tag: only the start of an element without an end tag may have one.
+    if (selfClosed && (slash || !VOID.has(tag))) return null;
     if (tag === "pre") preformatted += slash ? -1 : 1;
     if (slash) {
       if (written || open.pop() !== tag) return null;
+      if (tag === "p") paragraph = false;
       parts.push({ close: tag });
       continue;
     }
     // A browser ends a paragraph in front of a block, so no block stands inside one.
-    if (BLOCKS.has(tag) && tag !== "br" && open.includes("p")) return null;
+    // No paragraph stands inside another, so one flag says whether one is open, however deep the elements go.
+    if (BLOCKS.has(tag) && tag !== "br" && paragraph) return null;
+    if (tag === "p") paragraph = true;
     if (!VOID.has(tag)) open.push(tag);
     const attributes: Record<string, string> = Object.create(null);
     for (const [, name, value] of written!.matchAll(ATTRIBUTE)) {

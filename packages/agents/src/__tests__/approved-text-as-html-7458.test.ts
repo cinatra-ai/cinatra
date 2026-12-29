@@ -79,6 +79,7 @@ describe("the HTML of the approved text", () => {
 
   it.each([
     ["a picture and a rule closed with a slash", "![a](./a.png)\n\n---", '<p><img alt="a" src="./a.png" /></p><hr/>'],
+    ["a line break closed with a slash", "a  \nb", "<p>a<br />b</p>"],
     ["other line ends and white space between blocks", "one\ntwo\n\nthree", "\r\n<p>one\r\ntwo</p>\r\n\r\n  <p> three </p>\r\n"],
     ["a loose list with or without paragraphs", "- a\n\n- b", "<ul><li>a</li><li><p>b</p></li></ul>"],
     ["a tight list with paragraphs", "- a\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>"],
@@ -243,6 +244,10 @@ describe("the HTML of the approved text", () => {
     ["a list inside a paragraph", "- a\n  - b", "<ul><li><p>a<ul><li>b</li></ul></p></li></ul>"],
     ["an end tag of an element that has none", "a", "<p>a</br></p>"],
     ["end tags in the wrong order", "*a*", "<p><em>a</p></em>"],
+    ["a slash at the end of a start tag", "a", "<p/>a</p>"],
+    ["a slash at the end of an end tag", "a", "<p>a</p/>"],
+    ["a slash at the start of an element that ends later", "*a*", "<p><em/>a</em></p>"],
+    ["a slash in an end tag behind a space", "a", "<p>a</p />"],
   ])("is refused with %s", (_name, text, html) => {
     expect(serve(text, html)).toBe(NOT_SHOWN);
   });
@@ -301,18 +306,23 @@ describe("the HTML of the approved text", () => {
     return [lines.join("\n\n"), lines.map((line) => `<p>${line.replace("*and*", "<em>and</em>")}</p>`).join("\n")] as const;
   };
   it.each([
-    ["white space in a tag", 25_000, (n: number) => ["a", "<p " + " ".repeat(n * 8)] as const],
-    ["many attributes", 5_000, (n: number) => ["a", "<p" + ' a="b"'.repeat(n)] as const],
-    ["many signs that open no tag", 25_000, (n: number) => ["a", "<".repeat(n * 8)] as const],
-    ["many paragraphs", 5_000, (n: number) => ["a", "<p>" + "a</p><p>".repeat(n)] as const],
-    ["a long page with addresses as text", 500, page],
-  ])("is read in time that grows with the length only: %s", (_name, size, make) => {
+    ["white space in a tag", 25_000, false, (n: number) => ["a", "<p " + " ".repeat(n * 8)] as const],
+    ["many attributes", 5_000, false, (n: number) => ["a", "<p" + ' a="b"'.repeat(n)] as const],
+    ["many signs that open no tag", 25_000, false, (n: number) => ["a", "<".repeat(n * 8)] as const],
+    ["many paragraphs", 1_000, true, (n: number) => ["a\n\n".repeat(n), "<p>a</p>".repeat(n)] as const],
+    ["many blocks inside one another", 5_000, false, (n: number) =>
+      ["a", "<blockquote>".repeat(n) + "<p>a</p>" + "</blockquote>".repeat(n)] as const],
+    ["a long page with addresses as text", 500, true, page],
+  ])("is read in time that grows with the length only: %s", (_name, size, shown, make) => {
     const time = (n: number) => {
       const [text, html] = make(n);
       return Math.min(...[0, 1, 2].map(() => {
         const start = performance.now();
-        serve(text, html);
-        return performance.now() - start;
+        const answer = serve(text, html);
+        const took = performance.now() - start;
+        expect(answer === html).toBe(shown);
+        expect(answer === html || answer === NOT_SHOWN).toBe(true);
+        return took;
       }));
     };
     time(size);
