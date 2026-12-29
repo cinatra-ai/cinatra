@@ -59,6 +59,8 @@ export default defineConfig({
       // cinatra#7807 — a personal chat is read by its owner alone.
       "src/lib/__tests__/personal-chat-reads-7807.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
+      // cinatra#7009: a tool reads the caller's rights for the organization of the call.
+      "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

@@ -169,10 +169,11 @@ def test_a_pick_after_a_retry_goes_on_and_reads_nothing_again(start: Any) -> Non
     done = run.send(PICK)
     assert done["status"]["state"] == "completed"
     assert len(run.requests) == 2
-    outputs = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    data = [
+        part["data"]
         for message in done["history"]
         for part in message["parts"]
         if part["kind"] == "data"
     ]
-    assert outputs == [{"picked": PICK}]
+    assert [part[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL] for part in data] == [{"picked": PICK}]
+    assert data[0][agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == ["picked"]
