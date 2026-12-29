@@ -116,6 +116,17 @@ it("ends with an error for a package.json that is no JSON, without quoting it", 
   }
 });
 
+it("ends with an error for a package.json whose bytes are no UTF-8, inside a text too", async () => {
+  const written = (...bytes) => Buffer.concat([Buffer.from('{"name":"'), Buffer.from(bytes), Buffer.from('"}')]);
+  // A byte that no character has, a character cut short, and a slash written with one byte too many.
+  for (const content of [written(0xff), written(0xe2, 0x82), written(0xc0, 0xaf)]) {
+    const error = await failure([file("a/package.json", content)]);
+    expect(error.message).toBe("a/package.json is no valid JSON; the check fails closed.");
+    expect(error.cause).toBeUndefined();
+  }
+  expect(await scan("a/package.json", written(0xe2, 0x82, 0xac))).toEqual([]);
+});
+
 it("ends with an error for an entry in another form", async () => {
   for (const bytes of ["text", undefined, [0x7f], new ArrayBuffer(4), Object.create(Uint8Array.prototype)]) {
     expect((await failure([{ path: "a", bytes }])).message).toBe("the content of a is no Uint8Array; the check fails closed.");

@@ -36,9 +36,9 @@ function isProgram(bytes) {
 function installScripts(path, bytes) {
   let scripts;
   try {
-    scripts = JSON.parse(new TextDecoder().decode(bytes))?.scripts;
+    scripts = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))?.scripts;
   } catch {
-    // The reason of the parser quotes the text, so it is left out.
+    // Bytes that are no UTF-8 end here too. The reason can quote the text, so it is left out.
     throw new ScannerError(`${path} is no valid JSON; the check fails closed.`);
   }
   return INSTALL_SCRIPTS.filter((name) => typeof scripts?.[name] === "string" && scripts[name].trim() !== "");
