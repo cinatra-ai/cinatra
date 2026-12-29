@@ -141,7 +141,7 @@ const listed = (value) => value.replace(/\$\{\w+:?[-+=]/g, ",").split(/[^\w.-]+/
 
 // A list of profiles or an app that comes from `$( )`: every text that the
 // commands in it can hand back is in the list.
-const FROM_SUBSTITUTION = new RegExp(`((?:--profile[=\\s]+|\\bCOMPOSE_PROFILES\\+?=|\\bwait_for_app\\s+)[\\w.,:+=\${}"'-]*)(${SUBSTITUTION})`, "g");
+const FROM_SUBSTITUTION = new RegExp(`((?:--profile[=\\s]+|\\bCOMPOSE_PROFILES\\+?=|\\bwait_for_app\\s+)[\\w.,:+={}$"'-]*)(${SUBSTITUTION})`, "g");
 const handedBack = (commands) => {
   const next = commands.replace(FROM_SUBSTITUTION, (_match, before, inside) =>
     `${before},${[...inside.matchAll(PRINT)].flatMap((m) => listed(printed(m[1], m[2]))).join(",")},`,
