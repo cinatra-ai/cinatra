@@ -28,7 +28,7 @@ type ChatWrite = {
   description: string;
   content: string;
   ownerOnly?: boolean;
-  guardWrite?: () => Promise<Array<{ values?: unknown[] }>>;
+  guardWrite?: (catalog: unknown) => Promise<Array<{ values?: unknown[] }>>;
 };
 
 const {
@@ -135,7 +135,7 @@ beforeEach(() => {
   packages = [];
   coOwners = [];
   upsertSkillMock.mockImplementation(async (input) => {
-    const guard = await input.guardWrite?.();
+    const guard = await input.guardWrite?.({ skills: row ? [{ ...row }] : [], skillPackages: packages });
     if (guard) {
       const values = guard.at(-1)?.values ?? [];
       expect(values[0]).toBe(input.skillId);

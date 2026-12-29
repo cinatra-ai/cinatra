@@ -1000,33 +1000,34 @@ export function createSkillsPrimitiveHandlers() {
         request.actor as { orgId?: string | null } | undefined,
       );
       const actorCtx = await actorContextFromMcpRequest(request.actor as PrimitiveActorContext, orgId);
-      try {
+      const requireManage = (
+        skill: Pick<typeof existing, "id" | "level" | "scope" | "ownerUserId" | "packageId" | "accessPolicy">,
+        skillPackages: Parameters<typeof resolveEffectiveSkillAccessPolicy>[1],
+      ) =>
         // Use the builder so the org-scoped manage check uses the SKILL's
         // owning org, not the caller's.
         requireResourceAccess(
           actorCtx,
           buildSkillResourceRef({
-            id: existing.id,
-            level: existing.level,
-            scope: existing.scope ?? null,
+            id: skill.id,
+            level: skill.level,
+            scope: skill.scope ?? null,
             // Durable owner + ownership-keyed MANAGE (cinatra#1416, AC2/AC8): on a
             // user-authored skill only the owner (or platform_admin) may MUTATE
             // via skills_installed_upsert; a granted-scope member gets read/use
             // only. Without ownerUserId the durable-owner short-circuit and the
             // owned-skill manage denial in requireResourceAccess cannot fire.
-            ownerUserId: existing.ownerUserId ?? null,
+            ownerUserId: skill.ownerUserId ?? null,
             // Effective policy (W4): skill override else parent package's.
-            accessPolicy: resolveEffectiveSkillAccessPolicy(
-              existing,
-              (await readSkillsCatalogSnapshot()).skillPackages ?? [],
-            ),
+            accessPolicy: resolveEffectiveSkillAccessPolicy(skill, skillPackages),
           }),
           "manage",
         );
+      const denied = { error: "Access denied. You do not have permission to update this skill." };
+      try {
+        requireManage(existing, (await readSkillsCatalogSnapshot()).skillPackages ?? []);
       } catch (err) {
-        if (err instanceof AuthzError) {
-          return { error: "Access denied. You do not have permission to update this skill." };
-        }
+        if (err instanceof AuthzError) return denied;
         throw err;
       }
 
@@ -1041,33 +1042,40 @@ export function createSkillsPrimitiveHandlers() {
         content,
         prefillText: "-",
       };
-      let updated;
+      // The write checks the skill again, on the catalog it replaces and under its lock.
+      let write: Parameters<typeof upsertSkill>[0];
+      const shared = { error: "This skill can be read by other people, so it was not changed." };
       if (isRunCall(request.actor)) {
-        // A run changes only a skill that its owner alone reads. The write itself checks it, under its lock.
-        const shared = { error: "This skill can be read by other people, so it was not changed." };
+        // A run changes only a skill that its owner alone reads.
+        const { ownerUserId } = existing;
         if (existing.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
           return { error: "This skill comes from a package, so it was not changed." };
         }
-        if (!existing.ownerUserId) return shared;
-        const guard = buildPrivateSkillUnchangedGuard(postgresSchema, {
-          id: existing.id, ownerUserId: existing.ownerUserId, agentId: existing.agentId ?? "",
-          name: existing.name, content: existing.content, description: existing.description,
-          packageId: existing.packageId,
-        });
-        try {
-          updated = await retryWhileSkillCatalogMoves(() =>
-            upsertSkill({ ...input, type: "personal", prefillText: undefined, guardWrite: async () => guard }),
-          );
-        } catch (err) {
-          const message = err instanceof Error ? err.message : "";
-          if (message.includes(PRIVATE_SKILL_SHARED)) return shared;
-          if (message.includes(PRIVATE_SKILL_CHANGED)) {
-            return { error: "The skill changed while it was being written, so it was not changed." };
-          }
-          throw err;
-        }
+        if (!ownerUserId) return shared;
+        write = { ...input, type: "personal", prefillText: undefined, guardWrite: async (catalog) =>
+          buildPrivateSkillUnchangedGuard(postgresSchema, { ...existing, ownerUserId, agentId: existing.agentId ?? "" }, catalog) };
       } else {
-        updated = await upsertSkill(input);
+        // The write names the owner and the agent, so the skill still has to be theirs.
+        write = { ...input, guardWrite: async (catalog) => {
+          const current = catalog.skills.find((skill) => skill.id === existing.id);
+          if (!current || (["ownerUserId", "agentId", "packageId"] as const).some((key) => current[key] !== existing[key])) {
+            throw new Error(PRIVATE_SKILL_CHANGED);
+          }
+          requireManage(current, catalog.skillPackages);
+          return [];
+        } };
+      }
+      let updated;
+      try {
+        updated = await retryWhileSkillCatalogMoves(() => upsertSkill(write));
+      } catch (err) {
+        if (err instanceof AuthzError) return denied;
+        const message = err instanceof Error ? err.message : "";
+        if (message.includes(PRIVATE_SKILL_SHARED)) return shared;
+        if (message.includes(PRIVATE_SKILL_CHANGED)) {
+          return { error: "The skill changed while it was being written, so it was not changed." };
+        }
+        throw err;
       }
       const { body } = parseFrontmatter(updated.content);
       return { ...updated, body: body.trim() };

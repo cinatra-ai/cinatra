@@ -74,9 +74,14 @@ it("tells a concurrent change apart from sharing", async () => {
   });
 });
 
-it("a call without a run saves without a guard and keeps the owner and the agent", async () => {
+it("a call without a run keeps the owner and the agent, and checks them at the write", async () => {
   expect(await call({})).toMatchObject({ content: "Updated" });
-  expect(save.mock.calls[0]?.[0]).not.toHaveProperty("guardWrite");
+  const { guardWrite } = save.mock.calls[0]![0] as unknown as { guardWrite: (catalog: unknown) => Promise<unknown> };
+  const catalog = (skill?: object) => ({ skillPackages: [], skills: skill ? [skill] : [] });
+  expect(await guardWrite(catalog(draft))).toEqual([]);
+  for (const now of [undefined, { ...draft, ownerUserId: "other" }, { ...draft, agentId: "other" }, { ...draft, packageId: "other" }]) {
+    await expect(guardWrite(catalog(now))).rejects.toThrow("private skill changed");
+  }
   expect(save.mock.calls[0]?.[0], "the save must keep the owner and the agent").toMatchObject({ ownerUserId: "owner", agentId: "agent" });
 });
 

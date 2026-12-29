@@ -726,7 +726,9 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   const { buildPrivateSkillUnchangedGuard } = skillPackages;
   const S = "cinatra_test_catalog_guard_6807";
   const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "Original.", content: "Text.", packageId: "p1" };
-  const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
+  const policy = (...tokens: string[]) => ({
+    runListVisibility: tokens, runDataVisibility: tokens, runExecuteVisibility: tokens, allowRunSharing: false,
+  });
   let one: Client;
   let two: Client;
 
@@ -750,13 +752,26 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     }
   }
 
+  /** The guard as the save builds it: from the catalog as the application reads it. */
+  async function guardFor(of: typeof read = read) {
+    const { normalizeStoredSkill, normalizeStoredSkillPackage } = await import("../../../../packages/skills/src/skills-store");
+    const rows = async (table: string) =>
+      (await one.query(`SELECT payload FROM "${S}"."${table}"`)).rows.map((row) => JSON.parse(row.payload));
+    return buildPrivateSkillUnchangedGuard(S, of, {
+      skills: (await rows("skills")).flatMap((row) => normalizeStoredSkill(row) ?? []),
+      skillPackages: (await rows("skill_packages")).flatMap((row) => normalizeStoredSkillPackage(row) ?? []),
+    });
+  }
+
   async function seed(skill: Record<string, unknown> = {}, pkg: Record<string, unknown> = {}, coOwner?: string) {
     for (const table of ["skill_co_owners", "skills", "skill_packages", "metadata"]) {
       await one.query(`DELETE FROM "${S}"."${table}"`);
     }
-    await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [JSON.stringify(pkg)]);
+    await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [
+      JSON.stringify({ id: "p1", packageId: "p1", slug: "p1", name: "Drafts", description: "", ...pkg }),
+    ]);
     await one.query(`INSERT INTO "${S}"."skills" VALUES ('s1', $1)`, [
-      JSON.stringify({ ...read, level: "personal", ...skill }),
+      JSON.stringify({ ...read, slug: "mine", packageName: "Drafts", packageSlug: "p1", level: "personal", ...skill }),
     ]);
     if (coOwner) await one.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', $1)`, [coOwner]);
   }
@@ -788,7 +803,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["lists only its owner as co-owner", {}, {}, "u1"],
   ])("lets the write through when the skill %s", async (_case, skill, pkg, coOwner) => {
     await seed(skill, pkg, coOwner);
-    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("written");
+    expect(await write(one, await guardFor())).toBe("written");
   });
 
   it.each([
@@ -801,12 +816,14 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["is at team level", { level: "team" }, {}, undefined],
     ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
     ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
-    ["grants the workspace as a bare value", { accessPolicy: { runListVisibility: "workspace" } }, {}, undefined],
+    ["grants the workspace as a bare value", { accessPolicy: { ...policy(), runListVisibility: "workspace", runDataVisibility: "workspace", runExecuteVisibility: "workspace" } }, {}, undefined],
+    ["has an empty policy over a shared package", { accessPolicy: {} }, { accessPolicy: policy("workspace") }, undefined],
+    ["has an incomplete owner-only policy over a shared package", { accessPolicy: { runListVisibility: ["owner"] } }, { accessPolicy: policy("workspace") }, undefined],
     ["inherits a grant from its package", { accessPolicy: null }, { accessPolicy: policy("org:o1") }, undefined],
     ["has another co-owner", {}, {}, "u2"],
   ])("aborts the write when the skill %s", async (_case, skill, pkg, coOwner) => {
     await seed(skill, pkg, coOwner);
-    expect(await write(one, buildPrivateSkillUnchangedGuard(S, read))).toBe("aborted");
+    expect(await write(one, await guardFor())).toBe("aborted");
   });
 
   it.each([
@@ -817,7 +834,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     await seed(skill);
     await one.query("BEGIN");
     try {
-      const [lock, guard] = buildPrivateSkillUnchangedGuard(S, read);
+      const [lock, guard] = await guardFor();
       await run(one, lock!);
       await expect(run(one, guard!)).rejects.toThrow(marker);
     } finally {
@@ -826,11 +843,11 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   });
 
   it("checks a standalone skill without an agentId", async () => {
-    const guard = buildPrivateSkillUnchangedGuard(S, { ...read, agentId: "" });
+    const standalone = { ...read, agentId: "" };
     await seed({ agentId: undefined });
-    expect(await write(one, guard)).toBe("written");
+    expect(await write(one, await guardFor(standalone))).toBe("written");
     await seed({ agentId: undefined, accessPolicy: policy("workspace") });
-    expect(await write(one, guard)).toBe("aborted");
+    expect(await write(one, await guardFor(standalone))).toBe("aborted");
   });
 
   it("allows creation only while the id is absent", async () => {
@@ -846,7 +863,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
   it("holds a new co-owner back while the guarded write is open", async () => {
     await seed();
     await one.query("BEGIN");
-    for (const q of buildPrivateSkillUnchangedGuard(S, read)) await run(one, q);
+    for (const q of await guardFor()) await run(one, q);
     await two.query("SET lock_timeout = '500ms'");
     await expect(two.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', 'u2')`)).rejects.toThrow("lock timeout");
     await two.query("SET lock_timeout = 0");
@@ -1185,6 +1202,61 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(answer);
     expect(stored(id)).toEqual(next);
     expect(await readFile(String(before.sourcePath))).toEqual(file);
+  }, 120_000);
+
+  it("a run leaves a skill whose own policy the application does not accept to its package's policy", async () => {
+    const { id } = await draft("Malformed draft");
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const wide = { runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false };
+    const save = (accessPolicy: unknown, own: unknown) => db.replaceSkillCatalogInDatabase({
+      skillPackages: catalog.skillPackages.map((row) => row.id === "custom:personal-skills" ? { ...row, accessPolicy } : row),
+      skills: catalog.skills.map((row) => row.id === id ? { ...row, accessPolicy: own } : row),
+    });
+    save(wide, {});
+    const before = stored(id);
+    try {
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(refused);
+      expect(stored(id)).toEqual(before);
+    } finally {
+      save(undefined, catalog.skills.find((row) => row.id === id)?.accessPolicy);
+    }
+  }, 120_000);
+
+  it.each([
+    ["another person's", { ownerUserId: "other-owner", scope: "other-owner" }],
+    ["another agent's", { agentId: "other-agent" }],
+    ["in another package", { packageId: "custom:notes", packageName: "Notes", packageSlug: "notes" }],
+    ["gone", null],
+  ])("outside a run a save leaves a skill that is %s by the time of the write", async (word, patch) => {
+    const { id } = await draft("Replaced draft " + word);
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const before = stored(id);
+    const file = await readFile(String(before.sourcePath));
+    const next = patch && { ...before, ...patch, id };
+    beforeNextReplace = () => {
+      db.replaceSkillCatalogInDatabase({
+        skillPackages: catalog.skillPackages,
+        skills: catalog.skills.flatMap((row) => row.id !== id ? [row] : next ? [next] : []),
+      });
+    };
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false })).toEqual(changed);
+    expect(db.readSkillCatalogFromDatabase().skills.find((row) => row.id === id) ?? null).toEqual(next);
+    expect(await readFile(String(before.sourcePath))).toEqual(file);
+  }, 120_000);
+
+  it("outside a run a save goes through when another skill was saved at the same time", async () => {
+    const { id } = await draft("Parallel draft");
+    const other = await draft("Other draft");
+    beforeNextReplace = () => {
+      const { skillPackages: packages, skills } = db.readSkillCatalogFromDatabase();
+      db.replaceSkillCatalogInDatabase({
+        skillPackages: packages as Array<{ id: string }>,
+        skills: (skills as Array<{ id: string }>).map((row) => row.id === other.id ? { ...row, content: "Edited." } : row),
+      });
+    };
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { run: false })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, ownerUserId: skillOwner, agentId });
+    expect(stored(other.id).content).toBe("Edited.");
   }, 120_000);
 
   it("outside a run the owner edits a shared skill, which keeps its owner and its agent", async () => {
