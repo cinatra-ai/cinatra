@@ -1610,7 +1610,7 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // this reads the manifest's `files` itself. It errs to one side only: what it
 // cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
 //   - `files` lists it or a folder above it. No `files`, or an entry with a
-//     pattern other than a trailing `/*` or `/**`, ships every file; an entry
+//     pattern other than a trailing `/*`, `/**` or `/**/*`, ships every file; an entry
 //     with a leading `!` and an ignore file take nothing out. Names npm never
 //     publishes (NEVER_PUBLISHED) do not count;
 //   - a string of package.json names it, or names its folder with `./`;
@@ -1643,7 +1643,7 @@ function filesFieldReader(pkg) {
   if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
-    .map((e) => withoutTrailingSlashes(e.replace(/^\.?\/+/, "").replace(/\/\*{1,2}(?:\/\*)?$/, "")).toLowerCase());
+    .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
   if (entries.some((e) => e === "" || e === "." || e.includes("..") || /[*?[\]{}()|\\]/.test(e))) return () => true;
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
@@ -2261,9 +2261,10 @@ export function connectorSkillFindings(pkg, files) {
 // provider whose host stands only inside its library; libraries and hosts in an
 // extension's own repository and at the installation; `import()`, `require()`,
 // `import x = require()`, `createRequire`, an alias in the dependencies; a host written without its
-// scheme or put together from parts; an address in JSON or another field of the
-// manifest; code of a bundled package, of an unpublished file outside `src/` that
-// other code loads, or of the file `main` names when `files` leaves it out; a service id taken from a constant of the SDK.
+// scheme, with a blank in it, or put together from parts; an address in JSON or
+// another field of the manifest; code of a bundled package, of an unpublished file
+// outside `src/` that other code loads, or of a file that `main`, `bin` or `browser`
+// names and `files` leaves out; a service id taken from a constant of the SDK.
 // LIMITS: a library, a service or an address spelled with an escape in its string; every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that

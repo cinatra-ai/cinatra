@@ -48,6 +48,15 @@ const refusals = (findings) => findings.filter((f) => f.rule === RULE).map((f) =
 /** The same manifest without its declaration of a model provider. */
 const undeclared = (pkg) => ({ ...pkg, cinatra: Object.fromEntries(Object.entries(pkg.cinatra).filter(([key]) => key !== "llmProvider")) });
 
+/** What a declared provider names, and which of it is not refused when the same package does not declare itself. */
+function namedBy({ pkg, files, readText }) {
+  const facts = rules.modelFactsOf(pkg, files, readText);
+  const items = rules.connectorModelFindings(undeclared(pkg), files, readText, facts).map((f) => f.item);
+  // A library is a dependency of its provider, so its manifest is refused however the code loads it.
+  const libraryPasses = (name) => !items.some((item) => item === `library ${name}` || item.endsWith(`ependencies ${name}`));
+  return { ...facts, passing: [...facts.libraries.filter(libraryPasses), ...facts.hosts.filter((host) => !items.includes(`host ${host}`))] };
+}
+
 /** What the rule refuses in `all`, a connector that stands beside the made-up provider. */
 const beside = (all, provider = PROVIDER) => refusals(rules.connectorModelFindingsTogether([asPackage(provider), asPackage(all)]));
 
@@ -72,6 +81,13 @@ describe("a connector that uses what a declared model provider names", () => {
     const { pkg, files, readText } = asPackage(PROVIDER);
     expect(rules.modelFactsOf(pkg, files, readText)).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"] });
     expect(rules.modelFactsOf(undeclared(pkg), files, readText)).toEqual({ libraries: [], hosts: [] });
+  });
+
+  it.each([
+    ["an import", PROVIDER["src/index.ts"]],
+    ["require()", 'import { createRequire } from "node:module";\nexport const load = () => createRequire(import.meta.url)("@spark/sdk");\nexport const API = "https://api.spark.example";\n'],
+  ])("a provider that loads its library with %s is refused when it does not declare itself", (_how, code) => {
+    expect(namedBy(asPackage({ ...PROVIDER, "src/index.ts": code }))).toEqual({ libraries: ["@spark/sdk"], hosts: ["api.spark.example"], passing: [] });
   });
 
   it.each([
@@ -114,13 +130,20 @@ describe("a connector that uses what a declared model provider names", () => {
     ["dist/*", ["dist/ask.mjs"]],
     ["dist/**", ["dist/ask.mjs"]],
     ["dist/**/*", ["dist/ask.mjs"]],
+    [".//dist//", ["dist/ask.mjs"]],
     // Any other pattern counts as everything.
+    ["dist/*/*", ["dist/ask.mjs", "tools/ask.mjs"]],
     ["dist/**/*.mjs", ["dist/ask.mjs", "tools/ask.mjs"]],
     ["*", ["dist/ask.mjs", "tools/ask.mjs"]],
   ])("reads what `files` publishes with the entry %s", (entry, read) => {
     const ask = SERVICE.replace(": any", "");
     const all = connector(NONE, { manifest: { files: [entry] }, more: { "dist/ask.mjs": ask, "tools/ask.mjs": ask } });
     expect(beside(all)).toEqual(read.map((file) => [file, "service llm-provider-adapter"]));
+  });
+
+  it("reads a folder below another that an entry writes with two slashes", () => {
+    const all = connector(NONE, { manifest: { files: ["dist//web"] }, more: { "dist/web/ask.mjs": SERVICE.replace(": any", "") } });
+    expect(beside(all)).toEqual([["dist/web/ask.mjs", "service llm-provider-adapter"]]);
   });
 
   it("a provider that joins is covered with nothing changed here", () => {
@@ -247,12 +270,12 @@ describe("the pinned extensions", () => {
     const packages = pinnedExtensions();
     const providers = packages.filter(({ pkg }) => pkg.cinatra?.kind === "connector" && pkg.cinatra.llmProvider);
     expect(providers.length).toBeGreaterThan(0);
-    for (const { pkg, files, readText } of providers) {
-      const { libraries, hosts } = rules.modelFactsOf(pkg, files, readText);
-      expect(libraries.length + hosts.length, `${pkg.name} names neither a library in cinatra.serverExternalPackages nor a host in its code`).toBeGreaterThan(0);
+    for (const provider of providers) {
+      const { libraries, hosts, passing } = namedBy(provider);
+      const { name } = provider.pkg;
+      expect(libraries.length + hosts.length, `${name} names neither a library in cinatra.serverExternalPackages nor a host in its code`).toBeGreaterThan(0);
       // The same code in a connector that does not declare itself is refused.
-      const items = rules.connectorModelFindings(undeclared(pkg), files, readText, { libraries, hosts }).map((f) => f.item);
-      expect(items, pkg.name).toEqual(expect.arrayContaining([...libraries.map((name) => `library ${name}`), ...hosts.map((host) => `host ${host}`)]));
+      expect(passing, name).toEqual([]);
     }
     expect(rules.connectorModelFindingsTogether(packages)).toEqual([]);
   });
