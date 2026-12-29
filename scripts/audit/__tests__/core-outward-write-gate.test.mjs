@@ -322,8 +322,8 @@ const PUBLISHES_ITSELF = {
     "requireLinkedInConnectionClient",
     `import { requireLinkedInConnectionClient } from "@/lib/connector-client-providers";
 
-export async function publishApprovedText(approved: { connectionId: string; text: string }) {
-  await requireLinkedInConnectionClient().publishPost({ connectionId: approved.connectionId, text: approved.text });
+export async function publishApprovedText(approved: { linkedinAccountId: string; destinationId: string; content: string }) {
+  await requireLinkedInConnectionClient().publishPost({ linkedinAccountId: approved.linkedinAccountId, destinationType: "member", destinationId: approved.destinationId, content: approved.content });
 }
 `,
   ],
