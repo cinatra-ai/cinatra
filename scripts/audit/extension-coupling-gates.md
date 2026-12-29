@@ -1687,6 +1687,11 @@ own repository runs them on itself. What each rule reads is written beside it.
 | a copy of a design primitive under `src/components/ui/` in an agent, a skill or a workflow | `roles.primitive-copy-in-agent-skill-or-workflow` |
 | a `.tsx` or `.jsx` file of a skill or a workflow | `roles.screen-file-in-skill-or-workflow` |
 
+A package, or an entry of `cinatra.dependencies`, that names the retired kind
+`workflow` is a warning and refuses nothing (`manifest.kind-retired`,
+`manifest.dependency-kind-retired`, cinatra#7017); the role rules still judge
+such a package, and a row stored earlier is read as before.
+
 **What stands today** is recorded per finding, with the issue that removes it,
 in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
 does not hold fails, and a recorded finding that is gone fails until its entry

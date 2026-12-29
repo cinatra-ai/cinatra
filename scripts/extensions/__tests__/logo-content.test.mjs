@@ -6,10 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
-import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { folderTree } from "../lib/conformance-rules.mjs";
+import { folderTree, KNOWN_KINDS } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
 
 /** The files that this process opened or read, by every synchronous and asynchronous road of node:fs. */
@@ -99,7 +98,7 @@ This package lets a workspace store a short report and open it again later. Each
 - Save a report with a title and a summary for the team.
 - Open a saved report and review the changes since the last update.
 `;
-/** What a conforming package of each kind holds beside its README, its logo and the common fields. */
+/** What a conforming package of each kind that a package may declare holds beside its README, its logo and the common fields. */
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
@@ -108,7 +107,6 @@ const OF_KIND = {
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
   skill: { files: { "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a short report about the latest changes.\n---\n\n# Made up\n\nWrite a short report.\n" } },
-  workflow: { files: {} },
 };
 /** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
 const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
@@ -176,8 +174,8 @@ describe("a logo that the host does not show", () => {
   }, TIMEOUT);
 
   it("gives the hint, and beyond the size the refusal, as the only finding for a conforming package of every kind", async () => {
-    expect(Object.keys(OF_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
-    for (const kind of EXTENSION_KINDS) {
+    expect(Object.keys(OF_KIND).sort()).toEqual([...KNOWN_KINDS].sort());
+    for (const kind of KNOWN_KINDS) {
       await expectReport(packageOf(GOOD, { kind }), [], kind);
       await expectReport(packageOf("PNG", { kind }), HINTED, kind);
       await expectReport(packageOf(ofSize(LIMIT + 1), { kind }), REFUSED, kind);

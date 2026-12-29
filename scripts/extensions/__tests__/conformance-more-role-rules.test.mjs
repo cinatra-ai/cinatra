@@ -162,9 +162,11 @@ describe("a manifest names an extension kind the product knows", () => {
     expect(found).not.toContain(RULE);
   }, TIMEOUT);
 
-  it("the known kinds are the product's", () => {
-    const list = /export const EXTENSION_KINDS = (\[[^\]]*\]) as const;/.exec(readFileSync(join(REPO_ROOT, "packages/extensions/src/canonical-types.ts"), "utf8"));
-    expect([...rules.KNOWN_KINDS]).toEqual(JSON.parse(list[1]));
+  it("the known kinds are the SDK's; with the retired ones they are those of the stored rows", () => {
+    const declared = /\n  kind: ("agent"[^;]*);/.exec(readFileSync(join(REPO_ROOT, "packages/sdk-extensions/src/manifest.ts"), "utf8"));
+    expect([...rules.KNOWN_KINDS]).toEqual(declared[1].split(" | ").map((kind) => JSON.parse(kind)));
+    const stored = /export const EXTENSION_KINDS = (\[[^\]]*\]) as const;/.exec(readFileSync(join(REPO_ROOT, "packages/extensions/src/canonical-types.ts"), "utf8"));
+    expect([...rules.KNOWN_KINDS, ...rules.RETIRED_KINDS]).toEqual(JSON.parse(stored[1]));
   });
 });
 
