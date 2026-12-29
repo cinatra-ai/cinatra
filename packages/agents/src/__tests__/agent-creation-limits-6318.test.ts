@@ -261,7 +261,7 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
     expect(saved.newReviewReport.reviewRuns[0]).toBe(earlier);
   });
 
-  it("a limit above 50 ends too: every run of one proposal that is edited again and again counts", async () => {
+  it("every run of one proposal that is edited again and again counts, up to a limit of 60", async () => {
     h.config = { maxReviewsPerAuthorPerWindow: 60, reviewWindowMinutes: 60 };
     const runs = Array.from({ length: 59 }, (_, i) => new Date(Date.now() - (60 - i) * 1_000).toISOString());
     const filed = row({
