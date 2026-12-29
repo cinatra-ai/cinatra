@@ -214,6 +214,8 @@ async function rawVersionPage(
   return { items, total, hasMore, nextCursor };
 }
 
+/** What is read of an agent: the agent itself, or versions of it. */
+export type AgentQuery = { kind: "agent"; templateId: string };
 export type VersionQuery =
   | ({ kind: "list"; templateId: string } & ReadAgentTemplateVersionsOptions)
   | { kind: "get"; versionId: string }
@@ -244,7 +246,7 @@ export async function changeInOneState<T>(change: (tx: VersionReadTx) => Promise
 }
 
 /** What decides on the access to an agent and its versions. Nothing the caller asks for in them is read here. */
-export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQuery) {
+export async function readVersionAccessFacts(tx: VersionReadTx, query: AgentQuery | VersionQuery) {
   const namespace = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
   const versions = agentTemplateVersions;
   const id = query.kind !== "get" ? query.templateId : (await tx.select({ templateId: versions.templateId })
@@ -263,6 +265,12 @@ export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQu
     SELECT user_id FROM ${namespace}.extension_co_owners
     WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
   return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id) };
+}
+
+/** The agent itself, for a caller who may read it. */
+export async function readAgentRow(tx: VersionReadTx, templateId: string) {
+  const [row] = await tx.select().from(agentTemplates).where(eq(agentTemplates.id, templateId));
+  return row!;
 }
 
 /** The versions themselves, for a caller who may read them. */

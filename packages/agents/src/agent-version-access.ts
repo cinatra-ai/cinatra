@@ -6,8 +6,8 @@ import {
 } from "./auth-policy";
 import { hasBorrowedUserId, isRecordedPlatformAdmin } from "./frame-role-hints";
 import {
-  changeInOneState, deserializeVersionRow, readVersionAccessFacts, readVersionPage, readVersionsInOneState,
-  type VersionQuery, type VersionReadTx,
+  changeInOneState, deserializeTemplate, deserializeVersionRow, readAgentRow, readVersionAccessFacts,
+  readVersionPage, readVersionsInOneState, type AgentQuery, type VersionQuery, type VersionReadTx,
 } from "./store-template-versions";
 
 type Facts = NonNullable<Awaited<ReturnType<typeof readVersionAccessFacts>>>;
@@ -96,7 +96,7 @@ async function decide(
  * before any read, an administrator's too, and no session is asked for it.
  */
 async function onceAllowed<T>(
-  actor: PrimitiveActorContext | undefined, query: VersionQuery, operation: Operation,
+  actor: PrimitiveActorContext | undefined, query: AgentQuery | VersionQuery, operation: Operation,
   texts: { missing: string; noOrganization: string },
   act: (tx: VersionReadTx, agent: Agent) => Promise<T>,
 ): Promise<{ done: T } | { error: string }> {
@@ -131,9 +131,15 @@ function versionTexts(versionId: string) {
 }
 
 /** The agent, for a caller who may read it. */
+export async function readAgent(actor: PrimitiveActorContext | undefined, templateId: string) {
+  const read = await onceAllowed(
+    actor, { kind: "agent", templateId }, "read", agentTexts(templateId), tx => readAgentRow(tx, templateId));
+  return "error" in read ? read : deserializeTemplate(read.done);
+}
+
+/** Only the few columns that decide on the agent, for a caller who may read it. */
 export async function readAgentAsCaller(actor: PrimitiveActorContext | undefined, templateId: string) {
-  const query = { kind: "list", templateId } as const;
-  return onceAllowed(actor, query, "read", agentTexts(templateId), async (_tx, agent) => agent);
+  return onceAllowed(actor, { kind: "agent", templateId }, "read", agentTexts(templateId), async (_tx, agent) => agent);
 }
 
 /**
@@ -145,7 +151,7 @@ export async function changeAgentAsCaller<T>(
   actor: PrimitiveActorContext | undefined, templateId: string, operation: Exclude<Operation, "read">,
   change: (tx: VersionReadTx, agent: Agent) => Promise<T>,
 ) {
-  return onceAllowed(actor, { kind: "list", templateId }, operation, agentTexts(templateId), change);
+  return onceAllowed(actor, { kind: "agent", templateId }, operation, agentTexts(templateId), change);
 }
 
 /**
