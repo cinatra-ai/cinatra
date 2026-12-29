@@ -29,7 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
-import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
+import { LOGO_FORM, logoProblem, MAX_LOGO_BYTES } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
@@ -164,7 +165,6 @@ export const RULE_DAYS = Object.freeze({
     "manifest.connector-access-config-invalid-json",
     "manifest.connector-access-config-scope-xor",
     "manifest.connector-missing-access-config",
-    "manifest.connector-sdk-abi-range-advisory",
     "manifest.missing",
     "manifest.sdk-abi-range-malformed",
     "manifest.webhooks-shape",
@@ -330,10 +330,20 @@ export const RULE_DAYS = Object.freeze({
     "manifest.logo-too-large",
   ],
   "2026-12-29": [
+    "install.lifecycle-script",
+    "install.machine-code",
     "connector.undeclared-skill",
+    "manifest.context-slots-invalid",
     "flow.catch-node-or-reserved-name",
+    "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
   ],
+});
+
+/** The rules for a submitted package; their names stand here, beside their day. */
+export const SUBMISSION_RULES = Object.freeze({
+  installScript: "install.lifecycle-script",
+  machineCode: "install.machine-code",
 });
 
 // ---------------------------------------------------------------------------
@@ -3594,6 +3604,21 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     }
   }
 
+  // cinatra#7023: no statement, an empty one, `*` and a value that is no text let
+  // the package run on every host (`isSdkAbiRangeSatisfied`; the loader reads
+  // only a text), so nobody learns that a new major version of the SDK breaks
+  // it. A warning, never an error: such packages install and load as before.
+  const range = cinatra.sdkAbiRange;
+  if (["agent", "connector", "skill"].includes(kind) && (typeof range !== "string" || ["", "*"].includes(range.trim()))) {
+    const major = rules.sdkAbiVersion.split(".")[0];
+    findings.push({
+      rule: "manifest.sdk-abi-range-missing",
+      file: "package.json",
+      severity: "advisory",
+      detail: `the ${kind} does not state the version of the SDK it works with: cinatra.sdkAbiRange is ${range === undefined ? "missing" : JSON.stringify(range)}, so every version takes it. Write "sdkAbiRange": "^${major}" into the cinatra block, the major version of the present SDK.`,
+    });
+  }
+
   if (kind === "artifact") {
     const extraneous = Object.keys(cinatra).filter((k) => !rules.artifactAllowedCinatraKeys.has(k));
     if (extraneous.length > 0) {
@@ -3631,14 +3656,6 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     appendAll(findings, checkConnectorManifestBorder(tree, pkg, rules));
-    if (!("sdkAbiRange" in cinatra)) {
-      findings.push({
-        rule: "manifest.connector-sdk-abi-range-advisory",
-        file: "package.json",
-        severity: "advisory",
-        detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
-      });
-    }
     if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
       findings.push({
         rule: "manifest.connector-settings-owner-advisory",
@@ -3652,6 +3669,10 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
+
+  // The context slots of a flow file (cinatra#7743): whatever the kind, because
+  // the flow loader and the install gate go by the file as well.
+  appendAll(findings, checkContextSlots(tree, pkg));
 
   // cinatra.views chat renderable-view providers (cinatra#1626, S9): CROSS-KIND
   // (the carrier kinds are extendable), so this runs regardless of kind —
@@ -3686,8 +3707,8 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // manifest.
 //
 // Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
-// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
-// answer is a hint: that function reads by patterns, so it also turns down valid files.
+// function that its picture goes through, `logoProblem` (./logo-content.mjs), and the answer
+// is a hint: a logo holds less than an SVG may, so that function also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3779,12 +3800,13 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       file: rel,
       detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
     });
-  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
-    findings.push({
+  } else {
+    const problem = logoProblem(tree.readBytes(rel));
+    if (problem !== null) findings.push({
       rule: "manifest.logo-not-shown",
       file: rel,
       severity: "advisory",
-      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. ${problem} The application shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
     });
   }
 
@@ -4938,6 +4960,23 @@ function llmRequirementsProblem(written, rules) {
     }
   }
   return undefined;
+}
+
+/**
+ * Judges the flow file that ships. A draft that is not published is no part of the
+ * package, and a file that is no JSON has findings of other rules.
+ */
+function checkContextSlots(tree, pkg) {
+  const file = "cinatra/oas.json";
+  if (!tree.exists(file) || !publishedFiles(tree, pkg).isPublished(file)) return [];
+  let oas;
+  try {
+    oas = JSON.parse(tree.readText(file));
+  } catch (err) {
+    if (!isNoJson(err, tree, file)) throw err;
+    return [];
+  }
+  return contextSlotProblemsInFlow(oas).map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
 }
 
 function checkAgentManifest(tree, pkg) {
