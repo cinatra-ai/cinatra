@@ -20,6 +20,7 @@ import "server-only";
 
 import { and, eq } from "drizzle-orm";
 import { evaluateExtensionAccess } from "@cinatra-ai/extensions/enforce-extension-access";
+import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import type {
   ConnectorUseSubject,
   HostConnectorAccessService,
@@ -46,12 +47,6 @@ import { readLiveConnectorRecord, type LiveConnectorRecord } from "@/lib/live-co
 
 type Area = Exclude<ConnectorUseSubject, { kind: "person" }>;
 
-const ORGANIZATION_ROLES: Record<string, ActorContext["orgRole"]> = {
-  owner: "org_owner",
-  admin: "org_admin",
-  member: "member",
-};
-
 /**
  * The person as they stand in the organization now, or `null` when they are
  * neither a member of it nor a platform administrator.
@@ -71,7 +66,7 @@ async function readPerson(userId: string, orgId: string): Promise<ActorContext |
     .where(eq(betterAuthUsers.id, userId))
     .limit(1);
   if (!user) return null;
-  const orgRole = ORGANIZATION_ROLES[user.organizationRole ?? ""];
+  const orgRole = mapMembershipRoleToOrgRole(user.organizationRole);
   const teamIds = (await readTeamsForUser(userId, orgId)).map(({ id }) => id);
   const actor = buildActorContext(
     { user: { id: userId, role: user.platformRoles }, session: { activeOrganizationId: orgId } },

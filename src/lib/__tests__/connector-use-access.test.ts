@@ -246,6 +246,12 @@ describe("mayUseConnector: a person", () => {
     expect(await ask(person("operator"))).toEqual({ allowed: true });
   });
 
+  it.each(["owner,admin", "admin,member"])("a membership stored with several roles (%s) counts as its highest", async (role) => {
+    state.installed = rule(["admin"]);
+    state.members = [{ userId: "member", organizationId: ORG, role }];
+    expect(await ask(person("member"))).toEqual({ allowed: true });
+  });
+
   it("someone who leaves the organization, or its administration, between two questions is refused at the second", async () => {
     state.installed = rule(["workspace"]);
     expect(await ask(person("member"))).toEqual({ allowed: true });
