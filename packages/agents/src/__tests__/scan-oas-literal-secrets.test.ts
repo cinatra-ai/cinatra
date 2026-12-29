@@ -353,6 +353,25 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     expect(detectCredentialPattern(`${jwt("redacted")} ${jwt("example")}`)).toBeNull();
   });
 
+  // The signature of a sample can hold the header mark too. The second token is
+  // short, so nothing but the search for a token finds it.
+  const short = ["ey" + "Jh", "ey" + "Jz", "x"].join(".");
+  const mark = "ey" + "J";
+  it.each([" ", "\n", ", ", '","', ") (", "/", "-", "_", ""])("finds a JSON web token behind a sample whose signature holds the header mark, with %j between them", (between) => {
+    for (const signature of [`${mark}redacted`, `${mark}example${mark}`, `redacted${mark}`, mark]) {
+      expect([signature, detectCredentialPattern(jwt(signature === mark ? `redacted ${mark}` : signature) + between + short)]).toEqual([signature, "jwt"]);
+    }
+    expect(detectCredentialPattern(jwt(`${mark}redacted`) + between + "lantern")).toBeNull();
+  });
+
+  it("finds a token behind a header mark that stands alone, and none where a part is missing", () => {
+    expect(detectCredentialPattern(`${mark} ${short}`)).toBe("jwt");
+    expect(detectCredentialPattern(`${mark}${short}`)).toBe("jwt");
+    for (const text of [`${mark}.${mark}h.x`, `a${mark}.${mark}h.x`, `${mark}h.${mark}.x`, `${mark}h.${mark}z`, `${mark}h .${mark}z.x`]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+    }
+  });
+
   // Most names here look like a key, so the placeholder itself has to be excused.
   const name = ["AS", "IA"].join("") + "PACIFICREGIONKEY";
   it.each([
@@ -398,6 +417,13 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
   });
 
   // The text comes from authors, so a long one must not stall the search.
+  it("reads a long run of header marks, and of letters without an end, at once", () => {
+    for (const text of [`${mark.repeat(200_000)}!.x.x`, `${mark}${"a".repeat(600_000)}!.x.x`, `${mark}h.`.repeat(100_000)]) {
+      const started = performance.now();
+      detectCredentialPattern(text);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
   it("reads a long run of opened placeholders at once", () => {
     for (const open of ["${A", "<A", "{{a", "{{"]) expect(detectCredentialPattern(open.repeat(200_000))).toBeNull();
   });

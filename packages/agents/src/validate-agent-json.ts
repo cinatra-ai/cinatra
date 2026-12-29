@@ -162,6 +162,14 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 const JWT_FULL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/; // anchored => linear
 const JWT_LEADING_SEGMENT_RE = /^[A-Za-z0-9_-]+/; // leading base64url run
 
+/** The base64url characters at the end of `text`. A loop, because a regex anchored
+ *  only at the end is quadratic on a long text. */
+function trailingBase64UrlRun(text: string): string {
+  let start = text.length;
+  while (start > 0 && JWT_FULL_SEGMENT_RE.test(text[start - 1]!)) start--;
+  return text.slice(start);
+}
+
 /**
  * Whether `value` contains a JWT-shaped substring
  * (`eyJ<b64url>.eyJ<b64url>.<b64url>`) that is no sample. A sample excuses only
@@ -171,12 +179,14 @@ function holdsJwt(value: string): boolean {
   if (value.indexOf("eyJ") === -1) return false;
   const parts = value.split(".");
   for (let i = 0; i + 2 < parts.length; i++) {
-    // First segment: take the leftmost `eyJ` header start, then require the
-    // rest of that inter-dot segment to be base64url with >=1 char after `eyJ`.
-    const headerIdx = parts[i].indexOf("eyJ");
+    // First segment: the base64url run that ends at the dot, from its last `eyJ`
+    // with >=1 char behind it. What stands before that is other text, for example
+    // the end of a sample, and must not decide.
+    const run = trailingBase64UrlRun(parts[i]);
+    if (run.length < 4) continue;
+    const headerIdx = run.lastIndexOf("eyJ", run.length - 4);
     if (headerIdx === -1) continue;
-    const seg0 = parts[i].slice(headerIdx);
-    if (seg0.length < 4 || !JWT_FULL_SEGMENT_RE.test(seg0)) continue;
+    const seg0 = run.slice(headerIdx);
     // Second segment must also start `eyJ` and be entirely base64url.
     const seg1 = parts[i + 1];
     if (seg1.length < 4 || !seg1.startsWith("eyJ") || !JWT_FULL_SEGMENT_RE.test(seg1)) {
