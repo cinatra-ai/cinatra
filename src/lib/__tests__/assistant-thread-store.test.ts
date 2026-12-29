@@ -1949,7 +1949,6 @@ describe("a write on a chat holds only while it is still whose it was when it wa
     ["a resume", () => setAssistantThreadPauseParticipant("t1", "cinatra", false, checked), "cinatra",
       /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) DELETE FROM "[^"]+"\."assistant_thread_pause_state" AS ps USING thread WHERE ps\.thread_id = thread\.id AND ps\.participant_id = \$4$/],
   ])("%s asks for the owner and the team in its own statement", (_what, write, value, statement) => {
-    // red-first-expect: is not a function
     renameAssistantThread("t0", "x", checked);
     runPostgresQueriesSync.mockClear();
     write();
