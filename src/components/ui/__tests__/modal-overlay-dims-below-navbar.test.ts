@@ -193,7 +193,11 @@ describe.each(MODALS)(
 
     // The host stylesheet moves two edges of a ground that covers the window. It
     // sets no position, so a ground that is not fixed would have no edges.
-    // red-first-pin: covers the window by itself, and leaves the edges to the host
+    // red-first-pin: the overlay dims the content part only — 'Dialog' covers the window by itself, and leaves the edges to the host
+    // red-first-pin: the overlay dims the content part only — 'AlertDialog' covers the window by itself, and leaves the edges to the host
+    // red-first-pin: the overlay dims the content part only — 'Sheet' covers the window by itself, and leaves the edges to the host
+    // red-first-pin: the overlay dims the content part only — 'Dialog of the SDK' covers the window by itself, and leaves the edges to the host
+    // red-first-pin: the overlay dims the content part only — 'AlertDialog of the SDK' covers the window by itself, and leaves the edges to the host
     it("covers the window by itself, and leaves the edges to the host", () => {
       expect(placementOf(drawnSlot(open, overlay))).toEqual(["fixed", "inset-0"]);
     });
