@@ -77,8 +77,11 @@ it("keeps the renderer's name and every fact of an item's header, and refuses a 
   const row = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: [header] };
   const state = { state: "pending", ...COMMON, rows: [row], decisionId: "d1", mayDecide: true };
   expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
-  for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" }]) {
-    expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [bad] }] })).toBeNull();
+  // red-first-expect: a header as it came
+  for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" },
+    { ...header, drawnBy: 7 }, { ...header, drawnBy: null }, { ...header, facts: Array.from({ length: 200 }, () => "f") },
+    { ...header, facts: [...facts.slice(0, 9), 7] }]) {
+    expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [bad] }] }), "a header as it came").toBeNull();
   }
 });
 
@@ -245,16 +248,16 @@ describe("the artifacts row (C1b)", () => {
     // pre-1 MUST-FIX 1: exactly the four own keys, as the compiler and the stored reader hold their shapes.
     ["an extra targets field", { ...ARTIFACTS_ROW, targets: [{ artifactId: "a", representationRevisionId: "r" }] }],
     ["an extra value field", { ...ARTIFACTS_ROW, value: "x" }],
-    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null }), { kind: "artifacts", label: "Proposed page" })],
-    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null })],
+    ["an inherited ref and islandSrc", Object.assign(Object.create({ ref: REF, islandSrc: null }), { kind: "artifacts", label: "Proposed page", headers: null })],
+    ["an inherited label", Object.assign(Object.create({ label: "Proposed page" }), { kind: "artifacts", ref: REF, islandSrc: null, headers: null })],
     // pre-2 MUST-FIX 1: a key with a comma joins to the same text as two keys, so a key-text comparison is not exact.
     [
       "an own \"label,ref\" key over an inherited label and ref",
-      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, "label,ref": 1 }),
+      Object.assign(Object.create({ label: "Proposed page", ref: REF }), { kind: "artifacts", islandSrc: null, headers: null, "label,ref": 1 }),
     ],
     [
       "a hidden own label beside an extra field",
-      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
+      Object.defineProperty({ kind: "artifacts", ref: REF, islandSrc: null, headers: null, targets: [] }, "label", { value: "Proposed page", enumerable: false }),
     ],
     ["an extra symbol key", { ...ARTIFACTS_ROW, [Symbol("targets")]: [] }],
   ])("refuses an artifacts row with %s", (_name, row) => {

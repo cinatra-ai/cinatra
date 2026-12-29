@@ -2125,7 +2125,15 @@ function readTargetHeadersWire(record: {
 /** Headers that carry their renderer name and all their facts themselves, read by the same rules. */
 export function readWholeTargetHeaders(raw: unknown): ReturnType<typeof readTargetHeaders> {
   if (!Array.isArray(raw)) return readTargetHeaders(raw);
-  if (raw.some((header) => typeof header !== "object" || header === null || !Array.isArray(header.facts))) return undefined;
+  // The values are checked as they came: the wire form below leaves out a name that is not one and cuts facts
+  // past the bound, so checked after it such a header would pass.
+  const whole = (header: unknown) => {
+    if (typeof header !== "object" || header === null) return false;
+    const { drawnBy, facts } = header as { drawnBy?: unknown; facts?: unknown };
+    return (drawnBy === undefined || isRendererNameText(drawnBy))
+      && Array.isArray(facts) && facts.length <= LIFECYCLE_TARGET_HEADER_FACTS_MAX;
+  };
+  if (!raw.every(whole)) return undefined;
   return readTargetHeadersWire(reviewTargetHeadersWire(raw as LifecycleTargetHeader[]));
 }
 
