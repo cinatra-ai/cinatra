@@ -866,6 +866,7 @@ export async function deleteNonFinalizedCanonicalRow(rowId: string): Promise<voi
     source: ext.source,
     packageName: ext.packageName,
     organizationId: ext.organizationId,
+    isDefault: ext.isDefault,
   });
   if (!nonFinalized) {
     throw new LifecycleTransitionError(

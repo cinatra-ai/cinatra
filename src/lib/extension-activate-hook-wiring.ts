@@ -74,9 +74,13 @@ export function wireExtensionActivateHook(): void {
   // (`superseded`/`failed`/`rolled_back`); the window reader returns `finalized`
   // whenever a finalized op exists (so the retained anchor never looks broken) and
   // otherwise the latest attempt's phase (so a mid-flight or only-ever-terminal
-  // half-install is still flagged non-finalized → rollbackable).
-  setExtensionInstallOpPhaseReader(async (packageName, orgId) => {
-    const { readLatestInstallOpPhase } = await import("@/lib/extension-install-ops");
+  // half-install is still flagged non-finalized → rollbackable). For one journal
+  // version, the versioned reader answers by the same order.
+  setExtensionInstallOpPhaseReader(async (packageName, orgId, journalVersion) => {
+    const { readInstallOpForVersion, readLatestInstallOpPhase } = await import("@/lib/extension-install-ops");
+    if (journalVersion !== undefined) {
+      return (await readInstallOpForVersion(packageName, orgId, journalVersion))?.phase ?? null;
+    }
     return (await readLatestInstallOpPhase(packageName, orgId)) ?? null;
   });
 

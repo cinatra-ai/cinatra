@@ -27,12 +27,14 @@ import "server-only";
 // so the journal read only ever TIGHTENS the decision (catches the real-integrity-
 // but-unfinalized window), never loosens it.
 
-/** Host-injected reader: the install-op journal phase for a (package, org), or
+/** Host-injected reader: the install-op journal phase for a (package, org), read
+ *  for one journal version when it is named and over all of them otherwise, or
  *  `null` when there is no journal row (or the store is unreachable). May be sync
  *  or async; the consumer awaits it. */
 export type ExtensionInstallOpPhaseReader = (
   packageName: string,
   orgId: string | null,
+  journalVersion?: string,
 ) => (string | null) | Promise<string | null>;
 
 const PHASE_READER_SLOT = Symbol.for("cinatra.extensions.installOpPhaseReader.v1");
@@ -59,11 +61,12 @@ export function setExtensionInstallOpPhaseReader(
 export async function readExtensionInstallOpPhase(
   packageName: string,
   orgId: string | null,
+  journalVersion?: string,
 ): Promise<string | null> {
   const { reader } = readerHolder();
   if (!reader) return null;
   try {
-    return await reader(packageName, orgId);
+    return await reader(packageName, orgId, journalVersion);
   } catch (err) {
     console.warn(
       `[cinatra:extensions] install-op phase reader threw for "${packageName}" ` +

@@ -1,6 +1,8 @@
 // #180 PR-2: dependency-BATCH install saga — authorize-once, ledger states,
 // inverse-order compensation (newly-installed only), grant TTL/refresh,
 // overlap guard, requires-rebuild pass-through, and the boot sweeper.
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -425,6 +427,275 @@ describe("installExtensionWithDependencies — happy path", () => {
     );
     expect(h.events).not.toContain("install:@cinatra-ai/dep-a");
     expect(res.alreadyInstalled).toEqual(["@cinatra-ai/dep-a"]);
+  });
+});
+
+// cinatra#7404: an install never changes the version of an installed extension.
+describe("installExtensionWithDependencies — the root is installed at another version", () => {
+  const REFUSAL = `${ROOT} 0.9.0 is installed.`;
+  const plan = (rootAction: "install" | "update") => [
+    member("@cinatra-ai/new-dep"),
+    member("@cinatra-ai/shared-dep", { action: "update" }),
+    member(ROOT, { action: rootAction }),
+  ];
+
+  // red-first-expect: instead of rejecting
+  it.each([false, true])("is refused before a dependency is installed or updated (authorized by the marketplace: %s)", async (gatekept) => {
+    const h = makeHarness({ gatekept, preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("install") });
+    const asked = vi.fn(async () => {
+      throw new Error(REFUSAL);
+    });
+    const rowOwnership: RowOwnership = { ownerLevel: "workspace", ownerId: null, organizationId: null };
+    await expect(
+      installExtensionWithDependencies(
+        { packageName: ROOT, version: "1.0.0", actor, rowOwnership },
+        { ...h.deps, refuseInstallOfAnotherVersion: asked },
+      ),
+    ).rejects.toThrow(REFUSAL);
+    expect(asked.mock.calls).toEqual([[{ packageName: ROOT, version: "1.0.0", actorOrgId: actor.orgId ?? null, rowOwnership }]]);
+    expect(h.events.filter((e) => /^(install|update|side-by-side|ledger|uninstall)/.test(e))).toEqual([]);
+  });
+
+  // red-first-expect: the version that is asked for
+  it("asks with the version the plan found, not with the tag of the request", async () => {
+    const h = makeHarness({ preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("install") });
+    const asked = vi.fn(async () => undefined);
+    await installExtensionWithDependencies(
+      { packageName: ROOT, version: "latest", actor },
+      { ...h.deps, plan: async (i) => ({ ...(await h.deps.plan(i)), root: { packageName: ROOT, version: "1.0.0" } }), refuseInstallOfAnotherVersion: asked },
+    );
+    expect((asked.mock.calls as unknown as [{ version: string }][]).map(([a]) => a.version), "the version that is asked for").toEqual(["1.0.0"]);
+  });
+
+  // red-first-pin: takes the lock step by step for an update of the root, so another request runs in between
+  it("takes the lock step by step for an update of the root, so another request runs in between", async () => {
+    const w = await sharedRoot(plan("update"));
+    let direct: Promise<void> | undefined;
+    const outcome = await w.install("1.0.0", (own) => ({
+      plan: async (i) => {
+        direct = w.direct();
+        return own.plan(i);
+      },
+      updateMemberPackage: async (m) => {
+        await direct;
+        w.events.push(`updates ${m.packageName}`);
+      },
+    }));
+    expect(outcome).toBe("installed");
+    expect(w.events.indexOf("direct install")).toBeGreaterThanOrEqual(0);
+    expect(w.events.indexOf("direct install")).toBeLessThan(w.events.indexOf(`updates ${ROOT}`));
+  });
+
+  // red-first-pin: is not asked for an update, which changes the version
+  it("is not asked for an update, which changes the version", async () => {
+    const h = makeHarness({ preInstalled: [ROOT, "@cinatra-ai/shared-dep"], plan: plan("update") });
+    const asked = vi.fn(async () => {
+      throw new Error(REFUSAL);
+    });
+    await installExtensionWithDependencies(
+      { packageName: ROOT, version: "1.0.0", actor, rootAction: "update" },
+      { ...h.deps, refuseInstallOfAnotherVersion: asked },
+    );
+    expect(asked).not.toHaveBeenCalled();
+    expect(h.events).toContain(`update:${ROOT}`);
+  });
+
+  /** Batches that share one installed root and run under the product's own locks. */
+  type Override = (own: InstallBatchSagaDeps) => Partial<InstallBatchSagaDeps>;
+  const sharedRoot = async (rootPlan: PlannedMember[] = plan("install")) => {
+    const { withGlobalExtensionLifecycleLock, withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    const root = { version: null as string | null };
+    const events: string[] = [];
+    // Work that a holder of the lock starts counts as the holder; another request does not.
+    const asAnotherRequest = AsyncLocalStorage.snapshot();
+    const install = (version: string, over: Override = () => ({})) => {
+      const members = rootPlan.map((m) => (m.packageName === ROOT ? { ...m, version } : m));
+      const h = makeHarness({ preInstalled: ["@cinatra-ai/shared-dep"], plan: members });
+      const refuse = async () => {
+        if (root.version !== null && root.version !== version) throw new Error(`${ROOT} ${root.version} is installed.`);
+      };
+      const deps: InstallBatchSagaDeps = {
+        ...h.deps,
+        withGlobalLifecycleLock: withGlobalExtensionLifecycleLock,
+        withPackageInstallLock: withInstallLock,
+        refuseInstallOfAnotherVersion: refuse,
+        plan: async (i) => ({ ...(await h.deps.plan(i)), root: { packageName: ROOT, version } }),
+        updateMemberPackage: async (m) => void events.push(`${version} updates ${m.packageName}`),
+        uninstallMemberRowScoped: async (m) => void events.push(`${version} takes back ${m.packageName}`),
+        installMember: async (m, a) => {
+          if (m.packageName === ROOT) {
+            await refuse();
+            root.version = version;
+          }
+          await h.deps.installMember(m, a);
+          events.push(`${version} installs ${m.packageName}`);
+        },
+      };
+      Object.assign(deps, over({ ...deps }));
+      const rootAction = rootPlan.at(-1)!.action === "update" ? ("update" as const) : ("install" as const);
+      return asAnotherRequest(() =>
+        installExtensionWithDependencies({ packageName: ROOT, version, actor, rootAction }, deps).then(
+          () => "installed",
+          (err: Error) => err.message,
+        ),
+      );
+    };
+    /** A direct install of the root at 0.9.0, as a road without a batch makes it. */
+    const direct = () =>
+      asAnotherRequest(() =>
+        withInstallLock(ROOT, async () => {
+          events.push("direct install");
+          root.version ??= "0.9.0";
+        }),
+      );
+    return { root, events, install, direct };
+  };
+
+  // red-first-expect: to be 'installed'
+  it("lets no other request install the root between the decision and the end of the batch", async () => {
+    const w = await sharedRoot();
+    let direct: Promise<void> | undefined;
+    const outcome = await w.install("1.0.0", (own) => ({
+      plan: async (i) => {
+        direct = w.direct();
+        return own.plan(i);
+      },
+    }));
+    await direct;
+    expect(outcome).toBe("installed");
+    expect(w.root.version).toBe("1.0.0");
+    expect(w.events).toEqual([
+      "1.0.0 installs @cinatra-ai/new-dep",
+      "1.0.0 updates @cinatra-ai/shared-dep",
+      `1.0.0 installs ${ROOT}`,
+      "direct install",
+    ]);
+  });
+
+  // red-first-expect: to be '@cinatra-ai/root 1.0.0 is installed.'
+  it.each([
+    ["2.0.0", `${ROOT} 1.0.0 is installed.`],
+    ["1.0.0", "installed"],
+  ])("lets a second install of the root, at %s, wait and decide on what it finds", async (second, expected) => {
+    const w = await sharedRoot();
+    let later: Promise<string> | undefined;
+    const first = await w.install("1.0.0", (own) => ({
+      installMember: async (m, a) => {
+        later ??= w.install(second);
+        // Time for the second request to go as far as it can.
+        await new Promise((r) => setTimeout(r, 20));
+        await own.installMember(m, a);
+      },
+    }));
+    expect(first).toBe("installed");
+    expect(await later).toBe(expected);
+    const work = ["installs @cinatra-ai/new-dep", "updates @cinatra-ai/shared-dep", `installs ${ROOT}`];
+    expect(w.events).toEqual([...work, ...(expected === "installed" ? work : [])].map((e) => `1.0.0 ${e}`));
+    expect(w.root.version).toBe("1.0.0");
+  });
+
+  const boom = async () => {
+    throw new Error("boom");
+  };
+  const failingRoot: Override = (own) => ({
+    installMember: async (m, a) => (m.packageName === ROOT ? boom() : own.installMember(m, a)),
+  });
+  const waysOut: [string, Override, string][] = [
+    ["a finished batch", () => ({}), "installed"],
+    ["a plan that throws", () => ({ plan: boom }), "boom"],
+    ["a refused root", () => ({ refuseInstallOfAnotherVersion: boom }), "boom"],
+    ["a member that throws, after the rollback", failingRoot, "Rolled back the dependencies this install had added (@cinatra-ai/new-dep)"],
+    ["a rollback that throws", (own) => ({ ...failingRoot(own), uninstallMemberRowScoped: boom }), "ROLLBACK INCOMPLETE"],
+    ["a runtime reload that throws", () => ({ triggerAgentRuntimeReload: boom, agentRuntimeNotLoaded: boom }), "installed"],
+  ];
+  // red-first-pin: frees the lock after a finished batch
+  // red-first-pin: frees the lock after a plan that throws
+  // red-first-pin: frees the lock after a member that throws, after the rollback
+  // red-first-pin: frees the lock after a rollback that throws
+  // red-first-pin: frees the lock after a runtime reload that throws
+  it.each(waysOut)("frees the lock after %s", async (_what, over, expected) => {
+    const w = await sharedRoot([member("@cinatra-ai/new-dep"), member(ROOT, { typeId: "agent" })]);
+    expect(await w.install("1.0.0", over)).toContain(expected);
+    await w.direct();
+    expect(w.events.at(-1)).toBe("direct install");
+  });
+
+  // red-first-pin: reloads the runtime after the lock, so a request that waits for it can run
+  it("reloads the runtime after the lock, so a request that waits for it can run", async () => {
+    const w = await sharedRoot([member("@cinatra-ai/new-dep"), member(ROOT, { typeId: "agent" })]);
+    let direct: Promise<void> | undefined;
+    const outcome = await w.install("1.0.0", () => ({
+      triggerAgentRuntimeReload: async () => {
+        await direct;
+        w.events.push("reload");
+        return { ok: true as const, report: EMPTY_RELOAD_REPORT };
+      },
+      installMember: async () => {
+        direct ??= w.direct();
+      },
+    }));
+    expect(outcome).toBe("installed");
+    expect(w.events).toEqual(["direct install", "reload"]);
+  });
+
+  // red-first-expect: is not a function
+  it("asks the installed rows of the place the install goes to", async () => {
+    vi.resetModules();
+    const place = { organizationId: null, ownerLevel: "workspace" };
+    const row = { ...place, id: "r1", packageName: ROOT, status: "active", version: "0.9.0", source: { type: "verdaccio", version: "0.9.0", integrity: "sha512-real" } };
+    vi.doMock("@cinatra-ai/extensions/canonical-store", () => ({ readInstalledExtensionsByPackageName: async () => [row] }));
+    try {
+      const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
+      const { refuseInstallOfAnotherVersion: ask } = await makeDefaultInstallBatchSagaDeps();
+      const root = { packageName: ROOT, version: "1.0.0", actorOrgId: "org-1" };
+      const at = (ownerLevel: RowOwnership["ownerLevel"]) => ({ ...root, rowOwnership: { ownerLevel, ownerId: null, organizationId: null } });
+      await expect(ask!(at("workspace"))).rejects.toThrow(REFUSAL);
+      await expect(ask!(root)).resolves.toBeUndefined();
+      // No installed row belongs to a project: the install goes to the caller's organization.
+      await expect(ask!(at("project"))).resolves.toBeUndefined();
+    } finally {
+      vi.doUnmock("@cinatra-ai/extensions/canonical-store");
+      vi.resetModules();
+    }
+  });
+
+  // red-first-expect: expected 'still running' to contain
+  // The last one of the group: a batch that never ends would keep the lock from the next.
+  it("rolls back and frees the lock when the registry takes too long", async () => {
+    const { createServer } = await import("node:http");
+    // The real client: the root suite puts a stub in the place of the package.
+    const { fetchExtensionTarballBytes } = await import("../../../packages/registries/src/verdaccio/client");
+    // Package data that never ends: a few bytes keep coming.
+    const server = createServer((_req, res) => {
+      res.write(" ");
+      const trickle = setInterval(() => res.write(" "), 20);
+      res.on("close", () => clearInterval(trickle));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    const registryUrl = `http://localhost:${(server.address() as { port: number }).port}/`;
+    const limit = AbortSignal.timeout.bind(AbortSignal);
+    const short = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => limit(300));
+    try {
+      const w = await sharedRoot([member("@cinatra-ai/new-dep"), member(ROOT)]);
+      const run = w.install("1.0.0", (own) => ({
+        installMember: async (m, a) => {
+          if (m.packageName !== ROOT) return own.installMember(m, a);
+          await fetchExtensionTarballBytes(
+            { packageName: ROOT, packageVersion: m.version },
+            { registryUrl, packageScope: "@cinatra-ai", token: null, uiUrl: null },
+          );
+        },
+      }));
+      const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 3_000))]);
+      expect(outcome).toContain(`The registry took too long: reading ${ROOT}@1.0.0 did not finish within 5 minutes.`);
+      expect(outcome).toContain("Rolled back the dependencies this install had added (@cinatra-ai/new-dep)");
+      await w.direct();
+      expect(w.events).toEqual(["1.0.0 installs @cinatra-ai/new-dep", "1.0.0 takes back @cinatra-ai/new-dep", "direct install"]);
+    } finally {
+      short.mockRestore();
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

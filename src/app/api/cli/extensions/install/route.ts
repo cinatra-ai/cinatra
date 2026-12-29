@@ -11,10 +11,10 @@
 // caller and the shape of the input, and answers with the batch's own result or
 // message. It does not tell kinds of failure apart by status.
 //
-// LIMIT (as on every road that asks the batch for an install, not an update):
-// for a package already live at another version, the dispatcher does not run the
-// store pipeline for the requested one. Changing a version is an update, which
-// this route does not offer.
+// LIMIT (as on every road that asks the batch for an install, not an update): a
+// package already live at another version is refused, and the message names the
+// installed version. Changing a version is an update, which this route does not
+// offer.
 //
 // AUTH: PLATFORM-ADMIN ONLY via `authorizeCliRequest`, with the scope
 // `cli:extensions:write` for a remote Bearer. A cross-origin browser request is
