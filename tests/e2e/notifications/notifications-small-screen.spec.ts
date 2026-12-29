@@ -62,7 +62,7 @@ async function expectCardFits(card: Locator, width: number) {
   const actions = actionsOf(card);
   await expect(actions).toBeVisible();
   await expectInside(box, actions, "the actions");
-  await expectInside(box, actions.locator("button, a, input:not([type=hidden]), textarea, span"), "action");
+  await expectInside(box, actions.locator("*:visible"), "part of the actions");
   return box;
 }
 
