@@ -908,6 +908,14 @@ vi.mock("@/lib/database", async (importOriginal) => {
   };
   return new Proxy(stand, { has: () => true });
 });
+// A settings change goes to the settings of the stand-in above.
+vi.mock("@/lib/connector-config-update", async () => {
+  const { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } = await import("@/lib/database");
+  return {
+    updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) =>
+      writeConnectorConfigToDatabase(id, change(readConnectorConfigFromDatabase(id, {}))),
+  };
+});
 // The root suite aliases the bare barrel to a stub; the lookup's derivation is
 // the real one (the same function registration derives the id with), and so is
 // the contained file read the shell tool of a step's skill reads with (cinatra#5560).

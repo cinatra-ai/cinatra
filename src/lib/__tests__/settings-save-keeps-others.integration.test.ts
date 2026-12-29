@@ -18,11 +18,15 @@ vi.mock("@/lib/postgres-schema-init", async (original) => ({
   ensurePostgresSchema: () => {},
 }));
 
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+
 import { isRegistrationClosed, isSingleOrgMode, setRegistrationClosed, setSingleOrgMode } from "@/lib/authz/instance-mode";
 import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { postgresSchema } from "@/lib/postgres-config";
+import { createMcpServerMount } from "../../../packages/mcp-server/src/index";
+import { setMcpPublicBaseUrl, writeLlmMcpCredentials } from "../../../packages/mcp-server/src/llm-credentials";
 
 const ROW = "instance_identity";
 
@@ -47,8 +51,8 @@ let client: Client | undefined;
 let made = false;
 
 /** The stored value, read past every cache. */
-async function stored(): Promise<unknown> {
-  const { rows } = await client!.query(`SELECT value FROM "${scratch.schema}"."metadata" WHERE key = $1`, [`connector_config:${ROW}`]);
+async function stored(row = ROW): Promise<unknown> {
+  const { rows } = await client!.query(`SELECT value FROM "${scratch.schema}"."metadata" WHERE key = $1`, [`connector_config:${row}`]);
   return rows.length === 0 ? null : JSON.parse(rows[0].value);
 }
 
@@ -98,6 +102,90 @@ describe("settings that share one stored row", () => {
 
     expect(await b(switches)).toEqual({ closed: to, single: to });
     expect(await stored()).toEqual({ closedRegistration: to, singleOrg: to });
+  });
+});
+
+describe("access settings that share one stored row", () => {
+  const access = (name: string) => ({ clientId: `${name}-id`, clientSecret: `${name}-secret`, clientName: name, scope: "mcp:connect" });
+  const providers = async () => ((await stored("llm_mcp_access")) as { providers: unknown }).providers;
+
+  /** Two processes that have both read the row as it is now. */
+  async function twoReaders(row: string) {
+    const both = [newProcess(), newProcess()];
+    for (const one of both) await one(() => readConnectorConfigFromDatabase(row, null));
+    return both;
+  }
+
+  it("granting access to one provider keeps the access of the others", async () => {
+    writeLlmMcpCredentials("first", access("first"));
+    const [a, b] = await twoReaders("llm_mcp_access");
+    await a(() => writeLlmMcpCredentials("second", access("second")));
+    await b(() => writeLlmMcpCredentials("third", access("third")));
+    expect(await providers()).toEqual({ first: access("first"), second: access("second"), third: access("third") });
+  });
+
+  it("saving access for one provider keeps what is stored for the others", async () => {
+    writeLlmMcpCredentials("first", access("first"));
+    const [a, b] = await twoReaders("llm_mcp_access");
+    await a(() => writeLlmMcpCredentials("second", access("second")));
+    await b(() => writeLlmMcpCredentials("first", null));
+    expect(await providers()).toEqual({ second: access("second") });
+  });
+
+  describe("the public address and the client of the instance", () => {
+    const client = (secret: string) => ({
+      clientId: "app",
+      clientSecret: secret,
+      clientName: "App",
+      scope: "mcp:connect",
+      tokenEndpointAuthMethod: "client_secret_basic",
+      grantTypes: ["client_credentials"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      managedBy: "manual",
+    });
+    /** Saves a new client the way the page does; the authorization server answers with `secret`. */
+    async function saveClient(secret: string, meanwhile?: () => unknown) {
+      const answer = { client_id: "app", client_name: "App", client_secret: secret, scope: "mcp:connect" };
+      vi.stubGlobal("fetch", async () => {
+        await meanwhile?.();
+        return Response.json(answer);
+      });
+      const mount = createMcpServerMount({
+        auth: { api: { getOAuthClients: async () => [] } } as never,
+        getSession: async () => ({ user: { id: "u", role: "admin" } }) as never,
+        readSettings: () => readConnectorConfigFromDatabase("mcp_server", {}),
+        updateSettings: (change) => updateConnectorConfigInDatabase("mcp_server", change),
+      });
+      try {
+        expect((await mount.SelfClientHandlers.POST(new Request("https://app.example/x", { method: "POST" }))).status).toBe(303);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    const both = { publicBaseUrl: "https://new.example", selfClient: { clientId: "app", clientSecret: "new" } };
+
+    it("saving the address keeps the client", async () => {
+      writeConnectorConfigToDatabase("mcp_server", { publicBaseUrl: "https://old.example", publicBaseUrlSource: "manual", selfClient: client("old") });
+      const [a, b] = await twoReaders("mcp_server");
+      await a(() => saveClient("new"));
+      await b(() => setMcpPublicBaseUrl("https://new.example"));
+      expect(await stored("mcp_server")).toMatchObject(both);
+    });
+
+    it("saving the client keeps the address", async () => {
+      writeConnectorConfigToDatabase("mcp_server", { publicBaseUrl: "https://old.example", publicBaseUrlSource: "manual", selfClient: client("old") });
+      const [a, b] = await twoReaders("mcp_server");
+      await b(() => saveClient("new", () => a(() => setMcpPublicBaseUrl("https://new.example"))));
+      expect(await stored("mcp_server")).toMatchObject(both);
+    });
+
+    it("an address that is refused changes nothing", async () => {
+      const before = { publicBaseUrl: "https://old.example", publicBaseUrlSource: "manual", selfClient: client("old") };
+      writeConnectorConfigToDatabase("mcp_server", before);
+      expect(() => setMcpPublicBaseUrl("https://new.example/path")).toThrow();
+      expect(await stored("mcp_server")).toEqual(before);
+    });
   });
 });
 

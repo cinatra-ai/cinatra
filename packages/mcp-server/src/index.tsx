@@ -100,7 +100,8 @@ export type CreateMcpServerMountOptions = {
   serverVersion?: string;
   serverInstructions?: string;
   serverExperimental?: Record<string, object>;
-  writeSettings?: (settings: McpServerSettings) => Promise<void> | void;
+  /** Applies `change` to the settings as they are stored at that moment, and stores the result. */
+  updateSettings?: (change: (stored: Partial<McpServerSettings>) => McpServerSettings) => Promise<void> | void;
   /**
    * Returns the list of LLM provider IDs that have MCP credentials configured
    * (e.g. ["openai", "anthropic"]). Used to populate the provider selector on
@@ -1189,18 +1190,18 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
   }
 
   async function writeMountedSettings(value: Partial<McpServerSettings>) {
-    const nextSettings = normalizeMcpServerSettings({
-      ...(await readMountedSettings()),
-      ...value,
-      updatedAt: new Date().toISOString(),
-    });
-    await options.writeSettings?.(nextSettings);
+    await options.updateSettings?.((stored) =>
+      normalizeMcpServerSettings({
+        ...normalizeMcpServerSettings(stored),
+        ...value,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
     try {
       revalidatePath(adminBasePath);
     } catch {
       // revalidatePath is a no-op outside a Next.js request context.
     }
-    return nextSettings;
   }
 
   async function deleteOAuthClientById(_request: Request, clientId: string) {
