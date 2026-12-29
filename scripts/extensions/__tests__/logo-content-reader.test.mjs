@@ -46,7 +46,12 @@ const ACCEPTED = [
 ];
 
 /** Chromium draws no file that holds one of these for a prefix, although it is valid XML (tried by hand: no test here opens a browser). */
-const NO_ADDRESS = ["made up", "http://made.example/ ", "http://é.example/", "http://made.example/{x}", "[x]", "a|b", "http://made.example/%zz", "http://made.example:port/", "a#b#c"];
+const NO_ADDRESS = ["made up", "http://made.example/ ", "http://é.example/", "http://made.example/{x}", "[x]", "a|b", "http://made.example/%zz", "http://made.example:port/", "http://made.example:/", "http://made.example:2147483648/", "urn:made|up", "1:2", "a#b#c"];
+/** Chromium draws a file with each of these (tried by hand as well). */
+const ADDRESSES = [
+  "https://made.example/ns#icons/v1", "https://made.example/ns#a?b", "https://made.example#", "https://made.example:8080/ns", "https://made.example:999999999/", "https://made.example/ns?v=1", "https://made.example?v=1/2?3",
+  "https://made.example/ns?a=1&amp;b=2#c", "https://made.example/a%2Fb?c%20d#e%2F", "urn:made:up", "urn:uuid:12-34", "tag:made.example,2026:up", "x-made:a/b?c#d", "http://made_up.example",
+];
 const REFUSED = [
   ["a file that is cut off inside a tag", `<svg xmlns="${SVG}"><path d="M0 0h8v8z"`, "Line 1: the tag <path> is not written correctly"],
   ["a file that is cut off after a tag", `<svg xmlns="${SVG}">\n<g>${PATH}`, "Line 2: <g> has no end tag"],
@@ -147,6 +152,12 @@ describe("the strict pass", () => {
   it.each(ACCEPTED)("accepts %s and changes nothing but the white space around it", (_, text) => {
     expect(isSvg(text)).toBe(true);
     expect(content.sanitizeSvgToDataUri(`\uFEFF${text}\n`)).toBe(`data:image/svg+xml;base64,${Buffer.from(text).toString("base64")}`);
+    expect(problem(text)).toBeNull();
+  });
+
+  it.each(ADDRESSES)("a second namespace may have the address %s", (address) => {
+    const text = svg(PATH, ` xmlns:made="${address}"`);
+    expect(isSvg(text)).toBe(true);
     expect(problem(text)).toBeNull();
   });
 
