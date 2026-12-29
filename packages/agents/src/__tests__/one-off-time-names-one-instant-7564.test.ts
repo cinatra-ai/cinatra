@@ -156,6 +156,9 @@ describe("near a clock change", () => {
     expect(installIntentFor({ kind: "scheduled", runAt: clock, timezone })?.scheduledAt?.toISOString()).toBe(iso);
     expect(await schedule(clock, timezone)).toMatchObject({ ok: true });
     await expectScheduled(iso);
+    // It can be proposed until the first one, and no longer.
+    vi.setSystemTime(Date.parse(iso) - 1);
+    expect(await propose(clock, timezone)).toEqual({ ok: true, token: expect.any(String), expiresAt: expect.any(Number) });
     vi.setSystemTime(Date.parse(iso));
     expect(await propose(clock, timezone)).toEqual({ ok: false, reason: "past_time" });
   });
