@@ -6914,6 +6914,7 @@ export const KNOWN_RULES = new Set([
   "hand-catalog-reader-in-core",
   // cinatra#8164: roles and finding sources made of the words of a package's name.
   "role-named-after-pack",
+  "role-value-named-after-pack",
   // cinatra#5357, stage 2.
   "vendor-short-name-in-core-table",
   "vendor-short-name-in-core-job",

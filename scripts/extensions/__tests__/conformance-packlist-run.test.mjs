@@ -116,7 +116,7 @@ describe("the packlist run's time limit (cinatra#6387)", () => {
     () => {
       fakeNpm({ ships: ["package.json"], sleepMs: 6_000 });
       const pkg = { name: "made-up", version: "1.0.0", files: ["assets"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
-      const dir = pkgFolder({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg></svg>" });
+      const dir = pkgFolder({ "package.json": JSON.stringify(pkg), "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>' });
 
       const started = Date.now();
       const result = resolvePacklist(dir, { timeoutMs: 300 });
@@ -193,7 +193,7 @@ describe("a package whose tree the dry run would load from outside its folder (c
     it(`${name}: the run is not started and the logo rule falls back to the files list`, () => {
       const npm = fakeNpm({ ships: ["package.json"] });
       const pkg = { name: "made-up", version: "1.0.0", files: ["assets"], ...fields, cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
-      const dir = pkgFolder({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg></svg>" });
+      const dir = pkgFolder({ "package.json": JSON.stringify(pkg), "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>' });
       const result = resolvePacklist(dir);
       expect(result.files).toBeNull();
       expect(result.error).toMatch(/not started/);
@@ -236,12 +236,12 @@ describe("checkManifest's unusedRules option (cinatra#6387)", () => {
   const fixtures = {
     "a logo that ships": {
       pkg: { name: "made-up", version: "1.0.0", files: ["assets"], cinatra: { sdkAbiRange: "^2", kind: "skill", logo: "./assets/logo.svg" } },
-      files: { "assets/logo.svg": "<svg></svg>" },
+      files: { "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>' },
       ships: ["package.json", "assets/logo.svg"],
     },
     "a logo that does not ship": {
       pkg: { name: "made-up", version: "1.0.0", files: ["src"], cinatra: { sdkAbiRange: "^2", kind: "skill", logo: "./assets/logo.svg" } },
-      files: { "assets/logo.svg": "<svg></svg>", "src/index.js": "" },
+      files: { "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>', "src/index.js": "" },
       ships: ["package.json", "src/index.js"],
     },
     "an agent": {

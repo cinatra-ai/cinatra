@@ -2745,6 +2745,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         },
         logLabel: body.agent_id ?? "wayflow",
         actorContext: bridgeActorContext,
+        // cinatra#7169: an outside server that the agent names is used for the
+        // person and the organization of the run, which the actor above does
+        // not name. A call without a verified run names nobody.
+        connectionCall: {
+          userId: runForPorts?.runBy ?? null,
+          organizationId: runForPorts?.orgId ?? null,
+          runId: runForPorts?.id,
+          authSource: "agent",
+        },
         telemetryRequestedProvider: dispatch.requestedProvider,
         telemetryEffectiveProvider,
         ...(cinatraMcpToolOverride ? { cinatraMcpToolOverride } : {}),
