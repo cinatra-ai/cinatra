@@ -4736,6 +4736,8 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
       // the default pack draws Geist for headings and text, the retro pack draws
       // Archivo headings over Inter text. The expectation names the face of the
       // page's own pack, so the default pack never expects a retro face.
+      // The weight too: the default pack draws the heading of a Help section at
+      // 500, the retro pack at 600.
       const retro = document.documentElement.dataset.theme === "retro";
       const sections = [...body.querySelectorAll('[data-testid="help-section"]')].map((section) => {
         const heading = section.querySelector("h3")!;
@@ -4743,7 +4745,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         const h = getComputedStyle(heading), p = getComputedStyle(paragraph);
         return { heading: { size: h.fontSize, line: h.lineHeight, weight: h.fontWeight, family: h.fontFamily.split(",")[0], color: h.color }, paragraph: { size: p.fontSize, line: p.lineHeight, family: p.fontFamily.split(",")[0], color: p.color, margin: p.margin }, gap: paragraph.getBoundingClientRect().top - heading.getBoundingClientRect().bottom };
       });
-      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", retro ? "var(--font-archivo)" : "var(--font-geist)").split(",")[0], bodyFamily: resolve("fontFamily", retro ? "var(--font-inter)" : "var(--font-geist)").split(",")[0] };
+      return { maxWidth: css.maxWidth, gap: css.rowGap, display: css.display, direction: css.flexDirection, background: css.backgroundColor, shadow: css.boxShadow, border: [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth], padding: css.padding, leftDelta: rect.left - rowRect.left, belowTabs: rect.top - rowRect.bottom, width: rect.width, rowWidth: rowRect.width, sections, ink: resolve("color", "var(--ink)"), muted: resolve("color", "var(--muted-foreground)"), headingFamily: resolve("fontFamily", retro ? "var(--font-archivo)" : "var(--font-geist)").split(",")[0], bodyFamily: resolve("fontFamily", retro ? "var(--font-inter)" : "var(--font-geist)").split(",")[0], headingWeight: retro ? "600" : "500" };
     });
     expect(readings.maxWidth).toBe("576px");
     expect(readings.width).toBeCloseTo(Math.min(576, readings.rowWidth), 0);
@@ -4754,7 +4756,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
     expect(readings.background).toBe("rgba(0, 0, 0, 0)"); expect(readings.shadow).toBe("none");
     expect(readings.border).toEqual(["0px", "0px", "0px", "0px"]); expect(readings.padding).toBe("0px");
     for (const section of readings.sections) {
-      expect(section.heading).toEqual({ size: "14px", line: "20px", weight: "600", family: readings.headingFamily, color: readings.ink });
+      expect(section.heading).toEqual({ size: "14px", line: "20px", weight: readings.headingWeight, family: readings.headingFamily, color: readings.ink });
       expect(section.paragraph).toEqual({ size: "14px", line: "24px", family: readings.bodyFamily, color: readings.muted, margin: "0px" });
       expect(section.gap).toBeCloseTo(4, 1);
     }
