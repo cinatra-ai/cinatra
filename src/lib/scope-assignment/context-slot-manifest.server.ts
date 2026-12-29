@@ -12,7 +12,7 @@ import "server-only";
 //
 // A slot id declared twice is ambiguous (the context routes refuse it as
 // `slot_ambiguous`), so neither copy is offered and neither can be written.
-// An unreadable manifest is an outage, not an empty manifest: the caller is
+// An unreadable manifest, or one whose slot list is wrong, is an outage, not an empty manifest: the caller is
 // told which, so the pane can say "could not be read" instead of the honest
 // "declares no slots" empty state.
 // ---------------------------------------------------------------------------
@@ -52,7 +52,13 @@ export async function readTrustedContextSlots(
   const { readAgentContextSlotsFromOas } = await import(
     "@cinatra-ai/extensions/agent-context-slots-reader"
   );
-  const declared = readAgentContextSlotsFromOas(oas);
+  let declared: AgentContextSlot[];
+  try {
+    declared = readAgentContextSlotsFromOas(oas);
+  } catch (err) {
+    console.error(`[scope-assignment] ${packageName}: ${err instanceof Error ? err.message : String(err)}`);
+    return { ok: false, reason: "manifest-unreadable" };
+  }
   const counts = new Map<string, number>();
   for (const slot of declared) counts.set(slot.slotId, (counts.get(slot.slotId) ?? 0) + 1);
   return { ok: true, slots: declared.filter((slot) => counts.get(slot.slotId) === 1) };
