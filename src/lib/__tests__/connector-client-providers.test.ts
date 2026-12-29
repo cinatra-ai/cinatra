@@ -19,7 +19,6 @@ import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/des
 import {
   resolveWordPressInstanceAdmin,
   requireWordPressInstanceAdmin,
-  requireWordPressContentClient,
   resolveDrupalInstanceAdmin,
   requireDrupalInstanceAdmin,
   resolveLinkedInConnectionClient,
@@ -123,9 +122,6 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
     expect(() => requireWordPressInstanceAdmin()).toThrow(
       /wordpress-mcp" unavailable[\s\S]*wordpress-mcp-connector/,
     );
-    expect(() => requireWordPressContentClient()).toThrow(
-      /wordpress-content" unavailable[\s\S]*wordpress-mcp-connector/,
-    );
     expect(() => requireDrupalInstanceAdmin()).toThrow(
       /drupal-mcp" unavailable[\s\S]*drupal-mcp-connector/,
     );
@@ -150,10 +146,6 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
   });
 
   it("resolves each connector-registered client once published under the owning package", () => {
-    registerCapabilityProvider("@cinatra-ai/host:wordpress-content", {
-      packageName: OWNERS.wordpress,
-      impl: wordpressContentImpl,
-    });
     registerCapabilityProvider("@cinatra-ai/host:drupal-mcp", {
       packageName: OWNERS.drupal,
       impl: drupalAdminImpl,
@@ -167,7 +159,6 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
       impl: youtubeImpl,
     });
 
-    expect(requireWordPressContentClient()).toBe(wordpressContentImpl);
     expect(resolveDrupalInstanceAdmin()).toBe(drupalAdminImpl);
     expect(requireDrupalInstanceAdmin()).toBe(drupalAdminImpl);
     expect(resolveGitHubConnectionClient()).toBe(githubImpl);
