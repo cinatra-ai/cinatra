@@ -1,5 +1,6 @@
 import "server-only";
 
+import { getActorContext } from "@cinatra-ai/llm/actor-context";
 import { createHash } from "node:crypto";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import {
@@ -1183,7 +1184,6 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
 
 /** The person and the organization of the actor frame this call runs in. */
 async function callOfActorFrame(): Promise<ConnectionCall> {
-  const { getActorContext } = await import("@cinatra-ai/llm");
   const { connectionSubjectUserId } = await import("@/lib/connection-use-gate");
   const actor = getActorContext();
   return {
