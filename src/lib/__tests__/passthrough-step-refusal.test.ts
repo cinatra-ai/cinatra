@@ -25,6 +25,9 @@ describe("passthrough step failure text", () => {
     ["passthrough_step_argument_unreadable", "The flow writes an argument of this call in a form the host cannot compare with what the person released."],
     ["passthrough_step_argument_not_released", "An argument of this call is not what the person released."],
     ["passthrough_step_argument_not_shown", "An argument of this call was not shown to the person who released it."],
+    ["passthrough_step_answer_not_recorded", "An argument of this call is not what the agent's model step answered in this run."],
+    ["passthrough_step_answer_not_sent", "No person sent this answer on, so it is not filed."],
+    ["passthrough_step_answer_already_filed", "This answer was already filed. A person must send a new one."],
     ["passthrough_step_not_authorized", "The person this run works for may not call this tool here."],
     ["action_executed_source_missing_or_stale", "The run has stopped, or it no longer runs the flow this step belongs to."],
     ["action_run_source_stale", "The run has stopped, or it no longer runs the flow this step belongs to."],
@@ -32,7 +35,6 @@ describe("passthrough step failure text", () => {
     ["action_release_on_earlier_reviews", "This release rests on a review of an earlier run, so a flow step cannot write with it."],
   ])("reads the host sentence for %s", (code, sentence) => {
     expect(passthroughStepRefusalText(code)).toBe(sentence);
-    // red-first-expect: is not a function
     expect(readPassthroughStepRefusal(prefix + JSON.stringify({ error: sentence, code }))).toEqual({ code, sentence });
   });
 
@@ -56,7 +58,6 @@ describe("passthrough step failure text", () => {
     ["words after", failure + " after"],
     ["a line break after", failure + "\n"],
   ])("leaves a text with %s unchanged", (_what, text) => {
-    // red-first-expect: is not a function
     expect(readPassthroughStepRefusal(text)).toBeNull();
   });
 });

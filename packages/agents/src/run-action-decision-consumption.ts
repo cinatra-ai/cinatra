@@ -230,21 +230,12 @@ function readDecisionNode(source: string, stepId: string): string {
   return ancestor.nodeId;
 }
 
-/**
- * The call's own decision, read and checked inside the caller's guarded transaction: the run still runs under the
- * proof's attempt, context and bound source; the proof's step declares the tool; the decision node is the step's
- * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
- * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
- * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
- * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. With
- * `passthroughStep` (cinatra#3745) the step declares the tool by its own call instead of a tool list, and must be the
- * publishing node itself (`passthrough_step_not_publishing`). One function for the consumption and for the two reads
- * below (cinatra#4860, cinatra#3745), so they never differ.
- */
-async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
-  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
-  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
-  const { orgId, runId, proof: p, toolName, bound } = input;
+/** The run and its bound policy, both locked, when they are still the ones the proof was signed for: the run runs under
+ * the proof's attempt and context, inside the attempt's deadline, and is bound to the proof's source. Refuses
+ * `action_run_source_stale` otherwise. */
+export async function lockCurrentRunSource(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  proof: VerifiedExecutedRunSource }) {
+  const { orgId, runId, proof: p } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
   // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
   // clock that wrote the deadline): a call made after it finds no run and uses nothing up.
@@ -264,6 +255,25 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
   if (policy.contextId !== p.contextId || policy.sourceSha256 !== p.sourceSha256 ||
       policy.executedSourceSha256 !== p.executedSourceSha256 ||
       policy.declarationSourceSha256 !== p.declarationSourceSha256) refuse("action_run_source_stale");
+  return { run: run!, policy };
+}
+
+/**
+ * The call's own decision, read and checked inside the caller's guarded transaction: the run still runs under the
+ * proof's attempt, context and bound source; the proof's step declares the tool; the decision node is the step's
+ * top-level publishing ancestor; the decision is the one the call names (`bound`), else the node's only one, in the run's
+ * current attempt; it reads released, names the person who decided it and belongs to the run's organization. The rows
+ * read are locked in the order run, binding, decision. Throws the refusals `consumeRunActionDecision` documents for these
+ * checks, and refuses with `action_run_source_stale` once the run's attempt is past its deadline. With
+ * `passthroughStep` (cinatra#3745) the step declares the tool by its own call instead of a tool list, and must be the
+ * publishing node itself (`passthrough_step_not_publishing`). One function for the consumption and for the two reads
+ * below (cinatra#4860, cinatra#3745), so they never differ.
+ */
+async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; runId: string;
+  proof: VerifiedExecutedRunSource; toolName: string; bound: string | undefined; passthroughStep?: boolean }):
+  Promise<{ decision: PublishDecisionRow; decisionNodeId: string; runGeneration: number; source: string }> {
+  const { orgId, runId, proof: p, toolName, bound } = input;
+  const { run, policy } = await lockCurrentRunSource(tx, { orgId, runId, proof: p });
   const reading = assertRunStepToolAllowed({ policy, contextId: p.contextId,
     executedSourceSha256: p.executedSourceSha256, stepId: p.stepId, toolName });
   if (input.passthroughStep === true) assertPassthroughStepTool(policy.source, p.stepId, toolName);
@@ -308,7 +318,33 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
       !Number.isFinite(decision.decidedAt.getTime()) || !fieldValid(decision.id)) {
     refuse("action_person_decision_invalid");
   }
-  return { decision, decisionNodeId, runGeneration: run!.resetGeneration ?? 0, source: policy.source };
+  return { decision, decisionNodeId, runGeneration: run.resetGeneration ?? 0, source: policy.source };
+}
+
+/**
+ * The single use of a person's send on a paused step (cinatra#6472), as the SQL that writes it. Unlike a released
+ * decision it is used up in the statement that saves what the person sent (`createAgentCreationRequest`), so a refusal
+ * before the save leaves it unused. It writes nothing, and the save then saves nothing, when the send was used before or
+ * the run no longer runs the attempt the person was asked in. The row's primary key is the fence between two uses.
+ * `first` is the number of the statement's next free parameter.
+ */
+export function usedSendSql(use: { gateId: string; runId: string; orgId: string; taskId: string; stepId: string;
+  executionAttemptId: string; toolIdentity: Record<string, unknown>; executedSourceSha256: string }):
+  (schema: string, first: number) => { text: string; values: string[] } {
+  return (schema, first) => {
+    const p = (offset: number) => `$${first + offset}::text`;
+    return {
+      text: `INSERT INTO "${schema}"."artifact_review_action_consumptions"
+  (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
+SELECT ${p(0)}, run.id, run.org_id, ${p(1)}, ${p(2)}::jsonb, ${p(3)} FROM "${schema}"."agent_runs" AS run
+WHERE run.id = ${p(4)} AND run.org_id = ${p(5)} AND run.status = 'running' AND run.a2a_task_id = ${p(6)}
+  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)} AND run.execution_deadline_at > now()
+FOR UPDATE
+ON CONFLICT DO NOTHING RETURNING gate_id`,
+      values: [use.gateId, use.stepId, JSON.stringify(use.toolIdentity), use.executedSourceSha256, use.runId, use.orgId,
+        use.taskId, use.executionAttemptId],
+    };
+  };
 }
 
 /**
@@ -825,7 +861,7 @@ export async function readReviewedStepArguments(input: { orgId: string; runId: s
 const FILED_ANSWER_TOOL = "agent_creation_request_propose";
 
 /** A digest of an answer's value. JSON is compared as a value: the flow service hands an object on as its JSON text. */
-function answerDigest(value: unknown): string {
+export function answerDigest(value: unknown): string {
   let read: unknown = value;
   if (typeof value === "string") {
     try { read = JSON.parse(value); } catch { read = value; }

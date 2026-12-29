@@ -74,6 +74,7 @@ vi.mock("@cinatra-ai/agents", () => ({
   },
   readAgentRunById: h.readAgentRunById,
   readAgentRunByContextId: h.readAgentRunByContextId,
+  checkAuthorRunProposal: async () => ({ ok: true, draft: {} }),
   fileAuthorRunProposal: async (input: Record<string, unknown>) => {
     h.filed.push(input);
     return { ok: true, result: { requestId: "req-1", status: "proposed", packageName: "@example-org/x-agent" } };
@@ -85,6 +86,8 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
+  // No person sent an answer on in these runs (cinatra#6472).
+  provePersonSentAnswer: async () => { throw new h.RunStepToolPolicyRefusal("passthrough_step_answer_not_sent"); },
   // The store's consumption as the guarded action calls it: one use of a decision, a refusal that uses nothing.
   consumeRunActionDecision: async (input: Record<string, unknown>) => {
     h.consumed.push(input);
@@ -421,7 +424,6 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(allowed.filter((name) => !rows.has(name))).toEqual([]);
   });
 
-  // red-first-expect: expected 200 to be greater than or equal to 500
   it("cinatra#6473: under a publishing step's release, a call whose registration cannot be read runs nothing and leaves the release unused", async () => {
     h.registrationsFail = true;
     const res = await call(SEND, "gate-task-1");
@@ -431,11 +433,11 @@ describe("a sending call on the passthrough uses up its released decision once",
     expect(h.sends).toHaveLength(0);
   });
 
-  it("cinatra#6322: the author run's proposal files nothing when no publishing step governs the call", async () => {
+  it("cinatra#6322: the author run's proposal files nothing without a release and without the person's send", async () => {
     h.claimedDecision = null;
     const res = await call(PROPOSE, "gate-task-1", { draft: "{}" });
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ code: "proposal_needs_a_released_decision" });
+    expect(await res.json()).toMatchObject({ code: "passthrough_step_answer_not_sent" });
     expect(h.consumed).toHaveLength(0);
     expect(h.filed).toHaveLength(0);
   });
