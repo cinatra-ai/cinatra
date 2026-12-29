@@ -195,6 +195,38 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(await refused(/copyleft license of the license file/i)).not.toContain("GPL-3.0");
   });
 
+  it.each([
+    ["license.txt", ""],
+    ...(tellsCaseApart ? [["license", ""]] : []),
+    ["LICENSE", "\uFEFF"],
+    ["License.md", "\uFEFF"],
+  ])("refuses a copyleft header in %s behind the mark %j when there is no entry", async (name, mark) => {
+    await writeSource({}, { [name]: `${mark}SPDX-License-Identifier: GPL-3.0-only\n` });
+    await refused(/copyleft license of the license file/i);
+  });
+
+  it("carries a permissive text with its byte order mark as it is", async () => {
+    const bytes = Buffer.from("\uFEFFSPDX-License-Identifier: MIT\n", "utf8");
+    await writeSource({}, { "license.txt": bytes });
+    await publish();
+    expect(await readFile(path.join((await received()).dir, "license.txt"))).toEqual(bytes);
+  });
+
+  it.each([[{ license: "MIT" }], [{}]])("refuses when the source folder is exchanged between the manifest and the license file (%j)", async (manifest) => {
+    const dir = await writeSource(manifest, { LICENSE: "Terms of the first" });
+    const open = fs.open.bind(fs);
+    let exchanged = false;
+    vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      if (!exchanged && String(args[0]) === path.join(dir, "LICENSE")) {
+        exchanged = true;
+        await fs.rename(dir, `${dir}-first`);
+        await writeSource(manifest, { LICENSE: "Terms of the second" });
+      }
+      return open(...args);
+    });
+    await refused(/folder of this package changed/i);
+  });
+
   // red-first-pin: ignores another package with the same slug
   it("ignores another package with the same slug", async () => {
     await writeSource({ name: "@other/lantern-courier-agent", license: "MIT" }, { LICENSE: "Other" });

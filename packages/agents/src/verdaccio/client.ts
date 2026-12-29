@@ -26,7 +26,7 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { detectSpdxLicense, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { detectSpdxLicense, judgeLicenseHeader, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
 import { isUsualLicenseName, LicenseFileUnreadableError } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
@@ -516,35 +516,60 @@ async function stageTemplateLicense(
   const root = resolveDevExtensionSourceRoot();
   const realRoot = await realpath(root).catch(() => { throw badSource(); });
   const dir = path.join(realRoot, path.relative(root, found));
-  const sourceBytes = await readSourceFile(path.join(dir, "package.json"), MAX_SCAN_BYTES, badSource);
-  if (!sourceBytes) return;
-  let source: { name?: unknown; license?: unknown } | null;
-  try {
-    source = JSON.parse(utf8Text(sourceBytes, badSource));
-  } catch {
+  // The folder is held open over all reads. Its inode cannot be given to another folder while it is open.
+  const folder = await fsPromises.open(/* turbopackIgnore: true */ dir, constants.O_RDONLY).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     throw badSource();
-  }
-  if (source?.name !== name) return;
-  // Without an entry the license file of the folder still goes along.
-  const entry = source.license === null || source.license === "" ? undefined : source.license;
+  });
+  if (!folder) return;
+  const licenses: Array<[string, Buffer]> = [];
+  let sourceBytes: Buffer;
+  let source: { name?: unknown; license?: unknown } | null;
+  let entry: unknown;
+  try {
+    const manifestBytes = await readSourceFile(path.join(dir, "package.json"), MAX_SCAN_BYTES, badSource);
+    if (!manifestBytes) return;
+    sourceBytes = manifestBytes;
+    try {
+      source = JSON.parse(utf8Text(sourceBytes, badSource));
+    } catch {
+      throw badSource();
+    }
+    if (source?.name !== name) return;
+    // Without an entry the license file of the folder still goes along.
+    entry = source.license === null || source.license === "" ? undefined : source.license;
 
-  // At most one license file is taken, under one of the usual names: no name from package.json is opened or packed.
-  const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
-  const licenseFiles = listed.filter((f) => !f.isDirectory() && isUsualLicenseName(f.name)).map((f) => f.name).sort();
-  if (licenseFiles.length > 1) {
-    throw new Error(`The folder of this package holds more than one license file: ${licenseFiles.join(", ")}. Keep one, then try again.`);
+    // At most one license file is taken, under one of the usual names: no name from package.json is opened or packed.
+    const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
+    const licenseFiles = listed.filter((f) => !f.isDirectory() && isUsualLicenseName(f.name)).map((f) => f.name).sort();
+    if (licenseFiles.length > 1) {
+      throw new Error(`The folder of this package holds more than one license file: ${licenseFiles.join(", ")}. Keep one, then try again.`);
+    }
+    for (const file of licenseFiles) {
+      const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
+      // The file was listed: without it the package would go out without the text of the author.
+      if (!bytes) throw new Error(unreadable);
+      licenses.push([file, bytes]);
+    }
+    // Manifest and license files must come from one folder: the path still leads to the one held open.
+    const [held, now] = await Promise.all([folder.stat(), lstat(dir)]).catch(() => { throw badSource(); });
+    if (held.dev !== now.dev || held.ino !== now.ino) throw new Error("The folder of this package changed while it was read. Try again.");
+  } finally {
+    await folder.close();
   }
-  if (entry === undefined && licenseFiles.length === 0) return;
-  const built = buildAgentPackageFiles({ ...input, license: entry }, config);
+  if (entry === undefined && licenses.length === 0) return;
+  const built = buildAgentPackageFiles({ ...input, license: entry as never }, config);
   const manifest = built.files["package.json"];
   if (Buffer.byteLength(manifest) > MAX_SCAN_BYTES) throw new Error("package.json is too large to scan for credentials.");
-  for (const file of licenseFiles) {
-    const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
-    // The file was listed: without it the package would go out without the text of the author.
-    if (!bytes) throw new Error(unreadable);
+  const copyleft = () => new Error(`The copyleft license ${entry === undefined ? "of the license file" : "in package.json"} requires acknowledgement, which template publishing cannot accept.`);
+  for (const [file, bytes] of licenses) {
     const notText = () => new Error(`${file} is not a text file.`);
-    utf8Text(bytes, notText);
+    const text = utf8Text(bytes, notText);
     if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)) throw notText();
+    // Without an entry, the file that goes out is the one that is judged, whatever it is called.
+    const header = entry === undefined ? judgeLicenseHeader(text) : null;
+    if (header?.tier === "reject") throw new Error(header.message);
+    if (header?.tier === "copyleft") throw copyleft();
     // Never over a file that is there.
     await writeFile(path.join(tempDir, file), bytes, { flag: "wx" }).catch(() => { throw new Error(unreadable); });
   }
@@ -563,14 +588,14 @@ async function stageTemplateLicense(
       );
     }
   }
-  // With an entry no header is read; without one the header of the license file is judged, and a file without
-  // one goes along as it is. A missing text is told in own words: the detection names the file of the entry.
+  // With an entry no header is read; without one the header of the license file was judged above, and a file
+  // without one goes along as it is. A missing text is told in own words: the detection names the file of the entry.
   const verdict = await detectSpdxLicense(tempDir);
   if (verdict.tier === "reject" && !(entry === undefined && verdict.reason === "missing")) {
     throw new Error(verdict.reason === "no-text" ? "The license text required by package.json is missing or empty."
       : verdict.reason === "unreadable" ? unreadable : verdict.message);
   }
-  if (verdict.tier === "copyleft") throw new Error(`The copyleft license ${entry === undefined ? "of the license file" : "in package.json"} requires acknowledgement, which template publishing cannot accept.`);
+  if (verdict.tier === "copyleft") throw copyleft();
   return built;
 }
 

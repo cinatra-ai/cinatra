@@ -25,6 +25,10 @@ import { publishAgentPackage, publishAgentPackageFromGitDir, publishExtensionPac
 import { parseAgentPackageManifest } from "../verdaccio/package-contract";
 import { buildAgentPackageFiles, type BuildAgentPackageInput } from "../verdaccio/package-files";
 
+// A publish from a template looks for the package's source folder under the instance's own name.
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "cinatra-fixtures" })) }));
+vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
+
 const VERSION = "0.1.0";
 const HOST_MAJOR = `^${SDK_EXTENSIONS_ABI_VERSION.split(".")[0]}`;
 const CONFIG = { registryUrl: "http://registry.test/", packageScope: "@cinatra-fixtures", token: null, uiUrl: null } as unknown as Parameters<typeof publishAgentPackage>[1];

@@ -126,6 +126,15 @@ function extractSpdxFromContent(content: string): LicenseDetectionResult | null 
   return result.tier === "reject" ? { ...result, message: NO_LICENSE_ENTRY } : result;
 }
 
+/**
+ * The verdict of the header of one license text, whatever the file is called; null
+ * without a header. For a publisher that judges exactly the file it ships. A byte
+ * order mark is left out of the judging.
+ */
+export function judgeLicenseHeader(content: string): LicenseDetectionResult | null {
+  return extractSpdxFromContent(content.replace(/^\uFEFF+/, ""));
+}
+
 // ---------------------------------------------------------------------------
 // detectSpdxLicense — main export
 // ---------------------------------------------------------------------------
