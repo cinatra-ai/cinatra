@@ -25,6 +25,7 @@ const isActorTeamMemberForChat = vi.fn();
 const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const claimAnswer = vi.fn();
+const checkAnswer = vi.fn();
 const endAnswer = vi.fn();
 /** The writers of an answer row that this endpoint called itself before cinatra#7964. */
 const appendAssistantTurn = vi.fn();
@@ -100,7 +101,7 @@ vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
   ANSWER_RENEW_MS: 3_000,
   CONVERSATION_SLOT: "conversation",
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),
-  checkAnswer: async () => "go-on",
+  checkAnswer: (...a: unknown[]) => checkAnswer(...a),
   endAnswer: (...a: unknown[]) => endAnswer(...a),
   readAgain: (...a: unknown[]) => readAgain(...a),
   stopReading: (...a: unknown[]) => stopReading(...a),
@@ -184,6 +185,7 @@ beforeEach(() => {
   getAssistantThread.mockReturnValue(null);
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
+  checkAnswer.mockResolvedValue("go-on");
   endAnswer.mockResolvedValue(true);
   appendAssistantTurn.mockReturnValue({ id: "turn-1" });
   xaddRunEvent.mockResolvedValue("1-0");
@@ -540,6 +542,28 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     breaks = how;
     expect(await readSse(await POST(chatReq({ ...question, answer })))).toContain('"type":"RUN_ERROR"');
     await vi.waitFor(() => expect(stopReading.mock.calls, "it says that it reads no more").toEqual([["run-1", "reader-1"]]));
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it.each<[string, () => void]>([
+    ["breaks", () => { throw new Error("the log cannot be read"); }],
+    ["ends early", () => {}],
+  ])("gives the page an end at once when its reading %s, and lets the answer go on without its place", async (_name, how) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    breaks = how;
+    let more = (): void => {};
+    runChatTurn.mockImplementation(async ({ send }: { send: (e: string, d: unknown) => void }) => {
+      await new Promise<void>((resolve) => { more = resolve; });
+      send("text", { content: "Later" });
+      send("done", {});
+    });
+    const body = readSse(await POST(chatReq({ ...question, answer })));
+    const open = new Promise<string>((resolve) => { setTimeout(resolve, 1_000, "still open"); });
+    expect(await Promise.race([body, open])).toContain('"type":"RUN_ERROR"');
+    expect(checkAnswer).toHaveBeenCalledWith("run-1", { renew: true, left: true });
+    expect(endAnswer).not.toHaveBeenCalled();
+    more();
+    await vi.waitFor(() => expect(endAnswer.mock.calls).toEqual([[expect.objectContaining({ reason: "done", left: true, content: expect.objectContaining({ content: "Later" }) })]]));
     vi.mocked(console.error).mockRestore();
   });
 
