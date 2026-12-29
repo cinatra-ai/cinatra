@@ -88,7 +88,7 @@ const state = vi.hoisted(() => ({
 
 // Assertion 8: the answer of a conversation without its database and its log.
 const answers = vi.hoisted(() => ({
-  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), hasEnded: vi.fn(), requestAnswerStop: vi.fn(),
+  claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), storedEnd: vi.fn(), requestAnswerStop: vi.fn(),
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...answers }));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));

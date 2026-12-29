@@ -354,7 +354,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toMatchObject([{ status: "error", end_reason: "lost", text: null }]);
   });
 
-  it("does not say that an answer is complete that was stopped while its end was written again", async () => {
+  it("ends an answer like every stopped one when it was stopped while its end was written again", async () => {
     const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
     const threadId = await conversation();
     // The database refuses the first try to write the end, and "Stop" comes before the next one.
@@ -369,7 +369,7 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     await db.query(`DROP TRIGGER refuse ON ${TURNS}`);
     told.mockRestore();
     const seen = await page;
-    expect([seen.includes("RUN_ERROR"), seen.includes("RUN_FINISHED")]).toEqual([true, false]);
+    expect([seen.includes("RUN_ERROR"), seen.includes("RUN_FINISHED")]).toEqual([false, true]);
     expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "All of it" }]);
   });
 

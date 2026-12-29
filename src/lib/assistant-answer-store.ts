@@ -58,7 +58,7 @@ export const LEFT_LEASE_MS = ANSWER_LEASE_MS + LONGER_WHEN_LEFT_MS;
 const READER_MS = 10_000;
 /** How long a claim waits at most. An answer whose server says nothing has lost its place
  *  before that. */
-const CLAIM_MS = 30_000;
+export const CLAIM_MS = 30_000;
 /** Its last look at the database has at least this time for its reply. */
 const LAST_LOOK_MS = 1_000;
 /** The slot of a conversation with one assistant. */
@@ -432,9 +432,10 @@ const storable = (_key: string, value: unknown) => {
 
 /** How a run ends its answer. `lost` is not here: a claim writes it. */
 export type EndReason = "done" | "stopped" | "error";
-/** Somebody pressed "Stop" before the end. Only the row knows it for sure: the run looks
- *  once a second, and an end that has to be written again is a moment for "Stop" too. */
-const STOPPED_BEFORE = "$3::text = 'done' AND stop_requested_at IS NOT NULL";
+/** The end `$3` as the row has it: "done" is "stopped" when somebody pressed "Stop" before.
+ *  Only the row knows it for sure: the run looks once a second, and an end that has to be
+ *  written again is a moment for "Stop" too. */
+const ENDED = "CASE WHEN $3::text = 'done' AND stop_requested_at IS NOT NULL THEN 'stopped' ELSE $3 END";
 
 /**
  * Close the answer of a run, with the text it has. Gives the end that it has now: an
@@ -455,9 +456,9 @@ export async function endAnswer(input: {
       {
         text: `UPDATE ${TURNS}
                   SET status = $2, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now(),
-                      end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END
+                      end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE ${ENDED} END
                 WHERE run_id = $1 AND status = 'running'
-            RETURNING CASE WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END AS ended`,
+            RETURNING ${ENDED} AS ended`,
         values: [
           input.runId,
           input.reason === "error" ? "error" : "completed",
@@ -471,16 +472,17 @@ export async function endAnswer(input: {
   return (closed?.rows[0]?.ended as EndReason | undefined) ?? null;
 }
 
-/** The stored end of this answer is the one that its run wrote, for a run that got no reply. */
-export async function hasEnded(runId: string, reason: EndReason): Promise<boolean> {
+/** What {@link endAnswer} gave to a run that got no reply: the end that it wrote with this
+ *  `reason`. Null: it wrote none. */
+export async function storedEnd(runId: string, reason: EndReason): Promise<EndReason | null> {
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [{
-      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left') AND NOT (${STOPPED_BEFORE})`,
+      text: `SELECT ${ENDED} AS ended FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN (${ENDED}, 'left')`,
       values: [runId, reason === "error" ? "error" : "completed", reason],
     }],
   });
-  return found?.rowCount === 1;
+  return (found?.rows[0]?.ended as EndReason | undefined) ?? null;
 }
 
 /**

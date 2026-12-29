@@ -35,13 +35,15 @@ import {
   type AnswerClaim,
   type AnswerOrder,
   checkAnswer,
+  CLAIM_MS,
   claimAnswer,
   CONVERSATION_SLOT,
   endAnswer,
-  hasEnded,
+  type EndReason,
   readAgain,
   requestAnswerStop,
   stopReading,
+  storedEnd,
   within,
 } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
@@ -56,9 +58,6 @@ const LOOK_MS = 5_000;
 /** How many of these questions an answer may have open at the same time. Each one keeps a
  *  connection until it is given up, and all answers share them. */
 const LOOKS = 2;
-/** How long a request to stop waits for an answer that has no row yet. Longer than an
- *  answer waits for its place: that is the lease of the one before it, at most. */
-const STOP_WAIT_MS = 25_000;
 /** How long an answer waits for its log: each time anew, so that a slow step does not take
  *  the time of the next one. */
 const LOG_MS = 10_000;
@@ -91,6 +90,20 @@ export type RunningAnswer = {
   leave: () => void;
 };
 
+/** Asks the database, with a limit for each question. No more than {@link LOOKS} of them are
+ *  open at the same time; the next one waits for its turn within its limit. */
+function looks<Result>(): (ask: () => Promise<Result>) => Promise<Result> {
+  const open = new Set<Promise<void>>();
+  return async (ask) => {
+    const until = Date.now() + LOOK_MS;
+    while (open.size >= LOOKS) await within(until - Date.now(), Promise.race(open), "the database");
+    const asked = ask();
+    const settled: Promise<void> = asked.then(() => {}, () => {}).then(() => void open.delete(settled));
+    open.add(settled);
+    return within(until - Date.now(), asked, "the database");
+  };
+}
+
 /** The stop of an answer in the process that runs it (`turn-stop.ts`). */
 const stopKey = (runId: string) => `chat-answer:${runId}`;
 
@@ -103,16 +116,22 @@ const stopKey = (runId: string) => `chat-answer:${runId}`;
  * counts as stopped. False: this conversation has no such answer.
  *
  * "STOP" CAN COME FIRST, while the answer still waits for its place. Then the request
- * waits for the answer. The page cannot do that: it may be closed by now. Nothing is
- * stored, and a new try of the person has a message of its own, so the request can
- * only stop the answer that it names.
+ * waits for the answer, as long as a claim can take and one look more. The page cannot do
+ * that: it may be closed by now. So a look that fails does not end the waiting either, and
+ * only the last one says it. Nothing is stored, and a new try of the person has a message
+ * of its own, so the request can only stop the answer that it names.
  */
 export async function stopAnswer(input: { threadId: string; answer: string; waitMs?: number }): Promise<boolean> {
-  const until = Date.now() + (input.waitMs ?? STOP_WAIT_MS);
+  const until = Date.now() + (input.waitMs ?? CLAIM_MS);
+  const look = looks<Awaited<ReturnType<typeof requestAnswerStop>>>();
   for (;;) {
-    const found = await requestAnswerStop(input);
+    const last = Date.now() >= until;
+    const found = await look(() => requestAnswerStop(input)).catch((err) => {
+      if (last) throw err;
+      return null;
+    });
     if (found?.running) stopTurn(stopKey(found.runId));
-    if (found || Date.now() >= until) return found !== null;
+    if (found || last) return found !== null;
     await delay(ORDER_MS / 2, undefined, { ref: false });
   }
 }
@@ -129,9 +148,7 @@ export async function stopAnswer(input: { threadId: string; answer: string; wait
  * start, so that text says nothing about the database.
  *
  * Each question has a limit of its own, and a renewal that failed is tried again with the
- * next one. So one dead connection does not cost a living answer its lease. No more than
- * {@link LOOKS} of them are open at the same time; the next one waits for its turn within
- * its limit.
+ * next one. So one dead connection does not cost a living answer its lease ({@link looks}).
  * `assistant_send` asks in the same way before its assistant starts.
  */
 export function keepAnswer(
@@ -153,15 +170,8 @@ export function keepAnswer(
   addAbortListener(here.signal, () => end("stop"));
   const failed = (err: unknown): void =>
     console.error(`[answer-run] run ${runId} could not ask for its order:`, err instanceof Error ? err.message : err);
-  const open = new Set<Promise<void>>();
-  const ask = async (renew: boolean): Promise<AnswerOrder> => {
-    const until = Date.now() + LOOK_MS;
-    while (open.size >= LOOKS) await within(until - Date.now(), Promise.race(open), "the database");
-    const asked = checkAnswer(runId, { renew, left });
-    const settled: Promise<void> = asked.then(() => {}, () => {}).then(() => void open.delete(settled));
-    open.add(settled);
-    return within(until - Date.now(), asked, "the database");
-  };
+  const inTurn = looks<AnswerOrder>();
+  const ask = (renew: boolean): Promise<AnswerOrder> => inTurn(() => checkAnswer(runId, { renew, left }));
   /** False: there was no reply. */
   const look = async (renew: boolean): Promise<boolean> => {
     try {
@@ -231,10 +241,11 @@ const refusesContent = (err: unknown): boolean =>
 /** Write the end of an answer. After silence or a broken connection it writes the same text
  *  again until {@link CLOSE_MS} are over. Only an answer that cannot be stored ends without
  *  its text: one that stays open is worse. Never rejects: what cannot be written ends with
- *  its lease. FALSE: the answer did not end as given, so nobody may hear that it is
- *  complete: somebody closed or stopped it before. A try without a reply can have written
- *  it all the same, so the next one asks for that end. */
-export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<boolean> {
+ *  its lease. Gives the end that the answer has now: "stopped" also when only its row knows
+ *  of the "Stop". Null: somebody closed it before, or nothing was written, so nobody may
+ *  hear of a good end. A try without a reply can have written it all the same, so the next
+ *  one asks for that end. */
+export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<EndReason | null> {
   const { runId, reason } = input;
   const until = Date.now() + CLOSE_MS;
   const inTime = <Result>(work: Promise<Result>) => within(Math.min(CLOSE_TRY_MS, until - Date.now()), work, "the database");
@@ -242,11 +253,9 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   let unknown = false;
   for (;;) {
     try {
-      const ended = await inTime(endAnswer(end));
-      if (ended !== null) return ended === reason;
-      if (unknown && await inTime(hasEnded(runId, reason))) return true;
-      console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
-      return false;
+      const ended = await inTime(endAnswer(end)) ?? (unknown ? await inTime(storedEnd(runId, reason)) : null);
+      if (ended === null) console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
+      return ended;
     } catch (err) {
       console.error(`[answer-run] the end of run ${runId} was not written:`, err instanceof Error ? err.message : err);
       if (end.content !== null && refusesContent(err)) {
@@ -255,7 +264,7 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
       }
       unknown = true;
     }
-    if (Date.now() + CLOSE_AGAIN_MS >= until) return false;
+    if (Date.now() + CLOSE_AGAIN_MS >= until) return null;
     await delay(CLOSE_AGAIN_MS, undefined, { ref: false });
   }
 }
@@ -355,7 +364,7 @@ export async function startAnswer(
     });
     keeping.stop();
     if (good && logFailure === null) {
-      await fromLog(publish(runId, closed ? good : notComplete(good))).catch((err) => {
+      await fromLog(publish(runId, closed === "done" || closed === "stopped" ? good : notComplete(good))).catch((err) => {
         logFailure = err;
       });
     }

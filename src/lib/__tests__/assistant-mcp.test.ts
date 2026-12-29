@@ -670,12 +670,22 @@ describe("assistant_send", () => {
   });
 
   it.each([
-    ["somebody closed it", async () => null],
-    ["somebody stopped it before its end", async () => "stopped"],
-    ["somebody stopped it while its end was written again", async () => {
+    ["before its end", async () => "stopped"],
+    ["while its end was written again", async () => {
       if (mocks.endAnswer.mock.calls.length === 1) throw new Error("database away");
       return "stopped";
     }],
+  ])("says that its answer was stopped also when only its row knows it: %s (cinatra#7964)", async (_when, end) => {
+    mocks.endAnswer.mockImplementation(end);
+    expect(await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame))
+      .toMatchObject({ status: "completed", finalMessage: "hello from the assistant", stopped: true });
+    // Without any text there is nothing to give.
+    mocks.runAssistantTurn.mockResolvedValue(undefined);
+    expect((await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame)).code).toBe("ANSWER_STOPPED");
+  });
+
+  it.each([
+    ["somebody closed it", async () => null],
     ["the database does not take it", async () => {
       // The time for all of its tries is over.
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);

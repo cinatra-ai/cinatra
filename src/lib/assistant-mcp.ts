@@ -791,10 +791,10 @@ async function driveTurn(args: {
     return { ok: false, code: "TURN_FAILED", message };
   }
   const stopped = given === "stop";
+  const noText = { ok: false, code: "ANSWER_STOPPED", message: "the answer was stopped before it had any text" } as const;
   if (stopped && !text) {
-    const message = "the answer was stopped before it had any text";
-    await finalizeTurn(runId, keeping, { error: message }, "stopped");
-    return { ok: false, code: "ANSWER_STOPPED", message };
+    await finalizeTurn(runId, keeping, { error: noText.message }, "stopped");
+    return noText;
   }
   if (runtimeError) {
     if (!text) {
@@ -814,8 +814,10 @@ async function driveTurn(args: {
     sanitize(`runtime error(${runId}) after partial text`, runtimeError, "");
   }
 
-  if (await finalizeTurn(runId, keeping, { text }, stopped ? "stopped" : "done")) return { ok: true, text, stopped };
-  return { ok: false, code: "TURN_FAILED", message: NOT_COMPLETE };
+  // Only the row knows of a "Stop" that came just before the end.
+  const ended = await finalizeTurn(runId, keeping, { text }, stopped ? "stopped" : "done");
+  if (ended === null) return { ok: false, code: "TURN_FAILED", message: NOT_COMPLETE };
+  return ended === "stopped" && !text ? noText : { ok: true, text, stopped: ended === "stopped" };
 }
 
 /** What a caller reads when the assistant came to its end, and that end is not the end of
@@ -824,14 +826,14 @@ const NOT_COMPLETE = "the assistant turn ended before its answer was complete";
 
 /** Terminal persistence for one turn: the end of its answer (`closeAnswer` tries
  *  again; assistant_thread_get repairs what it could not write from the frame),
- *  the terminal event frame, and the stream TTL. TRUE: the answer ended as given. Only then
- *  may the caller, or a reader of the frame, hear of a success. */
+ *  the terminal event frame, and the stream TTL. Gives the end that the answer has now. Null:
+ *  not the one of this run, so neither the caller nor a reader of the frame hears of a success. */
 async function finalizeTurn(
   runId: string,
   keeping: ReturnType<typeof keepAnswer>,
   terminal: { text: string } | { error: string },
-  reason: "done" | "stopped" | "error" = "error",
-): Promise<boolean> {
+  reason: EndReason = "error",
+): Promise<EndReason | null> {
   const isError = "error" in terminal;
   const closed = await closeAnswer({ runId, reason, content: null });
   keeping.stop();
