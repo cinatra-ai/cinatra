@@ -114,16 +114,66 @@ describe("the capability ids in the code", () => {
     ["a text that holds the call", `const help = 'ctx.capabilities.registerProvider("chat-user-context")';`],
     ["a type", 'export type Id = "chat-user-context";'],
     // Not read yet.
-    ["a const of the file", 'const ID = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});'],
-    ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
     ["a member of the SDK", `import * as sdk from ${SDK};\nctx.capabilities.registerProvider(sdk.${NAME}, {});`],
     ["an id put together", 'const KIND = "user";\nctx.capabilities.registerProvider(`chat-${KIND}-context`, {});\nctx.capabilities.registerProvider("chat-user" + "-context", {});'],
-    ["the id in parentheses or with a type beside it", 'ctx.capabilities.registerProvider(("chat-user-context"), {});\nctx.capabilities.registerProvider("chat-user-context" as const, {});'],
     ["registerProvider in brackets or under another name", 'ctx.capabilities["registerProvider"]("chat-user-context", {});\nconst { registerProvider } = ctx.capabilities;\nregisterProvider("chat-user-context", {});'],
     ["the capability read, not registered", 'const texts = ctx.capabilities.resolveProviders("chat-user-context");'],
+    ["a name that can change", 'let ID = "chat-user-context";\nvar OLD = "chat-user-context";\nctx.capabilities.registerProvider(ID, {});\nctx.capabilities.registerProvider(OLD, {});'],
+    ["a name taken out of a value", 'const { ID } = { ID: "chat-user-context" };\nctx.capabilities.registerProvider(ID, {});'],
+    ["a const of another name", 'const ID = "chat-user-context";\nconst ALSO = ID;\nctx.capabilities.registerProvider(ALSO, {});'],
+    ["the constant from another module", `import { ${NAME} } from "./ids";\nimport { ${NAME} as OTHER } from "@cinatra-ai/sdk-extensions-of-mine";\nctx.capabilities.registerProvider(${NAME}, {});\nctx.capabilities.registerProvider(OTHER, {});`],
+    ["the constant by require", `const { ${NAME} } = require(${SDK});\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["another constant of the SDK", `import { MAIL_CAPABILITY_ID } from ${SDK};\nctx.capabilities.registerProvider(MAIL_CAPABILITY_ID, {});`],
+    ["a name nothing declares", "ctx.capabilities.registerProvider(ID, {});"],
+    ["a name imported from no written module", "import { ID } from from();\nctx.capabilities.registerProvider(ID, {});"],
+    ["another module's constant with a type of the same name before it", `type ID = string;\nimport { ${NAME} as ID } from "./ids";\nctx.capabilities.registerProvider(ID, {});`],
   ])("passes %s", (_, text) => {
     expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
     expect(judge(MODEL, { "src/a.ts": `${text}\n${FAULT}` })).toEqual([[PROVIDER, "src/a.ts"]]);
+  });
+
+  // A name is what the parser's own scope reading of the file says it is.
+  const DECL = 'const ID = "chat-user-context";\n';
+  const CALL = "ctx.capabilities.registerProvider(ID, {});";
+  it.each([
+    ["a const of the file", `${DECL}${CALL}`],
+    ["an exported const", `export ${DECL}export function register(ctx) { ${CALL} }`],
+    ["a const of a function", `function register(ctx) { ${DECL}${CALL} }`],
+    ["a const with a type beside it", `const ID = "chat-user-context" as unknown as string;\n${CALL}`],
+    ["a const with the old type form", `const ID = <const>"chat-user-context";\n${CALL}`],
+    ["a const of one case of a switch used in the next", `switch (kind) { case 1: ${DECL}case 2: ${CALL} }`],
+    ["a const of a loop", `for (const ID = "chat-user-context"; once; once = false) { ${CALL} }`],
+    ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
+    ["the SDK's constant under another name", `import { ${NAME} as ID } from "@cinatra-ai/sdk-extensions";\n${CALL}`],
+    ["the name and the call in wrappers", `${DECL}(ctx.capabilities.registerProvider!)((ID satisfies string)!, {});`],
+    ["the id in parentheses or with a type beside it", 'ctx.capabilities.registerProvider(("chat-user-context" as const), {});'],
+    ["a name beside another declaration of the same spelling", `${DECL}function other(ID) { return ID; }\n${CALL}`],
+    ["a computed method name, outside the method's parameters", `${DECL}const handlers = { [ctx.capabilities.registerProvider(ID, {})](ID) {} };`],
+    // The control of "a function's own name over a var of its body": without the name, the default reads the outer const.
+    ["a parameter's default, which does not see a var of the body", `${DECL}const f = function (v = ${CALL.slice(0, -1)}) { var ID; };`],
+    ["the SDK's constant with a type of the same name before it", `type ID = string;\nimport { ${NAME} as ID } from "@cinatra-ai/sdk-extensions/internal";\n${CALL}`],
+    ["the SDK's constant with an interface of the same name before it", `interface ID {}\nimport { ${NAME} as ID } from ${SDK};\n${CALL}`],
+    ["the SDK's constant with a type of the same name after it", `import { ${NAME} as ID } from ${SDK};\ntype ID = string;\n${CALL}`],
+  ])("reads %s", (_, text) => {
+    expect(judge(MODEL, { "src/register.ts": text })).toEqual([[PROVIDER, "src/register.ts"]]);
+  });
+
+  // The same spelling with another declaration is another name.
+  it.each([
+    ["a parameter", `${DECL}function register(ctx, ID) { ${CALL} }`],
+    ["a parameter's default", `${DECL}function register(ctx, other = () => ${CALL.slice(0, -1)}, ID) {}`],
+    ["a const of an inner block", `${DECL}{ const ID = "email-send"; ${CALL} }`],
+    ["a const of a block that has ended", `{ ${DECL}}\n${CALL}`],
+    ["a catch clause", `${DECL}try {} catch (ID) { ${CALL} }`],
+    ["a named function", `${DECL}const f = function ID(ctx) { ${CALL} };`],
+    ["a named class", `${DECL}const C = class ID { static { ${CALL} } };`],
+    ["a function's own name over a var of its body", `${DECL}const f = function ID(v = ${CALL.slice(0, -1)}) { var ID; };`],
+  ])("passes %s of the same spelling", (_, text) => {
+    expect(judge(MODEL, { "src/a.ts": text })).toEqual([]);
+  });
+
+  it.each(["src/a.mjs", "src/a.cjs", "src/a.js", "src/a.tsx", "src/a.mts", "src/A.TS", "src/a.MJS"])("reads a const in %s", (file) => {
+    expect(judge(MODEL, { [file]: `${DECL}${CALL}` })).toEqual([[PROVIDER, file]]);
   });
 
   it("names the line of the first refused registration, not of another one", () => {
