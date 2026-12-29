@@ -3,15 +3,15 @@
   "totals": {
     "size": 17,
     "letters": 78,
-    "corner": 44,
-    "shadow": 10,
-    "frame": 232,
+    "corner": 37,
+    "shadow": 9,
+    "frame": 230,
     "round": 37,
-    "restyle": 558
+    "restyle": 549
   },
   "files": {
     "packages/agents/src/a2ui-surface-renderer.tsx": {
-      "restyle": 3
+      "restyle": 2
     },
     "packages/agents/src/agent-hitl-screen-card.tsx": {
       "frame": 2
@@ -121,7 +121,7 @@
       "restyle": 6
     },
     "packages/agents/src/schema-field-renderer.tsx": {
-      "restyle": 6
+      "restyle": 1
     },
     "packages/agents/src/screens.tsx": {
       "letters": 5,
@@ -508,7 +508,7 @@
     },
     "src/app/configuration/environment/page.tsx": {
       "frame": 1,
-      "restyle": 7
+      "restyle": 6
     },
     "src/app/configuration/environment/vendor-application-status-card.tsx": {
       "restyle": 3
@@ -605,14 +605,8 @@
       "frame": 1
     },
     "src/app/notifications/notifications-feed.tsx": {
-      "corner": 4,
-      "shadow": 1,
-      "frame": 3,
-      "restyle": 8
-    },
-    "src/app/notifications/notifications-skeletons.tsx": {
-      "corner": 3,
-      "frame": 1
+      "frame": 2,
+      "restyle": 6
     },
     "src/app/projects/[projectId]/permissions/permissions-tab-client.tsx": {
       "corner": 1,

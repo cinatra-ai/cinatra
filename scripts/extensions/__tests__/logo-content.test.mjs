@@ -6,10 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { builtInRules, checkExtensionFiles, checkManifest, packageTree } from "../../../packages/extensions/check/src/index.mjs";
-import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { readKindRoleFindingsFromStore } from "../../../src/lib/extension-kind-role-install-gate";
 import { runConformanceGate } from "../conformance-gate.mjs";
-import { folderTree } from "../lib/conformance-rules.mjs";
+import { folderTree, KNOWN_KINDS } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
 
 /** The files that this process opened or read, by every synchronous and asynchronous road of node:fs. */
@@ -50,7 +49,7 @@ const NOT_SHOWN = [
   ["holds a script", svg("<script>made()</script>")],
   ["holds a style element", svg("<style>path{fill:red}</style>")],
   ["holds an embedded picture", svg('<image width="8" height="8"/>')],
-  ["holds an element with a prefix", svg("<made:path/>")],
+  ["holds an element with a prefix", svg("<made:path/>", ' xmlns:made="http://www.serif.com/"')],
   ["holds an event handler", svg("", ' onload="made()"')],
   ["holds a link attribute", svg('<path href="#a"/>')],
   ["names an outside address", svg('<path fill="url(https://logo.example/a)"/>')],
@@ -70,15 +69,17 @@ const NOT_SHOWN = [
 ];
 
 const VALID_NOT_SHOWN = [
-  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
-  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["a name outside ASCII", svg('<g étiquette="x"/>')],
+  ["an element that is not in the list", svg("<switch/>")],
 ];
 const SHOWN = [
   ["shapes and an inner gradient", GOOD],
   ["an XML line with a version", `<?xml version="1.0"?>\n${GOOD}`],
   ["spaces around the equals signs", GOOD.replace('viewBox="0 0 8 8"', 'viewBox = "0 0 8 8"').replace('id="g"', 'id =\n"g"')],
-  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://made.example/up" xml:space="preserve"')],
-  ["names outside ASCII", svg('<g id="étoile"><étoile étiquette="x"/></g>')],
+  ["a second namespace declaration", svg('<path d="M0 0h8v8z"/>', ' xmlns:made="http://www.serif.com/" xml:space="preserve"')],
+  ["an XML line with an encoding", `<?xml version="1.0" encoding="UTF-8"?>\n${GOOD}`],
+  ["a comment before the document", `<!-- made up -->\n${GOOD}`],
+  ["values and titles outside ASCII", svg('<title>Étoile = star</title><g id="étoile"/>')],
 ];
 
 // References to a gradient of the logo itself, in each written form.
@@ -97,23 +98,21 @@ This package lets a workspace store a short report and open it again later. Each
 - Save a report with a title and a summary for the team.
 - Open a saved report and review the changes since the last update.
 `;
-/** What a conforming package of each kind holds beside its README, its logo and the common fields. */
+/** What a conforming package of each kind that a package may declare holds beside its README, its logo and the common fields. */
 const OF_KIND = {
   agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
   connector: {
-    cinatra: { sdkAbiRange: "^2" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },
   },
   artifact: { cinatra: { artifact: { accepts: { dashboard: true } } }, files: {} },
   skill: { files: { "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a short report about the latest changes.\n---\n\n# Made up\n\nWrite a short report.\n" } },
-  workflow: { files: {} },
 };
 /** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
 const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
   "README.md": README,
   "package.json": JSON.stringify({
     name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "artifact" ? {} : { sdkAbiRange: "^2" }), ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
   ...OF_KIND[kind].files,
   [FILE]: logo,
@@ -174,8 +173,8 @@ describe("a logo that the host does not show", () => {
   }, TIMEOUT);
 
   it("gives the hint, and beyond the size the refusal, as the only finding for a conforming package of every kind", async () => {
-    expect(Object.keys(OF_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
-    for (const kind of EXTENSION_KINDS) {
+    expect(Object.keys(OF_KIND).sort()).toEqual([...KNOWN_KINDS].sort());
+    for (const kind of KNOWN_KINDS) {
       await expectReport(packageOf(GOOD, { kind }), [], kind);
       await expectReport(packageOf("PNG", { kind }), HINTED, kind);
       await expectReport(packageOf(ofSize(LIMIT + 1), { kind }), REFUSED, kind);

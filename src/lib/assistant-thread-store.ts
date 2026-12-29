@@ -267,7 +267,7 @@ export function mapAssistantTurnRow(row: Record<string, unknown>): AssistantTurn
 // Sync store operations
 // ---------------------------------------------------------------------------
 
-function schemaIdent(): string {
+export function schemaIdent(): string {
   return postgresSchema.replaceAll('"', '""');
 }
 
@@ -1441,7 +1441,7 @@ export function findAssistantTurnByRunId(runId: string): AssistantTurn | null {
  * does not depend on — the same call `packages/notifications` makes for the
  * agent-run path builder. A unit test pins the output against the codec's.
  */
-function buildChatThreadPath(thread: {
+export function buildChatThreadPath(thread: {
   id: string;
   assistantPackage: string | null;
   instanceId: string | null;
@@ -1474,9 +1474,7 @@ function buildChatThreadPath(thread: {
  * needs the TURN it writes the moment's card into. A card injected into one turn
  * and a notification pointing at another would be the same defect wearing two
  * hats — so both answers come out of a single row, matched by a single
- * predicate, and neither can drift. It is also why this is one sync call site
- * rather than two: the request-time sync-bridge inventory counts them, and a
- * second query for the same fact would have been a second thing to keep in step.
+ * predicate, and neither can drift.
  *
  * TWO SHAPES, ONE QUESTION, and this is the subtle half. A run is named in a
  * turn two ways, because two writers persist a turn:
@@ -1496,35 +1494,41 @@ function buildChatThreadPath(thread: {
  * transcript no longer shows it: a link would lead to a conversation without the
  * card, and a card written into it would be seen by nobody.
  *
- * NEVER THROWS. A store that cannot answer means no injection and no
- * conversation link — never a card written into a turn chosen by a guess.
+ * The outbox runs it through `readAgentRunTurnRow` below; the notification asks it
+ * in one transaction with its second question (`agent-run-conversation-path.ts`).
+ */
+export function agentRunTurnQuery(runId: string): { text: string; values: unknown[] } {
+  const schema = schemaIdent();
+  return {
+    text: `SELECT tt.id, tt.thread_id, tt.run_id, tt.assistant_user_id, tt.role,
+                  tt.status, tt.content, tt.created_at, tt.updated_at,
+                  th.id AS thread_row_id, th.assistant_package,
+                  th.instance_id, th.title_slug
+           FROM "${schema}"."assistant_turns" tt
+           JOIN "${schema}"."assistant_threads" th ON th.id = tt.thread_id
+           WHERE (tt.content @> $1::jsonb OR tt.content @> $2::jsonb)
+             AND tt.superseded_at IS NULL
+           ORDER BY (tt.content @> $2::jsonb) DESC, tt.created_at DESC, tt.id
+           LIMIT 1`,
+    values: [
+      JSON.stringify({ parts: [{ name: "agent_run", runId }] }),
+      JSON.stringify({ dataParts: [{ kind: "agent_run", runId }] }),
+    ],
+  };
+}
+
+/**
+ * NEVER THROWS. A store that cannot answer means no injection, never a card
+ * written into a turn chosen by a guess.
  */
 function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null {
   const id = typeof agentRunId === "string" ? agentRunId.trim() : "";
   if (!id || id.length > 128) return null;
   try {
     ensurePostgresSchema();
-    const schema = schemaIdent();
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
-      queries: [
-        {
-          text: `SELECT tt.id, tt.thread_id, tt.run_id, tt.assistant_user_id, tt.role,
-                        tt.status, tt.content, tt.created_at, tt.updated_at,
-                        th.id AS thread_row_id, th.assistant_package,
-                        th.instance_id, th.title_slug
-                 FROM "${schema}"."assistant_turns" tt
-                 JOIN "${schema}"."assistant_threads" th ON th.id = tt.thread_id
-                 WHERE (tt.content @> $1::jsonb OR tt.content @> $2::jsonb)
-                   AND tt.superseded_at IS NULL
-                 ORDER BY (tt.content @> $2::jsonb) DESC, tt.created_at DESC, tt.id
-                 LIMIT 1`,
-          values: [
-            JSON.stringify({ parts: [{ name: "agent_run", runId: id }] }),
-            JSON.stringify({ dataParts: [{ kind: "agent_run", runId: id }] }),
-          ],
-        },
-      ],
+      queries: [agentRunTurnQuery(id)],
     });
     return (res?.rows?.[0] as Record<string, unknown> | undefined) ?? null;
   } catch {
@@ -1537,9 +1541,7 @@ function readAgentRunTurnRow(agentRunId: string): Record<string, unknown> | null
  *
  * The run outbox writes the moment's card into the run's OWN turn, so it needs
  * the turn row rather than the conversation's path. Same predicate, same
- * newest-first tie-break, and the same never-throws contract as the path reader
- * below: a store that cannot answer means no injection, never a card written
- * into a turn chosen by a guess.
+ * newest-first tie-break as the notification's lookup.
  *
  * Returns `null` for a run that is not playing out in a conversation at all — a
  * schedule firing, another agent, an outside system — which is the ordinary
@@ -1550,20 +1552,6 @@ export function findAssistantTurnForAgentRun(
 ): AssistantTurn | null {
   const row = readAgentRunTurnRow(agentRunId);
   return row ? mapAssistantTurnRow(row) : null;
-}
-
-export function findChatConversationPathForAgentRun(
-  agentRunId: string,
-): string | null {
-  const row = readAgentRunTurnRow(agentRunId);
-  if (!row) return null;
-  return buildChatThreadPath({
-    id: String(row.thread_row_id),
-    assistantPackage:
-      typeof row.assistant_package === "string" ? row.assistant_package : null,
-    instanceId: typeof row.instance_id === "string" ? row.instance_id : null,
-    titleSlug: typeof row.title_slug === "string" ? row.title_slug : null,
-  });
 }
 
 /**
@@ -1668,6 +1656,29 @@ export function listPausedParticipants(threadId: string): string[] {
   return (res?.rows ?? []).map((r) => String((r as Record<string, unknown>).participant_id));
 }
 
+/** Whose a thread is: what a caller read when it decided that a person may use it. */
+export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
+
+/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
+ *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
+const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
+
+/** Give a thread another title. The title alone is written: not the messages, and not
+ *  updated_at, so a rename never moves the thread in the sidebar (#283). */
+export function renameAssistantThread(threadId: string, title: string, checked: ThreadOwnership): void {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."assistant_threads" SET title = $4 WHERE ${STILL_AS_CHECKED}`,
+        values: [threadId, checked.ownerUserId, checked.teamId, title],
+      },
+    ],
+  });
+}
+
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),
  *  writing DIRECTLY to the structured `assistant_thread_pause_state` table — the
  *  ATOMIC replacement for setAssistantPauseState's read-chat_threads +
@@ -1675,25 +1686,32 @@ export function listPausedParticipants(threadId: string): string[] {
  *  == paused: `paused=true` INSERTs the row (idempotent ON CONFLICT DO NOTHING),
  *  `paused=false` DELETEs it. Deliberately does NOT bump the thread's updated_at
  *  — pausing is not conversational activity, so it must not reorder the
- *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin. */
+ *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin.
+ *  Written only while the thread is still whose it was when the caller checked it. */
 export function setAssistantThreadPauseParticipant(
   threadId: string,
   participantId: string,
   paused: boolean,
+  checked: ThreadOwnership,
 ): void {
   ensurePostgresSchema();
   const schema = schemaIdent();
+  const values = [threadId, checked.ownerUserId, checked.teamId, participantId];
+  // The thread stays locked until the pause is written.
+  const thread = `WITH thread AS (SELECT id FROM "${schema}"."assistant_threads" WHERE ${STILL_AS_CHECKED} FOR UPDATE)`;
   const query = paused
     ? {
-        text: `INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
-               VALUES ($1, $2)
+        text: `${thread}
+               INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
+               SELECT thread.id, $4::text FROM thread
                ON CONFLICT (thread_id, participant_id) DO NOTHING`,
-        values: [threadId, participantId],
+        values,
       }
     : {
-        text: `DELETE FROM "${schema}"."assistant_thread_pause_state"
-               WHERE thread_id = $1 AND participant_id = $2`,
-        values: [threadId, participantId],
+        text: `${thread}
+               DELETE FROM "${schema}"."assistant_thread_pause_state" AS ps
+               USING thread WHERE ps.thread_id = thread.id AND ps.participant_id = $4`,
+        values,
       };
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
@@ -1895,7 +1913,7 @@ export type ProjectedAssistantTurn = {
   dataParts?: Array<Record<string, unknown>>;
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -2208,7 +2226,7 @@ function lifecycleViewRefsOf(dataParts: unknown): Set<string> {
  * card is slotted has NO `dataParts` key while the reader is looking straight at
  * that card. Every reader below asks BOTH places.
  */
-function slottedViewsOf(parts: unknown): Array<Record<string, unknown>> {
+export function slottedViewsOf(parts: unknown): Array<Record<string, unknown>> {
   const views: Array<Record<string, unknown>> = [];
   if (!Array.isArray(parts)) return views;
   for (const raw of parts) {

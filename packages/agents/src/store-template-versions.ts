@@ -214,6 +214,8 @@ async function rawVersionPage(
   return { items, total, hasMore, nextCursor };
 }
 
+/** What is read of an agent: the agent itself, or versions of it. */
+export type AgentQuery = { kind: "agent"; templateId: string };
 export type VersionQuery =
   | ({ kind: "list"; templateId: string } & ReadAgentTemplateVersionsOptions)
   | { kind: "get"; versionId: string }
@@ -227,8 +229,24 @@ export function readVersionsInOneState<T>(read: (tx: VersionReadTx) => Promise<T
   return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
-/** What decides on the access to the versions of an agent. Nothing the caller asks for in them is read here. */
-export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQuery) {
+/**
+ * Runs `change` in one transaction whose reads all show the same state of the
+ * database. When another writer changed a row first, nothing was written and
+ * `change` starts again on the new state, twice at most.
+ */
+export async function changeInOneState<T>(change: (tx: VersionReadTx) => Promise<T>): Promise<T> {
+  for (let again = 2; ; again--) {
+    try {
+      return await db.transaction(change, { isolationLevel: "repeatable read" });
+    } catch (error) {
+      const { code, cause } = error as { code?: string; cause?: { code?: string } };
+      if (again === 0 || (code ?? cause?.code) !== "40001") throw error;
+    }
+  }
+}
+
+/** What decides on the access to an agent and its versions. Nothing the caller asks for in them is read here. */
+export async function readVersionAccessFacts(tx: VersionReadTx, query: AgentQuery | VersionQuery) {
   const namespace = sql.identifier(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
   const versions = agentTemplateVersions;
   const id = query.kind !== "get" ? query.templateId : (await tx.select({ templateId: versions.templateId })
@@ -236,7 +254,7 @@ export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQu
   if (!id) return null;
   const t = agentTemplates;
   const [agent] = await tx.select({
-    id: t.id, orgId: t.orgId, creatorId: t.creatorId, ownerLevel: t.ownerLevel,
+    id: t.id, name: t.name, packageName: t.packageName, orgId: t.orgId, creatorId: t.creatorId, ownerLevel: t.ownerLevel,
     ownerId: t.ownerId, agentAuthPolicy: t.agentAuthPolicy,
   }).from(t).where(eq(t.id, id));
   if (!agent) return null;
@@ -247,6 +265,12 @@ export async function readVersionAccessFacts(tx: VersionReadTx, query: VersionQu
     SELECT user_id FROM ${namespace}.extension_co_owners
     WHERE resource_kind = 'agent_template' AND resource_id = ${id}`);
   return { agent, extension: setting.rows[0], coOwners: owners.rows.map(row => row.user_id) };
+}
+
+/** The agent itself, for a caller who may read it. */
+export async function readAgentRow(tx: VersionReadTx, templateId: string) {
+  const [row] = await tx.select().from(agentTemplates).where(eq(agentTemplates.id, templateId));
+  return row!;
 }
 
 /** The versions themselves, for a caller who may read them. */
@@ -387,8 +411,8 @@ export async function createAgentTemplateVersionIfChanged(
  * (cinatra#2653 rework): the latest-version read, the version insert AND the
  * `current_version_id` pointer advance all run on the SAME executor, so a
  * caller-supplied transaction makes the whole save atomic. Public callers keep
- * the pool-backed wrapper above, byte-compatible. Exported ONLY for ./store's
- * `publishAgentTemplateAndBindVersion` transaction.
+ * the pool-backed wrapper above, byte-compatible. Exported for the
+ * transactions of ./store's `publishAgentTemplateAndBindVersion` and of ./agent-change.
  */
 export async function _createAgentTemplateVersionIfChanged(
   exec: AgentTemplateWriteExecutor,

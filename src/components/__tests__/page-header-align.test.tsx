@@ -56,6 +56,7 @@ describe("PageHeader align variant (#2528)", () => {
     // the h1's optical lift: the attribute that retro.css reads for its
     // -0.5rem lift (cinatra#6724). The neutral title has no lift class.
     expect(centered).not.toMatch(/data-optical-lift/);
+    expect(centered).not.toMatch(/-mt-2/);
     expect(def).toMatch(/data-optical-lift=""/);
     expect(def).not.toMatch(/-mt-2/);
   });

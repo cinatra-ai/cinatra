@@ -5,6 +5,10 @@ import "../../tests/vitest.setup.git-env";
 export default defineConfig({
   resolve: {
     alias: {
+      "@/lib/extension-install-ops": path.join(__dirname, "../../src/lib/extension-install-ops.ts"),
+      "@/lib/extension-install-anchor": path.join(__dirname, "../../src/lib/extension-install-anchor.ts"),
+      "@cinatra-ai/extensions/canonical-types": path.join(__dirname, "src/canonical-types.ts"),
+      "@cinatra-ai/extensions/static-bundle-anchor": path.join(__dirname, "src/static-bundle-anchor.ts"),
       "server-only": path.join(__dirname, "src/__tests__/__mocks__/server-only.ts"),
       "@cinatra-ai/mcp-client": path.join(
         __dirname,
@@ -137,6 +141,7 @@ export default defineConfig({
       // isExactlyOwner — both live in auth-policy-types.ts — so this alias is a
       // safe, suite-wide substitution (mirrors the package-contract leaf alias).
       "@cinatra-ai/agents/auth-policy": path.join(__dirname, "../../packages/agents/src/auth-policy-types.ts"),
+      "@cinatra-ai/agents/frame-role-hints": path.join(__dirname, "../../packages/agents/src/frame-role-hints.ts"),
       // permissions-actions.ts value-imports { betterAuthDb, betterAuthUsers };
       // the containment request-level test mocks the module, so it only needs to
       // RESOLVE (aliasing to real source keeps the specifier resolvable without
@@ -183,6 +188,10 @@ export default defineConfig({
       "@/lib/extension-protection-host": path.join(
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
+      ),
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
       ),
       // aliases for marketplace-listing-card.test.tsx (cinatra#1003 — the §IV
       // ListingCard's CompatMeta plain-row + RatingRow rating-star-token

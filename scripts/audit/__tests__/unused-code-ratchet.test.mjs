@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, declared, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -270,7 +270,6 @@ const testOnlyRecord = "scripts/audit/unused-code-ratchet.test-only.baseline.jso
 const none = report();
 
 test("a finding of the production run alone is left to the second record", () => {
-  // red-first-expect: testOnly) is not a function
   expect([...testOnly(current, none)]).toEqual([JSON.stringify(entry)]);
 });
 
@@ -278,13 +277,14 @@ test("the second record leaves out what the first run reports too", () => {
   expect([...testOnly(current, current)]).toEqual([]);
 });
 
-test("the second record holds exports and types, no file, no dependency and no member", () => {
+test("the second record holds files, exports and types, no dependency and no member", () => {
   const findings = report(
     { file, dependencies: [{ name: "example" }], devDependencies: [{ name: "other" }], types: [{ name: "Shape" }] },
     { file, enumMembers: [{ namespace: "Colour", name: "red" }], namespaceMembers: [{ namespace: "Space", name: "inner" }] },
     { file: "src/other.ts", files: [{ name: "src/other.ts" }] },
   );
-  expect([...testOnly(findings, none)]).toEqual([JSON.stringify(["types", file, "Shape"])]);
+  expect([...testOnly(findings, none)])
+    .toEqual([["types", file, "Shape"], ["files", "src/other.ts", "other.ts"]].map((key) => JSON.stringify(key)));
 });
 
 test("a pull request that edits the second record is asked for that record", () => {
@@ -316,6 +316,7 @@ const testFiles = {
   inTestsFolder: "scripts/tests/helper.mjs",
   inTestSupport: "scripts/test-support/helper.mjs",
   inTestConfig: "scripts/vitest.helper.config.mjs",
+  inSetupFile: "scripts/vitest.helper.setup.mjs",
 };
 
 test("knip itself tells apart what only tests use, with the patterns of knip.json", () => {
@@ -365,7 +366,7 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
   const config = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
   // These three hide no file, no export and no type.
   for (const key of ["$schema", "ignoreBinaries", "ignoreDependencies"]) delete config[key];
-  const withoutTests = ["!**/__tests__/**!", "!**/*.{test,spec}.*!", "!**/tests/**!", "!**/test-support/**!", "!**/vitest*.config.*!"];
+  const withoutTests = ["!**/__tests__/**!", "!**/*.{test,spec}.*!", "!**/tests/**!", "!**/test-support/**!", "!**/vitest*{config,setup}.*!"];
   const project = ["**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!", ...withoutTests];
   expect(config).toEqual({
     ignoreWorkspaces: ["extensions/**"],
@@ -490,7 +491,7 @@ function madeUpProject(files) {
   );
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir });
   return {
-    env, git, write, main,
+    dir, env, git, write, main,
     found: () => [record, testOnlyRecord].map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")).findings),
     // Records what is there and makes it the base of the runs that follow.
     asBase() {
@@ -525,7 +526,8 @@ test.each([
   });
   try {
     expect(project.main("--init").status).toBe(0);
-    expect(project.found()).toEqual([[exported("third"), shape], [exported("second")]]);
+    const between = barrel && used === "./lib.ts" ? [["files", "src/barrel.ts", "barrel.ts"]] : [];
+    expect(project.found()).toEqual([[exported("third"), shape], [exported("second"), ...between]]);
   } finally {
     project.remove();
   }
@@ -614,8 +616,8 @@ test("when production starts to use one export of a file that only tests used, i
   const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": "export {};\n", "src/__tests__/lib.test.ts": calls("first", "second") });
   try {
     project.asBase();
-    // The file as a whole is not recorded.
-    expect(project.found()).toEqual([[shape], []]);
+    // The file stands in the second record as a whole: Knip names none of its exports.
+    expect(project.found()).toEqual([[shape], [wholeFile]]);
     project.write("src/main.ts", production);
     const result = project.main();
     expect(result.stderr).toContain(threeWays);
@@ -628,15 +630,16 @@ test("when production starts to use one export of a file that only tests used, i
   }
 }, 120_000);
 
-test("a first test for a file that was unused as a whole fails in the first record for what the test leaves out", () => {
+test("a first test for a file that was unused as a whole: what it leaves out fails, and the file is to be moved", () => {
   const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": "export {};\n", "src/__tests__/lib.test.ts": "export {};\n" });
   try {
     project.asBase();
     expect(project.found()).toEqual([[wholeFile], []]);
     project.write("src/__tests__/lib.test.ts", calls("first"));
     const result = project.main();
-    expect(result.stderr).toBe([exported("second"), shape].map((name) => `New unused ${JSON.stringify(name)}. Remove it or use it.\n`).join(""));
-    expect(result.stdout).toContain("[unused-code-ratchet test-only] OK — 0 listed findings");
+    expect(result.stderr).toContain([exported("second"), shape].map((name) => `New unused ${JSON.stringify(name)}. Remove it or use it.\n`).join(""));
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(wholeFile)}`);
+    expect(result.stderr).toContain("--write to move it.");
     expect(result.status).toBe(1);
   } finally {
     project.remove();
@@ -648,4 +651,206 @@ test("a name that only the other record held on the base is no growth, any other
   expect(check(list(entry), current, list(), undefined, false, list(entry)).errors).toEqual([]);
   expect(check(list(entry), current, list(), undefined, false, list(["exports", file, "other"])).errors)
     .toEqual([expect.stringContaining("Baseline grew")]);
+});
+
+// A file that only tests use stands in the second record as a whole.
+const helper = "export function help() {}\nexport const other = 1;\n";
+const uses = (path, ...names) => `${calls("first")}import { ${names.join(", ")} } from "${path}";\n${names.map((name) => `${name};\n`).join("")}`;
+const whole = (path) => ["files", path, path.slice(path.lastIndexOf("/") + 1)];
+const withHelper = () => madeUpProject({
+  "src/lib.ts": lib, "src/main.ts": production, "src/helper.ts": helper,
+  "src/__tests__/lib.test.ts": uses("../helper.ts", "help", "other"),
+});
+
+test("a new file that only tests use is refused, also by --write; a test folder or production use accepts it", () => {
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/__tests__/lib.test.ts": calls("first") });
+  try {
+    project.asBase();
+    project.write("src/helper.ts", helper);
+    project.write("src/__tests__/lib.test.ts", uses("../helper.ts", "help", "other"));
+    for (const mode of [[], ["--write"]]) {
+      const result = project.main(...mode);
+      expect(result.stderr).toContain(`New unused ${JSON.stringify(whole("src/helper.ts"))}`);
+      expect(result.stderr).toContain("a helper of tests belongs in a __tests__, tests or test-support folder");
+      expect(result.status).toBe(1);
+    }
+    expect(project.found()[1]).toEqual([]);
+    // Used by production code; the export that only the test names stays one that only tests use.
+    project.write("src/main.ts", `${production}import { help, other } from "./helper.ts";\nhelp();\nother;\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    project.write("src/main.ts", production);
+    for (const folder of ["__tests__", "tests", "test-support"]) {
+      project.write(`src/${folder}/helper.ts`, helper);
+      project.write("src/__tests__/lib.test.ts", uses(`../${folder}/helper.ts`, "help", "other"));
+      rmSync(join(project.dir, "src/helper.ts"), { force: true });
+      expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+      // Not left behind: a helper that no test imports is unused.
+      rmSync(join(project.dir, "src", folder, "helper.ts"));
+    }
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("a recorded file may rename or drop exports, it may not export one more", () => {
+  const project = withHelper();
+  try {
+    project.asBase();
+    expect(project.found()[1]).toEqual([whole("src/helper.ts")]);
+    const change = (text, ...names) => {
+      project.write("src/helper.ts", text);
+      project.write("src/__tests__/lib.test.ts", uses("../helper.ts", ...names));
+      return project.main();
+    };
+    // Renamed, and one dropped.
+    expect(change(helper.replace("help(", "assist("), "assist", "other")).toMatchObject({ status: 0, stderr: "" });
+    expect(change("export function help() {}\n", "help")).toMatchObject({ status: 0, stderr: "" });
+    expect(change(`${helper}/** @internal */\nexport function reset() {}\n`, "help", "other", "reset"))
+      .toMatchObject({ status: 0, stderr: "" });
+    const result = change(`${helper}export function more() {}\n`, "help", "other", "more");
+    expect(result.stderr).toContain(`New export ${JSON.stringify(["src/helper.ts", "more"])} in a file that only tests use.`);
+    expect(result.stderr).not.toContain('"help"');
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("a recorded file is renamed with its entry, or moves into a test folder", () => {
+  const project = withHelper();
+  const move = (from, to) => {
+    mkdirSync(dirname(join(project.dir, to)), { recursive: true });
+    renameSync(join(project.dir, from), join(project.dir, to));
+    project.git("add", "-A");
+  };
+  try {
+    project.asBase();
+    // Into a test folder, with the record as it stands: the old entry is only stale.
+    move("src/helper.ts", "src/test-support/helper.ts");
+    project.write("src/__tests__/lib.test.ts", uses("../test-support/helper.ts", "help", "other"));
+    expect(project.main()).toMatchObject({
+      status: 0, stderr: "", stdout: expect.stringContaining(`Stale entry ${JSON.stringify(whole("src/helper.ts"))}.`),
+    });
+    move("src/test-support/helper.ts", "src/helper.ts");
+    move("src/helper.ts", "src/assist.ts");
+    project.write("src/__tests__/lib.test.ts", uses("../assist.ts", "help", "other"));
+    const result = project.main();
+    expect(result.stderr).toContain("--write to move it.");
+    expect(result.status).toBe(1);
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()[1]).toEqual([whole("src/assist.ts")]);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+    // The new name is compared with the base's copy under the old one.
+    project.write("src/assist.ts", `${helper}export function more() {}\n`);
+    project.write("src/__tests__/lib.test.ts", uses("../assist.ts", "help", "other", "more"));
+    expect(project.main().stderr).toContain(`New export ${JSON.stringify(["src/assist.ts", "more"])}`);
+    // A file of the first record is renamed with its entries too.
+    move("src/lib.ts", "src/core.ts");
+    project.write("src/assist.ts", helper);
+    project.write("src/main.ts", production.replace("./lib.ts", "./core.ts"));
+    project.write("src/__tests__/lib.test.ts", uses("../assist.ts", "help", "other").replace("../lib.ts", "../core.ts"));
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()[0]).toEqual(["second", "Shape"].map((name) => [name === "Shape" ? "types" : "exports", "src/core.ts", name]));
+    move("src/assist.ts", "src/tests/assist.ts");
+    project.write("src/__tests__/lib.test.ts", uses("../tests/assist.ts", "help", "other").replace("../lib.ts", "../core.ts"));
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()[1]).toEqual([]);
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+// The extension says how a text parses, so the base's copy is read under the name it has there.
+test.each([
+  [".ts", ".tsx", "export const same = <T>(value: T) => value;", "export const same = <T,>(value: T) => value;"],
+  [".tsx", ".ts", "export const same = () => <p>press ` to open</p>;", "export const same = () => \"press to open\";"],
+])("a recorded %s file that becomes %s keeps the exports it had", (from, to, old, moved) => {
+  const rest = "export function help() {}\nexport function other() {}\nexport function third() {}\nexport function fourth() {}\n";
+  const names = ["same", "help", "other", "third", "fourth"];
+  const project = madeUpProject({
+    "src/lib.ts": lib, "src/main.ts": production, [`src/helper${from}`]: `${old}\n${rest}`,
+    "src/__tests__/lib.test.ts": uses(`../helper${from}`, ...names),
+  });
+  try {
+    project.asBase();
+    expect(project.found()[1]).toEqual([whole(`src/helper${from}`)]);
+    renameSync(join(project.dir, `src/helper${from}`), join(project.dir, `src/helper${to}`));
+    project.write(`src/helper${to}`, `${moved}\n${rest}`);
+    project.write("src/__tests__/lib.test.ts", uses(`../helper${to}`, ...names));
+    project.git("add", "-A");
+    expect(project.main("--write")).toMatchObject({ status: 0, stderr: "" });
+    expect(project.found()[1]).toEqual([whole(`src/helper${to}`)]);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("a first test for a file that was unused as a whole may not bring an export with it", () => {
+  const dead = "export function old() {}\n";
+  const project = madeUpProject({ "src/lib.ts": lib, "src/main.ts": production, "src/dead.ts": dead, "src/__tests__/lib.test.ts": calls("first") });
+  try {
+    project.asBase();
+    expect(project.found()[0]).toContainEqual(whole("src/dead.ts"));
+    project.write("src/dead.ts", `${dead}export function fresh() {}\n`);
+    project.write("src/__tests__/lib.test.ts", uses("../dead.ts", "old", "fresh"));
+    for (const mode of [["--write"], []]) {
+      const result = project.main(...mode);
+      expect(result.stderr).toContain(`New export ${JSON.stringify(["src/dead.ts", "fresh"])} in a file that only tests use.`);
+      expect(result.status).toBe(1);
+    }
+    project.write("src/dead.ts", dead);
+    project.write("src/__tests__/lib.test.ts", uses("../dead.ts", "old"));
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 180_000);
+
+test("the names a file exports are read in the plain forms", () => {
+  const text = [
+    "export const a = 1, b = 2;", "export let c = 3;", "export function d(): void;", "export function d() {}",
+    "export class E {}", "export type F = string;", "export interface G {}", "export enum H {}",
+    "const i = 1, j = 2;", "export { i, j as k };", 'export { l, m as n } from "./other";', "export type { o } from './other';",
+    "export default function p() {}", "/** @internal */", "export const q = 1;", "/** @public */", "export const r = 1;",
+    'export * from "./other";', 'export * as s from "./other";', "export namespace t { export const u = 1; }",
+    "export const { v } = w;", "export declare const x: number;", "const unexported = 1;",
+  ].join("\n");
+  expect([...declared("src/example.ts", text)].sort())
+    .toEqual(["E", "F", "G", "H", "a", "b", "c", "d", "default", "i", "k", "l", "n", "o", "x"]);
+  expect([...declared("src/example.tsx", "const value = <div />;\nexport default value;")]).toEqual(["default"]);
+});
+
+// The tag is read at the declaration a name leads to, and of overloads at the signatures a caller can use.
+test.each([
+  ["a function exported later", "/** @internal */\nfunction helper() {}\nexport { helper };", []],
+  ["a function exported under another name", "/** @internal */\nfunction helper() {}\nexport { helper as other };", []],
+  ["a const that holds a function", "/** @internal */\nconst helper = () => {};\nexport { helper };", []],
+  [
+    "a class, a type, an interface and an enum",
+    "/** @internal */\nclass A {}\n/** @internal */\ntype B = string;\n/** @public */\ninterface C {}\n/** @internal */\nenum D {}\nexport { A, B, C, D };",
+    [],
+  ],
+  ["names taken apart", "/** @internal */\nconst { a, b: [c] } = d;\nexport { a, c };", []],
+  ["a name that is the default export", "/** @internal */\nfunction helper() {}\nexport default helper;", []],
+  ["a name exported as default", "/** @internal */\nfunction helper() {}\nexport { helper as default };", []],
+  [
+    "overloads whose signatures are all tagged",
+    "/** @internal */\nexport function f(a: string): void;\n/** @internal */\nexport function f(a: number): void;\nexport function f(a) {}",
+    [],
+  ],
+  ["such overloads exported later", "/** @internal */\nfunction f(a: string): void;\nfunction f(a) {}\nexport { f };", []],
+  ["such overloads as the default export", "/** @internal */\nexport default function f(a: string): void;\nexport default function f(a) {}", []],
+  ["a type and a value under one name, both tagged", "/** @internal */\nconst A = 1;\n/** @internal */\ntype A = number;\nexport { A };", []],
+  [
+    "overloads with one signature that has no tag",
+    "/** @internal */\nexport function f(a: string): void;\nexport function f(a: number): void;\nexport function f(a) {}",
+    ["f"],
+  ],
+  ["a type and a value under one name, one tagged", "/** @internal */\nexport const A = 1;\nexport type A = number;", ["A"]],
+  ["a declaration without a tag, exported later", "function helper() {}\nexport { helper as other };\nexport default helper;", ["default", "other"]],
+  ["a tag at the export of a name", "function helper() {}\nexport { /** @internal */ helper };", []],
+  ["names that another file brings", "import { helper } from \"./other\";\nexport { helper };\nexport { help as assist } from \"./other\";", ["assist", "helper"]],
+])("a tag holds for the name it leads to: %s", (_, text, names) => {
+  expect([...declared("src/example.ts", text)].sort()).toEqual(names);
 });

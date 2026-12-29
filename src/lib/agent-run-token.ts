@@ -393,32 +393,64 @@ function readSourceProof(value: unknown): SourceProof | null {
 }
 
 /**
- * The decision id the runtime signed for one call (`s3`), over the values of the
- * call's verified source-bound proof (the answer of verifySourceBoundRunStep for
- * the same call) and that call's own `s2` value (`stepAttestation`), or null: no
- * key, a proof that is not that answer's shape, an `s2` value that is not well
- * formed or has another expiry, a
- * missing or malformed decision id (empty, a line break, longer than 512
- * characters), a value that is not `s3` with a 64-character lower-case hex
+ * The value the runtime signed beside one call's source-bound pair, under its own
+ * prefix (`s3` a publish decision, `s4` a step call id), or null: no key, a proof
+ * that is not the answer of verifySourceBoundRunStep for the same call, an `s2`
+ * value (`stepAttestation`) that is not well formed or has another expiry, a
+ * missing or malformed value (empty, a line break, longer than 512 characters),
+ * an attestation that is not that prefix with a 64-character lower-case hex
  * signature, a signature that does not verify, or the same expiry window as `s2`.
- * It proves only what the runtime signed; whether that decision may be used is
- * the consumption's check.
+ */
+function verifySignedBesideStepPair(prefix: "s3" | "s4", input: {
+  key?: string | null; proof?: unknown; value?: string | null; attestation?: string | null;
+  stepAttestation?: string | null; nowMs?: number;
+}): string | null {
+  const { key, value, attestation } = input;
+  const proof = readSourceProof(input.proof);
+  if (typeof key !== "string" || key.trim() === "" || !proof || typeof value !== "string" ||
+      !value || value.length > RUN_SOURCE_PROOF_FIELD_MAX_CHARS || /[\r\n]/.test(value)) return null;
+  const m = /^(s[34]):([0-9]+):([a-f0-9]{64})$/.exec(attestation ?? "");
+  if (!m || m[1] !== prefix || !Number.isSafeInteger(Number(m[2]))) return null;
+  const step = /^s2:([0-9]+):([a-f0-9]{64})$/.exec(input.stepAttestation ?? "");
+  if (!step || step[1] !== m[2]) return null;
+  const expiry = Number(m[2]); const now = input.nowMs ?? Date.now();
+  if (now > expiry * 1000 + RUN_STEP_ATTESTATION_SKEW_MS || expiry * 1000 > now + RUN_STEP_ATTESTATION_MAX_FUTURE_MS) return null;
+  const material = `${prefix}\n${proof.contextId}\n${proof.stepId}\n${proof.executionAttemptId}\n${proof.sourceSha256}\n` +
+    `${proof.executedSourceSha256}\n${proof.declarationSourceSha256}\n${value}\n${step[2]}\n${expiry}`;
+  return hexEquals(m[3]!, hmacHex(key, material)) ? value : null;
+}
+
+/**
+ * The decision id the runtime signed for one call (`s3`), over the values of the
+ * call's verified source-bound proof and that call's own `s2` value, or null
+ * (verifySignedBesideStepPair). It proves only what the runtime signed; whether
+ * that decision may be used is the consumption's check.
  */
 export function verifyRunStepPublishDecision(input: {
   key?: string | null; proof?: unknown; publishDecisionId?: string | null; attestation?: string | null;
   stepAttestation?: string | null; nowMs?: number;
 }): string | null {
-  const { key, publishDecisionId, attestation } = input;
-  const proof = readSourceProof(input.proof);
-  if (typeof key !== "string" || key.trim() === "" || !proof || typeof publishDecisionId !== "string" ||
-      !publishDecisionId || publishDecisionId.length > RUN_SOURCE_PROOF_FIELD_MAX_CHARS || /[\r\n]/.test(publishDecisionId)) return null;
-  const m = /^s3:([0-9]+):([a-f0-9]{64})$/.exec(attestation ?? "");
-  if (!m || !Number.isSafeInteger(Number(m[1]))) return null;
-  const step = /^s2:([0-9]+):([a-f0-9]{64})$/.exec(input.stepAttestation ?? "");
-  if (!step || step[1] !== m[1]) return null;
-  const expiry = Number(m[1]); const now = input.nowMs ?? Date.now();
-  if (now > expiry * 1000 + RUN_STEP_ATTESTATION_SKEW_MS || expiry * 1000 > now + RUN_STEP_ATTESTATION_MAX_FUTURE_MS) return null;
-  const material = `s3\n${proof.contextId}\n${proof.stepId}\n${proof.executionAttemptId}\n${proof.sourceSha256}\n` +
-    `${proof.executedSourceSha256}\n${proof.declarationSourceSha256}\n${publishDecisionId}\n${step[2]}\n${expiry}`;
-  return hexEquals(m[2]!, hmacHex(key, material)) ? publishDecisionId : null;
+  return verifySignedBesideStepPair("s3", { ...input, value: input.publishDecisionId });
+}
+
+// cinatra#6469: the id of ONE visit of a model step. The runtime makes one id per
+// visit; its own retries of that visit's request carry the same id, the next visit
+// of the same step another one. It signs the id beside the call's s2 pair, over the
+// same values plus the id and that pair's signature, with the s2 expiry:
+//
+//   X-Cinatra-Step-Call:             <stepCallId>
+//   X-Cinatra-Step-Call-Attestation: s4:<expiryEpochSeconds>:<hex>
+//   hex = HMAC-SHA256(key, "s4\n<contextId>\n<nodeId>\n<attempt>\n<raw>\n<executed>\n<declaration>\n<stepCallId>\n<s2hex>\n<expiryEpochSeconds>")
+//
+// The s2 pair is unchanged. A call without the two headers names no visit.
+export const RUN_STEP_CALL_HEADER = "x-cinatra-step-call";
+export const RUN_STEP_CALL_ATTESTATION_HEADER = "x-cinatra-step-call-attestation";
+
+/** The step call id the runtime signed for one call (`s4`), read as verifyRunStepPublishDecision reads the decision, or
+ *  null. It names the visit the call belongs to; it grants nothing. */
+export function verifyRunStepCall(input: {
+  key?: string | null; proof?: unknown; stepCallId?: string | null; attestation?: string | null;
+  stepAttestation?: string | null; nowMs?: number;
+}): string | null {
+  return verifySignedBesideStepPair("s4", { ...input, value: input.stepCallId });
 }
