@@ -118,6 +118,18 @@ vi.mock("../oas-compiler", () => ({
   },
 }));
 
+// The committed baseline is empty, so this file gives one package an entry: the
+// name the document below claims for itself.
+vi.mock("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs")>();
+  return {
+    ...actual,
+    isOnVisibleInputInstallBaseline: (packageName: string, title: string) =>
+      (packageName === "@example/site-notes-agent" && title === "postId") ||
+      actual.isOnVisibleInputInstallBaseline(packageName, title),
+  };
+});
+
 const reload = vi.fn();
 vi.mock("../wayflow-reload-client", () => ({
   triggerWayflowReload: (...a: unknown[]) => reload(...a),
@@ -139,6 +151,7 @@ vi.mock("../agent-template-identity", async () =>
 );
 
 import { importAgentTemplateCore } from "../import-agent-core";
+import { scanOasForVisibleInputContractFindings } from "../validate-oas-runtime-invariants";
 import { createZipBuffer } from "../zip-helpers";
 import { PUBLISHED_MARKER_FILENAME } from "../materialize-agent-package";
 import { UNREAD_MODEL_STEP_PATH, withUnreadModelStep } from "./helpers/unread-model-step-oas-4897";
@@ -435,6 +448,8 @@ it("refuses an undeclared visible input before ZIP import writes or materializes
     start_node: { $component_ref: "start" },
     $referenced_components: { start: { component_type: "StartNode", id: "start", inputs: [input] } },
   });
+  // Under the claimed name the entry lets the input through; the import judges by the package's own name.
+  expect(scanOasForVisibleInputContractFindings(JSON.parse(oas))).toEqual([]);
   await expect(importAgentTemplateCore(zip(oas), undefined, { redirect: false, requireRuntimeMount: true })).rejects.toThrow(/postId/);
   expect(createTemplate).not.toHaveBeenCalled();
   expect(updateTemplate).not.toHaveBeenCalled();
