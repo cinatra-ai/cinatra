@@ -26,7 +26,7 @@ function installed(packageId: string) {
 describe("resolveCanonicalAgentPackageFrom — identifier shapes", () => {
   const population = [
     installed("@example/page-scrape-agent"),
-    installed("@cinatra-ai/security-reviewer-agent"),
+    installed("@example/flow-safety-check-agent"),
   ];
 
   it("resolves the SCOPED package name exactly (the settings-page shape)", () => {
