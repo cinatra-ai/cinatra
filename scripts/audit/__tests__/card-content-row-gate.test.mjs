@@ -72,9 +72,11 @@ const BODY = [{ label: "Body", input: "body" }];
 const TEXTS = [{ kind: "list", label: "Texts", input: "body", columns: [{ label: "Shown", field: "text" }] }];
 
 const ref = (id) => ({ $component_ref: id });
-/** A flow of `nodes`; each edge is "from.output > to.input". */
+/** A flow of `nodes`; each edge is "from.output > to.input". A step declares the inputs and outputs its edges use. */
 function flow(nodes, edges) {
-  const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")];
+  const ends = edges.map((edge) => edge.split(" > "));
+  const declared = (id, side) => [...new Set(ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title))].map((title) => ({ title, type: "string" }));
+  const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")].map((step) => ({ ...step, inputs: declared(step.id, 1), outputs: declared(step.id, 0) }));
   return {
     agentspec_version: "26.1.0",
     component_type: "Flow",
@@ -195,7 +197,8 @@ describe("a content read in another form", () => {
     ["a template with a field of its own beside the answer", notice({ template: '{"note{% if artifactId == "draft" %}Draft{% endif %}": 1, ' + STEP.template.slice(1) })],
     ["the query of one step of the list and the template of another", notice({ query: STEPS.at(-1).query })],
     ["the answer in another input that the template names", notice({ edges: [`review.answer > wrap.${OTHER}`, `start.note > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
-    ["the answer in another input of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "wrap.output > check.other", "check.artifactId > read.artifactId", SHOWN] })],
+    // The input `text` is filled too, by a start value, so nothing but the input it goes to tells the template from the text of the step.
+    ["the answer in another input of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "wrap.output > check.other", "start.note > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["the answer without a template", notice({ edges: ["review.answer > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["another output of the extract step, with a query of its own", notice({ outputs: { other: "(.answer | fromjson) | .review.targets[0].artifactId" }, edges: [...TO_CHECK, "check.other > read.artifactId", SHOWN] })],
     ["an address that another step gives", notice({ nodes: [node("PluginTemplateNode", "again", { output_values: { artifactId: REVIEWED } })], edges: [...TO_CHECK, "wrap.output > again.text", "again.artifactId > read.artifactId", SHOWN] })],
