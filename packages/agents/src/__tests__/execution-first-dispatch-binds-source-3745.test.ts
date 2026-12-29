@@ -939,6 +939,12 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
   });
 
+  it("a send that is refused fails the run only at the generation the job dispatched", async () => {
+    sendTask.mockRejectedValueOnce(new Error("made-up refusal"));
+    await run();
+    expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
+  });
+
   /** What the log is told when the run reads as `now` once the failure was `written`, or lost to another writer. */
   const failedSend = async (now: { status: string; resetGeneration: number } | "unreadable", written: boolean) => {
     const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");

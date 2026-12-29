@@ -2099,6 +2099,8 @@ export type HandleWayflowTaskStateArgs = {
   onSegmentReceiptNotStored?: () => void;
   /** cinatra#6074: called when the answer was not applied: the run no longer holds this sender's claim. */
   onAnswerNotApplied?: () => void;
+  /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
+  onAnswerFromBeforeRetry?: () => void;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2412,14 +2414,14 @@ export function runAnswerText(
  */
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
-  let notApplied = false;
+  let fromBeforeRetry = false;
   await handleWayflowTaskState({
     ...args,
     onSegmentReceiptNotStored: () => { receiptNotStored = true; },
-    onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
+    onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
   });
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
-  if (notApplied && args.attemptGeneration !== undefined) return;
+  if (fromBeforeRetry) return;
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
   // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
   // never will, so it does not keep the leg open.
@@ -2520,7 +2522,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const { bindDispatchAnswer } = await import("./run-transition");
     if (!(await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null }))) {
       console.warn(`[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: a retry has set the run back since`);
-      args.onAnswerNotApplied?.();
+      args.onAnswerFromBeforeRetry?.();
       return;
     }
     legFence = { attemptGeneration };
