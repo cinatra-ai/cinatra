@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -155,6 +155,42 @@ describe("cinatra#6986: the license of a package published from a stored templat
     await writeFile(path.join(old, "agent.json"), "{}");
     await publish();
     expect((await received()).files).toEqual(PLAIN);
+  });
+
+  it.each(["lantern-ns", path.join("lantern-ns", "lantern-courier-agent")])("refuses a source folder with a link at %s", async (part) => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const at = path.join(state.sourceRoot, part);
+    const elsewhere = path.join(work, "elsewhere");
+    await rename(at, elsewhere);
+    await symlink(elsewhere, at);
+    await refused(/is a link/);
+    await rm(elsewhere, { recursive: true });
+    await refused(/is a link/);
+  });
+
+  it("takes a source root that is reached through a link", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    await rename(state.sourceRoot, path.join(work, "kept"));
+    await symlink(path.join(work, "kept"), state.sourceRoot);
+    await publish();
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it.each<[string, Record<string, unknown>, Uint8Array]>([
+    ["bytes that are no text", { license: "MIT" }, Buffer.from([0x4c, 0x00, 0x01, 0x02])],
+    ["bytes that are no UTF-8", { license: "MIT" }, Buffer.from([0x4c, 0xe9, 0x20])],
+    ["UTF-16", {}, Buffer.from("\uFEFFTerms", "utf16le")],
+  ])("refuses a license file of %s", async (_what, manifest, bytes) => {
+    const dir = await writeSource(manifest);
+    await writeFile(path.join(dir, "LICENSE"), bytes);
+    await refused(/LICENSE is not a text file/);
+  });
+
+  it("sends a license text with a byte order mark and a page break as it is", async () => {
+    const text = "\uFEFFTerms\r\n\f\tMore terms\n";
+    await writeSource({ license: "MIT" }, { LICENSE: text });
+    await publish();
+    expect(await readFile(path.join((await received()).dir, "LICENSE"), "utf8")).toBe(text);
   });
 
   it("refuses two license files by name", async () => {

@@ -14,7 +14,8 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, lstat, rm, writeFile } from "node:fs/promises";
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -452,12 +453,17 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   const [, vendor, slug] = /^@([^/]+)\/([^/]+)$/.exec(name) ?? [];
   if (!isSafePathSegment(vendor) || !isSafePathSegment(slug)) return null;
   const { resolveDevExtensionSourceRoot } = await import("../agent-runtime-mount");
-  const dir = path.join(resolveDevExtensionSourceRoot(), vendor, slug);
-  const folder = await stat(dir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-    throw error;
-  });
-  if (!folder?.isDirectory()) return null;
+  let dir = resolveDevExtensionSourceRoot();
+  // Below the source root the folders are taken as they lie there: a link is not followed.
+  for (const part of [vendor, slug]) {
+    dir = path.join(dir, part);
+    const folder = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    });
+    if (folder?.isSymbolicLink()) throw new Error(`The source folder of ${name} is a link. Put the files in the folder itself.`);
+    if (!folder?.isDirectory()) return null;
+  }
   const manifest = (await isRegularFile(path.join(dir, "package.json"))) ? await readPackageManifest(dir) : null;
   if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
   const entry = manifest.license === null || manifest.license === "" ? undefined : manifest.license;
@@ -479,7 +485,12 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
     if (entry === undefined && !["LICENSE", "LICENSE.md", "COPYING", ".spdx"].includes(file)) {
       throw new Error(`Without a license entry in package.json, name ${file} LICENSE, LICENSE.md or COPYING.`);
     }
-    await writeFile(path.join(stageDir, file), await readLicenseFile(dir, file));
+    const bytes = await readLicenseFile(dir, file);
+    // Text only: UTF-8 without control bytes other than tab, line and page breaks.
+    if (!isUtf8(bytes) || bytes.some((byte) => byte === 127 || (byte < 32 && ![9, 10, 12, 13].includes(byte)))) {
+      throw new Error(`${file} is not a text file.`);
+    }
+    await writeFile(path.join(stageDir, file), bytes);
   }
   // Only what goes out is checked: the built package.json and the license file.
   await writeFile(path.join(stageDir, "package.json"), built.files["package.json"]);
