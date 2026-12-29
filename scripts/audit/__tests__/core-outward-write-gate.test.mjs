@@ -770,3 +770,39 @@ it("30 a file with a table that does not parse fails, never passes", () => {
   expect(r.ok).toBe(false);
   expect(text(r)).toContain(`${FILE} does not parse`);
 }, 120_000);
+
+// A member that is no field of the object: it does something, stands on the class itself, or may not be there.
+it.each([
+  ["a method of an interface", "export interface Module { name: string; dependsOn(other: Module): boolean }"],
+  ["an optional method of a type", "export type Row = { title: string; assignee?(id: string): void };"],
+  ["a method of a class", "export class Task { title = \"\"; dueDate() { return null; } }"],
+  ["a method without a body", "export abstract class Plan { name = \"\"; abstract deadline(): string; }"],
+  ["a method as the name", "export interface Named { title(): string; dueDate: string }"],
+  ["a function type", "export type Column = { name: string; assignee: (id: string) => void };"],
+  ["an optional function type", "export type Cell = { name: string; dueDate?: ((id: string) => string) | null };"],
+  ["a field that holds a function", "export class View { title = \"\"; deadline = () => null; startDate = function () {}; }"],
+  ["a function given to the constructor", "export class Rule { constructor(readonly name: string, readonly dependsOn: (id: string) => boolean) {} }"],
+  ["a static member", "export class Report { static title = \"Report\"; dueDate = null; }"],
+  ["a field that may not be there", "export type Plain = { title: string; dueDate?: never };"],
+  ["a field that is never set", "export type Notice = { title: string; dueDate?: undefined };"],
+  ["a function type with a name", "type Matches = (id: string) => boolean;\nexport type ByName = { name: string; dependsOn?: Matches };"],
+  ["a function type of another file", "import type { Matches } from \"./matches\";\nexport type ByImport = { name: string; dependsOn: Matches | null };"],
+  ["the type of a function", "export function ids() { return []; }\nexport type ByFunction = { name: string; dependsOn: typeof ids };"],
+  ["an interface that is called", "interface Reads { (id: string): string }\nexport interface ByCall { title: string; deadline: Reads }"],
+  ["a function the constructor falls back to", "export class Clock { constructor(readonly name: string, private readonly deadline = () => Date.now()) {} }"],
+])("31 %s is no field", (_, source) => {
+  expect(found({ [FILE]: `${source}\n`, "src/lib/matches.ts": "export type Matches = (id: string) => boolean;\n", "src/lib/wrong.ts": TASK_TYPE })).toEqual(["src/lib/wrong.ts task fields ProjectTask"]);
+}, 120_000);
+
+it("32 a field counts beside a method, a function or a static member", () => {
+  const beside = {
+    "src/lib/a.ts": "export interface A { title: string; dueDate: string; dependsOn(other: A): boolean; assignee: () => string }\n",
+    "src/lib/b.ts": "export class B { static create() { return new B(); } name = \"\"; dueAt = null; title() { return this.name; } }\n",
+    "src/lib/c.ts": "export class C { get title() { return \"\"; } get dueDate() { return null; } }\n",
+    "src/lib/d.ts": "export class D { constructor(readonly title: string, readonly dueDate: string | null, readonly done: () => void) {} }\n",
+    "src/lib/e.ts": "export type E = { title: string | (() => string); dueDate: string | null };\n",
+    "src/lib/f.ts": "import type { Day } from \"./day\";\nimport type { Unknown } from \"some-package\";\ntype Name = string | undefined;\nexport type F = { name: Name; dueDate?: Day; assignee: Unknown };\n",
+    "src/lib/day.ts": "export type Day = Date | null;\n",
+  };
+  expect(found(beside).sort()).toEqual(["src/lib/a.ts task fields A", "src/lib/b.ts task fields B", "src/lib/c.ts task fields C", "src/lib/d.ts task fields D", "src/lib/e.ts task fields E", "src/lib/f.ts task fields F"]);
+}, 120_000);

@@ -171,8 +171,12 @@ function tablesOf({ file, text }) {
   });
   return tables;
 }
-/** The members of a type or a class, with the fields its constructor declares (`constructor(readonly a: string)`). */
-const membersOf = (n) => n.members.flatMap((m) => [m, ...(ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => ts.isParameterPropertyDeclaration(p, m)) : [])]);
+/** True for a type that says a member is not there: `never`, `undefined` or `null` alone. */
+const isAbsent = (t) => [ts.SyntaxKind.NeverKeyword, ts.SyntaxKind.UndefinedKeyword].includes(t.kind) || (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword);
+/** True for a member that can hold a value of the object: no method, nothing `static`, nothing that is never there. */
+const isField = (m) => !ts.isMethodDeclaration(m) && !ts.isMethodSignature(m) && !m.modifiers?.some((x) => x.kind === ts.SyntaxKind.StaticKeyword) && !(m.type && isAbsent(m.type));
+/** The fields of a type or a class, with those its constructor declares (`constructor(readonly a: string)`). */
+const fieldsOf = (n) => n.members.flatMap((m) => [m, ...(ts.isConstructorDeclaration(m) ? m.parameters.filter((p) => ts.isParameterPropertyDeclaration(p, m)) : [])]).filter(isField);
 const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
 /** The name of the closest declaration around a type. */
 function nameAround(n) {
@@ -199,12 +203,20 @@ function operationAt(n) {
     : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken && !inSignatureOnly(n) ? nameInPattern(n) : undefined;
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
-/** What a file has of its own for the tasks of a project tool: `task fields <name>`, `operation <name>` (cinatra#8001). */
-function taskPlaces({ file, text }, tables) {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+/** Tells of a member whether it holds a function, however its type is written. A getter or a setter counts as what it is, a field. */
+const functionReader = (checker) => (m) => !ts.isAccessor(m) && checker.getNonNullableType(checker.getTypeAtLocation(m)).getCallSignatures().length > 0;
+/**
+ * What a file has of its own for the tasks of a project tool: `task fields <name>`, `operation <name>` (cinatra#8001).
+ * `sf` is the file as the program holds it, and `holdsFunction` reads its members.
+ */
+function taskPlaces({ sf, holdsFunction }, tables) {
   const places = tables.filter((t) => forTasks(columnNames(t.columns))).map((t) => `task fields ${t.name}`);
   walk(sf, (n) => {
-    if ((ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) && forTasks(membersOf(n).map((m) => camel(nameText(m.name) ?? "")))) places.push(`task fields ${nameAround(n)}`);
+    if (ts.isTypeLiteralNode(n) || ts.isInterfaceDeclaration(n) || ts.isClassLike(n)) {
+      const isTask = (fields) => forTasks(fields.map((m) => camel(nameText(m.name) ?? "")));
+      const fields = fieldsOf(n);
+      if (isTask(fields) && isTask(fields.filter((m) => !holdsFunction(m)))) places.push(`task fields ${nameAround(n)}`);
+    }
     const operation = operationAt(n);
     if (operation) places.push(`operation ${operation}`);
   });
@@ -402,8 +414,9 @@ export function scan(repoRoot = REPO_ROOT) {
     });
     imports.push(...[...found, ...numbered(members)].sort().map((name) => `${rel} ${name}`));
   }
+  const holdsFunction = functionReader(checker);
   for (const file of read) {
-    for (const name of ownPlaces({ file, text: source(file).text })) {
+    for (const name of ownPlaces({ file, text: source(file).text, sf: source(file), holdsFunction })) {
       project.add(name);
       imports.push(`${file} ${name}`);
     }
@@ -435,12 +448,19 @@ export function recordedGrowth(base, head) {
   return keysOf(head?.recorded ?? []).filter((k) => !have.has(k)).sort();
 }
 
+/** One file by itself, for the base: there the other files are not at hand, so a function type of another file is not known as one. */
+function readAlone(file, text) {
+  const sf = ts.createSourceFile(`/${file}`, text, ts.ScriptTarget.ESNext, true);
+  const host = { ...ts.createCompilerHost({}), getSourceFile: (name) => (name === sf.fileName ? sf : undefined), fileExists: (name) => name === sf.fileName, readFile: () => undefined };
+  return { sf, holdsFunction: functionReader(ts.createProgram([sf.fileName], { noLib: true, noResolve: true, types: [] }, host).getTypeChecker()) };
+}
+
 /** The base's list, with the places of a file's own taken from the base's source, not from the list. */
 function withBasePlaces(base, head, repoRoot, ref) {
   const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isOwnPlace(i)) }));
   const held = head.recorded.filter((e) => e.imports.some(isOwnPlace)).map(({ file }) => {
     const read = readFileAtBase(repoRoot, ref, file);
-    return { file, imports: read.ok ? ownPlaces({ file, text: read.text }) : [] };
+    return { file, imports: read.ok ? ownPlaces({ file, text: read.text, ...readAlone(file, read.text) }) : [] };
   });
   return { ...base, recorded: [...listed, ...held] };
 }

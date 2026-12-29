@@ -53,7 +53,9 @@ workspace packages.
   `assigneeId`, `assigneeIds`, `dependsOn`. `due_date` is read as `dueDate`. Of a table the keys of its
   columns and their database names are read. The list holds it as `task fields <name>`, with the name of
   the closest declaration or of the table. A field that a constructor declares
-  (`constructor(readonly title: string)`) counts, a plain parameter does not.
+  (`constructor(readonly title: string)`) counts, a plain parameter does not. A getter and a setter count.
+  A method, a member that holds a function (`dependsOn: (other: Module) => boolean`, also with a type that
+  has a name), a `static` member and one that is never there (`dueDate?: never`, `?: undefined`) are no fields.
 - **An operation on tasks** (`TASK_OPERATIONS`): `createWorkItem`, `updateWorkItem`, `closeWorkItem`,
   `getWorkItem`, `getWorkItemByKey`, `listWorkItems`, `upsertTriggerTask`, `readTriggerTask` and
   `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
@@ -143,6 +145,8 @@ Each row is one test with the same number.
 | 28 | a table whose schema, `pgTable` or `pgSchema` has a namesake elsewhere in the file | fails |
 | 29 | a call of a parameter that has the name of the schema or of `pgTable` | passes |
 | 30 | a file with a table that does not parse | fails |
+| 31 | a type or a class whose title, name or planning field is only a method, a function, `static` or never there | passes |
+| 32 | a type or a class for tasks that also has such members | fails |
 
 ## Next stage
 
@@ -166,7 +170,11 @@ Each row is one test with the same number.
   (`z.object({ ... })`), columns that a table takes from another object, and the migration files are not
   read for these fields. A table whose name is not written out in the declaration, or whose schema is a
   parameter or comes from another file, is not seen. Neither is one of a `drizzle-orm/pg-core` taken as a
-  whole (`import * as pg`), nor SQL text built from parts.
+  whole (`import * as pg`), one whose schema is held by a `let` or by a second name, nor SQL text built
+  from parts.
+- A member that holds a function counts as a field when its type comes from a package outside this
+  repository (`assignee: Dispatch<string>`). Against the base branch a function type of another file
+  counts so too, which only lets a record stay.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
