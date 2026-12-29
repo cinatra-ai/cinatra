@@ -20,7 +20,9 @@ describe("a checkout fetch that stalls once (cinatra#8270)", () => {
     const limit = String(parse(readFileSync(BUILD_IMAGE, "utf8")).env?.GIT_HTTP_LOW_SPEED_LIMIT);
     expect(limit).toBe("1000");
     const dir = mkdtempSync(path.join(tmpdir(), "stall-"));
-    const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    // No git setting of the person or the machine reaches the fixture.
+    const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args) => execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "pipe", env: gitEnv });
     git("init", "-q", "source");
     git("-C", "source", "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one");
     git("clone", "-q", "--bare", "source", "served.git");
@@ -41,7 +43,7 @@ describe("a checkout fetch that stalls once (cinatra#8270)", () => {
     await new Promise((resolve) => server.listen(0, "localhost", resolve));
     const url = `http://localhost:${server.address().port}/served.git`;
     // The form of the workflows' two values, with a time short enough for a test.
-    const env = { ...process.env, GIT_HTTP_LOW_SPEED_LIMIT: limit, GIT_HTTP_LOW_SPEED_TIME: "2", no_proxy: "localhost", GIT_TERMINAL_PROMPT: "0" };
+    const env = { ...gitEnv, GIT_HTTP_LOW_SPEED_LIMIT: limit, GIT_HTTP_LOW_SPEED_TIME: "2", GIT_TERMINAL_PROMPT: "0" };
     const fetch = () =>
       new Promise((resolve) => {
         const started = Date.now();
