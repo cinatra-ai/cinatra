@@ -7,7 +7,6 @@ import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz
 import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
 import { compileWorkflow } from "../compiler";
 import {
-  AGENT_RUN_TIMEOUT_MAX_SECONDS,
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
   resolveWayflowUrl,
@@ -39,8 +38,9 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
-import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
+import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
+import { startKeyFlow } from "../run-start-creation-preflight";
+import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
@@ -237,7 +237,7 @@ import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPu
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
 import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn, START_REFUSAL } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
@@ -720,51 +720,14 @@ async function handleAgentBuilderSave(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRun(
-  request: PrimitiveRequest<{
-    templateId?: string;
-    packageName?: string;
-    inputParams?: string;
-    timeoutSeconds?: number;
-    idempotencyKey?: string;
-    startAt?: string;
-  }>,
+  request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
-
-  // XOR templateId/packageName. Either identifies the
-  // same template, but accepting both silently risks running the wrong agent
-  // if they disagree, and lets clients learn a sloppy contract if they agree.
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  // Every rule that needs no store read, before any store read.
+  const read = readAgentRunInput(request.input, request.actor?.userId);
+  if ("error" in read) return read;
+  const inputParamsParsed = read.inputParams;
   const hasTemplateId = typeof templateId === "string" && templateId.length > 0;
-  const hasPackageName = typeof packageName === "string" && packageName.length > 0;
-  if (hasTemplateId && hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  if (!hasTemplateId && !hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
-  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
-
-  let inputParamsParsed: Record<string, unknown> = {};
-  if (inputParams && typeof inputParams === "string") {
-    try {
-      inputParamsParsed = JSON.parse(inputParams) as Record<string, unknown>;
-    } catch {
-      return { error: "inputParams must be a valid JSON string." };
-    }
-  }
-
-  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
-  if (
-    timeoutSeconds !== undefined &&
-    (!Number.isInteger(timeoutSeconds) ||
-      timeoutSeconds < 1 ||
-      timeoutSeconds > AGENT_RUN_TIMEOUT_MAX_SECONDS)
-) {
-    return {
-      error: `timeoutSeconds must be an integer between 1 and ${AGENT_RUN_TIMEOUT_MAX_SECONDS} (24h).`,
-    };
-  }
 
   const runId = randomUUID();
 
@@ -816,7 +779,7 @@ async function handleAgentBuilderRun(
       }
     }
   }
-  if (!template) return { error: `Template not found: ${identifierForError}` };
+  if (!template) return { code: START_REFUSAL.unavailable, error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
   const resolvedTemplateId = template.id;
 
@@ -824,7 +787,7 @@ async function handleAgentBuilderRun(
   const actor = request.actor as PrimitiveActorContext;
   const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
-    if (notRunnable) return notRunnable;
+    if (notRunnable) return { ...notRunnable, code: START_REFUSAL.notInstalled };
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
     const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
     if (notConfigured) return notConfigured;
@@ -855,7 +818,7 @@ async function handleAgentBuilderRun(
     });
   if (!start.allowed) {
     auditStart("denied");
-    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+    return { ...authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`), code: START_REFUSAL.unavailable };
   }
   // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
   // one the turn's token names, beside the person above. Nothing is written yet.
@@ -882,7 +845,7 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    if ("error" in laterProject) return laterProject;
+    if ("error" in laterProject) return { ...laterProject, code: START_REFUSAL.unavailable };
   }
   // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
   const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
@@ -917,9 +880,9 @@ async function handleAgentBuilderRun(
           primitiveName: "agent_run",
         },
 );
-    } catch {
-      // requireAccess throws AuthzError + already emitted audit event.
-      return { error: "Missing project_access grant for project context." };
+    } catch (err) {
+      const error = "Missing project_access grant for project context.";
+      return err instanceof AuthzError ? { error, code: START_REFUSAL.project } : { error };
     }
   }
 
@@ -933,7 +896,11 @@ async function handleAgentBuilderRun(
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
     readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
-    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+    denial: (err, id) => {
+      if (!(err instanceof AuthzError)) return null;
+      emitReadDenialAudit(actor, id);
+      return { ...authzErrorToResponse(err, "Run access denied."), code: START_REFUSAL.unreadable };
+    },
   });
   if (idempotencyKey !== undefined) {
     let startedByRunId: string | null = null;
