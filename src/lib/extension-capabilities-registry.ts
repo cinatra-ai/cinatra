@@ -991,8 +991,8 @@ export function closeBundledExtensionIdentity(packageName: string): void {
 }
 
 /**
- * Whether nothing but a package's image copy ran in this process: no install of
- * it was put into service and nothing of it was taken down since the start. What is
+ * Whether nothing but a package's image copy ran in this process: no load of an
+ * install of it was tried, and nothing of it was taken down, since the start. What is
  * registered under the package name is then the image copy's. After any such
  * event the answer stays no until a restart. It speaks of this process only: the
  * install records say whether an install exists.

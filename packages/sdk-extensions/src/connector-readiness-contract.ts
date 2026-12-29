@@ -7,8 +7,9 @@
 //
 // TYPES ONLY: this module declares the provider shape. The card on the
 // Connectors page reads the provider of a connector whose only installation is
-// the copy in the image. In every other case, and without a provider, core shows
-// its built-in answer.
+// the copy in the image, as long as this process did not try to load another
+// installation of it and took nothing of it down. In every other case, and
+// without a provider, core shows its built-in answer.
 
 /** The provider a connector registers under the `connector-readiness` capability. */
 export type ConnectorReadinessProvider = {

@@ -10,8 +10,8 @@ import "server-only";
 // An answer is registered under the package name, without its installation. So
 // both sides are read, the registration last and without a pause before the call:
 //   - the stored rows: the one row that is not archived is the image's copy;
-//   - this process: no installation of the package was put into service here, and
-//     nothing of it was taken down. An archived or deleted installation can still be
+//   - this process: no load of another installation of the package was tried
+//     here, and nothing of it was taken down. An archived or deleted installation can still be
 //     registered for a moment, after its row says it is gone.
 //
 // An answer that fails or is malformed reads "not connected". The log names the
