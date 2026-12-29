@@ -5,9 +5,15 @@
 //
 // GIT_HTTP_LOW_SPEED_LIMIT / GIT_HTTP_LOW_SPEED_TIME do that for every git
 // command of a job when they stand in the workflow's top-level `env:`.
-//   - 1 byte per second: while the server prepares a pack it sends only a
-//     5-byte keep-alive packet every 5 seconds. A higher limit would end a
-//     healthy fetch in that phase.
+//   - 1000 bytes per second, not 1: while the server prepares a pack it sends
+//     only a 5-byte keep-alive packet every few seconds (git's
+//     uploadpack.keepAlive, 5 by default), about 1 byte per second. That is not
+//     reliably BELOW a limit of 1. Measured with a server that sends nothing
+//     else, curl 8.18, 60 seconds: at limit 1 git gave up after 101 to 156
+//     seconds with a packet every 5 seconds and not within 300 seconds with one
+//     every 4; at limit 1000 it gave up after 60.
+//   - The other side of that limit: a server that needs more than 60 seconds to
+//     prepare a pack is ended too, and the fetch is tried again.
 //   - 60 seconds: longer than a whole normal fetch, and short enough that three
 //     tries fit into the shortest limit of a `merge_group` job (5 minutes).
 //
@@ -21,6 +27,7 @@
 // does not get the caller's `env:` and has to carry the values itself. An `env:`
 // that is written as one expression, and a value that a step writes to
 // GITHUB_ENV, are not read either.
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +37,7 @@ import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 const DIR = path.join(REPO_ROOT, ".github", "workflows");
-const WANTED = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" };
+const WANTED = { GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "60" };
 
 const workflows = new Map(
   readdirSync(DIR)
@@ -55,15 +62,56 @@ const mergeGroupFiles = [...workflows]
 const checksOut = (job) =>
   (job.steps ?? []).some((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
 
+/** The lines of a matrix that a script prints: the first line that is one JSON object. */
+function printedMatrix(script) {
+  const out = execFileSync(process.execPath, [script], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_OUTPUT: "" },
+  });
+  return JSON.parse(out.split("\n").find((line) => line.startsWith("{")));
+}
+
+/** A matrix written in place, or one that a needed job takes from a script of this repository. */
+function matrixOf(workflow, job) {
+  const matrix = job.strategy?.matrix;
+  if (typeof matrix !== "string") return matrix ?? {};
+  const needed = /fromJSON\(needs\.([\w-]+)\.outputs\./.exec(matrix)?.[1];
+  const script = (workflow.jobs?.[needed]?.steps ?? [])
+    .map((step) => /^node (scripts\/[\w./-]+\.mjs)$/.exec(String(step.run ?? "").trim())?.[1])
+    .find(Boolean);
+  return script ? printedMatrix(script) : {};
+}
+
+/** Every time limit a job can have, in minutes, or null when it cannot be read. */
+function limitsOf(workflow, job) {
+  const limit = job["timeout-minutes"];
+  if (limit === undefined) return [360];
+  if (typeof limit === "number") return [limit];
+  const key = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(String(limit))?.[1];
+  if (!key) return null;
+  const matrix = matrixOf(workflow, job);
+  const rows = (matrix.include ?? []).map((row) => row[key]).filter((value) => value !== undefined);
+  const values = [...(Array.isArray(matrix[key]) ? matrix[key] : []), ...rows];
+  return values.length && values.every((value) => typeof value === "number") ? values : null;
+}
+
+const checkoutJobs = [...workflows]
+  .filter(([, workflow]) => triggers(workflow).some((name) => name === "pull_request" || name === "merge_group"))
+  .flatMap(([file, workflow]) =>
+    Object.entries(workflow.jobs ?? {})
+      .filter(([, job]) => checksOut(job))
+      .map(([name, job]) => ({ file, name, workflow, limits: limitsOf(workflow, job) })),
+  );
+
 /** Every pull_request workflow with a checkout in a job of 3 minutes or less. */
-const shortCheckoutFiles = [...workflows]
-  .filter(
-    ([, workflow]) =>
-      triggers(workflow).includes("pull_request") &&
-      jobsOf(workflow).some((job) => checksOut(job) && job["timeout-minutes"] <= 3),
-  )
-  .map(([file]) => file)
-  .sort();
+const shortCheckoutFiles = [
+  ...new Set(
+    checkoutJobs
+      .filter((job) => triggers(job.workflow).includes("pull_request") && job.limits?.some((minutes) => minutes <= 3))
+      .map((job) => job.file),
+  ),
+].sort();
 
 const checkedFiles = [...new Set([...mergeGroupFiles, ...shortCheckoutFiles])].sort();
 
@@ -71,6 +119,12 @@ describe("a dead git fetch ends before its job does", () => {
   it("reads at least one workflow", () => {
     expect(mergeGroupFiles).not.toEqual([]);
     expect(shortCheckoutFiles).not.toEqual([]);
+  });
+
+  it("reads the time limit of every job that checks out code", () => {
+    expect(checkoutJobs).not.toEqual([]);
+    const unread = checkoutJobs.filter((job) => job.limits === null).map((job) => `${job.file}: ${job.name}`);
+    expect(unread).toEqual([]);
   });
 
   it.each(checkedFiles)("%s sets the git low-speed limit for all its jobs", (file) => {
