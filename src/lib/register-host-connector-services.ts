@@ -90,8 +90,6 @@ import {
 } from "@/lib/instance-connection-actor";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
-  type NangoConnectionMaterializer,
-  type NangoConnectionMaterializerInput,
   type HostMcpPaginationService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
@@ -112,7 +110,6 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import {
   HOST_CONNECTOR_SERVICE_CAPABILITIES,
-  NANGO_CONNECTION_MATERIALIZER_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
 // The generated extension registry — the host's runtime source of truth for
 // each extension's manifest, including the raw `cinatra.envOverrides`
@@ -267,7 +264,6 @@ import { types as nodeUtilTypes } from "node:util";
 // linkedin-connection).
 import {
   requireDrupalInstanceAdmin,
-  requireLinkedInConnectionClient,
   requireWordPressInstanceAdmin,
   resolveDrupalInstanceAdmin,
   resolveWordPressInstanceAdmin,
@@ -1053,48 +1049,6 @@ export function registerHostConnectorServices(): void {
       ),
   });
 
-  // BLOCKING nango connection-save materializers (linkedin account row +
-  // wordpress instance row). One host provider; dispatches by connectorKey and
-  // reports `handled` so the nango save path can fail loud on a key that
-  // requires materialization but finds no handler. Failures propagate — the
-  // save FAILS, exactly the inline semantics the save body carried when it
-  // imported these host modules directly. Since the Wave-3 core eviction the
-  // row writers are the CONNECTOR-owned relocated clients, resolved fail-loud
-  // per dispatch (a save for a key whose owning connector is absent FAILS
-  // LOUD — never a silent half-saved connection). The host keeps owning the
-  // materializer DISPATCH itself: the nango save path runs EVERY registered
-  // provider, so a second connector-registered linkedin/wordpress handler
-  // would double-materialize each save (linkedin-connector#42).
-  const hostNangoMaterializer: NangoConnectionMaterializer = {
-    materialize: async (input: NangoConnectionMaterializerInput) => {
-      if (input.connectorKey === "wordpress") {
-        const siteUrl = input.siteUrl?.trim();
-        if (!siteUrl) {
-          throw new Error("Enter the WordPress site domain before connecting with Nango.");
-        }
-        await requireWordPressInstanceAdmin().saveWordPressInstanceFromNangoConnection({
-          siteUrl,
-          providerConfigKey: input.providerConfigKey,
-          connectionId: input.connectionId,
-        });
-        // Credential (re)materialization (cinatra#2018 S3 §6 event 4): evict
-        // the site's probe verdicts + catalog snapshots so the next acquire
-        // re-resolves against the fresh credential binding.
-        invalidateWordPressCatalogBySiteUrl(siteUrl);
-        return { handled: true };
-      }
-      if (input.connectorKey === "linkedin") {
-        await requireLinkedInConnectionClient().saveAccountFromNangoConnection({
-          providerConfigKey: input.providerConfigKey,
-          connectionId: input.connectionId,
-        });
-        return { handled: true };
-      }
-      return { handled: false };
-    },
-  };
-  register(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, hostNangoMaterializer);
-
   // The legacy `@cinatra-ai/host:nango-connection-storage` id is FULLY
   // RETIRED (cinatra#151 Stage 7 — the epic's governance end-state). It was
   // removed from the SDK contract and every in-tree consumer by the
@@ -1372,10 +1326,9 @@ export function registerHostConnectorServices(): void {
         );
       return { id: persisted.id, connectionId: persisted.connectionId };
     },
-    // Credential-rotate eviction (cinatra#2018 S3 §6 event 4): the dev
-    // reconcile already evicted the probe cache here; the per-instance catalog
-    // snapshots now go with it so a rotated application password never serves
-    // a snapshot resolved under the dead credential.
+    // The connector's save handler calls this after every shared save, as does
+    // the development reconcile. Despite its legacy "dev" name, it evicts site
+    // probes and matching instance catalogs in every mode.
     devInvalidateProbeCache: invalidateWordPressCatalogBySiteUrl,
     // --- cinatra#2018 S3 — multi-server enrollment surface (S7 consumes) -----
     // Org-admin gated INSIDE each member; implementation lives in the sibling
@@ -1728,8 +1681,7 @@ export function registerHostConnectorServices(): void {
   // connector's own deps slot resolves `[0]` and now finds the
   // connector-owned provider, and the linkedin connector binds its deps
   // directly to its own client. Core resolves the connector-owned providers
-  // through `@/lib/connector-client-providers` (owner-pinned, fail-loud
-  // degradation).
+  // through `@/lib/connector-client-providers` with catalog owner checks.
 
   // `youtube-connection` KEEPS a host-published provider — a thin DELEGATION
   // to the connector-owned relocated client — because its consumer is a
