@@ -2550,10 +2550,6 @@ importers:
         version: 2.0.0
 
   packages/marketplace-sync:
-    dependencies:
-      '@cinatra-ai/marketplace-mcp-client':
-        specifier: workspace:*
-        version: link:../marketplace-mcp-client
     devDependencies:
       vitest:
         specifier: ^4.1.10
@@ -2736,6 +2732,9 @@ importers:
 
   packages/projects:
     dependencies:
+      '@cinatra-ai/agents':
+        specifier: workspace:*
+        version: link:../agents
       '@cinatra-ai/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client

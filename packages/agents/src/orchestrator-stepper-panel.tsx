@@ -2978,10 +2978,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return activeStep;
   })();
 
-  const spinnerLabel =
-    stepperSteps.find((s) => s.index === spinnerStepIndex)?.label ??
-    `Step ${spinnerStepIndex}`;
-
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
@@ -3059,38 +3055,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, effectiveInterruptContext === null]);
-
-  // ---------------------------------------------------------------------------
-  // Progress message — shown below spinner label in SpinnerCard
-  // ---------------------------------------------------------------------------
-  const spinnerStepData = stepperSteps.find(s => s.index === spinnerStepIndex);
-  const subAgentRaw = spinnerStepData?.childAgentPackageName?.split("/").pop() ?? null;
-  // "email-outreach-agent" → "email outreach agent"
-  const subAgentName = subAgentRaw
-    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
-    : null;
-
-  const progressMessage = (() => {
-    if (isPaused) return "Agent paused at current step.";
-    if (awaitingNextStep) return "Processing response…";
-    if (status === "queued" || status === "pending_input") return "Queueing agent…";
-    if (status === "pending_approval" && effectiveInterruptContext === null) {
-      return "Processing response…";
-    }
-    if (status === "running") {
-      if (elapsed < 5) {
-        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
-      }
-      if (elapsed < 20) {
-        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
-      }
-      if (elapsed < 60) {
-        return subAgentName ? `${subAgentName} still running…` : "Still running…";
-      }
-      return "This is taking a while — still running…";
-    }
-    return null;
-  })();
 
   // ---------------------------------------------------------------------------
   // State-discriminated card — ORDER MATTERS (Pitfall 8): check stopped FIRST.
@@ -3323,6 +3287,45 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // The read alone decides it, never also this panel's status (the agentic panel's rule: the decision is written before
   // the run's status moves, so a `running` status beside a `pending` read is the same pause).
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
+  // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). A listed step has the name of the list. After "Allow"
+  // the run works on the allowed step, which is no entry of the list, so from then on neither the title nor the message
+  // of the box names a listed step. Without a name the title reads "Running" or "Paused" by the same local state as the
+  // icon, message and button, so they agree between a click on Pause or Resume and the stream's answer.
+  const listedStep =
+    publishRead.state?.state === "approved" ? undefined : stepperSteps.find((s) => s.index === spinnerStepIndex);
+  const spinnerLabel = listedStep?.label.trim() || (isPaused && !isResuming ? "Paused" : "Running");
+
+  // ---------------------------------------------------------------------------
+  // Progress message — shown below spinner label in SpinnerCard
+  // ---------------------------------------------------------------------------
+  const subAgentRaw = listedStep?.childAgentPackageName?.split("/").pop() ?? null;
+  // "email-outreach-agent" → "email outreach agent"
+  const subAgentName = subAgentRaw
+    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
+    : null;
+
+  const progressMessage = (() => {
+    if (isPaused) return "Agent paused at current step.";
+    if (awaitingNextStep) return "Processing response…";
+    if (status === "queued" || status === "pending_input") return "Queueing agent…";
+    if (status === "pending_approval" && effectiveInterruptContext === null) {
+      return "Processing response…";
+    }
+    if (status === "running") {
+      if (elapsed < 5) {
+        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
+      }
+      if (elapsed < 20) {
+        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
+      }
+      if (elapsed < 60) {
+        return subAgentName ? `${subAgentName} still running…` : "Still running…";
+      }
+      return "This is taking a while — still running…";
+    }
+    return null;
+  })();
+
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.

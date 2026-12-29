@@ -368,8 +368,8 @@ export async function editAndResend(
     // the edit's: the assistant handle it resolved, the mentions it owes the
     // connector poll, the turn it dispatches. None of that belongs to a
     // thread the user moved to meanwhile, and `streamResponse` would read
-    // that thread off the LIVE ref.
-    if (!stillOnOriginThread()) return;
+    // that thread off the LIVE ref. Nor when the reader edited again meanwhile.
+    if (!stillOnOriginThread() || deps.isTakenBack(editedMessage.id)) return;
     if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
     const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
@@ -384,11 +384,8 @@ export async function editAndResend(
     // Routing failed — proceed with current assistant context (legacy stream).
     // The switch can have landed during a routing await that REJECTED too, and
     // the legacy stream this falls through to is still the edit's turn.
-    if (!stillOnOriginThread()) return;
+    if (!stillOnOriginThread() || deps.isTakenBack(editedMessage.id)) return;
   }
-
-  // The same while it was open who answers.
-  if (deps.isTakenBack(editedMessage.id)) return;
 
   if (editDeclined) {
     // Attach any pending push mentions for the connector poll (send-path parity).

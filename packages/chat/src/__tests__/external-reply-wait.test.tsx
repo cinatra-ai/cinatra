@@ -76,11 +76,17 @@ let saving: Promise<void> | undefined;
 let beforeSave: ((sent: string) => Promise<void>) | undefined;
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
+/** Set: an answer of Cinatra runs until this ends. */
+let answering: Promise<void> | undefined;
+/** Every save of the first conversation, in the order in which they were sent. */
+type Saved = { activeAssistantHandle?: string; messages: Array<{ content: string; mentionState?: Record<string, string> }> };
+const saves: Saved[] = [];
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
   driveAssistantChatTurn: vi.fn(async (turn: Turn) => {
     turns.push(turn);
+    await answering;
   }),
 }));
 
@@ -104,6 +110,7 @@ if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "fu
 }
 
 import { EXTERNAL_TAKEOVER_MS } from "../chat-routing";
+import { RUN_ID_SETTLE_TIMEOUT_MS } from "../turn-stream-registry";
 
 const THREAD = "thr-one";
 const OTHER = "thr-other";
@@ -127,6 +134,7 @@ async function mount(together = false) {
     const json = (value: unknown) => new Response(JSON.stringify(value));
     if (path === "/api/assistants/threads" && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
+      if (sent.id === THREAD) saves.push(sent as unknown as Saved);
       await saving;
       await beforeSave?.(String(init.body));
       if (sent.id === THREAD) stored = sent.messages;
@@ -163,13 +171,15 @@ async function send(view: View, text: string) {
   await pass(100);
 }
 
-async function submitEdit(view: View, text: string) {
-  fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[0]!);
+/** The field for the edit of a message can be open before an answer starts; `meanwhile` runs between the two. */
+async function submitEdit(view: View, text: string, place = 0, meanwhile?: () => Promise<void>) {
+  fireEvent.click(view.container.querySelectorAll('[title="Edit message"]')[place]!);
   const draft = await waitFor(() => {
     const field = view.container.querySelector("textarea");
     expect(field).not.toBeNull();
     return field as HTMLTextAreaElement;
   });
+  await meanwhile?.();
   fireEvent.change(draft, { target: { value: text } });
   fireEvent.keyDown(draft, { key: "Enter" });
   await pass(200);
@@ -194,6 +204,8 @@ async function openThread(threadId: string) {
 
 beforeEach(() => {
   turns.length = 0;
+  saves.length = 0;
+  answering = undefined;
   stored = [];
   saving = undefined;
   beforeSave = undefined;
@@ -453,8 +465,103 @@ describe("the wait for an assistant behind an outside service", () => {
     expect(JSON.stringify(stored)).toContain("never mind");
   });
 
+  /** What each save says about the message with this text: whom it asks. */
+  const askedIn = (text: string) => saves.flatMap(({ messages }) => messages.filter((m) => m.content === text).map((m) => m.mentionState ?? null));
+  const ASKS = { "id-acme": "pending" };
+  async function answerThatRuns(view: View) {
+    answering = new Promise(() => {});
+    resolveMessageRouting.mockResolvedValueOnce({ shouldCallLlm: true, activeHandle: "cinatra" });
+    await send(view, "a question for Cinatra");
+    expect(turns).toHaveLength(1);
+  }
+
+  it.each([["sent", false, OUTSIDE], ["edited", true, OUTSIDE], ["sent while Cinatra is paused", false, PAUSED]] as const)(
+    "a message that is %s while another answer runs is stored at once with the assistant that it asks", async (_what, edited, routed) => {
+      // red-first-expect: to deeply equal { 'id-acme': 'pending' }
+      const view = await mount(true);
+      if (edited) {
+        resolveMessageRouting.mockResolvedValue(PAUSED);
+        await send(view, "@acme an old text");
+        await submitEdit(view, "@acme what is new?", 0, async () => {
+          await answerThatRuns(view);
+          resolveMessageRouting.mockResolvedValue(routed);
+        });
+        await pass(RUN_ID_SETTLE_TIMEOUT_MS); // the edit removes the question whose answer runs
+      } else {
+        await answerThatRuns(view);
+        resolveMessageRouting.mockResolvedValue(routed);
+        await send(view, "@acme what is new?");
+      }
+      expect(askedIn("@acme what is new?").at(-1)).toEqual(ASKS);
+      expect(turns).toHaveLength(1);
+    });
+
+  it.each([["sent", false], ["edited", true]] as const)("the wait of a message that is %s counts from the moment when it is stored with the assistant that it asks", async (_what, edited) => {
+    // red-first-expect: to have a length of +0 but got 1
+    const view = await mount(true);
+    if (edited) await send(view, "@acme an old text");
+    const save = Promise.withResolvers<void>();
+    beforeSave = async (sent) => { if (sent.includes("what is new?") && sent.includes("pending")) await save.promise; };
+    await (edited ? editTo : send)(view, "@acme what is new?");
+    await pass(10_000);
+    save.resolve();
+    await pass(EXTERNAL_TAKEOVER_MS - 1_000);
+    expect(turns).toHaveLength(0);
+    await pass(2_000);
+    expect(turns).toHaveLength(1);
+  });
+
+  it("the wait counts from its start when that save fails", async () => {
+    // red-first-pin: the wait counts from its start when that save fails
+    const view = await mount(true);
+    beforeSave = async (sent) => { if (sent.includes("pending")) throw new Error("offline"); };
+    await send(view, "@acme what is new?");
+    await passTheWait();
+    expect(turns).toHaveLength(1);
+  });
+
+  it("no save brings back a message that an edit removes while it is found out who answers one above it", async () => {
+    // red-first-expect: to deeply equal []
+    const asked = Promise.withResolvers<unknown>();
+    const view = await mount(true);
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    await send(view, "@acme the first");
+    resolveMessageRouting.mockResolvedValue(PAUSED);
+    await send(view, "@acme the second");
+    const save = Promise.withResolvers<void>();
+    beforeSave = async (sent) => { if (sent.includes("another second")) await save.promise; };
+    await submitEdit(view, "@acme another second", 1, () => answerThatRuns(view));
+    await pass(RUN_ID_SETTLE_TIMEOUT_MS);
+    expect(saves.at(-1)!.messages.map((m) => m.content)).toEqual(["@acme the first", "@acme another second"]); // still open
+    asked.resolve(OUTSIDE);
+    await pass(300);
+    save.resolve();
+    await pass(300);
+    const edited = saves.findIndex(({ messages }) => messages.some((m) => m.content === "@acme another second"));
+    const after = saves.slice(edited);
+    expect(after.filter(({ messages }) => messages.some((m) => m.content === "@acme the second"))).toEqual([]);
+    expect(askedIn("@acme the first").at(-1)).toEqual(ASKS);
+  });
+
+  it.each([["is found", false], ["cannot be found", true]] as const)("a text that was edited again while it %s who answers changes nothing", async (_what, fails) => {
+    // red-first-expect: to deeply equal []
+    const view = await mount(true);
+    resolveMessageRouting.mockResolvedValue(PAUSED);
+    await send(view, "@acme what is new?");
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    await editTo(view, "@late what is old?");
+    await editTo(view, "@acme never mind");
+    if (fails) asked.reject(new Error("offline")); else asked.resolve({ ...OUTSIDE, activeHandle: "late" });
+    await pass(300);
+    await send(view, "@acme and this?");
+    await passTheWait();
+    expect(saves.filter((save) => save.activeAssistantHandle === "late")).toEqual([]);
+    expect(turns).toEqual([]);
+  });
+
   it("in the ordinary layout, an edited message is answered once", async () => {
-    // red-first-expect: to have a length of 1 but got 2
+    // red-first-pin: in the ordinary layout, an edited message is answered once
     const view = await mount();
     await send(view, "@acme what is new?");
     await editTo(view, "@acme what is old?");

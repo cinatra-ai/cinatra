@@ -22,7 +22,7 @@ import { readAgentPayloadFromExtractedPackage } from "../src/verdaccio/client";
 /**
  * A representative slice of a real published agent's `cinatra/oas.json` — an OAS
  * Flow document, NOT the legacy structured agent.json payload. Shaped after
- * `@cinatra-ai/blog-idea-generator-agent` and the works-after fixture.
+ * `@example/topic-finder-agent` and the works-after fixture.
  */
 const OAS_PAYLOAD = {
   component_type: "Flow",
@@ -31,7 +31,7 @@ const OAS_PAYLOAD = {
   description: "Generates blog post ideas.",
   metadata: {
     cinatra: {
-      packageName: "@cinatra-ai/blog-idea-generator-agent",
+      packageName: "@example/topic-finder-agent",
       packageVersion: "0.1.0",
     },
   },
