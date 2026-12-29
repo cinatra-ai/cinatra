@@ -1612,18 +1612,17 @@ export async function recoverProducedReviewHold(args: {
  *
  * cinatra#6469: on a first dispatch (`attemptGeneration`) a run that a retry has set back since is told nothing, also
  * when this worker has just written the failure: a retry can start the run again before the announcement. The generation
- * is read right before it. A run that cannot be read is told, unless `whenUnreadable` is false. Never throws.
+ * is read right before it. When it cannot be read, nothing is told: the run may belong to a new attempt. Never throws.
  */
 async function announceFailedEnd(args: {
   runId: string;
   error: string;
   attemptGeneration?: number;
-  whenUnreadable?: boolean;
 }): Promise<void> {
-  const { runId, error, attemptGeneration, whenUnreadable = true } = args;
+  const { runId, error, attemptGeneration } = args;
   if (attemptGeneration !== undefined) {
     const now = await readAgentRunById(runId).catch(() => null);
-    if (now ? (now.resetGeneration ?? 0) !== attemptGeneration : !whenUnreadable) return;
+    if (!now || (now.resetGeneration ?? 0) !== attemptGeneration) return;
   }
   try {
     await publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: error, timestamp: Date.now() } as never);
@@ -1669,17 +1668,15 @@ export async function failRunOnWayflowDispatchError(args: {
   ) {
     return;
   }
-  let written = true;
   try {
     await transitionRunStatus(runId, "running", "failed", { error: runError, ...fence }, authority);
   } catch (e) {
     if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
     // The run left `running` meanwhile. A run at this generation (a stopped one) still gets the end of its log.
-    written = false;
   }
   // Terminal-consistency for the durable AG-UI log (cinatra#809): RUN_STARTED was published before sendTask, so a
   // failed dispatch publishes RUN_ERROR as well.
-  await announceFailedEnd({ runId, error: runError, ...fence, whenUnreadable: written });
+  await announceFailedEnd({ runId, error: runError, ...fence });
 }
 
 export async function finalizeExternalA2ARun(args: {

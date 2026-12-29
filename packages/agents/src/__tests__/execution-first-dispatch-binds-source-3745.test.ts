@@ -902,10 +902,15 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
   });
 
-  it.each([["still belongs to the attempt", 2, 1], ["belongs to the attempt before a retry", 3, 0]])(
-    "a failed answer after a waived review is told when it %s", async (_what, resetGeneration, times) => {
+  it.each([
+    ["is told while the run is at its generation", 2, 1],
+    ["is not told when a retry has set the run back", 3, 0],
+    ["is not told when the run cannot be read", null, 0],
+  ])(
+    "a failed answer at the gate that a waived review has claimed %s", async (_what, resetGeneration, times) => {
       const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-      storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+      if (resetGeneration === null) storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+      else storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
       await handleFirstDispatchTaskState({
         runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("failed"),
         authority: { orgId: "org-1" } as never, attemptGeneration: 2, claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
@@ -952,7 +957,7 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     ["it was stopped", { status: "stopped", resetGeneration: 2 }, false, ["RUN_ERROR"]],
     ["a retry set it back before the failure was written", { status: "running", resetGeneration: 3 }, false, []],
     ["a retry set it back right after the failure was written", { status: "running", resetGeneration: 3 }, true, []],
-    ["it cannot be read, and the failure was written", "unreadable", true, ["RUN_ERROR"]],
+    ["it cannot be read, and the failure was written", "unreadable", true, []],
     ["it cannot be read, and the failure was not written", "unreadable", false, []],
   ] as const)("the end of a failed send, when %s", async (_what, now, written, told) => {
     expect(await failedSend(now, written)).toEqual(told);
@@ -962,9 +967,11 @@ describe("cinatra#6469 - an answer from before a retry", () => {
   const waived = { claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } };
   it.each([
     ["when no retry set the run back", 2, 1, {}],
-    ["when no retry set the run back, after a waived review", 2, 1, waived],
+    ["when no retry set the run back, at the gate that a waived review has claimed", 2, 1, waived],
     ["not when a retry set the run back right after it", 3, 0, {}],
-    ["not when a retry set the run back right after it, after a waived review", 3, 0, waived],
+    ["not when a retry set the run back right after it, at the gate that a waived review has claimed", 3, 0, waived],
+    ["not when the run cannot be read right after it", null, 0, {}],
+    ["not when the run cannot be read right after it, at the gate that a waived review has claimed", null, 0, waived],
   ])(
     "a result that cannot be filed fails the run, and its log is told: %s", async (_what, resetGeneration, times, gate) => {
       const { materializeRunArtifacts } = await import("@/lib/artifacts/run-artifact-materializer");
@@ -972,7 +979,8 @@ describe("cinatra#6469 - an answer from before a retry", () => {
       vi.mocked(materializeRunArtifacts).mockResolvedValueOnce([
         { ok: false, outputId: "report", nodeId: null, extension: null, error: "made-up failure" }] as never);
       storeMock.transitionRunStatus.mockImplementationOnce(async () => {
-        storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+        if (resetGeneration === null) storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+        else storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
       });
       await handleFirstDispatchTaskState({
         runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("completed"),
