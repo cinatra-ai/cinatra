@@ -622,8 +622,8 @@ import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator"
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
 import {
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
-  GATE_HAS_SIGNED_CHOICE_MESSAGE,
   GATE_OF_REVIEW_STEP,
+  GATE_SIGNED_CHOICE_NODE,
   readStoredKeyList,
   readTemplateGateKeys,
   withoutGateKeysList,
@@ -3511,7 +3511,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     // for the review of such a step when no review could be opened for its work.
     const isGateOfReviewStep = !pauseChoice && !gateAsksForContext && !!wayflowArtifactReviewTargetsInput;
     const gateSchemaBase = {
-      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP]),
+      ...withoutKeys(withoutGateKeysList(gateSchemaSource), [GATE_DRAWING_HINT, GATE_OF_REVIEW_STEP, GATE_SIGNED_CHOICE_NODE]),
       ...(isGateOfReviewStep ? { [GATE_OF_REVIEW_STEP]: true } : {}),
     };
     const enrichedValues: Record<string, unknown> = {
@@ -3579,7 +3579,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           runId,
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
-          inputSchema: pauseChoice ? { ...artifact.schema, [GATE_HAS_SIGNED_CHOICE_MESSAGE]: signedChoiceMessage } : artifact.schema,
+          inputSchema: pauseChoice && signedChoiceMessage ? { ...artifact.schema, [GATE_SIGNED_CHOICE_NODE]: pauseChoice.gateNode } : artifact.schema,
           values: artifact.values,
           ...(artifact.fieldName ? { fieldName: artifact.fieldName } : {}),
         };

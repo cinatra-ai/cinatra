@@ -36,7 +36,7 @@ import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from ".
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
 import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
-import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "./gate-keys-not-from-run-inputs";
+import { GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
   DECISION_STOP_RESUME_REFUSAL,
@@ -71,21 +71,22 @@ async function verifiedPauseNode(run: ChoiceRun, taskId: string) {
 
 const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
 
-function signedChoiceMessage(gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>) {
-  return gate?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE] === true ? gate.values.output : undefined;
+/** The list step whose signed message the pause's record keeps, as the host proved it when the run paused, or null. */
+function signedChoiceOf(gate: Awaited<ReturnType<typeof readDurableHitlGateForContinue>>) {
+  const node = gate?.inputSchema?.[GATE_SIGNED_CHOICE_NODE];
+  return typeof node === "string" && node !== "" ? { node, message: gate?.values?.output } : null;
 }
 
 /** Only an attested, empty list can ask the flow for another read. */
 export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
-  const node = await verifiedPauseNode(run, taskId);
-  if (node === null) return null;
-  const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node });
-  if (!choice?.declaration.retryValue) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  if (!gate) return null;
+  const signed = signedChoiceOf(gate);
+  if (!gate || !signed) return null;
+  const choice = readPausedStepChoice(await pausedChoiceSteps(run, templateSteps), { node: signed.node });
+  if (!choice?.declaration.retryValue) return null;
   const age = Date.now() - Date.parse(gate.materializedAt);
   if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
-  return readChoiceRows(signedChoiceMessage(gate), choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
+  return readChoiceRows(signed.message, choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
 }
 
 /**
@@ -131,7 +132,8 @@ export async function choiceAnswerRefusalForPause(input: {
   if (!declaresAChoice) return null;
   const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
-  const node = await verifiedPauseNode(run, taskId);
+  const signed = signedChoiceOf(gate);
+  const node = signed?.node ?? (await verifiedPauseNode(run, taskId));
   const recordedStep = gate?.values?.stepNumber;
   if (node === null && typeof recordedStep !== "number") {
     if (gate?.values && isContextSelectorInterruptPayload(gate.values)) return null;
@@ -142,7 +144,7 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
-  const listed = readChoiceRows(signedChoiceMessage(gate), choice.declaration);
+  const listed = readChoiceRows(signed?.message, choice.declaration);
   // Rows that cannot be told were not offered, so no pick fits.
   const rows = listed.state === "rows" ? listed.rows : [];
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);

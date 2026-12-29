@@ -1366,7 +1366,9 @@ export function AgentHitlScreenCard({
         const accepted = auth
           ? await submitHitlScreenThroughBroker({ runId, reviewTaskId, readListAgain: true, auth })
           : await readListAgain(reviewTaskId).then(result => result.ok, () => false);
-        if (!accepted || !isGateOnScreen(gateKey)) return;
+        if (!accepted) return;
+        // Also when the list has left the screen: the return to the window reads the screen too, and that read can find
+        // the run between its two pauses. Without this read the new rows would not be drawn.
         const attempt = answeredRegister?.announceAnswered(runId, { reviewTaskId, xRenderer, fieldName });
         answeredRegister?.acceptAnswered(attempt ?? null);
         clearBufferOf(gateKey);
@@ -1464,7 +1466,7 @@ export function AgentHitlScreenCard({
       // outcome of one request.
       setReloadToken((n) => n + 1);
     },
-    [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf, isGateOnScreen],
+    [gate, gateKey, auth, cookieSession, runId, answeredRegister, clearBufferOf],
   );
 
   // Both Continues check the form. Setup sends the staged answer.

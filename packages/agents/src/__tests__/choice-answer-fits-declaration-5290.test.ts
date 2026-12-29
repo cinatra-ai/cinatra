@@ -21,12 +21,13 @@ import { RunTransitionError } from "../run-status";
 
 const row = vi.hoisted(() => ({ status: "pending_approval" as string }));
 // The record of the pause as the host writes it: the list step's signed message
-// (its rows) and the mark that says so. `marked: false` is a record without one.
+// (its rows) and the mark with the step's node. `marked: false` is a record without one.
 const gate = vi.hoisted(() => ({
   values: {} as Record<string, unknown>,
   node: null as string | null,
   absent: false,
   marked: true,
+  signedNode: "pick-quills",
   rows: [] as Array<{ id: string; title: string }>,
 }));
 
@@ -49,7 +50,7 @@ vi.mock("../agent-run-hitl-prompts", () => ({
     runId,
     reviewTaskId,
     xRenderer: "@example/quill-flow:list",
-    inputSchema: { type: "object", "x-gate-has-signed-choice-message": gate.marked },
+    inputSchema: { type: "object", ...(gate.marked ? { "x-gate-signed-choice-node": gate.signedNode } : {}) },
     values: gate.marked ? { ...gate.values, output: JSON.stringify({ quills: gate.rows }) } : gate.values,
     materializedAt: new Date(0).toISOString(),
   }),
@@ -419,12 +420,14 @@ describe("a paused step that cannot be identified in a flow that declares a choi
 
   it("refuses when the node cannot be verified and the gate recorded no step number", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    gate.marked = false;
     gate.values = {};
     await expectRefused({ approved: true }, /cannot be identified/);
   });
 
   it("admits an answer at a context ask, which never shows a choice", async () => {
     useStep({ selection: "one", minSelected: 1 });
+    gate.marked = false;
     gate.values = { slotMeta: { slotId: "slot-a", resolutionMode: "accumulate" }, candidates: [], selectedRefs: [] };
     await approveReviewTaskInternal("wayflow-task-5290", "reader-a", { approved: true });
     expect(sendTask).toHaveBeenCalledTimes(1);

@@ -179,7 +179,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { dispatchRunWaitTransition, setRunWaitNotifier } from "../run-wait-notifier";
 import { choiceRetryPayload, CHOICE_RETRY_RECORD_KEY, isChoiceRetryRecord } from "../orchestrator-gate-predicate";
 import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
-import { GATE_HAS_SIGNED_CHOICE_MESSAGE } from "../gate-keys-not-from-run-inputs";
+import { GATE_SIGNED_CHOICE_NODE } from "../gate-keys-not-from-run-inputs";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import type { AgentRunStatus } from "../run-status";
 import type { AgentRunRecord } from "../store";
@@ -202,6 +202,8 @@ type PauseOptions = {
   runInputs?: Record<string, unknown>;
   noHistory?: boolean;
   schema?: Record<string, unknown>;
+  /** The stored steps, changed before the run pauses. */
+  steps?: (steps: Array<Record<string, unknown>>) => Array<Record<string, unknown>>;
 };
 const FIXTURE = path.resolve(__dirname, "fixtures/choice-retry-run.json");
 const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { flow: FlowDoc; cases: Case[] };
@@ -273,6 +275,7 @@ async function startRun(name: string, opts: PauseOptions & { declared?: boolean;
   expect(compiled.ok, compiled.ok ? "" : compiled.error).toBe(true);
   if (!compiled.ok) throw new Error("unreachable");
   world.policy = compiled.value.approvalPolicy;
+  if (opts.steps) world.policy = { ...(world.policy as object), steps: opts.steps((world.policy as { steps: Array<Record<string, unknown>> }).steps) };
   const served = serveFlow(doc, opts.pauses ?? caseOf(name).pauses, opts);
   await handleWayflowTaskState({
     authority: { orgId: "org-1", can: () => true }, runId: RUN,
@@ -505,11 +508,11 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.run.status).toBe("pending_approval");
   }
 
-  function open(chat = false) {
+  function open(chat = false, wireRef: string | null = "quills") {
     const panel = <AgenticRunPanel runId={RUN} initialStatus="pending_approval" initialError={null} initialMessages={[]} agUiEnabled templateId="tmpl-1" />;
     return render(chat ? (
       <LifecycleCardSurfaceProvider host="chat_thread">
-        <AgentHitlScreenCard runId={RUN} wireRef="quills" />
+        <AgentHitlScreenCard runId={RUN} wireRef={wireRef} />
         {panel}
       </LifecycleCardSurfaceProvider>
     ) : panel);
@@ -558,7 +561,7 @@ describe("cinatra#7457: reading an empty list again", () => {
 
   it("shows a failed read and refuses pending approval alone without history", async () => {
     await pause([], true, { noHistory: true, pendingApproval: { candidates: [] } });
-    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     open();
     await waitFor(() => expect(alertText()).toContain("This list could not be read."));
     expect(button("Try again")).toBeDefined();
@@ -574,12 +577,12 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.sent).toEqual([]);
   });
 
-  it("overwrites a true schema flag when the verified node has no message text", async () => {
+  it("takes the host's mark off a schema when the verified node has no message text", async () => {
     await pause([], true, {
-      schema: { type: "object", [GATE_HAS_SIGNED_CHOICE_MESSAGE]: true },
+      schema: { type: "object", [GATE_SIGNED_CHOICE_NODE]: "pick_quill" },
       pendingApproval: { candidates: [] },
     });
-    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     age();
     expect(await readListAgain(task)).toEqual({ ok: false });
     expect(world.sent).toEqual([]);
@@ -590,10 +593,60 @@ describe("cinatra#7457: reading an empty list again", () => {
     await pause([{ candidates: [] }, rows]);
     vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
     expect(world.claims["task-1"]).toBeDefined();
-    expect(world.gates[task]?.inputSchema?.[GATE_HAS_SIGNED_CHOICE_MESSAGE]).toBe(false);
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     age();
     expect(await readListAgain(task)).toEqual({ ok: false });
     expect(world.sent).toEqual([]);
+  });
+
+  it("reads an empty list again when the claim of its step is gone", async () => {
+    await pause([empty, rows]);
+    age();
+    world.claims = {};
+    expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.sent).toEqual([RETRY]);
+  });
+
+  it.each(["the schema of the step", "the pending approval"])("takes the host's mark off %s when the pause is no list step", async (source) => {
+    // The step cannot be told when the run pauses, and its place names a step that is no list.
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", "wrong-at-pause");
+    const marked = { type: "object", [GATE_SIGNED_CHOICE_NODE]: "pick_quill" };
+    await pause([{ candidates: [] }, rows], true, {
+      ...(source === "the pending approval" ? { pendingApproval: marked } : {}),
+      steps: ([list]) => [
+        { stepNumber: 1, requiresApproval: true, firesRendererGate: true, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, ...(source === "the pending approval" ? {} : { inputMessageSchema: marked }) },
+        { ...list, stepNumber: 2, firesRendererGate: false },
+      ],
+    });
+    vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
+    expect(world.gates[task]?.inputSchema).toMatchObject({ type: "object" });
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    age();
+    expect(await readListAgain(task)).toEqual({ ok: false });
+    expect(world.sent).toEqual([]);
+  });
+
+  it("draws the new rows in the chat when the return also read the screen between the two pauses", async () => {
+    const { getAgentHitlScreenStateAction } = await import("../agent-hitl-screen-actions");
+    const asking = vi.mocked(getAgentHitlScreenStateAction).getMockImplementation()!;
+    // As the server answers: a run that is not waiting asks nothing.
+    vi.mocked(getAgentHitlScreenStateAction).mockImplementation(async (input) =>
+      world.run.status === "pending_approval" ? asking(input) : { state: "none" } as never);
+    await pause([empty, rows]);
+    // With no signal of a waiting step the card reads once for each event and repeats nothing by itself.
+    open(true, null);
+    const card = () => document.querySelector('[data-lifecycle-card="agent_hitl_screen"] [data-a2ui-gate-surface]');
+    await waitFor(() => expect(card()?.textContent).toContain("No quill yet."));
+    age();
+    const branch = world.answer!;
+    let deliver!: () => void;
+    world.answer = (text) => new Promise((resolve) => { deliver = () => resolve(branch(text)); });
+    fireEvent.focus(window);
+    await waitFor(() => expect(world.run.status).toBe("running"));
+    fireEvent.focus(window);
+    await waitFor(() => expect(card(), "the list leaves the screen while the run works").toBeNull());
+    await act(async () => deliver());
+    await waitFor(() => expect(card()?.textContent ?? "").toContain("Swan"));
   });
 
   const approvePick = (selected: { id: string; title: string }[]) =>
@@ -604,7 +657,7 @@ describe("cinatra#7457: reading an empty list again", () => {
 
   it("reads no rows from a record without the signed choice marker", async () => {
     await pause([{ candidates: rows.candidates }]);
-    delete world.gates[task]!.inputSchema![GATE_HAS_SIGNED_CHOICE_MESSAGE];
+    delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
     world.gates[task]!.values = { ...world.gates[task]!.values, candidates: rows.candidates };
     answered();
 
@@ -777,7 +830,7 @@ describe("cinatra#7457: reading an empty list again", () => {
   it.each(["setup", "fresh", "unverified"])("refuses a %s gate before claiming it", async (kind) => {
     await pause([empty, rows]);
     if (kind !== "fresh") age();
-    if (kind === "unverified") world.claims = {};
+    if (kind === "unverified") delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
     expect(await readListAgain(kind === "setup" ? `setup-${RUN}` : task)).toEqual({ ok: false });
     expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();

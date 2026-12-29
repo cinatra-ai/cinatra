@@ -45,8 +45,12 @@ export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
  */
 export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
 
-/** Only the host knows whether values.output came from the choice's signed message. */
-export const GATE_HAS_SIGNED_CHOICE_MESSAGE = "x-gate-has-signed-choice-message";
+/**
+ * cinatra#7457: the gate node of a paused list step whose signed message `values.output` keeps. The host proved the node
+ * when the run paused and writes it down here, so the list can be read as long as the record lives; the node's own claim
+ * is remembered for a few days only. Nobody else writes it: a schema source that already holds the key loses it.
+ */
+export const GATE_SIGNED_CHOICE_NODE = "x-gate-signed-choice-node";
 
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
