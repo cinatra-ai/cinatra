@@ -338,6 +338,7 @@ describe("an outward tool of a connector that is part of the image", () => {
 describe("whether the image's copy is what serves its package (cinatra#4518)", () => {
   const fails = () => { throw new Error("failed"); };
 
+  // red-first-expect: imageCopyIsInService is not a function
   it("says yes after a clean start, and no once an install is tried or anything is taken down", async () => {
     for (const event of [
       () => installThrough("2.0.0", { register: registers("other_tool") }),
@@ -354,6 +355,7 @@ describe("whether the image's copy is what serves its package (cinatra#4518)", (
     }
   });
 
+  // red-first-expect: imageCopyIsInService is not a function
   it.each([
     ["its start failed after it had registered", () => { imageRecords(); h.bootstrap = fails; }],
     ["its registration failed", () => { imageRecords(); h.register = fails; }],
