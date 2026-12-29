@@ -191,7 +191,7 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
       makeDeps(MIXED_REGISTRY),
     );
 
-    await expect(change).rejects.toMatchObject(missingAgent);
+    expect(await change.catch((error) => error)).toMatchObject(missingAgent);
   });
 
   it("REGRESSION: the SAME closure at an ORGANIZATION target plans every member org-anchored", async () => {
@@ -212,12 +212,11 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
 
   it("an archived shared installation of the agent does not serve the workspace root, and the sentence says so", async () => {
     const archived = { ...row(AGENT_DEP, "4.0.0", { ownerLevel: "workspace" }), status: "archived" } as InstalledExtension;
-    await expect(
-      planDependencyInstall(
-        { root: { packageName: ROOT, version: "1.0.0" }, orgId: "org-1", rowOwnership: WORKSPACE, closure: null },
-        makeDeps(MIXED_REGISTRY, [archived]),
-      ),
-    ).rejects.toMatchObject({
+    const change = planDependencyInstall(
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: "org-1", rowOwnership: WORKSPACE, closure: null },
+      makeDeps(MIXED_REGISTRY, [archived]),
+    );
+    expect(await change.catch((error) => error)).toMatchObject({
       code: "REQUIRED_MISSING",
       message: expect.stringContaining(`it requires ${AGENT_DEP} (archived), which `),
     });
@@ -249,7 +248,7 @@ describe("cinatra#2696 — the planner encodes the rule", () => {
       ]),
     );
 
-    await expect(change).rejects.toMatchObject(missingAgent);
+    expect(await change.catch((error) => error)).toMatchObject(missingAgent);
   });
 
   it("an org-NULL row of the AGENT dep does NOT satisfy it — the org anchor is the basis", async () => {

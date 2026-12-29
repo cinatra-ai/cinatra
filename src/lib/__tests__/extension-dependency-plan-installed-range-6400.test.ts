@@ -339,9 +339,8 @@ describe("the installed dependency is judged in the member's own scope, with the
 
   it("a workspace-anchored root: an agent dependency installed only in the active organization does not serve it", async () => {
     world("^1.0.0", RANGE_LIB, "artifact");
-    await expect(
-      plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", null)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP }),
-    ).rejects.toMatchObject({
+    const change = plan([row(LIB, "1.1.0", ORG), row(OTHER, "2.1.0", null)], { ...WORKSPACE_ANCHOR_ROW_OWNERSHIP });
+    expect(await change.catch((error) => error)).toMatchObject({
       code: "REQUIRED_MISSING",
       message: expect.stringContaining(`it requires ${LIB} (missing), which`),
     });
