@@ -78,7 +78,7 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
     // for a `@cinatra` alias mention. The host is split out by PRINCIPAL, never by
     // handle string, so it must NOT reach the planner / host-runtime dispatch.
     const r = decideMessageRouting({
-      classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@cinatra-ai/cinatra-assistant")],
+      classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@example/helper-assistant")],
       deliveryFor: NO_DELIVERY,
       cinatraHostId: CINATRA_HOST_ID,
     });
@@ -100,7 +100,7 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
     // principal keeps it the selector-less host default even when its delivery
     // projects host-runtime.
     const r = decideMessageRouting({
-      classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@cinatra-ai/cinatra-assistant")],
+      classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@example/helper-assistant")],
       deliveryFor: deliveryFrom({ [CINATRA_HOST_ID]: "host-runtime" }),
       cinatraHostId: CINATRA_HOST_ID,
     });
@@ -127,12 +127,12 @@ describe("decideMessageRouting — @cinatra via ALIAS through the REAL classifie
   // default — no chatEndpoint, no hostRuntimeMention, no mention chip.
   const mintedResolver: AudienceScopedAssistantResolver = {
     byPackageRef: async (ref) =>
-      ref.toLowerCase() === "@cinatra-ai/cinatra-assistant"
-        ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: "@cinatra-ai/cinatra-assistant" }
+      ref.toLowerCase() === "@example/helper-assistant"
+        ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: "@example/helper-assistant" }
         : null,
     byHandle: async (h) =>
       h.toLowerCase() === "cinatra" || h.toLowerCase() === CINATRA_CANONICAL
-        ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: "@cinatra-ai/cinatra-assistant" }
+        ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: "@example/helper-assistant" }
         : null,
   };
 
@@ -219,7 +219,7 @@ describe("decideMessageRouting — declared webhook / mcp-poll assistant (pendin
   it("@cinatra + a webhook assistant → Cinatra replies AND the webhook persists pending", () => {
     const r = decideMessageRouting({
       classified: [
-        assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@cinatra-ai/cinatra-assistant"),
+        assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@example/helper-assistant"),
         assistant("slackbot", "sb-1", "@acme/slackbot-assistant"),
       ],
       deliveryFor: deliveryFrom({ "sb-1": "webhook" }),
