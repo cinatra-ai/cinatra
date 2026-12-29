@@ -17,10 +17,11 @@
  *     `artifact_content_read`, no `references`, and an `artifactId` that is one placeholder
  *     `{{ name }}` and nothing else.
  *   - THE ADDRESS: the input `name` of that read comes from an output of an extract step.
- *     The text of the extract step is a template that writes the review's answer as
- *     `"answer": {{ ... | tojson ... }}`. The query of the output defines `answer` once, as
- *     ANSWER below, and ends in the statement ADDRESS below. Both are compared as fixed
- *     texts, only the spaces may differ; no query is parsed.
+ *     The text of the extract step is a template that writes a JSON object, and in it the
+ *     review's answer as its own field `answer`: `{{ name | tojson }}`, with or without
+ *     filters behind it. The query of the output is one of the whole queries in
+ *     `scripts/audit/card-content-row-gate.queries.json`, character for character. They are
+ *     the queries of the pinned agents that read one approved item; no query is parsed.
  *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
  *     list of them gives none, though the run connects it by equal names.
  * Such a row is a finding.
@@ -28,10 +29,12 @@
  * NOT READ IN THIS STAGE (each is a note for the next one). A text or list row that takes
  * `text` or `contents` straight from any other content read is named on the run as "not
  * read in this stage" and does not fail: an address that another query gives, or that comes
- * from another step; a batch (`references`); `data` that is written as text. Not seen at
- * all: a text that passes another step on its way to the row, a text the agent files as an
- * item in the same run (`artifact_materialize`, `contentFrom`), the record of an item
- * (`artifacts_get`), rows of kind artifacts, and agents without a review of their own.
+ * from another step or a start value; the answer handed to the extract step in another way
+ * than by such a template; an `artifactId` that is more than one placeholder or is written
+ * out; a batch (`references`); `data` that is written as text. Not seen at all: a step that
+ * is written into the list `nodes` itself, where the product's own walk does not go; a text that passes another step on its way to the row; a text the agent files as an
+ * item in the same run (`artifact_materialize`, `contentFrom`); the record of an item
+ * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
  *
  * AN ABSENT PACK. A pack pinned only for development that is not checked out is named on
  * the run and its recorded items are not judged; a pack of the required lock that is not
@@ -40,7 +43,8 @@
  * THE LIST. `scripts/audit/card-content-row-gate.recorded.json`: the findings at the pins
  * when the check landed, each `{ item, issue }`, sorted by item. An item is
  * `<package>: cinatra/oas.json <step> <input>`. A finding the list does not hold fails; a
- * listed item that is gone fails (remove it); an entry without an issue fails. On a pull
+ * listed item that is gone fails (remove it), but not while its row is only not read in
+ * this stage; an entry without an issue fails. On a pull
  * request's run the list is compared with the base's copy through the floor base guard
  * (own variable CARD_CONTENT_ROW_BASE). It may only shrink.
  *
@@ -76,24 +80,57 @@ export async function loadProduct() {
   };
 }
 
-/** How the agents define the answer of a review in a query. */
-export const ANSWER = 'def answer: [.answer | if type == "string" then (try fromjson catch null) else null end] | .[0];';
-/** The last statement of a query that gives the address of the approved item. */
-export const ADDRESS = 'if verdict == "approved" then answer.review.targets[0].artifactId else "" end';
+/** The queries that give the address of the approved item, each whole, as the pinned agents write them. */
+const QUERIES = JSON.parse(readFileSync(new URL("card-content-row-gate.queries.json", import.meta.url), "utf8")).queries;
 
-const oneSpace = (text) => text.trim().replace(/\s+/g, " ");
-
-/** Whether a query of an extract step gives the address of the approved item, in the one form this stage reads. */
-function givesApprovedAddress(query) {
-  if (typeof query !== "string") return false;
-  const text = oneSpace(query);
-  return text.split("def answer:").length === 2 && text.includes(ANSWER) && oneSpace(text.slice(text.lastIndexOf(";") + 1)) === ADDRESS;
+/** Where the placeholder that opens at `from` ends (behind its `}}`): not in a text of it, and not in brackets of it. */
+function placeholderEnd(template, from) {
+  let depth = 0;
+  for (let at = from + 2; at < template.length; at += 1) {
+    const char = template[at];
+    if (char === '"' || char === "'") {
+      for (at += 1; at < template.length && template[at] !== char; at += 1) if (template[at] === "\\") at += 1;
+    } else if (depth === 0 && template.startsWith("}}", at)) return at + 2;
+    else if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+  }
+  return -1;
 }
 
-/** The input that a template writes as the field `answer`. */
-function answerInput(step) {
-  const fields = typeof step.template === "string" ? [...step.template.matchAll(/"answer"\s*:\s*\{\{\s*(\w+)\s*\|\s*tojson\b[^{}]*\}\}/g)] : [];
-  return fields.length === 1 ? fields[0][1] : undefined;
+/**
+ * The input that a template writes as its field `answer`. The template is read as the JSON
+ * object it writes, with a mark in place of each placeholder: so only its own field counts,
+ * and the last one when it is written twice, as for the reader of the JSON. The placeholder
+ * is `name | tojson`, with or without filters behind it, and chooses nothing with `if`.
+ */
+function answerInput({ template }) {
+  if (typeof template !== "string") return undefined;
+  const placeholders = [];
+  let json = "";
+  let inText = false;
+  for (let at = 0; at < template.length; ) {
+    if (template.startsWith("{{", at)) {
+      const end = placeholderEnd(template, at);
+      if (end === -1) return undefined;
+      const mark = `\\u0000${placeholders.push(template.slice(at + 2, end - 2)) - 1}`;
+      json += inText ? "" : `"${mark}"`;
+      at = end;
+      continue;
+    }
+    const length = inText && template[at] === "\\" ? 2 : 1;
+    if (template[at] === '"') inText = !inText;
+    json += template.slice(at, at + length);
+    at += length;
+  }
+  let written;
+  try {
+    written = JSON.parse(json)?.answer;
+  } catch {
+    return undefined;
+  }
+  const expression = typeof written === "string" && written.startsWith("\0") ? placeholders[Number(written.slice(1))] : "";
+  const code = expression.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, '""');
+  return /\bif\b/.test(code) ? undefined : /^-?\s*(\w+)\s*\|\s*tojson\s*(?:\||-?$)/.exec(code)?.[1];
 }
 
 /** Whether a step reads the content of items, in any form of its `data`. */
@@ -130,7 +167,7 @@ export function judgeDocument(product, document) {
   /** The edges that fill this input of a step. */
   const into = (step, input) => (input === undefined ? [] : edges.filter((edge) => edge.destination === step && edge.input === input));
   const takesAnswer = (step) => into(step, "text").some(({ source }) => into(source, answerInput(source)).some((edge) => isReview(edge.source)));
-  const givesAddress = ({ source, output }) => source.component_type === "PluginExtractNode" && givesApprovedAddress(source.output_values?.[output]) && takesAnswer(source);
+  const givesAddress = ({ source, output }) => source.component_type === "PluginExtractNode" && QUERIES.includes(source.output_values?.[output]) && takesAnswer(source);
   const reads = [...steps.keys()].filter(isContentRead);
   const approvedReads = new Set(reads.filter((step) => into(step, addressInput(step)).some(givesAddress)));
 
@@ -198,7 +235,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env, produc
   const skip = new Set(notRead);
   const items = [...found.keys()].sort();
   const fresh = items.filter((i) => !listed.has(i));
-  const stale = list.items.filter((i) => !found.has(i) && !skip.has(packOf(i)));
+  const stale = list.items.filter((i) => !found.has(i) && !otherForms.includes(i) && !skip.has(packOf(i)));
   const recorded = items.filter((i) => listed.has(i));
   if (fresh.length) lines.push(`${TAG} FAIL  a pinned agent shows the approved item's text in a row of its own (core puts the item on the card; remove the row):`, ...fresh.map((i) => `  + ${i}  ${found.get(i)}`));
   if (stale.length) lines.push(`${TAG} FAIL  recorded items that are gone (remove them from ${LIST_REL}):`, ...stale.map((i) => `  - ${i}`));

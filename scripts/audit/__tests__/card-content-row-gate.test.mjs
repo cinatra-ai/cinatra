@@ -6,9 +6,10 @@
 // the real pinned tree (the test of record: this file runs in the root suite, so the
 // recorded list is held there).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -57,11 +58,14 @@ const call = (id, tool, input = ONE, asText = false) => {
 const readOf = (input, asText) => call("read", "artifact_content_read", input, asText);
 /** An extract step that gives one output by this query. */
 const extract = (id, output, query) => node("PluginExtractNode", id, { output_values: { [output]: query } });
-/** The query of the pinned agents that read one approved item: its parts, and the whole. */
+/** The whole queries of the pinned agents that read one approved item. */
+const QUERIES_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "card-content-row-gate.queries.json");
+const QUERIES = existsSync(QUERIES_FILE) ? JSON.parse(readFileSync(QUERIES_FILE, "utf8")).queries : [""];
+const REVIEWED = QUERIES[0];
+/** The parts of a query, for others that are written like it. */
 const ANSWER = 'def answer: [.answer | if type == "string" then (try fromjson catch null) else null end] | .[0];';
 const VERDICT = 'def verdict: if answer.approved == true and answer.review.targets[0].artifactId == .artifactId then "approved" else "not-approved" end;';
 const LAST = 'if verdict == "approved" then answer.review.targets[0].artifactId else "" end';
-const REVIEWED = `${ANSWER} ${VERDICT} ${LAST}`;
 const review = node("InputMessageNode", "review", { message: "?", metadata: { cinatra: { artifactReview: { targetsInput: "targets" } } } });
 const question = node("InputMessageNode", "question", { message: "?" });
 const send = (publishRows, publishes = true) => node("ApiNode", "send", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: { cinatra: { publishes, publishRows } } });
@@ -125,7 +129,13 @@ describe("a row that repeats the approved item", () => {
   it.each([
     ["the text in a row without a kind", notice()],
     ["the text in a row of kind text", notice({ rows: [{ kind: "text", ...BODY[0] }] })],
-    ["a query on several lines", notice({ query: `${ANSWER}\n${VERDICT}\n  if verdict == "approved"\n  then answer.review.targets[0].artifactId\n  else ""\n  end\n` })],
+    ...QUERIES.map((query, n) => [`the query ${n + 1} of the list`, notice({ query })]),
+    ["a template with another field `answer` inside another object", notice({ template: '{"answer": {{ answer | tojson }}, "audit": {"answer": {{ artifactId | tojson }}, "note": "\\"{{ artifactId | default(\'}}\') }}\\" is the \\"answer\\": 1"}}' })],
+    ["a template with braces in a filter behind the answer", notice({ template: '{"answer": {{ answer | tojson | default("{}") }}, "artifactId": {{ artifactId | tojson }}}' })],
+    ["a template with white space marks", notice({ template: '{"answer": {{- answer | tojson -}} }' })],
+    ["a template with the word if in a text of a filter", notice({ template: '{"answer": {{ answer | tojson | replace("if", \'if\') }}}' })],
+    ["a template with braces outside of a text in a filter", notice({ template: '{"answer": {{ answer | tojson | made_up({"a": {}}) }}}' })],
+    ["a template that writes the field twice, the answer last", notice({ template: '{"answer": {{ artifactId | tojson }}, "answer": {{ answer | tojson }}}' })],
     ["a template that writes the answer behind another field", notice({ template: '{ "artifactId": {{ artifactId | tojson }}, "answer" : {{ answer|tojson }} }' })],
     ["one of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
   ])("is refused: %s", async (_what, oas) => {
@@ -171,15 +181,25 @@ describe("a content read in another form", () => {
     ["an address from a start value", notice({ edges: ["start.id > read.artifactId", SHOWN] })],
     ["the revision alone from the answer", notice({ edges: [...TO_CHECK, "start.id > read.artifactId", "check.artifactId > read.revision", SHOWN] })],
     ["a query that ends in another value", notice({ query: `${ANSWER} ${VERDICT} if verdict == "approved" then .otherId else "" end` })],
+    ["a query with a verdict of its own", notice({ query: `${ANSWER} ${VERDICT} ${LAST}` })],
     ["a query with a condition of its own", notice({ query: `${ANSWER} if answer.approved then answer.review.targets[0].artifactId else "" end` })],
     ["a query that parses the answer with another catch", notice({ query: "(.answer | try fromjson catch {}) | .review.targets[0].artifactId" })],
     ["a query with another definition of the answer", notice({ query: `def answer: .answer | fromjson; ${VERDICT} ${LAST}` })],
+    ["a query that defines the answer again with a space", notice({ query: REVIEWED.replace("def verdict:", "def answer : .other; def verdict:") })],
+    ["a query with another space", notice({ query: ` ${REVIEWED}` })],
     ["a query that defines the answer again", notice({ query: `${ANSWER} def answer: .other; ${VERDICT} ${LAST}` })],
     ["a query that goes on behind the address", notice({ query: `${REVIEWED} | .[0:8]` })],
     ["a query whose last statement is another one", notice({ query: `${ANSWER} ${VERDICT} def id: ${LAST}; .posts[id]` })],
     ["an answer to a question that is no review", notice({ nodes: [question], edges: ["question.answer > wrap.answer", "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["a template that writes another input as the answer", notice({ template: '{"answer": {{ artifactId | tojson }}, "review": {{ answer | tojson }}}' })],
-    ["a template that writes the answer twice", notice({ template: '{"answer": {{ answer | tojson }}, "answer": {{ artifactId | tojson }}}' })],
+    ["a template that writes the field twice, another input last", notice({ template: '{"answer": {{ answer | tojson }}, "answer": {{ artifactId | tojson }}}' })],
+    ["a template that writes the answer inside another object alone", notice({ template: '{"given": {"answer": {{ answer | tojson }}}}' })],
+    ["a template that writes the answer in a text", notice({ template: '{"answer": "{{ answer | tojson }}"}' })],
+    ["a template that chooses what it writes as the answer", notice({ template: '{"answer": {{ answer | tojson if artifactId else artifactId }}}' })],
+    ["a template that chooses behind a filter what it writes as the answer", notice({ template: '{"answer": {{ answer | tojson | trim if artifactId else artifactId | tojson }}}' })],
+    ["a template that writes no JSON", notice({ template: '{% if answer %}{"answer": {{ answer | tojson }}}{% endif %}' })],
+    ["a template that writes a list", notice({ template: '[{{ answer | tojson }}]' })],
+    ["a template that does not end", notice({ template: '{"answer": {{ answer | tojson' })],
     ["the answer in another input of the extract step", notice({ edges: [...TO_CHECK.slice(0, 2), "wrap.output > check.other", "check.artifactId > read.artifactId", SHOWN] })],
     ["the answer without a template", notice({ edges: ["review.answer > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["another output of the extract step", notice({ edges: [...TO_CHECK, "check.other > read.artifactId", SHOWN] })],
@@ -206,13 +226,16 @@ describe("a content read in another form", () => {
 describe("the list and the packs", () => {
   const listed = [{ item: ITEM, issue: "cinatra#1" }];
 
-  it("a recorded finding passes; a recorded item that is gone fails; an entry without an issue fails", async () => {
+  it("a recorded finding passes; a recorded item that is gone fails, and one in a form that is not read stays; an entry without an issue fails", async () => {
     const recorded = await check(makeRoot({ oas: notice(), list: listed }));
     expect(recorded.ok, text(recorded)).toBe(true);
     expect(text(recorded)).toContain(`= ${ITEM}  `);
     const gone = await check(makeRoot({ oas: notice({ rows: [] }), list: listed }));
     expect(gone.ok).toBe(false);
     expect(text(gone)).toContain(`recorded items that are gone (remove them from ${LIST}):\n  - ${ITEM}`);
+    const otherForm = await check(makeRoot({ oas: notice({ query: `${ANSWER} ${VERDICT} ${LAST}` }), list: listed }));
+    expect(otherForm.ok, text(otherForm)).toBe(true);
+    expect(otherForm.lines).toContain(OTHER_FORM);
     const bare = await check(makeRoot({ oas: notice(), list: [{ item: ITEM }] }));
     expect(bare.ok).toBe(false);
     expect(text(bare)).toContain("names no issue");

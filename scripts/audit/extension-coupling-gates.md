@@ -2552,16 +2552,25 @@ may only shrink.
     `artifact_content_read`, no `references`, and an `artifactId` that is one
     placeholder and nothing else;
   - the extract step that gives this `artifactId`. Its text is a template that
-    writes the review's answer as `"answer": {{ ... | tojson ... }}`. The query of
-    the output defines `answer` once and ends in one fixed statement (`ANSWER` and
-    `ADDRESS` in the script). Both are compared as fixed texts; no query is parsed.
+    writes a JSON object, and in it the review's answer as its own field `answer`:
+    `{{ name | tojson }}`, with or without filters behind it. The query of the
+    output is one of the whole queries in
+    `scripts/audit/card-content-row-gate.queries.json`, character for character:
+    those of the pinned agents that read one approved item. No query is parsed. An
+    agent that changes its query is named (see below); its new query is added to
+    that file when it gives the address of the approved item.
 - **What is a finding.** Such a row. The agent removes it.
 - **Named and not judged.** A text or list row that takes `text` or `contents`
   straight from a content read in another form is listed on the run as "not read
   in this stage" and does not fail: an address that another query gives, or that
-  comes from another step; a batch (`references`); `data` written as text.
+  comes from another step or a start value; the answer handed to the extract step
+  in another way than by such a template; an `artifactId` that is more than one
+  placeholder or is written out; a batch (`references`); `data` written as text. A
+  recorded item in such a form stays on the list.
 - **Not seen in this stage.** A text that passes another step on its way to the
-  row. A text the agent files as an item in the same run, and the record of an
+  row. A step that is written into the list `nodes` itself, where the product's
+  own walk does not go. A text the agent files as an item in the same run, and
+  the record of an
   item (`artifacts_get`). A flow without a list of data edges, though the run
   connects it by equal names. Rows of kind artifacts, and agents without a review
   of their own.
