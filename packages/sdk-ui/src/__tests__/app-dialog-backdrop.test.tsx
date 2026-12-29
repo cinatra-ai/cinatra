@@ -16,6 +16,7 @@ import { cleanup, render } from "@testing-library/react";
 
 import { AppDialog } from "../app-dialog";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
+import { placementOf } from "./overlay-placement";
 
 afterEach(cleanup);
 
@@ -51,10 +52,9 @@ describe("AppDialog: not modal, one backdrop (cinatra#1500)", () => {
     expect(overlays()[0]).toBe(own[0]);
     // The header band rule selects the overlay by its state too.
     expect(own[0].getAttribute("data-state")).toBe("open");
-    // It covers the window, and it has no edge of its own beside the ones the host moves.
-    const classes = own[0].className.split(/\s+/);
-    expect(classes).toEqual(expect.arrayContaining(["fixed", "inset-0"]));
-    expect(classes.filter((word) => /(^|:)(top|left|right|bottom)-/.test(word))).toEqual([]);
+    // It covers the window, and it has no edge of its own beside the ones the
+    // host moves, by a class or by its style attribute.
+    expect(placementOf(own[0])).toEqual(["fixed", "inset-0"]);
   });
 
   it("draws no scrim when it is closed", () => {

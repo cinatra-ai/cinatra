@@ -9,9 +9,10 @@
  * overlay covers the window; the host stylesheet moves its top edge one navbar
  * down and its left edge to the edge of the drawn sidebar.
  *
- * Two arms, for each component in `MODALS`:
- *   1. the overlay starts below the header and beside the sidebar;
- *   2. the modal's own content out-stacks its overlay and the sidebar.
+ * Three arms, for each component in `MODALS`:
+ *   1. the overlay covers the window by itself and sets no other place;
+ *   2. the overlay starts below the header and beside the sidebar;
+ *   3. the modal's own content out-stacks its overlay and the sidebar.
  *
  * Each component is rendered, and the classes are read off its own elements.
  * The rules of the host stylesheet are read from its text, because this test
@@ -40,6 +41,7 @@ import {
   DialogContent as SdkDialogContent,
   DialogTitle as SdkDialogTitle,
 } from "../../../../packages/sdk-ui/src/ui/dialog";
+import { placementOf } from "../../../../packages/sdk-ui/src/__tests__/overlay-placement";
 
 afterEach(() => {
   cleanup();
@@ -188,6 +190,13 @@ describe.each(MODALS)(
       cleanup();
       return withHostRules(drawnSlot(open, slot), slot);
     };
+
+    // The host stylesheet moves two edges of a ground that covers the window. It
+    // sets no position, so a ground that is not fixed would have no edges.
+    // red-first-pin: covers the window by itself, and leaves the edges to the host
+    it("covers the window by itself, and leaves the edges to the host", () => {
+      expect(placementOf(drawnSlot(open, overlay))).toEqual(["fixed", "inset-0"]);
+    });
 
     // red-first-expect: to deeply equal
     it("leaves the navbar and the sidebar bright: the scrim starts below one and beside the other", () => {
