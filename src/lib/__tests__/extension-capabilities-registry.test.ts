@@ -10,10 +10,10 @@ describe("extension-capabilities-registry", () => {
   afterEach(() => __resetCapabilityRegistry());
 
   it("registers + resolves providers per capability; unknown capability resolves to []", () => {
-    registerCapabilityProvider("email-send", { packageName: "@cinatra-ai/resend-connector", impl: { id: "resend" } });
+    registerCapabilityProvider("email-send", { packageName: "@example/mail-sender-connector", impl: { id: "resend" } });
     const providers = resolveCapabilityProviders("email-send");
     expect(providers).toHaveLength(1);
-    expect(providers[0]?.packageName).toBe("@cinatra-ai/resend-connector");
+    expect(providers[0]?.packageName).toBe("@example/mail-sender-connector");
     expect(resolveCapabilityProviders("unknown-capability")).toEqual([]);
   });
 

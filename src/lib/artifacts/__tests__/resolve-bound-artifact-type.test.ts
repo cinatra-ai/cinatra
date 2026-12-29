@@ -1,5 +1,5 @@
 /**
- * Bound-artifact-type resolution seam (cinatra#1454) — the email-artifacts →
+ * Bound-artifact-type resolution seam (cinatra#1454) — the letter-artifacts →
  * email:body proof + the org-chain winner-arbitration eligibility source.
  *
  *   npx vitest run src/lib/artifacts/__tests__/resolve-bound-artifact-type.test.ts
@@ -28,9 +28,9 @@ import {
   resolveBoundArtifactTarget,
 } from "../resolve-bound-artifact-type";
 
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 
-// The email-artifacts pack's real claim shape: three artifact-safe types + one
+// The letter-artifacts pack's claim shape: three artifact-safe types + one
 // projection:none (recipient). All host-registered under `@cinatra-ai/email:*`.
 function emailClaims() {
   const base = {
@@ -83,7 +83,7 @@ describe("readEffectiveArtifactSafeTypeIdsForExtension (org-chain winner ∩ reg
   });
 });
 
-describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:body", () => {
+describe("resolveBoundArtifactTarget — @example/letter-artifacts → email:body", () => {
   const injected = {
     readEffectiveArtifactSafeTypeIds: () => [
       "@cinatra-ai/email:body",
@@ -130,9 +130,9 @@ describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:b
   it("prefers a self-registered def's isArtifact.accepts over the pack manifest", async () => {
     const res = await resolveBoundArtifactTarget({
       orgId: "org-a",
-      extension: "@cinatra-ai/blog-post-artifact",
+      extension: "@example/field-note-artifact",
       deps: {
-        readEffectiveArtifactSafeTypeIds: () => ["@cinatra-ai/blog-post-artifact:post"],
+        readEffectiveArtifactSafeTypeIds: () => ["@example/field-note-artifact:post"],
         readExtensionPackAcceptedMimeTypes: async () => {
           throw new Error("should not read the pack manifest for a self-registered def");
         },
@@ -141,7 +141,7 @@ describe("resolveBoundArtifactTarget — @cinatra-ai/email-artifacts → email:b
     });
     expect(res).toEqual({
       ok: true,
-      target: { objectTypeId: "@cinatra-ai/blog-post-artifact:post", acceptedFileMimeTypes: ["text/markdown"] },
+      target: { objectTypeId: "@example/field-note-artifact:post", acceptedFileMimeTypes: ["text/markdown"] },
     });
   });
 

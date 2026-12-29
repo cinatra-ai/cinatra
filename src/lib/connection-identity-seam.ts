@@ -16,7 +16,9 @@ import "server-only";
 //   • Foreign-row HARD-FAIL: the live-unique index is (connector_key,
 //     connection_id) GLOBALLY (not org-qualified), so an insert that lands on
 //     an EXISTING row owned by a DIFFERENT user hard-fails the save seam and
-//     never seeds/overwrites the foreign row (fail-closed, actionable).
+//     never seeds/overwrites the foreign row (fail-closed, actionable). The one
+//     exception is a row whose saved record was gone before the save (cinatra#5114):
+//     see `takeOverLeftRegistration`.
 //   • `revokeConnection` — the central delete helper, ORDERED so revocation
 //     is effective on the very next resolution: soft-delete the identity row
 //     FIRST (the gate fails closed immediately), then the upstream Nango
@@ -25,14 +27,15 @@ import "server-only";
 
 import {
   insertNangoConnection,
+  replaceConnectionOwner,
   softDeleteNangoConnection,
   readNangoConnectionByNaturalKey,
   type NangoConnectionIdentity,
 } from "@cinatra-ai/extensions/connection-identity-store";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 import { defaultAccessPolicyForKind } from "@cinatra-ai/extensions/install-access-contract";
-import { seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
-import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
+import { readExtensionAccessPolicy, seedExtensionAccessPolicyIfAbsent } from "@cinatra-ai/extensions/permissions-store";
+import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import {
   deleteNangoConnection,
   getNangoSystem,
@@ -71,9 +74,46 @@ export {
   requireConnectionKeyOwner,
   type ConnectionChange,
 } from "@/lib/extension-capabilities-registry";
-import { ConnectionIdentityConflictError, requireConnectionKeyOwner } from "@/lib/extension-capabilities-registry";
+import { ConnectionIdentityConflictError, requireConnectionKeyOwner, savedConnectionId } from "@/lib/extension-capabilities-registry";
 import "@/lib/register-connection-ownership-readers";
 
+
+/**
+ * The live registration that a connection left behind when its saved record went:
+ * its connector was disconnected, or a new key was refused. Asked BEFORE a save,
+ * which writes a record again. A registration counts as left behind only when the
+ * list of the connector's records was read and does not hold it. The reader asks
+ * the database, not a cached copy, and throws on a fault or a broken value. An
+ * external MCP server never has a saved record, so its registration is never one.
+ */
+export async function findLeftRegistration(connectorKey: string, connectionId: string): Promise<string | null> {
+  if (connectorKey === EXTERNAL_MCP_CONNECTOR_KEY) return null;
+  const row = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  if (!row) return null;
+  const stored = await readStoredConnectionRecords();
+  const records = stored && Object.hasOwn(stored, connectorKey) ? stored[connectorKey] : undefined;
+  if (!Array.isArray(records)) return null;
+  const ids = records.map(savedConnectionId);
+  return ids.every((id) => id !== undefined && id !== connectionId) ? row.id : null;
+}
+
+/**
+ * Give a registration that was left behind to the person who connects now, with a
+ * new row, so that the sharing starts anew. Only within one organization, only for a
+ * connection of the whole app, and only when its stored sharing included the workspace.
+ */
+async function takeOverLeftRegistration(
+  id: string,
+  next: { connectorPackageId: string; connectorKey: string; connectionId: string; ownerUserId: string; organizationId: string | null; seed?: "owner" | "workspace" },
+): Promise<NangoConnectionIdentity | null> {
+  const row = await readNangoConnectionByNaturalKey(next.connectorKey, next.connectionId);
+  if (row?.id !== id || row.connectorPackageId !== next.connectorPackageId) return null;
+  if (row.ownerUserId === next.ownerUserId || next.seed !== "workspace") return null;
+  if (row.organizationId === null || row.organizationId !== next.organizationId) return null;
+  const policy = await readExtensionAccessPolicy("connection", id);
+  if (!policy || ![policy.runDataVisibility].flat().includes("workspace")) return null;
+  return replaceConnectionOwner(id, next.ownerUserId);
+}
 
 /**
  * Idempotent save-seam insert + one-time owner-scoped grant seed.
@@ -83,7 +123,9 @@ import "@/lib/register-connection-ownership-readers";
  * every save/reconnect:
  *   • existing row, same owner → returns the row (org-NULL legacy rows are
  *     tolerated for their owner and stay null-org/owner-only — never widened);
- *   • existing row, DIFFERENT owner (or a different non-null org) → HARD-FAIL
+ *   • existing row that `leftRegistrationId` names, its saved record gone before the
+ *     save → goes to the acting user when `takeOverLeftRegistration` allows it;
+ *   • any other existing row, DIFFERENT owner (or a different non-null org) → HARD-FAIL
  *     (fail-closed; the global unique index means this save addressed someone
  *     else's connection identity);
  *   • the grant seed fires ONLY when no policy row exists — a reconnect never
@@ -102,9 +144,11 @@ export async function registerSavedConnectionIdentity(input: {
    * org-shared BY CONSTRUCTION (the save route admin-gates them; pre-#950
    * semantics were org-global) and are minted by org-bound InternalWorker
    * principals that an owner-only grant would deny. Behavior-preserving, not
-   * broadening — mirrors the core__0015 legacy seed.
+   * broadening.
    */
   seed?: "owner" | "workspace";
+  /** What `findLeftRegistration` answered before the save; only this row can change its owner. */
+  leftRegistrationId?: string | null;
   /**
    * Called the instant the identity row is known and BEFORE the grant seed,
    * with whether THIS call inserted it (cinatra#3485 fix leg 5). A caller that
@@ -125,13 +169,18 @@ export async function registerSavedConnectionIdentity(input: {
     );
   }
 
-  const row = await insertNangoConnection({
-    organizationId,
-    connectorPackageId,
-    connectorKey,
-    connectionId,
-    ownerUserId,
-  });
+  const takenOver = input.leftRegistrationId
+    ? await takeOverLeftRegistration(input.leftRegistrationId, { ...input, connectorPackageId })
+    : null;
+  const row = takenOver
+    ? { ...takenOver, created: true }
+    : await insertNangoConnection({
+        organizationId,
+        connectorPackageId,
+        connectorKey,
+        connectionId,
+        ownerUserId,
+      });
   input.onIdentityRow?.(row);
 
   // Conflict hard-fail (codex round-1 finding 2 of the pre-stage): the store

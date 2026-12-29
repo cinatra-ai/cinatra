@@ -7,7 +7,6 @@ import { logAuditEvent, POLICY_VERSION, type AuditEventInput } from "@/lib/authz
 import { readEffectivePublishScopeOverride } from "@/lib/dev-extensions";
 import { compileWorkflow } from "../compiler";
 import {
-  AGENT_RUN_TIMEOUT_MAX_SECONDS,
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
   resolveWayflowUrl,
@@ -24,14 +23,10 @@ import {
   readAgentRunMessages,
   appendAgentRunMessage,
   type AgentRunStatus,
-  updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  setAgentTemplatePackageName,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -43,8 +38,9 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { startKeyFlow, startKeyInputRefusal } from "../run-start-creation-preflight";
-import { answerLaterStart, startAtInputRefusal, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
+import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
+import { startKeyFlow } from "../run-start-creation-preflight";
+import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
 // The `agent_run` create → decide → dispatch sequence (chat-hitl S9b).
 import { createAgentRunForLaunchFrame } from "../actions";
@@ -69,6 +65,7 @@ import {
   originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
+  resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -141,7 +138,7 @@ import {
 import { assertNotReservedAgentPackageName } from "../reserved-workspace-slugs";
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across bundle /
- *  module-mock boundaries (the site-level pattern `project-dispatch.ts` uses
+ *  module-mock boundaries (the site-level pattern `agent-executor.ts` uses
  *  for OBO_CEILING_DISJOINT_CODE). */
 const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
@@ -238,9 +235,9 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
-import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
+import { describeStartedRun, readRunUntilItMovedOn, START_REFUSAL } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
 // LLM-reachable paths are now fail-closed at the orchestration entry points
 // (requireActorFrame in packages/llm/src/index.ts).
@@ -360,12 +357,18 @@ export type RoleHintsActor = (FrameRoleHintsEnvelope & { userId?: string }) | nu
  * actor's own teams, projects and organization role from the store, never those of another person
  * signed in beside the call. The platform role is the actor's own too (cinatra#7034). The parameter is
  * required, so that no road can leave its actor out.
+ *
+ * It throws an AuthzError when the organization is refused, so a road calls it inside the block that
+ * answers and records a refusal. A road that has read the organization hands it over (`resolved`).
  */
-export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promise<ActorRoleHints | undefined> {
+export async function resolveRoleHintsFromSession(
+  actor: RoleHintsActor,
+  resolved?: { organizationId: string | undefined },
+): Promise<ActorRoleHints | undefined> {
   const fromFrame = roleHintsFromActorEnvelope(actor);
   if (fromFrame) return fromFrame;
   if (!actor) return undefined;
-  const organizationId = await resolveOrgIdFromSession(actor);
+  const organizationId = resolved ? resolved.organizationId : await resolveOrgIdFromSession(actor);
   const platformRole = (await resolveIsPlatformAdminFromSession(actor)) ? "platform_admin" : "member";
   if (!organizationId) {
     const known = platformRole === "platform_admin" || (await getAuthSession().catch(() => null));
@@ -378,7 +381,9 @@ export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promis
 // resolve the active org id from the session at request
 // time so READ handlers can pass it to store options. Returns undefined when
 // the session is missing or has no active org. Caller is responsible for the
-// 403 when undefined is returned for a non-admin actor.
+// 403 when undefined is returned for a non-admin actor. Throws AuthzError when
+// the session names an organization the caller is no member of, or the membership
+// cannot be read.
 //
 // The `?? undefined` coercion is mandatory — Better Auth's session shape
 // returns `string | null | undefined`. Passing `null` to Drizzle's `eq()`
@@ -415,9 +420,17 @@ async function resolveOrgIdFromSession(
       // Only the caller's OWN session names its organization. Beside the session of
       // another person the caller has none, also with the dev-bypass below.
       const callerId = (actor as { userId?: string | null } | null | undefined)?.userId;
-      return callerId && session.user?.id === callerId
-        ? session.session?.activeOrganizationId ?? undefined
-        : undefined;
+      const organizationId = session.session?.activeOrganizationId;
+      if (!callerId || session.user?.id !== callerId || !organizationId) return undefined;
+      // The caller acts in it only while they are a member of it. This is a refusal and
+      // not "no organization": without one an administrator reads every organization.
+      const role = await resolveOrgRoleForUser(organizationId, callerId).catch(() => undefined);
+      if (role) return organizationId;
+      throw new AuthzError({
+        statusCode: 403,
+        reason: "forbidden",
+        message: "Active organization required.",
+      });
     }
     // Dev-bypass: no browser session (e.g. Claude Code MCP calls from localhost).
     // Mirror the MCP transport layer fallback (packages/mcp-server/src/index.tsx ~L963)
@@ -428,7 +441,8 @@ async function resolveOrgIdFromSession(
       return (await resolveDefaultOrgId()) ?? undefined;
     }
     return undefined;
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthzError) throw err;
     return undefined;
   }
 }
@@ -723,57 +737,20 @@ async function handleAgentBuilderSave(
 // ---------------------------------------------------------------------------
 
 async function handleAgentBuilderRun(
-  request: PrimitiveRequest<{
-    templateId?: string;
-    packageName?: string;
-    inputParams?: string;
-    timeoutSeconds?: number;
-    idempotencyKey?: string;
-    startAt?: string;
-  }>,
+  request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, inputParams, timeoutSeconds, idempotencyKey, startAt } = request.input;
-
-  // XOR templateId/packageName. Either identifies the
-  // same template, but accepting both silently risks running the wrong agent
-  // if they disagree, and lets clients learn a sloppy contract if they agree.
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  // Every rule that needs no store read, before any store read.
+  const read = readAgentRunInput(request.input, request.actor?.userId);
+  if ("error" in read) return read;
+  const inputParamsParsed = read.inputParams;
   const hasTemplateId = typeof templateId === "string" && templateId.length > 0;
-  const hasPackageName = typeof packageName === "string" && packageName.length > 0;
-  if (hasTemplateId && hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  if (!hasTemplateId && !hasPackageName) {
-    return { error: "Pass exactly one of templateId or packageName to agent_run." };
-  }
-  // The optional start key (../run-start-creation-preflight) and start time (../later-start), checked before any store read.
-  const badInput = startKeyInputRefusal(idempotencyKey) ?? startAtInputRefusal(startAt, request.actor?.userId); if (badInput) return badInput;
-
-  let inputParamsParsed: Record<string, unknown> = {};
-  if (inputParams && typeof inputParams === "string") {
-    try {
-      inputParamsParsed = JSON.parse(inputParams) as Record<string, unknown>;
-    } catch {
-      return { error: "inputParams must be a valid JSON string." };
-    }
-  }
-
-  // 24h matches the wayflow batch-LLM SLA ceiling (docker/wayflow/agent_loader.py).
-  if (
-    timeoutSeconds !== undefined &&
-    (!Number.isInteger(timeoutSeconds) ||
-      timeoutSeconds < 1 ||
-      timeoutSeconds > AGENT_RUN_TIMEOUT_MAX_SECONDS)
-) {
-    return {
-      error: `timeoutSeconds must be an integer between 1 and ${AGENT_RUN_TIMEOUT_MAX_SECONDS} (24h).`,
-    };
-  }
 
   const runId = randomUUID();
 
   const organizationId = await resolveOrgIdFromSession(
     request.actor as { orgId?: string | null } | undefined,
-);
+).catch(() => undefined);
   const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
   // hard-fail before any insert when no orgId is resolvable,
   // regardless of admin status. agent_runs.org_id is becoming NOT NULL and
@@ -819,7 +796,7 @@ async function handleAgentBuilderRun(
       }
     }
   }
-  if (!template) return { error: `Template not found: ${identifierForError}` };
+  if (!template) return { code: START_REFUSAL.unavailable, error: `Template not found: ${identifierForError}` };
   // Resolved templateId is what every downstream code path expects.
   const resolvedTemplateId = template.id;
 
@@ -827,7 +804,7 @@ async function handleAgentBuilderRun(
   const actor = request.actor as PrimitiveActorContext;
   const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
-    if (notRunnable) return notRunnable;
+    if (notRunnable) return { ...notRunnable, code: START_REFUSAL.notInstalled };
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).
     const notConfigured = await (await import("@/lib/agent-run-readiness")).assertAgentRunReadyByPackage(template.packageName, identifierForError, { userId: actor.userId ?? null });
     if (notConfigured) return notConfigured;
@@ -858,7 +835,15 @@ async function handleAgentBuilderRun(
     });
   if (!start.allowed) {
     auditStart("denied");
-    return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+    return { ...authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`), code: START_REFUSAL.unavailable };
+  }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
   }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
@@ -877,7 +862,7 @@ async function handleAgentBuilderRun(
     } catch (err) {
       return startFailureAnswer(err, identifierForError);
     }
-    if ("error" in laterProject) return laterProject;
+    if ("error" in laterProject) return { ...laterProject, code: START_REFUSAL.unavailable };
   }
   // A starter's own answer stands, "no project" included: the frame's project is for a start without a starter.
   const projectIdForRun = (laterStarterRunId ? laterProject?.projectId : mcpRequestContextStorage.getStore()?.projectContext?.projectId) ?? null;
@@ -912,9 +897,9 @@ async function handleAgentBuilderRun(
           primitiveName: "agent_run",
         },
 );
-    } catch {
-      // requireAccess throws AuthzError + already emitted audit event.
-      return { error: "Missing project_access grant for project context." };
+    } catch (err) {
+      const error = "Missing project_access grant for project context.";
+      return err instanceof AuthzError ? { error, code: START_REFUSAL.project } : { error };
     }
   }
 
@@ -928,7 +913,11 @@ async function handleAgentBuilderRun(
     orgId: organizationId, runId, templateId: resolvedTemplateId, packageName: template.packageName ?? identifierForError,
     findByKey: (key, org) => readAgentRunByIdempotencyKey(key, org),
     readRun: (id) => readAgentRunById(id, { ...actor, oboCeiling: undefined }, roles),
-    denial: (err, id) => (err instanceof AuthzError ? (emitReadDenialAudit(actor, id), authzErrorToResponse(err, "Run access denied.")) : null),
+    denial: (err, id) => {
+      if (!(err instanceof AuthzError)) return null;
+      emitReadDenialAudit(actor, id);
+      return { ...authzErrorToResponse(err, "Run access denied."), code: START_REFUSAL.unreadable };
+    },
   });
   if (idempotencyKey !== undefined) {
     let startedByRunId: string | null = null;
@@ -1155,9 +1144,8 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const { readAgent } = await import("../agent-version-access");
+    return await readAgent(request.actor as PrimitiveActorContext, templateId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -1200,7 +1188,7 @@ async function handleAgentBuilderRunGet(
     // and forward into readAgentRunById so admin users are recognized at the
     // kernel boundary.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     return run;
@@ -1494,30 +1482,18 @@ async function handleAgentBuilderUpdate(
   if (executionProvider !== undefined) patch.executionProvider = executionProvider;
   if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
 
-  // packageName is handled separately — setAgentTemplatePackageName guards immutability.
+  // packageName is no field to change; a caller who may change the agent is told so.
   const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
 
   if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
 
   try {
-    // set packageName only when null; reject if already set.
-    if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
-      if (current.packageName) {
-        return {
-          error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
-        };
-      }
-      await setAgentTemplatePackageName(templateId, packageName!);
-    }
-
-    if (Object.keys(patch).length === 0) {
-      return { templateId, updated: true };
-    }
-
-    const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
-    if (!updated) return { error: `Template not found: ${templateId}` };
+    // The decision, the change and its version are one transaction.
+    const { updateAgentAsCaller } = await import("../agent-change");
+    const result = await updateAgentAsCaller(
+      request.actor as PrimitiveActorContext, templateId, patch, hasPackageName ? packageName : undefined);
+    if ("error" in result) return result;
+    const { updated } = result;
 
     // Mirror the create path — re-save the updated
     // template through the Objects Layer so Graphiti reflects the latest state.
@@ -1548,12 +1524,6 @@ async function handleAgentBuilderUpdate(
       // eslint-disable-next-line no-console
       console.warn("[agents] objectsClient.save failed in handleAgentBuilderUpdate:", err);
     }
-
-    await createAgentTemplateVersionIfChanged(updated, {
-      createdBy: request.actor?.userId ?? null,
-      // No changelogLine — autoChangelog will derive one based on bumpType
-      // No bumpTypeOverride — determineBumpType will classify the change
-    });
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -1695,7 +1665,7 @@ async function handleAgentBuilderRunList(
         /* @admin-cross-org */ // admin without an active org reads all orgs.
         skipOrgFilter: isAdmin && !organizationId,
       },
-      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor) },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }) },
       { limit, offset },
     );
     for (const runId of result.hidden) emitReadDenialAudit(actor, runId);
@@ -1759,7 +1729,7 @@ async function handleAgentBuilderRunMessagesList(
     // forward role hints so admin users can read
     // messages from non-owned runs.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     const messages = await readAgentRunMessages(runId);
@@ -2141,6 +2111,13 @@ async function handleAgentBuilderRunStop(
     recordStop(actor, { operation: "stop", resourceId: runId, runId, decision: "allowed" });
     return { runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step." };
   } catch (err) {
+    if (err instanceof AuthzError) {
+      recordStop(request.actor as StopActor, {
+        operation: "stop", resourceId: runId, runId,
+        decision: "denied", deniedCooldown: "record_every",
+      });
+      return authzErrorToResponse(err, `Run not found: ${runId}`);
+    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Stop failed: ${message}` };
   }
@@ -2167,7 +2144,7 @@ async function handleAgentBuilderRunsStop(
       return { error: "Active organization required." };
     }
     const actor = request.actor as StopActor;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     // cinatra#1940 P1 (Decision 4): thread the same frame authority into
     // each canonical transitionRunStatus in the bulk stop.
     const frameAuthority = actor?.orgWriteAuthority;
@@ -2198,7 +2175,13 @@ async function handleAgentBuilderRunsStop(
     });
     return result;
   } catch (err) {
-    if (err instanceof AuthzError) return authzErrorToResponse(err, "Bulk stop denied.");
+    if (err instanceof AuthzError) {
+      recordStop(request.actor as StopActor, {
+        operation: "bulk_stop", decision: "denied", deniedCooldown: "record_every",
+        resourceId: hasRunIds ? "run_ids" : templateId!,
+      });
+      return authzErrorToResponse(err, "Bulk stop denied.");
+    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Bulk stop failed: ${message}` };
   }
@@ -2266,8 +2249,10 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const { readAgentAsCaller } = await import("../agent-version-access");
+    const read = await readAgentAsCaller(request.actor as PrimitiveActorContext, templateId);
+    if ("error" in read) return read;
+    const template = read.done;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2286,8 +2271,7 @@ async function handleAgentBuilderExport(
       };
     }
 
-    const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    const resolved = resolveAgentOasPathForPackage(template.packageName);
     if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {
@@ -2393,11 +2377,18 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  return readVersions(actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2418,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2463,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),
@@ -3760,7 +3743,12 @@ async function handleAgentBuilderGitPublish(
   //   - denial           → requireAccess emits decision:"denied"; we also emit an
   //                        explicit denial audit when the actor is neither admin
   //                        nor a release_manager (defense-in-depth + uniform
-  //                        attribution at this gate).
+  //                        attribution at this gate), or when the organization of
+  //                        the caller's session is refused.
+  // Read once: the gate, the claim preflight and the install use the same organization.
+  const publisherOrgId = await resolveOrgIdFromSession(
+    request.actor as { orgId?: string | null } | undefined,
+  ).catch(() => null);
   const isAdmin = await resolveIsPlatformAdminFromSession(
     request.actor as { platformRole?: string } | undefined,
 );
@@ -3783,8 +3771,21 @@ async function handleAgentBuilderGitPublish(
     // ("packageSlug is required.") still rejects the missing-slug case after
     // the auth gate has audited; the sentinel only feeds the authz resource ref.
     const gateResourceId = gatePackageSlug ?? "<unknown>";
-    const gateOrgId =
-      gateActor?.orgId ?? (await resolveOrgIdFromSession(gateActor)) ?? undefined;
+    if (publisherOrgId === null) {
+      void logAuditEvent({
+        actorPrincipalId: gateActor?.userId,
+        actorPrincipalType: (gateActor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+        authSource: (gateActor?.source as AuditEventInput["authSource"]) ?? "mcp",
+        resourceType: "marketplace_template",
+        resourceId: gatePackageSlug,
+        operation: "publish",
+        decision: "denied",
+        policyVersion: POLICY_VERSION,
+        metadata: { via: "session_organization", code: "forbidden" },
+      });
+      return { error: "Active organization required." };
+    }
+    const gateOrgId = publisherOrgId;
 
     if (isAdmin) {
       // Admin superset allow — audit the allowed authz decision explicitly
@@ -4051,12 +4052,10 @@ async function handleAgentBuilderGitPublish(
 
   // the publisher's identity, threaded through the install below so the upserted
   // agent_templates row carries creator_id + org_id and is visible in the caller's
-  // own org-scoped /agents list. cinatra#2675 — resolved HERE, before the registry
-  // write, so the preflight and the authoritative DB claim adjudicate the SAME
-  // claimant. Hoisting it is inert: resolveOrgIdFromSession is total (it catches
-  // and returns undefined), and the auth gate above already resolved this value.
-  const publisherActor = request.actor as { userId?: string; orgId?: string | null } | undefined;
-  const publisherOrgId = await resolveOrgIdFromSession(publisherActor);
+  // own org-scoped /agents list. cinatra#2675 — the organization is the one the auth
+  // gate above resolved, before the registry write, so the preflight and the
+  // authoritative DB claim adjudicate the SAME claimant.
+  const publisherActor = request.actor as { userId?: string } | undefined;
 
   // cinatra#2675 — the READ-ONLY claimability preflight. A name held by another
   // organization refuses HERE with NOTHING written to the registry; before this
@@ -4288,8 +4287,8 @@ export async function handleAgentRunTriggerSet(
   request: PrimitiveRequest<{
     runId: string;
     triggerType: "immediate" | "scheduled" | "recurring";
-    scheduledAt?: string;
-    cronExpression?: string;
+    scheduledAt?: string | null;
+    cronExpression?: string | null;
     timezone?: string;
     enabled?: boolean;
   }>,
@@ -4299,8 +4298,8 @@ export async function handleAgentRunTriggerSet(
   const args: SetTriggerForActorArgs = {
     runId: request.input.runId,
     triggerType: request.input.triggerType,
-    scheduledAt: request.input.scheduledAt,
-    cronExpression: request.input.cronExpression,
+    scheduledAt: request.input.scheduledAt ?? undefined,
+    cronExpression: request.input.cronExpression ?? undefined,
     timezone: request.input.timezone,
     enabled: request.input.enabled,
   };
@@ -5018,12 +5017,11 @@ async function handleSkillSourcePublish(
 }
 
 // ---------------------------------------------------------------------------
-// Shared declarative-publish path for the artifact + skill kinds (SDK-P5).
-// Mirrors handleArtifactSourcePublish exactly (admin gate → on-disk
-// validation gate → SPDX license gate → public strict-semver guard → publish-
-// destination resolution → publishExtensionPackageFromDir({kind})), parametric
-// over the kind + its on-disk validator + its path resolver. The artifact path
-// stays separate because its validator (BPMN sidecar) has a distinct signature.
+// Shared declarative-publish path for the artifact + skill kinds (SDK-P5):
+// admin gate → on-disk validation gate → SPDX license gate → public strict-
+// semver guard → publish-destination resolution →
+// publishExtensionPackageFromDir({kind}), parametric over the kind + its
+// on-disk validator + its path resolver.
 // ---------------------------------------------------------------------------
 async function publishDeclarativePackage(
   request: PrimitiveRequest<{ packageSlug?: string; destination?: "private" | "public"; changelog?: string | null; licenseAcknowledged?: boolean }>,
@@ -5261,8 +5259,8 @@ async function handleAgentRunHitlPromptsList(
   const ctx = resolveRunScopedRunId();
   if ("error" in ctx) return { error: ctx.error };
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     // read-enforced load: readAgentRunById(actor, roles) applies
     // enforceRunAccess("read") internally and throws AuthzError on denial /
     // returns null for a hidden/cross-tenant row.
@@ -5329,8 +5327,8 @@ async function handleAgentRunHitlPromptsExclude(
   const excluded = excludedRaw === undefined ? true : excludedRaw;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     const run = await readAgentRunById(ctx.runId, actor, roles);
     if (!run) return { error: `Run not found: ${ctx.runId}` };
     // Read the declaring template ONCE — it supplies both the scope key
@@ -5658,6 +5656,10 @@ async function handleAgentBuilderRegistryPublish(
     return { error: "Unauthorized — admin session required to publish." };
   }
 
+  // Resolved before the publish, so that a refusal leaves nothing published.
+  const publisherOrgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
+  if (publisherOrgId === null) return { error: "Active organization required." };
+
   const { templateId, semver, changelog = "Initial release" } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
@@ -5752,7 +5754,7 @@ async function handleAgentBuilderRegistryPublish(
         scope: registryPublishConfig.packageScope,
         visibility: "private",
         registryUrl: registryPublishConfig.registryUrl,
-      }, claimOfAuthorizedTemplate(template, (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null));
+      }, claimOfAuthorizedTemplate(template, publisherOrgId));
     } catch (originErr) {
       console.warn("[agent_registry_publish] Origin persistence failed:", originErr);
     }
@@ -5880,7 +5882,9 @@ export function createAgentsPrimitiveHandlers() {
     "agents_list": async (request: PrimitiveRequest<unknown>): Promise<AgentRunItem[]> => {
       // The caller's own organization, resolved as for `agent_run_list`; without one there is
       // no list, except for a platform administrator, who gets every organization, as there.
-      const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
+      // A refused organization gives no list to an administrator either.
+      const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
+      if (organizationId === null) return [];
       const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as RoleHintsActor);
       if (!organizationId && !isAdmin) return [];
       // Only the runs the caller may see (cinatra#6964), the newest 200 of them.
@@ -5889,7 +5893,7 @@ export function createAgentsPrimitiveHandlers() {
         {
           actor: request.actor as PrimitiveActorContext,
           op: "list",
-          roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor),
+          roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }),
         },
         { limit: 200, offset: 0 },
       );

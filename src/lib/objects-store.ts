@@ -526,21 +526,11 @@ export type ListObjectsFilter = {
   // between two pages. Placed with the other narrowing clauses, BEFORE the
   // per-actor ownership filter, so it can only ever narrow the read.
   before?: { createdAt: string; id: string };
-  // cinatra#1456: indexed equality filters over the JSONB `data` column, used
-  // by the email correlation query seam (thread / campaign / contact views) so
-  // those reads are a server-side indexed lookup, never a client-side scan.
-  // Each entry compiles to `data->>'<key>' = $n`. Because the KEY is
-  // interpolated into SQL (jsonb `->>` needs a literal key), every key is
-  // validated against DATA_EQUALS_ALLOWED_KEYS + a strict identifier pattern in
-  // `compileDataEqualsClause`; the VALUE is always parameterized. Multiple
-  // entries AND together (e.g. contact view = connectorId AND contactId).
-  dataEquals?: ReadonlyArray<{ key: string; value: string }>;
   // cinatra#1378: BATCH equality over `data->>'externalId'`, the memory-sync
   // preflight. One statement answers "which of these N concepts already have a
   // row", instead of N round trips or a full type scan the client filters
   // itself. Compiles to `data->>'externalId' = ANY($n::text[])` with the array
-  // parameterized (the key is a fixed literal here, not caller-supplied, so
-  // the dataEquals interpolation guard does not apply). Bounded by
+  // parameterized and the key fixed as a literal. Bounded by
   // MAX_EXTERNAL_IDS_BATCH. It is a FILTER, never an authorization bypass: the
   // per-actor ownership fragment below and the caller's per-row `object.read`
   // probe still decide what comes back, so a row the caller cannot read is
@@ -562,61 +552,6 @@ export type ListObjectsFilter = {
  * fails.
  */
 export const MAX_EXTERNAL_IDS_BATCH = 500;
-
-/**
- * Allow-list of `data.<key>` fields the indexed `dataEquals` filter may target
- * (cinatra#1456). The key is interpolated into the SQL `data->>'<key>'`
- * expression, so it is NOT free-form: only these correlation keys are permitted,
- * each served by a partial expression index on the `objects` table (see
- * `buildEmailCorrelationIndexQueries`):
- *   - `threadId`   → objects_data_thread_idx
- *   - `campaignId` → objects_data_campaign_idx
- *   - `contactId`  → objects_data_contact_idx (composite, so a contactId filter
- *                    MUST be paired with `connectorId`)
- *   - `connectorId`→ the LEADING column of objects_data_contact_idx; index-served
- *                    only when paired with `contactId` (the contact view's pair).
- * `runId` is intentionally ABSENT — run-scoped reads use the dedicated indexed
- * `run_id` provenance column (`filter.runId`), not a `data->>` scan.
- */
-export const DATA_EQUALS_ALLOWED_KEYS: ReadonlySet<string> = new Set([
-  "threadId",
-  "campaignId",
-  "contactId",
-  "connectorId",
-]);
-
-const DATA_EQUALS_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9]*$/;
-
-/**
- * Compile a `dataEquals` filter into `data->>'<key>' = $n` SQL fragments,
- * appending each value to `values` at the caller's running parameter index.
- * Defense-in-depth against SQL injection through the interpolated key:
- *   1. the key must be in DATA_EQUALS_ALLOWED_KEYS (closed set), AND
- *   2. it must match a strict identifier pattern (no quotes / whitespace).
- * A key failing either check THROWS — a mis-typed correlation filter is a
- * programming error, never a silently-dropped clause that would widen the read.
- */
-export function compileDataEqualsClause(
-  dataEquals: ReadonlyArray<{ key: string; value: string }> | undefined,
-  values: unknown[],
-  startIndex: number,
-): { clauses: string[]; nextIndex: number } {
-  const clauses: string[] = [];
-  let pIdx = startIndex;
-  if (!dataEquals || dataEquals.length === 0) return { clauses, nextIndex: pIdx };
-  for (const { key, value } of dataEquals) {
-    if (!DATA_EQUALS_ALLOWED_KEYS.has(key) || !DATA_EQUALS_KEY_PATTERN.test(key)) {
-      throw new Error(
-        `listObjectsByFilter: dataEquals key "${key}" is not an allow-listed indexed correlation key ` +
-          `(${[...DATA_EQUALS_ALLOWED_KEYS].join(", ")})`,
-      );
-    }
-    clauses.push(`data->>'${key}' = $${pIdx}`);
-    values.push(value);
-    pIdx += 1;
-  }
-  return { clauses, nextIndex: pIdx };
-}
 
 // ---------------------------------------------------------------------------
 // Deterministic graph-node -> canonical-row resolution (cinatra#2591).
@@ -737,18 +672,8 @@ export function listObjectsByFilter(
     pIdx += 2;
   }
 
-  // cinatra#1456: indexed `data->>'<key>' = $n` correlation filters. Runs
-  // BEFORE the per-actor ownership filter so it intersects with org/type/
-  // sealed-room and cannot widen the read. Keys are allow-listed + pattern-
-  // validated in compileDataEqualsClause (the interpolated-key injection guard).
-  {
-    const { clauses, nextIndex } = compileDataEqualsClause(filter.dataEquals, values, pIdx);
-    for (const clause of clauses) where.push(clause);
-    pIdx = nextIndex;
-  }
-
-  // cinatra#1378: the memory-sync preflight's batch key lookup. Same placement
-  // rule as dataEquals — BEFORE the per-actor ownership filter, so it can only
+  // cinatra#1378: the memory-sync preflight's batch key lookup runs
+  // before the per-actor ownership filter, so it can only
   // ever narrow the read. An empty array is treated as "no filter supplied"
   // rather than compiled to `= ANY('{}')`, which would match nothing and read
   // as an empty result; a caller with nothing to look up should not issue the

@@ -29,10 +29,13 @@ describe("CURRENT_ALLOWLIST", () => {
     // published contract package. The list shrinks as the swap PR
     // migrates each one.
     expect([...CURRENT_ALLOWLIST]).toContain("src/app/configuration/environment/marketplace-publish-actions.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/src/sync-worker.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/src/package-mapper.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/tests/sync-worker.test.ts");
-    expect([...CURRENT_ALLOWLIST]).toContain("packages/marketplace-sync/package.json");
+  });
+
+  // red-first-expect: to deeply equal []
+  it("lists no file of the job that keeps the newest versions: it calls no function of the marketplace", () => {
+    // The package of the job, and the file (with its test) that gives it this instance's registry and store.
+    const ofTheJob = (file) => file.startsWith("packages/marketplace-sync/") || file.includes("marketplace-sync-deps");
+    expect(CURRENT_ALLOWLIST.filter(ofTheJob)).toEqual([]);
   });
 });
 

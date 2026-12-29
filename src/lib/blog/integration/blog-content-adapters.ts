@@ -16,8 +16,6 @@ import {
   stopBlogPostIdeaGeneration,
   startBlogPostDraftGeneration,
   stopBlogPostDraftGeneration,
-  startWordPressDraftCreation,
-  stopWordPressDraftCreation,
   deleteWordPressDraft,
   refreshWordPressDraftStatus,
   startLinkedInDraftCreation,
@@ -78,8 +76,6 @@ export function createBlogDraftGenerationPort(): BlogDraftGenerationPort {
 
 export function createBlogPublishingPort(): BlogPublishingPort {
   return {
-    startWordPressDraftCreation: (input) => startWordPressDraftCreation(input) as any,
-    stopWordPressDraftCreation: async (projectId) => (await stopWordPressDraftCreation(projectId)) as any,
     deleteWordPressDraft: (input) => deleteWordPressDraft({
       projectId: input.projectId,
       postId: input.postId,
@@ -108,7 +104,6 @@ export function createBlogPublishingPort(): BlogPublishingPort {
         contentRepresentationRevisionId: input.contentRepresentationRevisionId,
       });
     },
-    stopLinkedInDraftPublish: async (projectId) => (await stopLinkedInDraftGeneration(projectId)) as any,
   };
 }
 

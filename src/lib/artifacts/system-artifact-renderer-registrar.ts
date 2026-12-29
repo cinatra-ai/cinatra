@@ -43,6 +43,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  isScriptCapableForm,
   representationProviderRegistry,
   representationMatchSpecificity,
 } from "@cinatra-ai/objects/artifact-renderer-registry";
@@ -52,7 +53,7 @@ import {
   GENERATED_ARTIFACT_RENDERERS,
   type GeneratedArtifactRendererEntry,
 } from "@/lib/generated/artifact-renderers";
-import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS } from "@/lib/artifacts/artifact-read";
+import { PREVIEW_INLINE_MIME_ALLOWLIST_FOR_TESTS, previewByteCapFor } from "@/lib/artifacts/artifact-read";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 
 /**
@@ -139,6 +140,9 @@ export function systemRepresentationProviderSpecs(): SystemRepresentationProvide
         // Bind an EXACT allowlisted MIME whenever the declared representation
         // matches it (exact / type-wildcard / catch-all).
         if (representationMatchSpecificity(pattern, mime) < 0) continue;
+        // One filter over the whole list: the preview route answers 415 for a
+        // form of a class without a cap and for one that can run script.
+        if (previewByteCapFor(mime) === undefined || isScriptCapableForm(mime)) continue;
         const key = `${entry.packageName}\u0000${mime}\u0000${entry.slot}`;
         if (seen.has(key)) continue;
         seen.add(key);
