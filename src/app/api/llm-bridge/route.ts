@@ -2533,11 +2533,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               ) {
                 return buildMachineToolWithDurableBinding();
               }
-              // #1214 — pin the cinatra self-MCP tool allowlist for in-admin
-              // CMS content-editor agent runs (wordpress-agent / drupal-agent)
-              // to the MCP-backed CMS primitives, so a dispatched content
-              // editor cannot reach the neighbouring WordPress primitives that
-              // remain direct-REST-backed (status/list/delete/media/draft/meta).
+              // #1214 — a content editor's run is offered only the Cinatra tools that the
+              // content editors' agents declare, whatever system they edit. While the
+              // recorded entries cannot be read, this limit applies to every agent's run.
               // `null` is an offer that is not limited (see `contentEditorToolOffer`).
               // cinatra#4530, cinatra#8217: the list is the declared `consumes` of the
               // content editors' agents (an agent whose declaration cannot be read
