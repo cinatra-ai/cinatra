@@ -63,7 +63,7 @@ const MADE_UP_EDITOR_TOOL = "made_up_content_editor_tool";
 // A package of the build that is no relay agent of a widget there.
 const BUILD_AGENT = "@example/build-agent";
 const BUILD_AGENT_TOOL = "build_agent_tool";
-const declarations = vi.hoisted(() => ({}) as Record<string, { consumes: unknown }>);
+const declarations = vi.hoisted(() => ({}) as Record<string, { consumes?: unknown }>);
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/generated/extensions.server")>();
   return {
@@ -381,14 +381,14 @@ describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider)
         store.entries = [{ agent: RECORDED, org: "org-1", status }];
         expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL, "recorded_agent_tool"));
       }
-      delete declarations[MADE_UP_EDITOR_PACKAGE];
+      declarations[MADE_UP_EDITOR_PACKAGE] = {};
       expect(await offeredTools(RECORDED, sourceType)).toEqual(only("recorded_agent_tool"));
     });
 
     it("hold nothing of an agent that only an entry of another organization names", async () => {
       store.entries = [{ agent: RECORDED, org: "org-2", status: "approved" }];
       expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
-      delete declarations[MADE_UP_EDITOR_PACKAGE];
+      declarations[MADE_UP_EDITOR_PACKAGE] = {};
       expect(await offeredTools(RECORDED, sourceType)).toEqual([]);
     });
 
@@ -401,7 +401,7 @@ describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider)
   });
 
   it("are none when none is declared", async () => {
-    delete declarations[MADE_UP_EDITOR_PACKAGE];
+    declarations[MADE_UP_EDITOR_PACKAGE] = {};
     expect(await offeredTools(MADE_UP_EDITOR_PACKAGE)).toEqual([]);
   });
 });
