@@ -85,11 +85,10 @@ import {
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveAgentRunCinatraMcpAllowedTools } from "@cinatra-ai/mcp-server/in-admin-cms-tool-policy";
 // #1214 — WHICH agent packages are in-admin CMS content editors is resolved by
-// the host from the generated `relayAgentPackage` bindings (no extension
+// the host from the `relayAgentPackage` bindings, generated or recorded (no extension
 // instance named in the mcp-server policy module — core→extension coupling ban).
 import {
-  inAdminCmsContentEditorDeclaredTools,
-  isInAdminCmsContentEditorPackage,
+  contentEditorToolOffer,
 } from "@/lib/widget-stream-agents.server";
 // Bridge resolver ports support the WayFlow text-only user envelope.
 // resolveEntryAttachments() in the orchestration layer consumes the
@@ -1294,7 +1293,7 @@ function toPersonalDelta(
  * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
  * same statement; a failed read is the same 403). A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
- * not restricted.
+ * not restricted here.
  */
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
@@ -2534,39 +2533,26 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               ) {
                 return buildMachineToolWithDurableBinding();
               }
-              // #1214 — pin the cinatra self-MCP tool allowlist for in-admin
-              // CMS content-editor agent runs (wordpress-agent / drupal-agent)
-              // to the MCP-backed CMS primitives, so a dispatched content
-              // editor cannot reach the neighbouring WordPress primitives that
-              // remain direct-REST-backed (status/list/delete/media/draft/meta).
-              // Any other agent run resolves to `null` (unrestricted, unchanged).
-              // cinatra#4530: the run selection below is unchanged; only the
-              // pinned list's source moved, from a list kept in core to the
-              // declared `consumes` of the active content-editor agents, the
-              // build-time ones and the ones installed and approved at run
-              // time (an agent whose declaration cannot be read adds no tool;
-              // none readable gives no tool, never all tools).
-              const isInAdminCmsContentEditorRun =
-                // RUN-LEVEL STICKY PIN first (widget-stream runtime trust,
-                // slice 2): a `public_site_widget` carrier run IS an
-                // in-admin CMS content-editor relay by construction, so it
-                // stays CMS-pinned for its whole lifetime — a runtime grant
-                // revoked/drifted AFTER run creation (or a transient
-                // runtime-arm lookup failure) can never widen a live
-                // widget-carrier run to unrestricted self-MCP access. The
-                // async package-membership check (the widget-stream UNION:
-                // build map ∪ approved runtime grants) covers the
-                // non-widget dispatch surfaces of the same relay agents.
-                runForPorts.sourceType === "public_site_widget" ||
-                  // ...same construction argument for the headless/legacy
-                  // content-editor carrier discriminator.
-                  runForPorts.sourceType === "content_editor_dispatch" ||
-                  (await isInAdminCmsContentEditorPackage(
-                    template?.packageName,
-                  ));
+              // #1214 — a content editor's run is offered only the Cinatra tools that the
+              // content editors' agents declare, whatever system they edit. While the
+              // recorded entries cannot be read, this limit applies to every agent's run.
+              // `null` is an offer that is not limited (see `contentEditorToolOffer`).
+              // cinatra#4530, cinatra#8217: the list is the declared `consumes` of the
+              // content editors' agents (an agent whose declaration cannot be read
+              // adds no tool; none readable gives no tool, never all tools).
+              const limitedOffer = await contentEditorToolOffer({
+                packageName: template?.packageName,
+                orgId: runForPorts.orgId!,
+                // A run of these sources IS a content editor's by construction, so
+                // its offer stays limited for its whole lifetime, whatever a lookup
+                // of its agent says.
+                editorSource:
+                  runForPorts.sourceType === "public_site_widget" ||
+                  runForPorts.sourceType === "content_editor_dispatch",
+              });
               const cinatraMcpAllowedTools =
                 resolveAgentRunCinatraMcpAllowedTools(
-                  isInAdminCmsContentEditorRun,
+                  limitedOffer !== null,
                   // cinatra#4150: a step that keeps a tool list (only a model step
                   // inside an optional step, cinatra#6459) gets the tool list the
                   // server serves this run, so the offer filter keeps the server
@@ -2577,10 +2563,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                         .then((m) => m.listAgentRunServedToolNames(runForPorts.id))
                         .catch(() => [])
                     : null,
-                  isInAdminCmsContentEditorRun
-                    ? await inAdminCmsContentEditorDeclaredTools()
-                    : [],
+                  limitedOffer ?? [],
                 );
+              // cinatra#8217: an empty list is no tool: the server is not named at all.
+              if (cinatraMcpAllowedTools?.length === 0) return null;
               const oboTool = await buildLlmMcpServerToolForAgentRun(
                 mcpEffectiveProvider as "openai" | "anthropic",
                 {
@@ -2619,7 +2605,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           : // cinatra#3745: a source-bound step on a provider without the
             // on-behalf-of road still gets an authoritative override, so the
             // orchestration never mints its own machine bearer for it.
-            verifiedExecutedSource
+            // cinatra#8217: the tool goes with the credential of the run, so a call
+            // of a run without that credential gets an authoritative null as well.
+            verifiedExecutedSource || (runFromContextId && !runFromToken)
             ? async () => null
             : undefined;
 
@@ -2743,6 +2731,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         },
         logLabel: body.agent_id ?? "wayflow",
         actorContext: bridgeActorContext,
+        // cinatra#7169: an outside server that the agent names is used for the
+        // person and the organization of the run, which the actor above does
+        // not name. A call without a verified run names nobody.
+        connectionCall: {
+          userId: runForPorts?.runBy ?? null,
+          organizationId: runForPorts?.orgId ?? null,
+          runId: runForPorts?.id,
+          authSource: "agent",
+        },
         telemetryRequestedProvider: dispatch.requestedProvider,
         telemetryEffectiveProvider,
         ...(cinatraMcpToolOverride ? { cinatraMcpToolOverride } : {}),

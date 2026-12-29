@@ -139,11 +139,11 @@ describe("links to app pages in the embedded conversation (cinatra#6985)", () =>
   it("the refusal notice's link stays in place on /chat", async () => {
     // `/chat` passes this hook no transport (`chat-page.tsx`).
     function ChatNotice() {
-      const { handleAttachmentsSelected, refusalNotice } = useChatAttachments({ current: null });
+      const { handleAttachmentsSelected, refusalNoticeOf } = useChatAttachments({ current: null });
       return (
         <>
           <Button onClick={() => void handleAttachmentsSelected([zip()])}>attach</Button>
-          {refusalNotice}
+          {refusalNoticeOf(null)}
         </>
       );
     }

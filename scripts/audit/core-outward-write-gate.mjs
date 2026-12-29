@@ -11,13 +11,16 @@
  * whole. Both sets are fixed below; what counts is the declaration, never the name used in the file. A
  * WRITER counts by value only, a CONTRACT also as a type. The check does not read calls.
  * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
- * packages/sdk-extensions declares the contracts and is not read.
+ * packages/sdk-extensions declares the contracts and is not read. A declaration of a table of
+ * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
+ * (cinatra#8001).
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
  * that removes it. An import that is not listed fails; a listed import that is gone fails until its
  * entry is corrected. Against the base branch (lib/floor-base-guard.mjs, CORE_OUTWARD_WRITE_BASE,
- * else the pull request's base) a new `recorded` import fails. Text: core-outward-write-gate.md.
+ * else the pull request's base) a new `recorded` import fails; a table's record is no growth only when
+ * the base file declares it, whatever the base's list says. Text: core-outward-write-gate.md.
  *
  * WHERE IT RUNS. In the root vitest suite through scripts/audit/__tests__/core-outward-write-gate.test.mjs,
  * and with `node scripts/audit/core-outward-write-gate.mjs` (`--census` prints every import found).
@@ -29,6 +32,7 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
+import { coreDeclaredTables, drizzleDeclaredTables } from "../ci/core-extension-border-gate.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "core-outward-write";
@@ -52,10 +56,7 @@ export const WRITERS = Object.freeze({
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
   publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  startWordPressDraftCreation: "src/lib/blog/generation.ts",
-  runWordPressDraftCreationJob: "src/lib/blog/generation.ts",
   deleteWordPressDraft: "src/lib/blog/generation.ts",
-  runLinkedInDraftPublishJob: "src/lib/blog/generation.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
@@ -71,7 +72,6 @@ export const CONTRACTS = Object.freeze({
   HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
   LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
-  requireLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   SocialMediaSystemProvider: `${SDK}/host-connector-services-contract.ts`,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   resolveSocialMediaSystem: "src/lib/social-media-system-provider.ts",
@@ -104,6 +104,17 @@ export const PROJECT_NAMES = Object.freeze({
 });
 /** The capability ids of the project tools. Written out in a file of core they count like a contract (cinatra#8001). */
 export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
+/** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
+export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
+const isTableImport = (name) => name.startsWith("table ");
+/** The entries of one file's declarations: `table <name>`, then `table <name> #2`, and so on. */
+function tableImports(declared) {
+  const count = new Map();
+  return declared.filter((t) => PROJECT_TABLES.includes(t.name)).map(({ name }) => {
+    count.set(name, (count.get(name) ?? 0) + 1);
+    return count.get(name) === 1 ? `table ${name}` : `table ${name} #${count.get(name)}`;
+  });
+}
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -248,6 +259,12 @@ export function scan(repoRoot = REPO_ROOT) {
     });
     imports.push(...[...found].sort().map((name) => `${rel} ${name}`));
   }
+  for (const [file, declared] of Map.groupBy(coreDeclaredTables(repoRoot), (t) => t.file)) {
+    for (const name of tableImports(declared)) {
+      project.add(name);
+      imports.push(`${file} ${name}`);
+    }
+  }
   return { filesRead: read.length, imports, project };
 }
 
@@ -275,6 +292,16 @@ export function recordedGrowth(base, head) {
   return keysOf(head?.recorded ?? []).filter((k) => !have.has(k)).sort();
 }
 
+/** The base's list, with its table entries taken from what the base's source declares, not from the list. */
+function withBaseTables(base, head, repoRoot, ref) {
+  const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isTableImport(i)) }));
+  const declared = head.recorded.filter((e) => e.imports.some(isTableImport)).map(({ file }) => {
+    const read = readFileAtBase(repoRoot, ref, file);
+    return { file, imports: read.ok ? tableImports(drizzleDeclaredTables({ file, text: read.text })) : [] };
+  });
+  return { ...base, recorded: [...listed, ...declared] };
+}
+
 /** Run the check. Returns `{ ok, lines }`; a failure starts with `[core-outward-write] FAIL`. */
 export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const lines = [];
@@ -290,7 +317,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     return { ok: false, lines: [`${TAG} FAIL — the check cannot read what it needs: ${e?.message ?? e}`] };
   }
 
-  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t) => JSON.parse(t), grown: recordedGrowth, repoRoot, env });
+  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t, { ref }) => withBaseTables(JSON.parse(t), list, repoRoot, ref), grown: recordedGrowth, repoRoot, env });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
     const notOnBase = (path) => { const r = readFileAtBase(repoRoot, guard.ref, path); return !r.ok && r.reason.includes("is not on the base"); };
@@ -302,7 +329,10 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   fail("a contract of a project tool can only be recorded, with the issue that removes it (cinatra#8001)", keysOf(list.allowed).filter((k) => found.project.has(k.slice(k.indexOf(" ") + 1))));
   const listed = new Set(keysOf([...list.allowed, ...list.recorded]));
   const held = new Set(found.imports);
-  fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", found.imports.filter((k) => !listed.has(k)).map((k) => `+ ${k}`));
+  const unlisted = found.imports.filter((k) => !listed.has(k));
+  const isTable = (k) => isTableImport(k.slice(k.indexOf(" ") + 1));
+  fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
+  fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isTable(k)).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
   lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, files with a watched import ${new Set(found.imports.map((k) => k.split(" ")[0])).size}; allowed ${list.allowed.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (cinatra#7962).`);

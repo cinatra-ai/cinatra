@@ -20,11 +20,6 @@ import { getArtifact } from "@/lib/artifacts/artifact-service";
 import { createSessionObjectsClient } from "@cinatra-ai/objects";
 import { resolveRefSwap } from "@/lib/dashboards/ref-swap-primitives";
 import { createDeterministicAgentsClient } from "@cinatra-ai/agents/mcp-client";
-// The WordPress instance store is CONNECTOR-owned since cinatra#975 Wave 3 —
-// the typed-picker options loader resolves the relocated client lazily and
-// degrades to NO options when the owning connector is absent (there is no
-// instance store to list).
-import { resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";
 
 // Default T = unknown so payload-less actions can return a bare `{ ok: true }`
 // (`{ ok: true } & unknown` collapses to `{ ok: true }`; the previous
@@ -120,18 +115,6 @@ export async function editArtifactTextAction(args: {
     };
   }
   return { ok: true, artifactId: emitted.artifactId };
-}
-
-// Typed-picker options loaders. The wordpress one strips every secret field
-// (applicationPassword, siteUrl, username) — the client receives ONLY
-// { id, label }. Same scope-leakage posture as the read loaders.
-export type PortletPickerOption = { id: string; label: string };
-
-export async function loadWordpressInstanceOptions(): Promise<PortletPickerOption[]> {
-  const actor = await resolvePortletPrimitiveActor();
-  if (!actor.orgId) return [];
-  const instances = (await resolveWordPressInstanceAdmin()?.listWordPressInstances()) ?? [];
-  return instances.map((i) => ({ id: i.id, label: i.name }));
 }
 
 // ---------------------------------------------------------------------------

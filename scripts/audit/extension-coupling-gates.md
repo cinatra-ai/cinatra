@@ -134,7 +134,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      calculation) is computed. A
      plain write and a delete are no read; `+=` and `++` are. Host port names stay
      exempt on this path. `vendor-connection-key-name-in-core` reuses this
-     reading for connection keys with its own tag handling.
+     reading for connection keys with its own tag handling, and
+     `vendor-outside-system-name-in-core` for the outside system a connector
+     declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
      deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
      literal keys in type arguments, computed destructuring
@@ -224,7 +226,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
-     code that are core's own package scope or an open name in it. It runs as a unit test in the job
+     code that are core's own package scope or an open name in it, and the uses
+     of a constant that holds one. It runs as a unit test in the job
      "Perpetual core invariants (loops, ratchets, unit tiers)"; it has no
      workflow step of its own. List:
      `scripts/audit/core-own-scope-gate.recorded.json`, with a reason for each
@@ -541,6 +544,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      makes no call `x.registerProvider("chat-user-context", ...)` with the id
      written whole. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
+   - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
+     installation refuses in `cinatra/oas.json` of a package of kind `agent`,
+     as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
+     text and the parsed document; `flow.catch-node-or-reserved-name`
+     (OAS-RUNTIME-018) reads every component. The install roads call the same
+     functions (`packages/extensions/check/src/agent-flow.mjs`) and refuse.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
      `.github/workflows/extension-conformance-gate.yml`, which a change to
@@ -1080,8 +1089,7 @@ with the TypeScript compiler API and refuses a new occurrence of:
    second ordinary use raises the count; the file of the use holds the
    crossing, not the file of the SDK element). For a surface id: one for each
    element.
-   The floor holds the status card the setup route puts into one connector's
-   status column (cinatra#5637) and the generic schema setup form
+   The floor holds the generic schema setup form
    (cinatra#5468): its page shell, its columns, its custom tab, the route that
    gives the page shell its content, and the two design fixtures that give the
    form a status card. A design fixture is
