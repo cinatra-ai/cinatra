@@ -1,0 +1,81 @@
+{
+  "accepted": [
+    ["@example/voice-artifact"],
+    ["@example/voice-artifact", "@example/idea-artifact"],
+    ["voice"],
+    ["@example/voice-artifact", "voice"],
+    ["Voice of the brand"],
+    [" "]
+  ],
+  "refused": [
+    [],
+    [""],
+    ["voice", ""],
+    [null],
+    [7],
+    [true],
+    [["@example/voice-artifact"]],
+    [{}],
+    [{"artifact": "@example/voice-artifact"}],
+    [{"mimeTypes": ["application/pdf"]}],
+    ["@example/voice-artifact", 7],
+    ["@example/voice-artifact", {"mimeTypes": ["application/pdf"]}]
+  ],
+  "refusedSlotIds": ["", 7, null],
+  "acceptedBounds": [
+    {"resolutionMode": "override", "minItems": 0},
+    {"resolutionMode": "override", "maxItems": 5},
+    {"resolutionMode": "override", "minItems": 1, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 2, "maxItems": 2}
+  ],
+  "refusedBounds": [
+    {"resolutionMode": "override", "minItems": 2},
+    {"resolutionMode": "override", "minItems": 2, "maxItems": 5},
+    {"resolutionMode": "accumulate", "minItems": 3, "maxItems": 2}
+  ],
+  "acceptedValues": [
+    ["selectionMode", "autonomous"],
+    ["resolutionMode", "accumulate"],
+    ["maxItems", 1],
+    ["readableOnly", true],
+    ["readableOnly", false]
+  ],
+  "requiredFields": ["slotId", "acceptedArtifactExtensions", "selectionMode", "resolutionMode"],
+  "refusedValues": [
+    ["minItems", 1.5],
+    ["minItems", -1],
+    ["minItems", "1"],
+    ["minItems", true],
+    ["minItems", null],
+    ["maxItems", 1.5],
+    ["maxItems", 0],
+    ["maxItems", "1"],
+    ["maxItems", true],
+    ["maxItems", null],
+    ["readableOnly", null],
+    ["readableOnly", "true"],
+    ["readableOnly", 1],
+    ["selectionMode", null],
+    ["selectionMode", "manual"],
+    ["resolutionMode", null],
+    ["resolutionMode", "manual"]
+  ],
+  "flows": [
+    {"id": "a", "nodes": []},
+    {"id": "a", "start_node": "start"},
+    {"id": "a", "start_node": {"$component_ref": "start"}},
+    {"id": "a", "$referenced_components": {}}
+  ],
+  "noFlows": [
+    {},
+    {"nodes": []},
+    {"$referenced_components": {}},
+    {"id": 7, "nodes": []},
+    {"id": "a"},
+    {"id": "a", "nodes": {}},
+    {"id": "a", "start_node": null},
+    {"id": "a", "start_node": []},
+    {"id": "a", "$referenced_components": null},
+    {"id": "a", "$referenced_components": []}
+  ]
+}
