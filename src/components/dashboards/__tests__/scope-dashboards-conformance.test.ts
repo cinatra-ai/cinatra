@@ -107,18 +107,28 @@ describe("§IX conformance id: scope-dashboards-tab (the scope's Dashboards tab)
     expect(TAB).toContain(`data-field="${SURFACES["scope-dashboards-tab"].field}"`);
   });
 
-  it("wires every §IX tab action — two on the panel, open-add-picker on the tab's toolbar", () => {
-    // The Dashboards tab is the whole entity landing (cinatra#2474 PR1), so the
-    // tab's three actions are realized across the two components that render it.
-    //
-    // DISTRIBUTED SURFACE, stated explicitly: `open-add-picker` is no longer a
-    // DOM descendant of the `scope-dashboards-tab` annotated root — it sits in
-    // the tab's toolbar, above the collection panel. Nothing in this repo walks
-    // §IX by annotated-root ancestry (the e2e conformance contract covers no
-    // scope-dashboards surface), and the live Playwright battery on this PR
-    // asserts the three actions per RENDERED TAB (the landing), which is the
-    // surface the spec names. If a future harness groups actions by ancestry it
-    // must treat the landing, not the panel, as the tab root.
+  it("keeps the default row and error states and their retro rules", () => {
+    expect(TAB).toContain("rounded-2xl border border-border bg-surface-strong");
+    expect(TAB).toContain("rounded-lg bg-surface-muted text-muted-foreground");
+    expect(TAB).toContain("mt-0.75 text-xs text-muted-foreground");
+    expect(TAB).toContain("border-destructive/34 bg-destructive/6");
+    expect(TAB).toMatch(/size="xs"\s+className="mt-2\.25"\s+onClick=\{\(\) => startTransition\(\(\) => router\.refresh\(\)\)\}/);
+    const retro = read("../../../packages/design/src/retro.css");
+    // Each colour is read in the rule of its own slot; other rules use the same ones.
+    const rule = (slot: string) => retro.split(`\n[data-theme="retro"] [data-slot="${slot}"] {`)[1]?.split("}")[0] ?? "";
+    expect(rule("scope-icon")).toContain("background-color: color-mix(in oklab, var(--primary) 10%, transparent)");
+    expect(rule("scope-error")).toContain("border-color: color-mix(in oklab, var(--destructive) 40%, transparent)");
+    expect(rule("scope-error")).toContain("background-color: color-mix(in oklab, var(--destructive) 5%, transparent)");
+    expect(retro).toContain(`[data-theme="retro"] [data-slot="scope-error"] [data-slot="button"] {
+  height: calc(var(--spacing) * 7);
+  margin-top: calc(var(--spacing) * 2);
+  padding-inline: calc(var(--spacing) * 2.5);
+  font-size: 0.8rem;`);
+  });
+
+  it("wires Open and Remove on the panel and Add in its slot", () => {
+    expect(TAB).toContain("{add ?? null}");
+    expect(read("scope-add-dashboard-button.tsx")).toContain('data-action="open-add-picker -> add-picker-open"');
     expect(TAB).toContain('data-action="open-dashboard -> dashboard-canonical"');
     expect(TAB).toContain('data-action="remove-listing -> listing-removed"');
     expect(TOOLBAR).toContain('data-action="open-add-picker -> add-picker-open"');

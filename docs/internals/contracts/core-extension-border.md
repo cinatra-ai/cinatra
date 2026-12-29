@@ -747,15 +747,23 @@ files. The packages are those the two extension locks pin.
 
 | Written form | Read |
 | --- | --- |
-| A string member of a type with the name `KnownAgentRole`, `OptionalExtensionRole`, `ReviewFindingSource` or `ReviewLaneSource` | yes |
+| A string member of a type with the name `KnownAgentRole`, `OptionalExtensionRole`, `CoreFindingSource`, `ReviewFindingSource` or `ReviewLaneSource` | yes |
 | The plain string handed over first to `requireAgentRole`, `findAgentRole`, `agentRoleDirSlug`, `requireExtensionRole`, `resolveExtensionRole` or `resolveExtensionRoleArtifactType`, also as a method | yes |
-| The same functions as a method in brackets, `roles["findAgentRole"](…)` | no |
+| The plain string handed over second to `restampLaneSource`, also as a method | yes |
+| A plain string in the list that a variable holds whose name ends in the word `ROLES` or `SOURCES`, such as `CORE_REPAIRABLE_PRODUCED_ROLES`: `[…]`, `new Set([…])` or `Object.freeze([…])` | yes |
+| A plain string in such a list as the value of a property `producedTypes` | yes |
+| A plain string as the value of a property `source`, `source: "…"` | yes |
+| `source` with a choice or a fallback, `source: given ?? "…"` | no |
+| The same functions as a method in brackets, `roles["findAgentRole"](…)`, or under another name | no |
 | A template type such as `` `agent-${string}` `` in one of these types | no |
 | The same functions with a name, a joined string or a template with a substitution | no |
 | The generated role list `src/lib/generated/agent-bindings.ts` | no, it is written from the packages' own claims |
 | Any other string, comments and tests | no |
 
-Parentheses, `as`, `satisfies`, `<T>` and `!` around the string or the function change nothing.
+A name in a list, as a source or in a call of `restampLaneSource` is a value. It has the rule id
+`role-value-named-after-pack`, because the list of a rule that main has never grows.
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around the string, the list or the function change nothing.
 
 | Name in core | Package | Reported |
 | --- | --- | --- |
@@ -766,11 +774,11 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around the string or the function 
 | `maple-notes`, without the kind | `maple-notes-agent` | no |
 | `skill-maple-draft`: a word that the short name holds twice has to stand once | `skill-maple-draft-skill` | yes |
 
-Five places stood on main when the rule landed. Each is recorded with the issue that removes it.
+Each place that stood on main is recorded with the issue that removes it.
 
-Next stage: `CORE_REPAIRABLE_PRODUCED_ROLES`, a list of values and no type; a finding source written as
-a value, such as `source: "…"`; a role without the kind; one of the functions under another name
-or as a method in brackets.
+Stated limits, because no product code uses these forms: a role without the kind; one of the functions
+under another name or as a method in brackets. Product code writes `source` with a choice or a fallback
+only for who acted (`source: actor.source ?? "route"`), never for a finding.
 
 ### `unbounded-port-member` (cinatra#4872)
 
@@ -2041,13 +2049,20 @@ It is also read inside a nested object, an array, a condition (`a ? b : c`, `a &
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
-A name is followed to its declaration in the same file (stage 2), so `{ twenty: TwentyLogo }` is a finding
-when `TwentyLogo` is a picture. How the name is spelled decides nothing. TypeScript's own checker finds the
-declaration in the scopes of the file. Two kinds are followed: a `const`, whose value is read, and a function
-declaration, of which it is read what it returns.
+A name and a property are followed to what they stand for, so `{ twenty: TwentyLogo }` and
+`{ icon: domainIcons.desk }` are findings when `TwentyLogo` and the member `desk` are pictures. How a name is
+spelled decides nothing. TypeScript's own checker finds the declaration in the scopes of the file:
 
-Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace
-import (`import * as`), and an import from any other module.
+| Written form | Followed |
+| --- | --- |
+| A `const` | yes, to its value |
+| A function declaration | yes, to what it returns |
+| An import from another product file, through the path alias and from a workspace package too | yes, to what that file exports |
+| A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
+| A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
+| A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
+| A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
+| An import from a file outside the product code, a test or a generated file | no |
 
 What passes on purpose:
 
@@ -2068,24 +2083,26 @@ the name of an outside system that no pinned connector declares as one of the na
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
-that is the display name of a pinned connector. A component or a function of the file that returns JSX is
+that is the display name of a pinned connector. A component or a function of core that returns JSX is
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside.
 
-Not read (next stage):
+Not read (next stage), because product code uses these forms today:
 
-- A picture or a component imported from another file of the repository or from any other package
-  (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is refused by `brand-icon-import-in-core`.
-- A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
-  SVG (`"<svg …>"`).
-- A picture that a call returns (`memo(…)`, `createElement(…)`, `createLucideIcon(…)`) or that is reached through a property
-  (`marks.linkedin`).
-- A display name compared in a condition or a `switch` that returns a picture (the short names there are
-  read by the vendor short-name rules).
-- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture that a call returns: `createLucideIcon(…)`, `createElement(…)`.
+- Path data as text (`"M4.98 3.5…"`), as core holds its share networks.
 - A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
-- An image file or a hand-drawn mark in core with no extension's name beside it.
+- A display name compared in a condition that gives a picture (the short names there are read by the
+  vendor short-name rules).
+
+Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
+
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `memo(…)` or `new URL(…)`.
+- The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A `switch` on a display name that returns a picture.
+- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
+- An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
 
 ### `vendor-provider-name-in-core` (cinatra#4517)
 

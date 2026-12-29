@@ -54,7 +54,7 @@ import {
   mergeFieldRendererBindings,
   mergeRoleDeclarations,
   mergeNewAgentReviewDeclarations,
-  resolveRoleArtifactTypes,
+  mergeCoreRecordDeclarations,
 } from "./agent-binding-kinds.mjs";
 import { validateArtifactObjectTypeClaims } from "./artifact-objecttypes-claims.mjs";
 import { SCHEMA_CONFIG_FIELD_KEYS, validateConfigSchema } from "../../packages/extensions/check/src/conformance-rules.mjs";
@@ -2086,6 +2086,7 @@ export async function buildManifest() {
   const allFieldRendererEntries = [];
   const roleDeclarations = [];
   const newAgentReviewDeclarations = [];
+  const coreRecordDeclarations = [];
   for (const r of records) {
     const cin = readCinatraManifest(r.sourceDir);
     const { entries, errors } = validateFieldRendererDeclarations(r.packageName, cin.fieldRenderers);
@@ -2112,6 +2113,7 @@ export async function buildManifest() {
     // canonical TS rules (see artifact-objecttypes-claims.mjs header).
     if (cin.kind === "artifact") {
       bindingErrors.push(...validateArtifactObjectTypeClaims(r.packageName, cin));
+      coreRecordDeclarations.push({ objectTypes: cin.artifact?.objectTypes });
     }
     // Assistant declaration gate (cinatra#1874 W1): a present `kind:"agent"`
     // extension whose `cinatra/config.json` declares an `assistant` block is
@@ -2141,15 +2143,11 @@ export async function buildManifest() {
   const { reviewers: newAgentReviewers, errors: newAgentReviewErrors } =
     mergeNewAgentReviewDeclarations(newAgentReviewDeclarations);
   bindingErrors.push(...newAgentReviewErrors);
-  // The type each role's claimant owns (cinatra#4849): host code that needs
-  // the claimant's TYPE reads it here instead of spelling a pack type id. A
-  // claimed type-bearing role that does not resolve to exactly one type is a
-  // generation error (TYPE_BEARING_ROLES in agent-binding-kinds.mjs).
-  const { types: roleArtifactTypes, errors: roleTypeErrors } = resolveRoleArtifactTypes(
-    agentRoleBindings,
-    Object.fromEntries(records.map((r) => [r.packageName, r.artifactObjectTypes ?? []])),
-  );
-  bindingErrors.push(...roleTypeErrors);
+  // The type whose rows stand for each kind of core record (cinatra#8061): host
+  // code reads the type here instead of spelling a pack type id.
+  const { types: coreRecordTypes, errors: coreRecordErrors } =
+    mergeCoreRecordDeclarations(coreRecordDeclarations);
+  bindingErrors.push(...coreRecordErrors);
 
   // Field-renderer COMPONENT map (cinatra#1625, epic #1620 S8 — M3 spine): the
   // literal-import BUILD table of extension-shipped field-renderer components,
@@ -2252,7 +2250,7 @@ export async function buildManifest() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
-    roleArtifactTypes,
+    coreRecordTypes,
     newAgentReviewers,
   };
 }
@@ -3397,7 +3395,7 @@ export function emitClient(connectWindow) {
 export function emitAgentBindings(
   fieldRendererBindings,
   roleBindings,
-  roleArtifactTypes = {},
+  coreRecordTypes = {},
   newAgentReviewers = [],
 ) {
   const script = "scripts/extensions/generate-extension-manifest.mjs";
@@ -3418,8 +3416,8 @@ export function emitAgentBindings(
   const roleLines = Object.entries(roleBindings)
     .map(([role, pkg]) => `  ${JSON.stringify(role)}: ${JSON.stringify(pkg)},`)
     .join("\n");
-  const roleTypeLines = Object.entries(roleArtifactTypes)
-    .map(([role, type]) => `  ${JSON.stringify(role)}: ${JSON.stringify(type)},`)
+  const coreRecordTypeLines = Object.entries(coreRecordTypes)
+    .map(([kind, type]) => `  ${JSON.stringify(kind)}: ${JSON.stringify(type)},`)
     .join("\n");
   const newAgentReviewerLines = newAgentReviewers
     .map(
@@ -3467,14 +3465,12 @@ export function emitAgentBindings(
     `export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {\n` +
     `${roleLines}\n` +
     `};\n\n` +
-    `// The object type each role's claimant OWNS (cinatra#4849): role name ->\n` +
-    `// the one type id namespaced by the claimant's own package. A claimant\n` +
-    `// that owns none or several types has no entry, except that a claimed\n` +
-    `// role core reads a type from fails generation. Host code that needs the\n` +
-    `// claimant's TYPE (the dashboards twin) reads it here through\n` +
-    `// src/lib/extension-roles.ts instead of spelling a pack type id.\n` +
-    `export const GENERATED_ROLE_ARTIFACT_TYPES: Readonly<Record<string, string>> = {\n` +
-    `${roleTypeLines}\n` +
+    `// Kind of core record -> the artifact type whose rows stand for it\n` +
+    `// (cinatra#8061). The type says so itself, in \`coreRecord\` on its\n` +
+    `// \`objectTypes\` claim; two types for one kind fail generation. Read\n` +
+    `// through src/lib/artifacts/core-record-type.ts.\n` +
+    `export const GENERATED_CORE_RECORD_TYPES: Readonly<Record<string, string>> = {\n` +
+    `${coreRecordTypeLines}\n` +
     `};\n\n` +
     `// The agents that review a newly created agent (cinatra#5378): each\n` +
     `// PRESENT agent package that declares \`cinatra.newAgentReview\`, with\n` +
@@ -3673,13 +3669,13 @@ async function main() {
     agentFieldRendererBindings,
     fieldRendererComponents,
     agentRoleBindings,
-    roleArtifactTypes,
+    coreRecordTypes,
     newAgentReviewers,
   } = await buildManifest();
   const files = [
     [OUT_SERVER, emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules)],    [OUT_SETUP, emitConnectorSetupPages(connectorSetupPages, connectorSettingsPages, connectorSkillsSettingsTabs)],
     [OUT_CLIENT, emitClient(connectWindow)],
-    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, roleArtifactTypes, newAgentReviewers)],
+    [OUT_AGENT_BINDINGS, emitAgentBindings(agentFieldRendererBindings, agentRoleBindings, coreRecordTypes, newAgentReviewers)],
     [OUT_WIDGET_PATHS, emitWidgetStreamPublicPaths(widgetStreamAgents)],
     [OUT_WEBHOOKS_SERVER, emitWebhooksServer(webhookHooks)],
     [OUT_WEBHOOK_PATHS, emitWebhookPublicPaths(webhookHooks)],
