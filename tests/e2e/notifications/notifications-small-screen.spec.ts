@@ -11,7 +11,10 @@ import {
   cleanupApprovalFixtures,
   cleanupNotificationFixtures,
   clearPaginationThresholdFixtures,
+  clearPromotionFixture,
+  PROMOTION_TITLE,
   seedPaginationThresholdFixtures,
+  seedPromotionFixture,
 } from "./seed";
 import { DATABASE_URL, SCHEMA, ensureOrganizationByDirectInsert } from "./setup-helpers";
 
@@ -36,6 +39,8 @@ async function expectInside(outer: Box, parts: Locator, what: string) {
     const box = await boxOf(part);
     expect(box.left, `${what} ${i} starts inside`).toBeGreaterThanOrEqual(outer.left - 0.5);
     expect(box.right, `${what} ${i} ends inside`).toBeLessThanOrEqual(outer.right + 0.5);
+    expect(box.top, `${what} ${i} starts below the upper edge`).toBeGreaterThanOrEqual(outer.top - 0.5);
+    expect(box.bottom, `${what} ${i} ends above the lower edge`).toBeLessThanOrEqual(outer.bottom + 0.5);
   }
 }
 
@@ -57,12 +62,17 @@ async function expectCardFits(card: Locator, width: number) {
   const actions = actionsOf(card);
   await expect(actions).toBeVisible();
   await expectInside(box, actions, "the actions");
-  await expectInside(box, actions.locator("button, a, textarea, span"), "action");
+  await expectInside(box, actions.locator("button, a, input:not([type=hidden]), textarea, span"), "action");
   return box;
 }
 
 test.describe("the actions of an approval", () => {
-  test.beforeEach(reseedMainViewer);
+  test.beforeEach(async () => {
+    await reseedMainViewer();
+    const orgId = await ensureOrganizationByDirectInsert(EMAIL);
+    await seedPromotionFixture({ databaseUrl: DATABASE_URL, schema: SCHEMA, orgId });
+  });
+  test.afterEach(() => clearPromotionFixture({ databaseUrl: DATABASE_URL, schema: SCHEMA }));
 
   for (const width of [320, 360]) {
     test(`at ${width} they lie inside the card, below the text they do not fit beside`, async ({ page }) => {
@@ -75,16 +85,19 @@ test.describe("the actions of an approval", () => {
       const text = await boxOf(card.locator('[data-slot="feed-meta"]'));
       expect((await boxOf(actionsOf(card))).top, "the actions stand below the text").toBeGreaterThanOrEqual(text.bottom);
       await expectCardFits(cardOf(page, OWN), width);
+      await expectCardFits(cardOf(page, PROMOTION_TITLE), width);
     });
 
-    test(`at ${width} the open form for a rejection lies inside the card`, async ({ page }) => {
-      await openAt(page, width);
-      const card = cardOf(page, TO_DECIDE);
-      await card.getByRole("button", { name: "Reject" }).click();
-      await expect(card.getByLabel("Reason for rejection")).toBeVisible();
-      await expect(card.getByRole("button", { name: "Confirm rejection" })).toBeVisible();
-      await expectCardFits(card, width);
-    });
+    for (const [title, confirm] of [[TO_DECIDE, "Confirm rejection"], [PROMOTION_TITLE, "Confirm reject"]]) {
+      test(`at ${width} the open form for a rejection lies inside the card: ${title}`, async ({ page }) => {
+        await openAt(page, width);
+        const card = cardOf(page, title);
+        await card.getByRole("button", { name: "Reject" }).click();
+        await expect(card.getByLabel("Reason for rejection")).toBeVisible();
+        await expect(card.getByRole("button", { name: confirm })).toBeVisible();
+        await expectCardFits(card, width);
+      });
+    }
   }
 
   test("at 1280 they stand beside the text", async ({ page }) => {
@@ -117,8 +130,9 @@ test.describe("seven pages", () => {
       await expect(pager).toContainText("Page 1 of 7");
       const controls = pager.locator('button, [aria-current="page"]');
       await expect(controls).toHaveText(["‹", "1", "2", "3", "4", "5", "6", "7", "›"]);
-      const list = await boxOf(page.locator('[data-conformance-id="notifications-list"]'));
-      await expectInside(list, controls, "control");
+      // The page numbers stand below the list: its width counts here, not its height.
+      const { left, right } = await boxOf(page.locator('[data-conformance-id="notifications-list"]'));
+      await expectInside({ ...(await boxOf(pager)), left, right }, controls, "control");
     });
   }
 });

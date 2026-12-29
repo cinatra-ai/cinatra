@@ -865,7 +865,7 @@ function ApprovalCard({
       {/* Trailing slot (§II): the inline decide when the viewer is eligible;
           otherwise an explicit "no action for you". Never a read toggle —
           read-state is a notifications-only concept. */}
-      <div className="relative z-10 flex-none" data-action="decide-approval -> decided">
+      <div className="relative z-10 max-w-full flex-none" data-action="decide-approval -> decided">
         {approval.actionable ? (
           <ApprovalInlineActions approval={approval} onDecided={onDecided} />
         ) : (
