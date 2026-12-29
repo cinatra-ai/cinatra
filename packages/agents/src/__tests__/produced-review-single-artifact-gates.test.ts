@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   policy: "silent" as "silent" | "forbidden",
   /** The kind each artifact's objects row holds (cinatra#4117); an unnamed artifact keeps the post body kind. */
   kinds: {} as Record<string, string>,
+  /** How often an artifact's kind was read from the database. */
+  kindReads: 0,
 }));
 
 function params(where: SQL | undefined): unknown[] {
@@ -47,6 +49,7 @@ const dbFake = {
       if (keys.includes("templateId")) return [{ templateId: "template", packageVersion: "1.0.0" }];
       if (keys.includes("hasArtifactBindings")) return [{ lifecycleConfig: null, hasArtifactBindings: true, packageVersion: "1.0.0" }];
       if (keys.includes("path")) return [{ path: "end_node_binding" }];
+      if (keys.includes("type")) state.kindReads += 1;
       if (keys.includes("type")) return keys.includes("id")
         ? state.events.map(e => ({ id: e.artifactId, type: state.kinds[e.artifactId] ?? "artifact-blog-post-body" }))
         : [{ type: state.kinds[state.events.find(e => values.includes(e.artifactId))?.artifactId ?? ""] ?? "artifact-blog-post-body", deletedAt: null }];
@@ -159,7 +162,7 @@ const drain = () => drainProducedProductionForRun({ orgId: "org", runId: "run" }
 
 beforeEach(() => {
   vi.clearAllMocks(); state.events = []; state.gates.clear(); state.epoch = null;
-  state.failLinkOnce = false; state.phase = []; state.policy = "silent"; state.kinds = {};
+  state.failLinkOnce = false; state.phase = []; state.policy = "silent"; state.kinds = {}; state.kindReads = 0;
 });
 
 describe("a sealed production opens one gate per artifact revision", () => {
@@ -180,6 +183,8 @@ describe("a sealed production opens one gate per artifact revision", () => {
       expect(notify).toHaveBeenCalledWith({ runId: "run", reviewTaskId: autoReviewTaskId(e.eventId) });
     }
     expect(notify).toHaveBeenCalledTimes(count);
+    // The kind is read for the policy alone; no second read asks for suggestions.
+    expect(state.kindReads).toBe(count);
     expect(closeEpoch).toHaveBeenCalledTimes(1);
   });
 

@@ -200,6 +200,8 @@ function agentDeclares(hasArtifactBindings: boolean | null) {
   rows.objects = [{ type: "artifact-blog-post-body", deletedAt: null }];
 }
 
+const select = vi.spyOn(dbMock, "select");
+
 beforeEach(() => {
   vi.clearAllMocks();
   updates.length = 0;
@@ -355,6 +357,8 @@ describe("an artifact-bound output", () => {
     ]);
     // The gate is linked onto the event, which is what makes the effect held.
     expect(updates).toContainEqual({ continuationAddress: "gate-2929" });
+    // The kind is read for the policy alone; no second read asks for suggestions.
+    expect(select.mock.calls.filter(([cols]) => "type" in cols)).toHaveLength(1);
   });
 
   it("…PER THE POLICY: an organization that forbids this review opens none", async () => {

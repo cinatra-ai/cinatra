@@ -12,7 +12,9 @@
  *   1. No production module calls the retired writer.
  *   2. No production module writes the legacy table by any route — drizzle
  *      builder or raw SQL — outside the store that owns it.
- *   3. `/api/auditor/apply` — the reader whose deletion made the legacy write
+ *   3. No production module writes the gate-bound suggestion snapshots either:
+ *      no review gate is given a suggestion.
+ *   4. `/api/auditor/apply` — the reader whose deletion made the legacy write
  *      pointless — is still gone.
  *
  * WHAT THIS CANNOT PROVE, stated so nobody mistakes it for more than it is: a
@@ -190,6 +192,13 @@ describe("the run-scoped auditor proposal writer is retired", () => {
     // ...and the module header no longer describes the retired write as current
     // behaviour (a doc that contradicts the code is a false contract claim).
     expect(route).toContain("Persistence: NONE");
+  });
+
+  it("NO production module writes the gate-bound suggestion snapshots", () => {
+    const writers = files
+      .filter((f) => /\.(insert|update|delete)\(\s*gateSuggestionSnapshots\b/.test(f.source))
+      .map((f) => f.path);
+    expect(writers).toEqual([]);
   });
 
   it("`/api/auditor/apply` — the deleted reader — is still gone", () => {

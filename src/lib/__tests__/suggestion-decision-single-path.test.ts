@@ -651,6 +651,13 @@ describe("the suggestion decision has exactly ONE path", () => {
     expect(inserters).toEqual(["packages/agents/src/artifact-review-gate-store.ts"]);
   });
 
+  it("nothing applies a recorded decision: no module UPDATEs the ledger or the application outbox", () => {
+    const updaters = files
+      .filter((f) => /\.update\(\s*(?:suggestionDecisionLedger|suggestionApplicationOutbox)\b/.test(f.source))
+      .map((f) => f.path);
+    expect(updaters).toEqual([]);
+  });
+
   it("the application-intent INSERT lives there too — an intent implies a decision", () => {
     const inserters = files
       .filter((f) => /\.insert\(\s*suggestionApplicationOutbox/.test(f.source))

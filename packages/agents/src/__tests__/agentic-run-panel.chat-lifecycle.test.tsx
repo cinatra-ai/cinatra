@@ -428,11 +428,14 @@ describe("the core's review lifecycle takes over in the conversation", () => {
 //   AUDIT — there is no audit screen in this tree to surface, on any host. The
 //   auditor agent is retired at exact zero
 //   (reviewer-auditor-retirement-identity.test.ts), its panel button is
-//   forbidden by a ratchet (agentic-run-panel.no-audit-button.test.tsx). The
-//   panel comment claiming a field-renderer mount is stale. So the pin below
-//   cannot assert an audit screen; what it holds is that the shared gate-renderer
-//   branch is surface-BLIND, so a flow gate's renderer draws identically in a
-//   conversation and on the run page.
+//   forbidden by a ratchet (agentic-run-panel.no-audit-button.test.tsx), and
+//   the successor lane says plainly that rendering its suggestions is a slice
+//   that has not shipped: "It mints no decision surface … rendering them is
+//   S6c" (lifecycle-suggestion-producer-lane.ts). The panel comment claiming a
+//   field-renderer mount is stale. So the pin below cannot assert an audit
+//   screen; what it holds is the property that would carry one when that slice
+//   lands — the shared gate-renderer branch is surface-BLIND, so a flow gate's
+//   renderer draws identically in a conversation and on the run page.
 //
 // Neither pin invents a gate. They state the core's own decision and prove the
 // conversation mount does not narrow it.

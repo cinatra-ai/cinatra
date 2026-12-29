@@ -20,6 +20,7 @@ import {
   verifyGateSuggestionSnapshotPayload,
   type GateSuggestionSnapshotPayloadV2,
 } from "@/lib/lifecycle/lifecycle-suggestion-producer";
+import * as producer from "@/lib/lifecycle/lifecycle-suggestion-producer";
 import {
   __clearSuggestionProjectorsForTest,
   listRegisteredSuggestionProjectorKinds,
@@ -99,6 +100,10 @@ describe("0.15 — both payload shapes are read through one accessor", () => {
     expect(built.payload.schemaVersion).toBe(GATE_SUGGESTION_SNAPSHOT_SCHEMA_VERSION);
     expect(verifyGateSuggestionSnapshotPayload(built.payload)).toEqual(built.payload);
     expect(snapshotSuggestions(built.payload)).toEqual(built.suggestions);
+  });
+
+  it("the rules build the single-target payload only", () => {
+    expect(Object.keys(producer).filter((name) => name.startsWith("build"))).toEqual(["buildGateSuggestions"]);
   });
 
   it("flattens a multi-target payload in the payload's own order", () => {
