@@ -349,6 +349,7 @@ export function makeTestInstallPipelineDeps(
     recordRequestedGrant: noop,
     approveGrant: noop,
     readGrantForScope: async () => null,
+    readPortsOfCopies: async () => [],
     restoreGrant: noop,
     applyMigrations: noop,
     preflightMigrations: async () => false,

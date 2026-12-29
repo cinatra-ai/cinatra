@@ -214,6 +214,7 @@ async function install(
     approveOwnershipGrant: record("approveOwnershipGrant"),
     recordWidgetStreamMetadataGrant: record("recordWidgetStreamMetadataGrant"),
     readGrantForScope: async () => null,
+    readPortsOfCopies: async () => [],
     applyMigrations: async (input) => {
       writes.push("applyMigrations");
       migrated.push(input.packageName);

@@ -504,6 +504,9 @@ async function runInstallPipelineCore(
     `${input.packageName}@${input.version}:${Math.random().toString(36).slice(2, 10)}`;
 
   const requestedPorts = await deps.readRequestedPorts(mat.storeDir);
+  // The grant is one row for all versions at the place: the ports of the copies stay in the request.
+  const copyPorts = (await deps.readPortsOfCopies?.(input.packageName, input.orgId)) ?? [];
+  const sharedPorts = [...new Set([...requestedPorts, ...copyPorts])];
 
   // Widget-auth token keys + widget-stream metadata claims this manifest DECLARES (SRI-verified bytes); [] when unwired/none.
   const declaredTokenKeys = deps.readWidgetAuthTokenKeys ? await deps.readWidgetAuthTokenKeys(mat.storeDir) : [];
@@ -878,7 +881,7 @@ async function runInstallPipelineCore(
         grant &&
         (grant.orgId ?? null) === (input.orgId ?? null) &&
         grant.status === "approved" &&
-        grant.requestedPortsHash === computeRequestedPortsHash(requestedPorts)
+        grant.requestedPortsHash === computeRequestedPortsHash(sharedPorts)
       ) {
         effectiveBootstrapPorts = grant.approvedPorts;
       }
@@ -1045,14 +1048,15 @@ async function runInstallPipelineCore(
     // only a `trusted-signed` package (`autoGrantPrivileged`) self-grants its
     // requested ports — a bootstrap/untrusted install records the request but stays
     // PENDING for an admin.
-    await deps.recordRequestedGrant({ packageName: input.packageName, orgId: input.orgId, requestedPorts });
+    await deps.recordRequestedGrant({ packageName: input.packageName, orgId: input.orgId, requestedPorts: sharedPorts });
 
     if (autoGrantPrivileged) {
       await deps.approveGrant({
         packageName: input.packageName,
         orgId: input.orgId,
-        approvedPorts: requestedPorts,
-        requestedPorts,
+        // Its own ports, and of the copies' ports those that were approved before.
+        approvedPorts: sharedPorts.filter((p) => requestedPorts.includes(p) || (priorGrant?.status === "approved" && priorGrant.approvedPorts.includes(p))),
+        requestedPorts: sharedPorts,
         approvedBy: input.actorUserId ?? "system:auto-trusted-signed",
       });
       grantStatus = "approved";

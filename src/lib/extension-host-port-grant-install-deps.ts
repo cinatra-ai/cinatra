@@ -27,11 +27,12 @@ import {
  * `readGrantForScope` is the hot-UPDATE probe's EXACT-(package, org)-scoped grant
  * ROW (status + approvedPorts + requestedPortsHash), NO global fallback — the
  * SAME exact-scope resolution `resolveInstallAnchor` uses; `restoreGrant` re-pins
- * the OLD grant row on durable rollback.
+ * the OLD grant row on durable rollback; `readPortsOfCopies` names what the versions
+ * beside the default ask for, read as the approval screen reads it.
  */
 export function makeHostPortGrantInstallDeps(): Pick<
   InstallPipelineDeps,
-  "recordRequestedGrant" | "approveGrant" | "readGrantForScope" | "restoreGrant"
+  "recordRequestedGrant" | "approveGrant" | "readGrantForScope" | "restoreGrant" | "readPortsOfCopies"
 > {
   return {
     recordRequestedGrant: (g) =>
@@ -69,5 +70,9 @@ export function makeHostPortGrantInstallDeps(): Pick<
         requestedPortsHash: i.requestedPortsHash,
         approvedBy: i.approvedBy,
       }).then(() => undefined),
+    readPortsOfCopies: async (packageName, orgId) => {
+      const { defaultReadSiblingDeclaredHostPorts } = await import("@/lib/extension-side-by-side-install");
+      return defaultReadSiblingDeclaredHostPorts(packageName, orgId, null, true);
+    },
   };
 }

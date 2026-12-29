@@ -115,6 +115,11 @@ export type InstallPipelineDeps = {
    * factory always wires it.
    */
   readActiveDigest?: (packageName: string, orgId: string | null) => Promise<string | null>;
+  /**
+   * The host ports that the finished versions beside the default ask for. The grant is
+   * one row for all versions at a place, so an install of the default keeps them in it.
+   */
+  readPortsOfCopies: (packageName: string, orgId: string | null) => Promise<string[]>;
   /** Record the pending host-port grant request. */
   recordRequestedGrant: (input: { packageName: string; orgId: string | null; requestedPorts: string[] }) => Promise<void>;
   /** Approve a grant (auto-approve path for a `trusted-signed` package). requestedPorts is the mandatory subset basis. */

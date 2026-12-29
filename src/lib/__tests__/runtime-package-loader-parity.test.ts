@@ -928,6 +928,31 @@ describe("legacy-store defense (store dirs written by OLDER installers — fail 
     expect((globalThis as Record<string, unknown>).__cinatra161ProbeImported).toBeUndefined();
   });
 
+  it.each([
+    ["an approved port it declares", ["settings"], true],
+    ["an approved port only another version declares", [], false],
+  ])("the trial start gives a version %s: %s declared → %s (cinatra#8353)", async (what, requestedHostPorts, ok) => {
+    const { verifyDigestImportsAndRegisters } = await import("@/lib/extension-runtime-activate");
+    const storeRoot = path.join(workDir, `store-trial-${ok}`);
+    const name = "@cinatra-ai/trial-start";
+    const anchor = await handWriteLegacyStore({
+      storeRoot,
+      packageName: name,
+      pkgJson: {
+        name,
+        version: VERSION,
+        cinatra: { kind: "connector", serverEntry: "./register.mjs", requestedHostPorts, sdkAbiRange: "^2" },
+      },
+      files: { "register.mjs": `export function register(ctx) { void ctx.settings.get; }` },
+    });
+    const verdict = await verifyDigestImportsAndRegisters(name, storeRoot, undefined, {
+      integrity: anchor.integrity,
+      contentHash: anchor.contentHash,
+      approvedPorts: ["settings"],
+    });
+    expect(verdict, what).toEqual(ok ? { ok: true } : { ok: false, reason: expect.stringMatching(/^register-threw:.*settings/) });
+  });
+
   it("a MISSING built entry in a legacy store fails with the wrapped actionable message, not a bare ENOENT (host importModule)", async () => {
     const storeRoot = path.join(workDir, "store-legacy-missing");
     const PKG_MISS = "@cinatra-ai/legacy-missing-entry";

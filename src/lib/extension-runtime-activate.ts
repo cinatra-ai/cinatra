@@ -300,9 +300,11 @@ export async function verifyDigestImportsAndRegisters(
       // config value doesn't falsely fail this pre-verify (codex round-0
       // finding: omitting this here diverges from the real activation path in
       // runtime-package-loader.ts, which does pass it).
+      // As the loader does: of the approved ports only those this version declares.
+      const declared: readonly string[] = rec.requestedHostPorts ?? [];
       const { ctx } = createExtensionProbeHostContext(
         packageName,
-        trusted.approvedPorts as import("@cinatra-ai/sdk-extensions").HostPortName[],
+        trusted.approvedPorts.filter((p) => declared.includes(p)) as import("@cinatra-ai/sdk-extensions").HostPortName[],
         { envOverrides: rec.envOverrides },
       );
       await server.register(ctx);

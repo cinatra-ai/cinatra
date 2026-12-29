@@ -183,7 +183,8 @@ async function readTornDownVersionDeclaredKeys(
  * whose digest binding fails closed, or whose store is unreadable contributes
  * NO ports (an un-verifiable declarer never keeps a port in the union). The
  * still-installing placeholder row is digest-less by construction and is
- * therefore always excluded. Sorted/de-duped. Reused by the install-time union,
+ * therefore always excluded. `copiesOnly` leaves out the default row, for an
+ * install that replaces it. Sorted/de-duped. Reused by the install-time union,
  * the teardown survivor recompute, AND the re-approval surface's recompute —
  * ONE algorithm, never three.
  */
@@ -191,6 +192,7 @@ export async function defaultReadSiblingDeclaredHostPorts(
   packageName: string,
   orgId: string | null,
   excludeVersion: string | null,
+  copiesOnly = false,
 ): Promise<string[]> {
   const { readInstalledExtensionsByPackageName } = await import(
     "@cinatra-ai/extensions/canonical-store"
@@ -209,6 +211,7 @@ export async function defaultReadSiblingDeclaredHostPorts(
     (r) =>
       (r.status === "active" || r.status === "locked") &&
       (r.organizationId ?? null) === orgId &&
+      (!copiesOnly || r.isDefault === false) &&
       (excludeVersion === null || (r.version ?? null) !== excludeVersion),
   );
   const dataRoot = resolveExtensionDataRoot();
@@ -965,6 +968,8 @@ async function runLocked(input: {
                 `ports on the default install first, then retry.`,
             );
           },
+      // The recorder above adds the ports of the other versions itself.
+      readPortsOfCopies: async () => [],
       // NEVER auto-approve from a side-by-side install (either axis): a grown
       // union pends for the union-aware re-approval surface.
       approveGrant: async () => undefined,

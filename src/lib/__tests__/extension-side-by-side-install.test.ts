@@ -726,6 +726,11 @@ describe("installExtensionVersionSideBySide — ports grant UNION (#1391)", () =
     expect(persistCapsule).not.toHaveBeenCalled();
   });
 
+  it("hands the pipeline no ports of other copies: its own recorder adds them (cinatra#8353)", async () => {
+    const deps = await captureUnionDeps({ persistCapsule: vi.fn(async () => {}) });
+    expect(await deps.readPortsOfCopies()).toEqual([]);
+  });
+
   it("never AUTO-APPROVES the shared grant from a side-by-side install", async () => {
     const deps = await captureUnionDeps({
       persistCapsule: vi.fn(async () => {}),

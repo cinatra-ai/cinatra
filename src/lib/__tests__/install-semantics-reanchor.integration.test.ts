@@ -637,4 +637,101 @@ describe.skipIf(!HAS_DB)("cinatra#8353 — a copy beside the default row", () =>
     expect(await ops.readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: byDefault, digest: "default" });
     expect(await ops.readLatestInstallOpPhase(PKG, ORG_A)).toBe("finalized");
   });
+
+  it("the rollback of an unfinished row refuses a finished copy and still removes the unfinished default", async () => {
+    const ops = await import("@/lib/extension-install-ops");
+    const { setExtensionInstallOpPhaseReader } = await import("@cinatra-ai/extensions");
+    setExtensionInstallOpPhaseReader((name, orgId) => ops.readLatestInstallOpPhase(name, orgId));
+    try {
+      await client.query(`DELETE FROM "${q(TEST_SCHEMA)}"."extension_install_ops"`);
+      const copy = await put("0.9.0", false);
+      const def = await put("1.0.0", true);
+      const copyOp = `copy-${randomUUID().slice(0, 12)}`;
+      await ops.beginInstallOp({ installOpId: copyOp, packageName: PKG, orgId: ORG_A, digest: "copy", version: "0.9.0" });
+      await ops.finalizeInstallOp(copyOp);
+      await ops.beginInstallOp({ installOpId: `default-${randomUUID().slice(0, 12)}`, packageName: PKG, orgId: ORG_A, digest: "default" });
+      expect(await ops.readLatestInstallOpPhase(PKG, ORG_A)).toBe("materialized");
+      const before = await rawRowById(copy);
+      expect(await refusalCodeOf(() => lifecycle.deleteNonFinalizedCanonicalRow(copy))).toBe("ILLEGAL_TRANSITION");
+      expect(await rawRowById(copy)).toEqual(before);
+      await lifecycle.deleteNonFinalizedCanonicalRow(def);
+      expect(await rawRowById(def)).toBeNull();
+      expect(await rawRowById(copy)).toEqual(before);
+    } finally {
+      setExtensionInstallOpPhaseReader(null);
+    }
+  });
+
+  // The real grant store, journal and rows, and the files of the copy on disk; the
+  // pipeline is real, its registry and its start are doubles.
+  it.each<[string, boolean, string[], string, { status: string; approvedPorts: string[] }, string[]?]>([
+    ["an update of a default drops the port that only the replaced version asked for", true, ["settings"], "approved", { status: "approved", approvedPorts: ["mcp", "settings"] }, ["jobs"]],
+    ["a signed default gets its own port approved, the approved port of the copy stays", true, ["settings"], "approved", { status: "approved", approvedPorts: ["mcp", "settings"] }],
+    ["a signed default does not approve a port of the copy that nobody approved", true, ["settings"], "pending", { status: "approved", approvedPorts: ["mcp"] }],
+    ["an unsigned default that asks for a port of the copy leaves the approval as it is", false, ["mcp", "settings"], "approved", { status: "approved", approvedPorts: ["mcp", "settings"] }],
+    ["an unsigned default that asks for a new port waits for the approval of all", false, ["settings"], "approved", { status: "pending", approvedPorts: [] }],
+  ])("%s", async (_what, signed, copyPorts, copyStatus, expected, replacedPorts) => {
+    const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const ops = await import("@/lib/extension-install-ops");
+    const grants = await import("@/lib/extension-host-port-grants");
+    const { storeDigestDirV2 } = await import("@/lib/extension-package-store-core");
+    const { makeHostPortGrantInstallDeps } = await import("@/lib/extension-host-port-grant-install-deps");
+    const { makeTestInstallPipelineDeps } = await import("@/lib/extension-install-pipeline-deps");
+    const { installExtensionFromRegistry } = await import("@/lib/extension-install-pipeline");
+    const { generateExtensionSigningKeyPair, signExtension } = await import("@/lib/extension-signature");
+    const root = await mkdtemp(join(tmpdir(), "copy-ports-"));
+    const env = { root: process.env.CINATRA_EXTENSION_DATA_ROOT, keys: process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS };
+    process.env.CINATRA_EXTENSION_DATA_ROOT = root;
+    try {
+      await client.query(`DELETE FROM "${q(TEST_SCHEMA)}"."extension_install_ops"`);
+      await client.query(`DELETE FROM "${q(TEST_SCHEMA)}"."extension_host_port_grant"`);
+      const finished = async (version: string, isDefault: boolean, digest: string, requestedHostPorts: string[]) => {
+        await lifecycle.sourceSwitchExtension(await put(version, isDefault), { ...source(PKG, version), activeDigest: digest } as never, {
+          actor: { source: "dispatcher", userId: "u-8353" },
+          reason: "cinatra#8353 fixture",
+        });
+        const dir = storeDigestDirV2(root, "artifact", PKG, digest);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "package.json"), JSON.stringify({ name: PKG, version, cinatra: { requestedHostPorts } }));
+        const installOpId = `op-${randomUUID().slice(0, 12)}`;
+        await ops.beginInstallOp({ installOpId, packageName: PKG, orgId: ORG_A, digest, ...(isDefault ? {} : { version }) });
+        await ops.finalizeInstallOp(installOpId);
+      };
+      if (replacedPorts) await finished("0.5.0", true, "d0".repeat(32), replacedPorts);
+      await finished("0.9.0", false, "c0".repeat(32), copyPorts);
+      const scope = { packageName: PKG, orgId: ORG_A };
+      const portsBefore = [...copyPorts, ...(replacedPorts ?? [])] as never[];
+      await grants.recordRequestedGrant({ ...scope, requestedPorts: portsBefore });
+      if (copyStatus === "approved") {
+        await grants.approveGrant({ ...scope, requestedPorts: portsBefore, approvedPorts: portsBefore, approvedBy: "admin" });
+      }
+      const pair = generateExtensionSigningKeyPair();
+      process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = pair.publicKeyDerB64;
+      const integrity = "sha512-new";
+      const signature = signExtension({ packageName: PKG, version: "1.0.0", integrity }, pair.privateKeyPkcs8DerB64);
+      const run = await installExtensionFromRegistry({ ...scope, version: "1.0.0", actorUserId: "u-8353" }, {
+        ...makeTestInstallPipelineDeps(),
+        ...makeHostPortGrantInstallDeps(),
+        resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai", ...(signed ? { signature } : {}) }),
+        readRequestedPorts: async () => ["mcp"],
+        beginInstallOp: (op) => ops.beginInstallOp(op).then(() => undefined),
+        advanceInstallOpPhase: (op) => ops.advanceInstallOpPhase(op).then(() => undefined),
+        finalizeInstallOp: (id) => ops.finalizeInstallOp(id).then(() => undefined),
+        readInstallOp: ops.readInstallOp,
+        activateInProcess: async () => ({ activated: true }),
+        activateUpdateWithRollback: async () => ({ activated: true }),
+      });
+      expect(run).toMatchObject({ installed: true, activated: true });
+      const grant = await grants.readGrantForScope(scope);
+      expect(grant).toMatchObject({ ...expected, requestedPortsHash: grants.computeRequestedPortsHash(["mcp", "settings"]) });
+    } finally {
+      for (const [name, value] of [["CINATRA_EXTENSION_DATA_ROOT", env.root], ["CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS", env.keys]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

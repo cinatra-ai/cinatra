@@ -866,7 +866,8 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     const seen: string[] = [];
     const deps = updateBaseDeps({
       readInstallOp: async () => COPY_OP,
-      readRequestedPorts: async () => ["settings", "mcp"],
+      readRequestedPorts: async () => ["mcp"],
+      readPortsOfCopies: async () => ["settings"],
       readGrantForScope: async () => ({ ...rights.ports }) as never,
       recordRequestedGrant: async (g) => {
         rights.ports = { ...ports, status: "pending", approvedPorts: [], requestedPortsHash: g.requestedPorts.join(), approvedBy: null };
@@ -937,10 +938,47 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     ])(`a ${signed ? "signed" : "not signed"} default beside a copy %s keeps its own rights (cinatra#8353)`, async (_how, over) => {
       const { rights, keys, deps } = rightsOfACopy(before, { ...road(), ...over });
       await install(deps);
-      expect(rights.ports).toMatchObject({ requestedPortsHash: "settings,mcp", status: signed ? "approved" : "pending", approvedPorts: signed ? ["settings", "mcp"] : [] });
+      expect(rights.ports).toMatchObject({ requestedPortsHash: "mcp,settings", status: signed ? "approved" : "pending", approvedPorts: signed ? ["mcp"] : [] });
       expect(keys.get("acme.added")).toBe(signed ? "approved" : "pending");
     });
   }
+
+  // One row of approved ports for all versions: the copy keeps what it asks for.
+  it.each<[string, boolean, string, string[], string[], string[], string, string[]]>([
+    ["signed, the copy's port approved", true, "approved", ["settings"], ["settings"], ["mcp", "settings"], "approved", ["mcp", "settings"]],
+    ["signed, the copy's port refused", true, "revoked", ["settings"], [], ["mcp", "settings"], "approved", ["mcp"]],
+    ["not signed, a new port", false, "approved", ["settings"], ["settings"], ["mcp", "settings"], "pending", []],
+    ["not signed, one port less than the version before", false, "approved", ["settings"], ["settings", "mcp", "jobs"], ["mcp", "settings"], "pending", []],
+    ["not signed, a port of the copy", false, "approved", ["settings", "mcp"], ["settings", "mcp"], ["mcp", "settings"], "approved", ["settings", "mcp"]],
+  ])("a default that asks for mcp beside a copy keeps the ports of the copy in the request: %s (cinatra#8353)", async (_what, signed, status, copyPorts, approvedBefore, requested, statusAfter, approvedAfter) => {
+    const kp = generateExtensionSigningKeyPair();
+    process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = kp.publicKeyDerB64;
+    const signature = signExtension({ packageName: "@cinatra-ai/foo", version: "2.0.0", integrity: "sha512-new" }, kp.privateKeyPkcs8DerB64);
+    let ports = { orgId: null, status, approvedPorts: approvedBefore, requestedPortsHash: computeRequestedPortsHash([...copyPorts, ...approvedBefore]) };
+    const asked: unknown[] = [];
+    const probed: unknown[] = [];
+    await install(updateBaseDeps({
+      readInstallOp: async () => COPY_OP,
+      resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY, ...(signed ? { signature } : {}) }),
+      readRequestedPorts: async () => ["mcp"],
+      readPortsOfCopies: async (...place) => (asked.push(place), copyPorts),
+      readGrantForScope: async () => ports as never,
+      recordRequestedGrant: async (g) => {
+        const requestedPortsHash = computeRequestedPortsHash(g.requestedPorts);
+        if (requestedPortsHash !== ports.requestedPortsHash) ports = { orgId: null, status: "pending", approvedPorts: [], requestedPortsHash };
+      },
+      approveGrant: async (g) => {
+        expect(computeRequestedPortsHash(g.requestedPorts)).toBe(ports.requestedPortsHash);
+        ports = { ...ports, status: "approved", approvedPorts: [...g.approvedPorts] };
+      },
+      verifyActivatableBeforeFinalize: async (i) => (probed.push(i.approvedPorts), { supersedes: false, ok: true }),
+      activateInProcess: async () => ({ activated: true }),
+    }));
+    expect(asked).toEqual([["@cinatra-ai/foo", null]]);
+    expect(ports).toEqual({ orgId: null, status: statusAfter, approvedPorts: approvedAfter, requestedPortsHash: computeRequestedPortsHash(requested) });
+    // The trial start gets what will be approved for the package.
+    expect(probed).toEqual([signed ? ["mcp"] : approvedAfter]);
+  });
 
   // A copy that asks for no ports has no record of them.
   it("a signed default beside a copy without a ports record: a failed start leaves no approved port, a good one keeps its own (cinatra#8353)", async () => {

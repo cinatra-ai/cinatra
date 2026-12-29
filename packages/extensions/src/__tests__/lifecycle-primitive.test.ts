@@ -848,6 +848,19 @@ describe("deleteNonFinalizedCanonicalRow (rollback-only canonical delete)", () =
     expect(store._internalDeleteInstalledExtension).toHaveBeenCalledWith("ext-placeholder");
   });
 
+  it.each([
+    ["with a real integrity, while the default is unfinished", activeRow],
+    ["with a placeholder integrity", placeholderRow],
+  ])("REFUSES a copy beside the default %s, and never deletes it (cinatra#8353)", async (_what, row) => {
+    setExtensionInstallOpPhaseReader(() => "materialized");
+    vi.mocked(store.readInstalledExtensionById).mockResolvedValue({ ...row, isDefault: false });
+    await expect(deleteNonFinalizedCanonicalRow(row.id)).rejects.toMatchObject({
+      code: "ILLEGAL_TRANSITION",
+      message: expect.stringContaining("is a copy beside the default row"),
+    });
+    expect(store._internalDeleteInstalledExtension).not.toHaveBeenCalled();
+  });
+
   it("is a no-op for a missing row (idempotent — never throws, never deletes)", async () => {
     vi.mocked(store.readInstalledExtensionById).mockResolvedValue(null);
     await expect(deleteNonFinalizedCanonicalRow("ext-gone")).resolves.toBeUndefined();
