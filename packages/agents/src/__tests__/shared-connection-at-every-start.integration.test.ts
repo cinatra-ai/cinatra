@@ -21,6 +21,8 @@ type Saved = { connectionId: string; providerConfigKey: string; userId: string }
 const h = vi.hoisted(() => ({
   executed: [] as string[],
   saved: [] as { connectionId: string; providerConfigKey: string; userId: string }[],
+  /** Accounts that are saved here, and that the service holding them no longer has. */
+  gone: [] as string[],
   /** The service that holds the accounts does not answer. */
   down: false,
 }));
@@ -59,7 +61,7 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
   }),
   getNangoSystem: () => ({ providerConfigKeys: { linkedin: "cinatra-linkedin" } }),
   listNangoConnectionAddressesForPreflight: async () =>
-    h.down ? { state: "unknown", addresses: [] } : { state: "present", addresses: h.saved },
+    h.down ? { state: "unknown", addresses: [] } : { state: "present", addresses: h.saved.filter((saved) => !h.gone.includes(saved.connectionId)) },
 }));
 vi.mock("@/lib/database-metadata", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database-metadata")>()),
@@ -139,6 +141,14 @@ async function account(org: string, owner: string, sharedWith?: "everybody" | st
 
 const CASES = {
   "an own account": { starts: true, page: true, accounts: (org: string, me: string) => account(org, me) },
+  "an own account that is saved, and that its provider no longer has": {
+    starts: false,
+    page: false,
+    accounts: async (org: string, me: string) => {
+      await account(org, me);
+      h.gone.push(...h.saved.map((saved) => saved.connectionId));
+    },
+  },
   "one shared account": { starts: true, page: true, accounts: async (org: string) => account(org, await makePerson(org), "everybody") },
   "several shared accounts": {
     starts: false,
@@ -156,13 +166,22 @@ const CASES = {
   "no account": { starts: false, page: false, accounts: async () => undefined },
 } as const;
 
+/** What the card of an agent that needs LinkedIn asks with. */
+const CARD = {
+  kind: "agent" as const,
+  packageName: "@example-org/card",
+  dependencies: [{ packageName: LINKEDIN, kind: "connector", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "*" }, requirement: "required" }] as never,
+};
+
 /** An organization of its own, with a person, their agent that needs LinkedIn, and the accounts. */
 async function scene(accounts: (org: string, me: string) => Promise<unknown>) {
   const org = `org-7883-${randomUUID()}`;
   orgs.push(org);
   h.saved.length = 0;
+  h.gone.length = 0;
   h.executed.length = 0;
   h.down = false;
+  (await import("@/lib/authz/audit"))._resetDeniedCooldownForTests();
   await sql(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [org]);
   const me = await makePerson(org);
   const packageName = `@example-org/needs-linkedin-${randomUUID().slice(0, 8)}`;
@@ -195,7 +214,7 @@ async function scene(accounts: (org: string, me: string) => Promise<unknown>) {
     await createOrUpdateRunTrigger({ runId, timezone: "UTC", enabled: true, jobSchedulerId: `trigger-release-${runId}`, ...row } as never);
     const before = h.executed.length;
     await runAgentRunTriggerReleaseJob({ runId }, "stub-job-id");
-    return { started: h.executed.length > before, status: (await readAgentRunById(runId))?.status };
+    return { runId, started: h.executed.length > before, status: (await readAgentRunById(runId))?.status };
   };
   return {
     org,
@@ -219,6 +238,20 @@ async function scene(accounts: (org: string, me: string) => Promise<unknown>) {
       });
       return { started: h.executed.length > before, answer };
     },
+    /** Why a schedule did not start its run, as the audit record says it. */
+    whyNotStarted: (runId: string) =>
+      vi.waitFor(async () => {
+        // The release does not wait for the record. The same refusal of a person is then
+        // held back for a minute; that is cleared here, for the next schedule.
+        const audit = await import("@/lib/authz/audit");
+        expect(audit._deniedCooldownSizesForTests().base).toBe(1);
+        audit._resetDeniedCooldownForTests();
+        const rows = await sql(
+          `SELECT metadata FROM "${SCHEMA}"."audit_events" WHERE resource_type = 'agent_run' AND resource_id = $1 AND decision = 'denied'`,
+          [runId],
+        );
+        return rows.map((row) => row.metadata as unknown);
+      }, 10_000),
     refusals: async () =>
       Number((await sql(
         `SELECT count(*) AS n FROM "${SCHEMA}"."audit_events" WHERE organization_id = $1 AND resource_type = 'connection' AND decision = 'denied'`,
@@ -245,6 +278,7 @@ afterAll(async () => {
     await sql(`DELETE FROM "${SCHEMA}"."${table}" WHERE resource_kind = 'connection' AND resource_id IN (SELECT id::text FROM "${SCHEMA}"."nango_connection" WHERE organization_id = ANY($1))`, [orgs]);
   }
   await sql(`DELETE FROM "${SCHEMA}"."nango_connection" WHERE organization_id = ANY($1)`, [orgs]);
+  await sql(`DELETE FROM "${SCHEMA}"."notifications" WHERE user_id = ANY($1)`, [people]);
   await sql(`DELETE FROM public."organization" WHERE id = ANY($1)`, [orgs]);
   await sql(`DELETE FROM public."user" WHERE id = ANY($1)`, [people]);
 });
@@ -253,8 +287,14 @@ describe.skipIf(!hasDb)("every way to start accepts the connection the run would
   it.each(Object.entries(CASES))("%s #7883", async (_name, { starts, page, accounts }) => {
     const s = await scene(accounts);
 
-    expect(await s.oneTime()).toEqual({ started: starts, status: starts ? "queued" : "armed" });
-    expect((await s.repeated()).started).toBe(starts);
+    // A schedule that does not start must say that this connection is the reason.
+    const missingAccount = [{ via: "trigger-fire", reason: "AGENT_REQUIRED_CONNECTORS_UNCONFIGURED", connectors: [LINKEDIN] }];
+    const oneTime = await s.oneTime();
+    expect(oneTime).toMatchObject({ started: starts, status: starts ? "queued" : "armed" });
+    if (!starts) expect(await s.whyNotStarted(oneTime.runId)).toEqual(missingAccount);
+    const repeated = await s.repeated();
+    expect(repeated.started).toBe(starts);
+    if (!starts) expect(await s.whyNotStarted(repeated.runId)).toEqual(missingAccount);
 
     const setup = await s.rightAfterSetup();
     expect(setup).toMatchObject({ started: starts, answer: { ok: starts } });
@@ -285,16 +325,38 @@ describe.skipIf(!hasDb)("every way to start accepts the connection the run would
     expect((await s.oneTime()).started).toBe(true);
   }, 60_000);
 
+  it("a notice of one organization is not taken for one of another whose id looks alike #7883", async () => {
+    const s = await scene(async () => undefined);
+    const { syncAgentConfigurationNeedsNotifications } = await import("@/lib/agent-configuration-needs-notifications");
+    const gatedAgents = [{
+      agentPackageName: "@example-org/needs-linkedin", agentDisplayName: "Example Agent",
+      connectors: [{ displayName: "LinkedIn", packageName: LINKEDIN, settingsHref: "/connectors" }],
+    }];
+    const notices = async () =>
+      (await sql(`SELECT dedupe_key FROM "${SCHEMA}"."notifications" WHERE user_id = $1 ORDER BY dedupe_key`, [s.me])).map((row) => row.dedupe_key);
+    const [mine, other] = ["org_1", "orgX1"].map((org) => `agent-config-needs:${org}:@example-org/needs-linkedin`);
+
+    // An underscore stands for any character in a pattern, so "org_1" would match "orgX1".
+    await syncAgentConfigurationNeedsNotifications({ userId: s.me, organizationId: "orgX1", gatedAgents });
+    await syncAgentConfigurationNeedsNotifications({ userId: s.me, organizationId: "org_1", gatedAgents });
+    expect((await notices()).sort()).toEqual([mine, other].sort());
+    await syncAgentConfigurationNeedsNotifications({ userId: s.me, organizationId: "org_1", gatedAgents: [] });
+    expect(await notices()).toEqual([other]);
+  }, 60_000);
+
+  it("a card of an agent stays clear with an own account that cannot be read #7883", async () => {
+    const s = await scene(CASES["an own account"].accounts);
+    h.down = true;
+    const { resolveConfigurationNeedsForAgents } = await import("@/lib/configuration-needs.server");
+    expect(await resolveConfigurationNeedsForAgents([CARD], { userId: s.me, runOrganizationId: s.org })).toEqual({});
+    expect((await s.oneTime()).started).toBe(true);
+  }, 60_000);
+
   it("a card of an agent is clear with a shared account, and the Connectors page still says not connected #7883", async () => {
     const s = await scene(CASES["one shared account"].accounts);
     const { resolveConfigurationNeedsForAgents } = await import("@/lib/configuration-needs.server");
     const { resolveConnectorBadgeState } = await import("@/lib/connectors-registry.server");
-    const agent = {
-      kind: "agent" as const,
-      packageName: "@example-org/card",
-      dependencies: [{ packageName: LINKEDIN, kind: "connector", edgeType: "runtime", versionConstraint: { kind: "semver-range", range: "*" }, requirement: "required" }] as never,
-    };
-    expect(await resolveConfigurationNeedsForAgents([agent], { userId: s.me, runOrganizationId: s.org })).toEqual({});
+    expect(await resolveConfigurationNeedsForAgents([CARD], { userId: s.me, runOrganizationId: s.org })).toEqual({});
     expect(await resolveConnectorBadgeState(LINKEDIN, { userId: s.me })).toEqual({ connected: false });
   }, 60_000);
 });

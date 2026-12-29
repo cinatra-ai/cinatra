@@ -62,10 +62,12 @@ function countReadiness(count: number, labelSuffix = ""): ConnectorReadiness {
 }
 
 /**
- * Is there an account for the person? Their own saved one, or, when a run asks, the
- * account that run would use (cinatra#7883): the same actor and the same reading as at
- * the start, so exactly one shared account counts and several do not. An account that
- * cannot be read throws, which leaves the answer unknown.
+ * Is there an account for the person? Without a run: their own saved one. When a run asks:
+ * the account that run would use (cinatra#7883), with the same actor and the same reading
+ * as at the start. So exactly one shared account counts and several do not, and an own
+ * account counts only while its provider still has it. When that cannot be read, a saved
+ * own account counts, so nobody is asked to connect it again; without one it throws,
+ * which leaves the answer unknown.
  */
 async function accountReadiness(
   ctx: ConnectorReadinessContext,
@@ -73,20 +75,24 @@ async function accountReadiness(
   ownAccount: (saved: ReturnType<typeof getPrimarySavedNangoConnections>) => unknown,
 ): Promise<ConnectorReadiness> {
   if (!ctx.userId) return connectedWhen(false);
-  if (ownAccount(getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId }))) {
-    return connectedWhen(true);
-  }
-  if (!ctx.runOrganizationId) return connectedWhen(false);
+  const userId = ctx.userId;
+  const ownIsSaved = () => Boolean(ownAccount(getPrimarySavedNangoConnections({ scope: "user", userId })));
+  if (!ctx.runOrganizationId) return connectedWhen(ownIsSaved());
   const [{ buildActorContextFromRun }, { readRequiredConnectorConnection }] = await Promise.all([
     import("@/lib/authz/build-actor-context-from-run"),
     import("@/lib/connection-use-gate"),
   ]);
   const actor = await buildActorContextFromRun({
     id: "connector-readiness",
-    runBy: ctx.userId,
+    runBy: userId,
     orgId: ctx.runOrganizationId,
   });
-  return connectedWhen((await readRequiredConnectorConnection({ packageId, actor })).state === "usable");
+  try {
+    return connectedWhen((await readRequiredConnectorConnection({ packageId, actor })).state === "usable");
+  } catch (error) {
+    if (ownIsSaved()) return connectedWhen(true);
+    throw error;
+  }
 }
 
 // Probes keyed by connector SLUG. Each probe states the export shape it

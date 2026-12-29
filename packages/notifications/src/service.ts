@@ -141,8 +141,7 @@ export function listNotificationsForUser(userId: string): NotificationRecord[] {
  * `listNotificationsForUser` could hide a stale entry past the window, so it
  * would never be cleared when its condition resolves.
  *
- * The prefix is matched with `LIKE $2 || '%'`; callers pass a literal,
- * wildcard-free prefix (the `_`/`%` LIKE metacharacters are not escaped here).
+ * The prefix is matched literally, so an `_` or `%` in it stands for itself.
  */
 export function listNotificationsByDedupeKeyPrefixForUser(args: {
   userId: string;
@@ -159,9 +158,9 @@ export function listNotificationsByDedupeKeyPrefixForUser(args: {
           FROM ${schemaQualified("notifications")}
           WHERE user_id = $1
             AND dedupe_key IS NOT NULL
-            AND dedupe_key LIKE $2
+            AND starts_with(dedupe_key, $2)
           ORDER BY created_at DESC`,
-        values: [args.userId, `${args.dedupeKeyPrefix}%`],
+        values: [args.userId, args.dedupeKeyPrefix],
       },
     ],
   });

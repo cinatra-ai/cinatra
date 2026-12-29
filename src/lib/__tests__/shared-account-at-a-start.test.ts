@@ -18,6 +18,7 @@ import "@/lib/connector-readiness.server";
 import { resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
 
 const RUN = { userId: "user-1", runOrganizationId: "org-1" };
+const SAVED = { gmail: {}, googleCalendar: {}, linkedin: {}, youtube: {} };
 const CONNECTORS = ["gmail", "google-calendar", "linkedin", "youtube"].map((name) => `@cinatra-ai/${name}-connector`);
 
 beforeEach(() => {
@@ -42,12 +43,27 @@ describe.each(CONNECTORS)("%s", (packageId) => {
     expect(await resolveConnectorBadgeState(packageId, RUN)).toEqual({ connected: false, unknown: true });
   });
 
+  it("does not count the person's own saved account when the run could not use it #7883", async () => {
+    own.mockReturnValue(SAVED);
+    read.mockResolvedValue({ state: "missing" });
+    expect(await resolveConnectorBadgeState(packageId, RUN)).toEqual({ connected: false });
+  });
+
+  it("still counts the person's own saved account while it cannot be read #7883", async () => {
+    own.mockReturnValue(SAVED);
+    read.mockRejectedValue(new Error("unreadable"));
+    expect(await resolveConnectorBadgeState(packageId, RUN)).toEqual({ connected: true });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   // red-first-pin: @cinatra-ai/gmail-connector asks for no shared account on the Connectors page #7883
   // red-first-pin: @cinatra-ai/google-calendar-connector asks for no shared account on the Connectors page #7883
   // red-first-pin: @cinatra-ai/linkedin-connector asks for no shared account on the Connectors page #7883
   // red-first-pin: @cinatra-ai/youtube-connector asks for no shared account on the Connectors page #7883
   it("asks for no shared account on the Connectors page #7883", async () => {
     expect(await resolveConnectorBadgeState(packageId, { userId: "user-1" })).toEqual({ connected: false });
+    own.mockReturnValue(SAVED);
+    expect(await resolveConnectorBadgeState(packageId, { userId: "user-1" })).toEqual({ connected: true });
     expect(read).not.toHaveBeenCalled();
   });
 });
