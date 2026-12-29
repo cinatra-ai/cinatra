@@ -191,10 +191,49 @@ describe("the capability ids in the code", () => {
     expect(judge(MODEL, { "src/register.ts": text, ...files })).toEqual([[PROVIDER, "src/register.ts"]]);
   });
 
-  it("reads a const of another file by the package's own name", () => {
-    const files = { "src/register.ts": `import { ID } from "@example-org/helper-connector/ids";\n${CALL}`, "src/ids.ts": SHARED };
-    expect(findings(MODEL, files, ACCESS, { exports: { "./ids": "./src/ids.ts" } }).map((f) => [f.rule, f.file])).toEqual([[PROVIDER, "src/register.ts"]]);
-    expect(judge(MODEL, files)).toEqual([]);
+  it.each([
+    ["a test, a declaration file and a text of the same stem", "./ids", "src/ids.ts", ["src/ids.test.ts", "src/ids.d.ts", "src/ids.md"]],
+    ["a file of the same name elsewhere", "./ids", "src/ids.ts", ["ids.ts", "lib/ids.tsx", "src/ids/other.ts"]],
+    ["a source of another ending", "./ids.mjs", "src/ids.mts", ["src/ids.ts", "src/ids.cts"]],
+  ])("reads the one file an import names, beside %s", (_, spec, file, others) => {
+    const beside = Object.fromEntries(others.map((name) => [name, 'export const ID = "email-send";\n']));
+    expect(judge(MODEL, { "src/register.ts": `import { ID } from "${spec}";\n${CALL}`, [file]: SHARED, ...beside })).toEqual([[PROVIDER, "src/register.ts"]]);
+  });
+
+  // Limits: which file such an import loads is not worked out, so neither id counts as read and correct code never fails.
+  const FINE = 'export const ID = "email-send";\n';
+  const CONTROL = { "src/b.ts": `import { ID } from "./refused";\n${CALL}`, "src/refused.ts": SHARED };
+  it.each([
+    ["./ids", "src/ids.ts", "src/ids.tsx"],
+    ["./ids", "src/ids.ts", "src/ids/index.ts"],
+    ["./ids", "src/ids/index.ts", "src/ids/index.tsx"],
+    ["./ids", "src/ids.mjs", "src/ids.json"],
+    ["./ids", "src/ids.mjs", "src/ids.css"],
+    ["./ids", "src/ids/index.ts", "src/ids/package.json"],
+    ["./ids.js", "src/ids.js", "src/ids.ts"],
+    ["./ids.js", "src/ids.ts", "src/ids.tsx"],
+    ["./ids.jsx", "src/ids.ts", "src/ids.tsx"],
+  ])("does not read %s where it can name %s and %s", (spec, one, other) => {
+    for (const [first, second] of [[SHARED, FINE], [FINE, SHARED]]) {
+      const files = { "src/a.ts": `import { ID } from "${spec}";\n${CALL}`, [one]: first, [other]: second };
+      expect(judge(MODEL, files)).toEqual([]);
+      expect(judge(MODEL, { ...files, ...CONTROL })).toEqual([[PROVIDER, "src/b.ts"]]);
+    }
+  });
+
+  it.each([
+    ["exports as a text", "", "./src/ids.ts"],
+    ["exports as one condition", "", { import: "./src/ids.ts" }],
+    ["exports of the root", "", { ".": "./src/ids.ts" }],
+    ["exports of a subpath", "/ids", { "./ids": "./src/ids.ts" }],
+    ["a node condition beside the default", "/ids", { "./ids": { node: "./src/other.ts", default: "./src/ids.ts" } }],
+  ])("does not read an import by the package's own name, %s", (_, subpath, exported) => {
+    const judged = (files) => findings(MODEL, files, ACCESS, { exports: exported }).map((f) => [f.rule, f.file]);
+    for (const [first, second] of [[SHARED, FINE], [FINE, SHARED]]) {
+      const files = { "src/a.ts": `import { ID } from "@example-org/helper-connector${subpath}";\n${CALL}`, "src/ids.ts": first, "src/other.ts": second };
+      expect(judged(files)).toEqual([]);
+      expect(judged({ ...files, ...CONTROL })).toEqual([[PROVIDER, "src/b.ts"]]);
+    }
   });
 
   // Correct code, and the forms that are not read yet; each stands beside the read form too.

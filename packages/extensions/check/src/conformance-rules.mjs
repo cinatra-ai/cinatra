@@ -2305,12 +2305,12 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 //     `?.`. There it is read written whole; as a name of a `const` of the file
 //     whose value is the text written whole; as such a `const` of another file of
 //     the package, declared there with `export const` and imported by its name
-//     (also under another name) over a relative path or the package's own name; or
-//     as the SDK's constant imported the same way from
-//     `@cinatra-ai/sdk-extensions` or a subpath of it. Which declaration a name stands for is the parser's
-//     own scope reading of that one file. The id, the name and the call are read
-//     through parentheses, type assertions, `satisfies` and `!`. Any other form
-//     passes.
+//     (also under another name) over a relative path that names exactly one file of
+//     the package (`onlyFileNamed`); or as the SDK's constant imported the same way
+//     from `@cinatra-ai/sdk-extensions` or a subpath of it. Which declaration a name
+//     stands for is the parser's own scope reading of that one file. The id, the
+//     name and the call are read through parentheses, type assertions, `satisfies`
+//     and `!`. Any other form passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2325,8 +2325,12 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
 // value or got by `require`, a `const` whose value is another name; a `const` of
 // another file that is exported apart from its declaration, passed on by a file in
-// between, taken as the default or imported from the folder itself (`"."`, `".."`),
-// or over the package's own name by a pattern or a nested condition of `exports`; an id put together from texts; `registerProvider` in brackets or under another name;
+// between, taken as the default or imported from the folder itself (`"."`, `".."`,
+// and `"../"` where that is the package's own folder); an import over the package's
+// own name or its `imports`, and one that can name two files (`ids.ts` beside
+// `ids.tsx`, beside `ids.json` or beside `ids/index.ts`), or a folder with a
+// `package.json` of its own; an id put together from texts; arguments spread from a
+// list, `registerProvider(...args)`; `registerProvider` in brackets or under another name;
 // a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
@@ -2394,6 +2398,22 @@ function declarationReader(ts, sf) {
     // value the code reads is the import's, wherever the type stands.
     return symbol?.valueDeclaration ?? symbol?.declarations?.find((node) => ts.isImportSpecifier(node)) ?? symbol?.declarations?.[0];
   };
+}
+
+/**
+ * The file of the package a relative import of the file `from` names, or null when
+ * it names none or can name more than one. It does not choose between two files, so
+ * the endings here are every one a bundler looks for, `.css` and `.json` too.
+ */
+function onlyFileNamed(files, from, spec) {
+  const path = /^\.\.?\//.test(spec) ? normalizePackagePath(`${from}/../${spec}`) : null;
+  if (path === null) return null;
+  // `./x.js` names the source `./x.ts` or `./x.tsx` before the build.
+  const built = /^(.*\.[mc]?)jsx?$/.exec(path);
+  const sources = built ? [`${built[1]}ts`, `${built[1]}tsx`] : [];
+  const endings = [...RUNTIME_EXTENSIONS, ".css", ".json"];
+  const named = [path, ...sources, ...endings.map((ext) => path + ext), ...endings.map((ext) => `${path}/index${ext}`), `${path}/package.json`].filter((p) => files.has(p));
+  return named.length === 1 ? named[0] : null;
 }
 
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. `readImported(spec)` gives another file of the package, `{ rel, text }`, or null. */
@@ -2473,7 +2493,7 @@ export function assistantChatFindings(pkg, files, readText) {
   const all = new Set(files);
   for (const rel of [...new Set(read)].sort()) {
     const readImported = (spec) => {
-      const target = packageFileOf(pkg, all, rel, spec);
+      const target = onlyFileNamed(all, rel, spec);
       return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
     };
     const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));

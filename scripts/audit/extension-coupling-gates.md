@@ -542,7 +542,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      and `objects`, declares no `cinatra.views` and no renderer component, and
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
      written whole, as a `const` of the file whose value is the text written whole, as
-     such an `export const` of another file of the package imported by name, or as
+     such an `export const` of another file of the package, imported by name over a
+     relative path that names exactly one file, or as
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
