@@ -73,7 +73,7 @@ type Msg = { content: string; attachments?: Array<{ filename: string }> };
 const saved: string[] = [];
 const asked: string[] = [];
 const note = (said: string[], id: string, messages: unknown) => (messages as Msg[]).forEach((m) => {
-  const line = `${NAMES[id] ?? "new"}: ${m.content} [${(m.attachments ?? []).map((file) => file.filename).join()}]`;
+  const line = `${NAMES[id] ?? id}: ${m.content} [${(m.attachments ?? []).map((file) => file.filename).join()}]`;
   if (!said.includes(line)) said.push(line);
 });
 /** The saves and the turns, each of them, carried these messages and no others. */
@@ -166,6 +166,14 @@ async function open(threadId: string | null) {
   await pass();
 }
 const notice = (view: View) => view.queryByLabelText("Attachment not added");
+/** The files that the notice names. */
+const refused = (view: View) => Array.from(notice(view)?.querySelectorAll("li") ?? []).map((line) => /[a-z]+\.exe/.exec(line.textContent ?? "")?.[0]);
+/** The id that the first message gave the new chat. No other chat was made. */
+const idOfTheNewChat = () => {
+  const made = Object.keys(stored).filter((id) => !(id in NAMES));
+  expect(made).toHaveLength(1);
+  return made[0]!;
+};
 
 beforeEach(() => {
   saved.length = 0;
@@ -219,7 +227,7 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     uploading = upload.promise;
     await choose(view, "late.txt");
     await send(view, "a new question");
-    const id = Object.keys(stored)[0]!;
+    const id = idOfTheNewChat();
     await open("thr-other");
     upload.resolve();
     await pass();
@@ -227,16 +235,18 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     await open(id);
     await send(view, "here it is");
     await pass();
-    expectSaid(["new: a new question [first.txt]", "other: hello []", "new: here it is [late.txt]"]);
+    expectSaid([`${id}: a new question [first.txt]`, "other: hello []", `${id}: here it is [late.txt]`]);
+    expect(idOfTheNewChat()).toBe(id);
   });
 
-  it.each([["a conversation", "thr-one", "one"], ["a new chat", undefined, "new"]])("two files chosen together in %s: each goes with the first message after its own upload has ended", async (_where, id, name) => {
+  it.each([["a conversation", "thr-one"], ["a new chat", undefined]])("two files chosen together in %s: each goes with the first message after its own upload has ended", async (_where, id) => {
     // red-first-expect: to deeply equal
     const upload = Promise.withResolvers<void>();
     const view = await mount(id);
     uploading = upload.promise;
     await choose(view, "ready.txt", "slow.txt");
     await send(view, "with the first");
+    const name = id ? NAMES[id] : idOfTheNewChat();
     upload.resolve();
     await pass();
     await send(view, "with the second");
@@ -249,9 +259,14 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     const upload = Promise.withResolvers<void>();
     const view = await mount();
     await choose(view, "left.txt", "left.exe");
+    expect(refused(view)).toEqual(["left.exe"]);
     uploading = upload.promise;
     await choose(view, "late.txt", "late.exe");
-    if (how !== "again") await open("thr-other");
+    if (how !== "again") {
+      await open("thr-other");
+      expect(notice(view)).toBeNull();
+      await send(view, "hello");
+    }
     if (how !== "back") await open(null);
     else {
       window.history.replaceState(null, "", "/chat");
@@ -263,7 +278,7 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     expect(notice(view)).toBeNull();
     await send(view, "a new question");
     await pass();
-    expectSaid(["new: a new question []"]);
+    expectSaid([...(how === "again" ? [] : ["other: hello []"]), `${idOfTheNewChat()}: a new question []`]);
   });
 
   it("a refused file is reported in its own conversation only, and dismissed only there", async () => {
@@ -277,10 +292,16 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     await pass();
     expect(notice(view)).toBeNull();
     await choose(view, "other.exe");
-    expect(notice(view)!.textContent).toContain("1 file wasn't attached");
+    expect(refused(view)).toEqual(["other.exe"]);
+    await open("thr-one");
+    expect(refused(view)).toEqual(["one.exe"]);
+    await open("thr-other");
+    expect(refused(view)).toEqual(["other.exe"]);
     fireEvent.click(notice(view)!.querySelector("button")!);
     expect(notice(view)).toBeNull();
     await open("thr-one");
-    expect(notice(view)!.textContent).toContain("1 file wasn't attached");
+    expect(refused(view)).toEqual(["one.exe"]);
+    await open("thr-other");
+    expect(notice(view)).toBeNull();
   });
 });
