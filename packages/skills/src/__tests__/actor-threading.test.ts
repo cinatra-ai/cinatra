@@ -18,7 +18,6 @@ const TARGET_FILES = [
   "packages/skills/src/actions.ts",
   "packages/skills/src/plugin-pages.tsx",
   "packages/skills/src/mcp/handlers.ts",
-  "src/lib/blog/application/use-cases.ts",
 ];
 
 /**

@@ -35,8 +35,6 @@ const WRITERS = {
   deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
-  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  deleteWordPressDraft: "src/lib/blog/generation.ts",
 };
 const CONTRACTS = {
   EmailConnector: `${SDK}/email-connector-contract.ts`,
@@ -46,7 +44,6 @@ const CONTRACTS = {
   EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
   EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
-  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
   HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
   LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
@@ -320,19 +317,6 @@ it("7 a tracked source file that is missing from the working tree fails by name"
 // What the check was built for, written out: a person approves a text, and core
 // puts it into an outside system by itself. An agent's step has to do that.
 const PUBLISHES_ITSELF = {
-  "a connector's client": [
-    "requireWordPressContentClient",
-    `import { requireWordPressContentClient, type WordPressInstanceRow } from "@/lib/connector-client-providers";
-
-export async function publishApprovedText(approved: { site: WordPressInstanceRow; postId: number; title: string; html: string }) {
-  await requireWordPressContentClient().updatePost({
-    instance: approved.site,
-    wordpressPostId: approved.postId,
-    fields: { title: approved.title, content: approved.html, status: "publish" },
-  });
-}
-`,
-  ],
   "a tool of the website": [
     "invokeConnectorInstanceTool",
     `import { invokeConnectorInstanceTool, type ConnectorInstanceInvokerDeps, type InvokerTrustedActor } from "@/lib/connector-instance-invoker";
@@ -343,13 +327,6 @@ export async function publishApprovedText(approved: { connectorKey: string; inst
     deps,
   );
 }
-`,
-  ],
-  "a publishing function core has already": [
-    "publishBlogPostDraftToWordPress",
-    `import { publishBlogPostDraftToWordPress } from "@/lib/blog/wordpress";
-
-export const publishApprovedText = (approved: Parameters<typeof publishBlogPostDraftToWordPress>[0]) => publishBlogPostDraftToWordPress(approved);
 `,
   ],
   "the service core offers to connectors": [

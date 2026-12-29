@@ -19,10 +19,6 @@
     {"file": "src/lib/logging.ts", "imports": ["resolveLinkedInConnectionClient"], "kind": "reads only", "reason": "Reads the log folder of the connector."}
   ],
   "recorded": [
-    {"file": "src/lib/blog/generation.ts", "imports": ["requireWordPressContentClient"], "issue": "cinatra#4863"},
-    {"file": "src/lib/blog/index.ts", "imports": ["deleteWordPressDraft"], "issue": "cinatra#4863"},
-    {"file": "src/lib/blog/integration/blog-content-adapters.ts", "imports": ["deleteWordPressDraft"], "issue": "cinatra#4863"},
-    {"file": "src/lib/blog/wordpress.ts", "imports": ["invokeConnectorInstanceTool", "requireWordPressContentClient"], "issue": "cinatra#4863"},
     {"file": "src/lib/pm-integration-providers.ts", "imports": ["PM_PROVIDER_CAPABILITY", "PmConnector", "PmTaskState", "listPmProviders", "lookupPmProvider"], "issue": "cinatra#7957"},
     {"file": "src/lib/register-pm-providers.ts", "imports": ["PM_PROVIDER_CAPABILITY", "PmConnector", "setPmProviderExternalResolver"], "issue": "cinatra#7957"},
     {"file": "packages/agents/src/schema.ts", "imports": ["table agent_run_pm_links"], "issue": "cinatra#7957"},
