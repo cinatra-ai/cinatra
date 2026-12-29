@@ -37,6 +37,8 @@ import * as path from "node:path";
 import { describe, it, expect } from "vitest";
 
 import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
+// The same five steps in the same order; the bridge's suite answers each of them.
+import OPEN_STEPS from "../../../../docker/wayflow/tests/fixtures/open_output_steps.json";
 
 type VisitFlow = (packageName: string, flow: unknown) => void;
 
@@ -285,6 +287,28 @@ function allFindings(byPackage: Map<string, unknown>): Finding[] {
   return [...byPackage.keys()].sort().flatMap((packageName) => findingsFor(packageName, byPackage.get(packageName)));
 }
 
+/** The outputs one step of a flow declares, wherever the step is written. */
+function outputsOfStep(node: unknown, id: string): unknown {
+  if (typeof node !== "object" || node === null) return undefined;
+  if (isPlainObject(node) && node.component_type === "ApiNode" && node.id === id) return node.outputs;
+  for (const child of Object.values(node)) {
+    const found = outputsOfStep(child, id);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A declaration as the fixture holds it: the title of each output stays, every other title and description goes. */
+function shapeOnly(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(shapeOnly);
+  if (!isPlainObject(node)) return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(([key, value]) => !(["title", "description"].includes(key) && typeof value === "string"))
+      .map(([key, value]) => [key, shapeOnly(value)]),
+  );
+}
+
 describe("cinatra#2959 — the pinned tree is the ground this suite reads", () => {
   it("the extension tree is materialized (run the dev-extension sync first)", () => {
     expect(flows.size).toBeGreaterThan(0);
@@ -369,5 +393,14 @@ describe("cinatra#2959 — every bridge output declares the members it reaches",
       // The phrase alone is not the reason: the declaration has to say WHY.
       expect(description, key).toContain(exemption.because);
     }
+  });
+
+  // A pin that changes one of these steps changes the fixture in the same pull request (cinatra#7092).
+  it("the bridge's suite answers the five steps as the pinned agents declare them", () => {
+    const pinned = INTENTIONALLY_FREE_FORM.map(({ packageName, node }) => {
+      const outputs = outputsOfStep(flows.get(packageName), node) as Record<string, unknown>[];
+      return { step: `${packageName} ${node}`, declared: outputs.map((output) => ({ title: output.title, ...(shapeOnly(output) as object) })) };
+    });
+    expect(OPEN_STEPS.map(({ declared }, index) => ({ step: pinned[index]?.step, declared }))).toEqual(pinned);
   });
 });

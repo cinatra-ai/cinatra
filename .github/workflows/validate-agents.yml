@@ -441,6 +441,12 @@ jobs:
           # defaults (and stop when it is not tolerated or not recorded), and
           # the pinned runtime library's catch node behaviours this builds on.
           # tests/test_assert_flow_starts.py checks the shared gate with made-up flows.
+          # - tests/test_endnode_outputs_extraction.py (cinatra#7470): which
+          # declared outputs of a finished run the runtime hands on.
+          # - tests/test_choice_retry_loop.py (cinatra#6050): a flow that branches
+          # back to its reading step asks the person again.
+          # - tests/test_publish_gate_insert.py (cinatra#7621): the stop the loader
+          # inserts in front of each declared publishing step.
           docker exec -w /app wayflow-mount-guard python -c 'import wayflowcore'
           docker exec -e CINATRA_AGENTS_DIR=/agents wayflow-mount-guard \
             python -m pytest -q \
@@ -455,7 +461,10 @@ jobs:
             tests/test_close_out_of_order_keeps_other_agents.py \
             tests/test_optional_step_refusal.py \
             tests/test_optional_step_runtime.py \
-            tests/test_catch_node_runtime_behaviour.py
+            tests/test_catch_node_runtime_behaviour.py \
+            tests/test_endnode_outputs_extraction.py \
+            tests/test_choice_retry_loop.py \
+            tests/test_publish_gate_insert.py
 
       - name: Runtime logs
         if: always()

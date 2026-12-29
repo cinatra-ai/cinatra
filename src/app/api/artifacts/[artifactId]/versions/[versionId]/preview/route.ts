@@ -36,6 +36,7 @@
 import { getAuthSession, requireActorContext } from "@/lib/auth-session";
 import {
   resolveArtifactVersionForServe,
+  previewByteCapFor,
   previewDispositionFor,
 } from "@/lib/artifacts/artifact-read";
 import { isInlineTransportEligible } from "@/app/artifacts/[id]/renderer-resolution";
@@ -47,30 +48,6 @@ import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store"
 export const runtime = "nodejs";
 
 type Params = { params: Promise<{ artifactId: string; versionId: string }> };
-
-// Byte caps by TRANSPORT CLASS (the MIME's top-level type) — host safe-transport
-// policy applied WITHOUT naming concrete MIMEs (cinatra#1630 AC-2). These values
-// reproduce the prior per-MIME caps exactly (every image was 25MB, every audio
-// 100MB, every video 500MB, text 10MB, pdf/application 100MB) — a same-class
-// format now deliberately inherits the class cap. The preview path is for inline
-// rendering, not unbounded transport; the download route is uncapped (and always
-// `attachment`) so a user can still grab large artifacts wholesale. Media
-// (audio/video) is range-served (never buffered wholesale), so the cap bounds
-// which artifacts are previewable — not per-request transfer size.
-const ONE_MB = 1024 * 1024;
-const TRANSPORT_CLASS_BYTE_CAPS: Readonly<Record<string, number>> = {
-  text: 10 * ONE_MB,
-  image: 25 * ONE_MB,
-  application: 100 * ONE_MB,
-  audio: 100 * ONE_MB,
-  video: 500 * ONE_MB,
-};
-
-/** The transport class (top-level MIME type) a byte cap is keyed by. */
-function transportClassOf(mime: string): string {
-  const slash = mime.indexOf("/");
-  return slash > 0 ? mime.slice(0, slash) : mime;
-}
 
 const SECURITY_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
@@ -200,7 +177,7 @@ export async function GET(request: Request, { params }: Params): Promise<Respons
   // Fail closed on an unbounded class: an eligible representation whose transport
   // class has NO registered cap 415s instead of serving uncapped bytes — so
   // admitting a new capability can never silently open unbounded transport.
-  const cap = TRANSPORT_CLASS_BYTE_CAPS[transportClassOf(resolved.mime)];
+  const cap = previewByteCapFor(resolved.mime);
   if (cap === undefined) {
     return Response.json(
       { ok: false, error: "Preview unsupported for this MIME type" },

@@ -336,12 +336,6 @@ const nextConfig: NextConfig = {
     ...(buildCpus !== undefined ? { cpus: buildCpus } : {}),
   },
   serverExternalPackages: [
-    // Crawlee packages use native binaries and must stay external.
-    "@crawlee/cheerio",
-    "@crawlee/http",
-    "@crawlee/core",
-    "@crawlee/utils",
-    "@crawlee/basic",
     // @modelcontextprotocol/* packages ship chunked dist bundles with their own
     // transitive deps (server@2.0.0 exact-pins @modelcontextprotocol/core). Keeping them
     // external lets Node.js resolve them from node_modules at runtime instead of
@@ -374,7 +368,6 @@ const nextConfig: NextConfig = {
     "tar",
     // Transitive deps of pacote that also pull in native binaries or Node.js internals.
     "@npmcli/run-script",
-    "@npmcli/config",
     "@npmcli/package-json",
     "nopt",
     "minipass",
@@ -385,10 +378,6 @@ const nextConfig: NextConfig = {
     // resolve it at runtime via pnpm's virtual store (.pnpm/) instead of Turbopack
     // trying (and failing) to bundle it from the transpiled @cinatra-ai/a2a source.
     "@a2a-js/sdk",
-    // bpmn-moddle + its moddle / moddle-xml deps are ESM-only XML parsers used
-    // server-side at workflow-extension install time (and the BPMN CI gate).
-    // Keep external; never bundle into the client/edge graph.
-    "bpmn-moddle",
     "moddle",
     "moddle-xml",
     // typescript is the parser behind the runtime-extension host-peer

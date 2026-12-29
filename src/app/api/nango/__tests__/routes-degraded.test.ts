@@ -54,7 +54,7 @@ describe("resolved surface => routes delegate to the capability members", () => 
   it("webhook delegates and returns the handler result", async () => {
     const handled: unknown[] = [];
     registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-      packageName: "@cinatra-ai/nango-connector",
+      packageName: "@example/vault-connector",
       impl: {
         isNangoConfigured: () => true,
         getNangoStatus: () => ({ status: "connected", detail: "" }),

@@ -81,7 +81,7 @@ import {
 } from "./agent-builder-ids";
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across bundle /
- *  module-mock boundaries (the site-level pattern `project-dispatch.ts` uses
+ *  module-mock boundaries (the site-level pattern `agent-executor.ts` uses
  *  for OBO_CEILING_DISJOINT_CODE). */
 const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
@@ -714,6 +714,7 @@ export function formatWayflowInterruptLog(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
+export const CINATRA_ENDNODE_OUTPUT_NAMES = "__cinatra_endnode_output_names__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -750,9 +751,11 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
   globalThis.__cinatraDefaultRoadPickupRunner = runner;
 }
 
+type EndNodePart = { outputs: Record<string, unknown>; names: unknown };
+
 /**
- * Walk WayFlow `task.history` and return the EndNode output object the
- * Python loader stashed via the sentinel DataPart. Returns `null` when no
+ * Walk WayFlow `task.history` and return the EndNode output object and the
+ * declared output names the Python loader stashed via the sentinel DataPart. Returns `null` when no
  * sentinel is present (WayFlow image without sentinel support / non-completed task / agent
  * with no declared EndNode outputs).
  *
@@ -760,11 +763,9 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
  * (defensive — shouldn't happen) the LAST one wins so the most-recent
  * EndNode outputs are surfaced.
  */
-export function extractCinatraEndNodeOutputs(
-  history: ReadonlyArray<HistoryMessage> | undefined,
-): Record<string, unknown> | null {
+export function readEndNodePart(history: ReadonlyArray<HistoryMessage> | undefined): EndNodePart | null {
   if (!history || history.length === 0) return null;
-  let found: Record<string, unknown> | null = null;
+  let found: EndNodePart | null = null;
   for (const message of history) {
     const parts = message?.parts as ReadonlyArray<{ kind?: string; data?: unknown }> | undefined;
     // Defensive hardening: guard against non-array parts shapes
@@ -776,7 +777,10 @@ export function extractCinatraEndNodeOutputs(
       if (!data || typeof data !== "object") continue;
       const candidate = data[CINATRA_ENDNODE_OUTPUTS_SENTINEL];
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-        found = candidate as Record<string, unknown>;
+        found = {
+          outputs: candidate as Record<string, unknown>,
+          names: data[CINATRA_ENDNODE_OUTPUT_NAMES],
+        };
       }
     }
   }
@@ -2292,7 +2296,7 @@ function lastAgentResponseText(
       )
       .map((p) => p.text)
       .join("");
-    if (text.length > 0) return text;
+    if (text.trim().length > 0) return text;
   }
   return "";
 }
@@ -2328,13 +2332,9 @@ function lastAgentResponseText(
  * claim of exactly the class this issue exists to remove. Same for the media
  * shape `{ transcript, kind }`: `kind` is a label, not the run's words.
  *
- * So the run's declaration speaks for the run only when, after dropping the
- * outputs it left empty, exactly ONE declared output carries anything at all
- * and that one is a string. Then it is the whole of what the run produced, and
- * it becomes the transcript row. Every other declaration — several outputs
- * carrying values, or a lone output that is structured data rather than words —
- * writes no receipt and keeps the honest step-results reading, the same guard
- * fix leg 1 wrote, unweakened.
+ * A single populated string is a candidate for the transcript. It takes
+ * precedence over closing words only when its key is the sole declared name.
+ * Otherwise runAnswerText uses it only if the final turn has no text.
  *
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
@@ -2357,6 +2357,30 @@ export function declaredOutputsResponseText(
   if (carried.length !== 1) return "";
   const [, only] = carried[0];
   return typeof only === "string" ? only.trim() : "";
+}
+
+/**
+ * With the end node message removed, take the first non-blank answer:
+ * 1. The only populated text value if its key matches the sole declared name.
+ * 2. The last agent text after the last user message.
+ * 3. The only populated output if it is text, even when declarations are unknown.
+ * 4. Otherwise return "" and write no receipt.
+ *
+ * The runtime supplies the declared names because values can be left out.
+ * Closing words address the reader. Among several outputs, the only
+ * populated field may be an ID or a side note.
+ */
+export function runAnswerText(
+  history: ReadonlyArray<HistoryMessage> | undefined,
+  endNodeOutputs: Record<string, unknown> | null,
+  names: unknown,
+): string {
+  const declared = declaredOutputsResponseText(endNodeOutputs);
+  if (declared && endNodeOutputs && Array.isArray(names) && names.length === 1) {
+    const filled = Object.keys(endNodeOutputs).find((key) => !isEmptyDeclaredValue(endNodeOutputs[key]));
+    if (names[0] === filled) return declared;
+  }
+  return lastAgentResponseText(history) || declared;
 }
 
 /**
@@ -3671,7 +3695,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // and strip the sentinel from the working history so it cannot shadow
   // the real last-assistant text message (`lastAgentMessage` below) or
   // leak into the persisted `scrubbedHistory` payload.
-  const endNodeOutputs = extractCinatraEndNodeOutputs(rawHistory);
+  const endNodePart = readEndNodePart(rawHistory);
+  const endNodeOutputs = endNodePart?.outputs ?? null;
   // The pause claims (cinatra#3745) are recorded at their interrupts; the
   // stored history keeps its messages and drops only the claims.
   // cinatra#4264: the step snapshots live in agent_run_step_snapshots only.
@@ -4012,66 +4037,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     return;
   }
 
-  // cinatra#3002 — THE RECEIPT.
-  //
-  // Everything above records the response somewhere a reader cannot look: the
-  // AG-UI text frames are ephemeral (nothing persists them for this path), and
-  // the `wayflow_response` step result is JSON no screen renders. The run page
-  // renders the run's TRANSCRIPT, and this path never wrote one — so a reader
-  // who arrived after the stream met a completion card naming a transcript that
-  // was never written. Persist the produced text as the run's own final
-  // transcript message, which is exactly the row the app-side writer would have
-  // written and exactly the row the page reads.
-  //
-  // PLACED HERE, past the materialization-honesty gate and immediately before
-  // the terminal-success transition, for two reasons that pull in opposite
-  // directions and meet exactly at this line:
-  //   * AFTER the #2486 gate, because that gate can route this same handling to
-  //     `failed`. A receipt written before it would leave a success-shaped
-  //     transcript row on a run that lands failed — the very class of lie this
-  //     issue closes, pointed the other way.
-  //   * BEFORE the transition, so the instant a reader can see `completed`, the
-  //     text the completion card names already exists.
-  // The re-entry guard above has already returned for a redelivered terminal
-  // state, so no second copy of the run's answer is written.
-  //
-  // FAIL-SOFT: a receipt that cannot be written must never fail a run that
-  // genuinely succeeded. Without it the card reads the absence honestly (see
-  // `resolveRunTerminalOutcome` — step results no longer stand in for a
-  // transcript) instead of pointing at nothing.
-  //
-  // AND IT IS WRITTEN FROM THE RUN'S HISTORY, not from the last message alone
-  // (fix leg 1). `finalText` is the last agent message's text and stays that,
-  // because the terminal output, the derivation capture and the text frames all
-  // mean "the run's last word". A run whose declared outputs travel as
-  // DataParts ends on a message with no text, and reading only that message
-  // left the very run the first proof round graded with zero transcript rows —
-  // the defect above, alive on the path that run took.
-  //
-  // AND THE RUN'S DECLARED OUTPUT IS READ WHEN THERE ARE NO WORDS AT ALL (fix
-  // leg 2). The second proof round measured a completed, text-answering runtime
-  // run with zero transcript rows: its answer travelled only as the EndNode
-  // output the sentinel carries, so neither `finalText` nor the backward scan
-  // could see it. `declaredOutputsResponseText` reads that declaration, and
-  // reads it only when the declaration is UNAMBIGUOUS: exactly one declared
-  // output carries anything, and it is a string. A flow that declares several
-  // things it produced has not produced one body of prose, and lifting a string
-  // out of that set would name the wrong thing as the run's answer and then let
-  // the card claim the transcript holds it (convergence finding).
-  //
-  // ORDER, and why it is this one. `finalText` still wins: the run's last word
-  // is what every other consumer on this path already means by the run's
-  // output, and a run that ends by speaking has said its answer. The DECLARED
-  // output comes next, ahead of the backward scan, because a declaration beats
-  // a heuristic: when a flow states what it produced, that statement is the
-  // run's answer, and the scan exists only to recover words from a run that
-  // declared nothing. A run with no words in any of the three — and a run whose
-  // declaration is ambiguous or structured — still writes no receipt, exactly as
-  // before, and keeps the honest step-results reading.
-  const finalResponseText =
-    finalText.length > 0
-      ? finalText
-      : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
+  // Write after the materialization gate and before the terminal status.
+  // A failed receipt write must never fail the run.
+  const finalResponseText = runAnswerText(history, endNodeOutputs, endNodePart?.names);
   if (finalResponseText.length > 0) {
     try {
       await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });

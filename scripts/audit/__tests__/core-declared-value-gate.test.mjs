@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 2, note: "fixture", entries });
+const list = (entries) => ({ stage: 4, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -178,7 +178,11 @@ describe("model ids", () => {
   it.each([
     ["comment", '// "example_id"', false],
     ["unquoted key", "const x = { example_id: 1 };", false],
-    ["longer text", 'const x = "use example_id";', false],
+    ["regular expression", "const x = /example_id/;", false],
+    ["addition", 'const x = "example_" + "id";', false],
+    ["partial span", "const x = `example_${suffix}`;", false],
+    ["invalid tagged escape", "const x = tag`\\xZ${suffix}`;", false],
+    ["longer text", 'const x = "use example_id";', true],
     ["substitution", "const x = `example_id${suffix}`;", false],
     ["quoted key", 'const x = { "example_id": 1 };', true],
     ["plain template", "const x = `example_id`;", true],
@@ -189,9 +193,135 @@ describe("model ids", () => {
     expect(r.ok, text(r)).toBe(!match);
     if (match) expect(text(r)).toContain(`model id :: ${file} :: example_id`);
   });
+
+  it.each([
+    ["whole string", 'const x = "ID";'],
+    ["sentence", 'const x = "Use ID.";'],
+    ["SQL", 'const x = "SELECT * FROM t WHERE model = \'ID\'";'],
+    ["quoted key", 'const x = { "ID": 1 };'],
+    ["whole template", "const x = `ID`;"],
+    ["longer template", "const x = `Use ID.`;"],
+    ["tagged template written as read", "const x = tag`Use ID.`;"],
+    ["head of a template with a substitution", "const x = `Use ID or ${a}`;"],
+    ["middle of a template with a substitution", "const x = `${a} ID ${b}`;"],
+    ["tail of a template with a substitution", "const x = `${a}('ID')`;"],
+    ["part of a tagged template written as read", "const x = tag`Use ID or ${a}`;"],
+    ["part of a template type", "type X = `Use ID or ${string}`;"],
+    ["part of a template inside a substitution", "const x = `${`Use ID or ${a}`}`;"],
+    ["part of a tagged template inside a substitution", "const x = sql`a ${sql`'ID' = ${b}`}`;"],
+    ["start of a head", "const x = `ID ${a}`;"],
+    ["end of a tail", "const x = `${a} ID`;"],
+    ["head with a point and more after it", "const x = `ID. ${a}`;"],
+    ["JSX text", "const x = <p>Use ID.</p>;"],
+    ["JSX attribute", 'const x = <p title="Use ID." />;'],
+    ["JSON value", '{"items":["Use ID."]}', "packages/example/data.json"],
+    ["JSON key", '{"org/ID":1}', "src/data.json"],
+  ])("reads %s", async (_, template, file = "src/example.tsx") => {
+    const options = (id) => ({ files: { [file]: template.replace("ID", id) } });
+    await refuses(options(MODEL), `model id :: ${file} :: ${MODEL}`);
+    await passes(options(`${MODEL}-mini`));
+  });
+
+  it.each([
+    ["an id with a substitution directly after it", "const x = `ID${a}`;"],
+    ["an id with a substitution directly before it", "const x = `${a}ID`;"],
+    ["an id with a point and a substitution after it", "const x = `ID.${a}`;"],
+    ["an id with a substitution and a point before it", "const x = `${a}.ID`;"],
+    ["an id between two substitutions", "const x = `${a}ID${b}`;"],
+    ["a part of a tagged template written another way than read", "const x = String.raw`a\\u0020ID ${a}`;"],
+    ["a tagged template written another way than read", "const x = String.raw`a\\models\\ID`;"],
+  ])("does not read %s", (_, template) =>
+    passes({ files: { "src/example.tsx": template.replace("ID", MODEL) } }));
+
+  it("does not trim a tagged template with written escapes around the id", () =>
+    passes({ files: { "src/example.tsx": "const x = String.raw`\\nexample_id\\n`;" },
+      cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }));
+
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])("reads tagged templates in a file with %s line ends", async (_, end) => {
+    const source = ["const x = tag`", "Use example-5", "or ${a}`;", "const y = tag`", "Use example-5", "`;"].join(end);
+    await refuses({ source, cinatra: { llmProvider: { models: { allowed: ["example-5"] } } } },
+      `model id :: ${FILE} :: example-5 at ${FILE}:2,5 (${PACK})`);
+  });
+
+  it("still reports a tagged template whose whole text is the id", () =>
+    refuses({ files: { "src/example.tsx": "const x = tag`example\\_id`;" },
+      cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }, "model id :: src/example.tsx :: example_id"));
+
+  const declares = (...allowed) => ({ llmProvider: { models: { allowed } } });
+  it.each([
+    ["Use example-5.", true], ["'example-5'", true], ["org/example-5", true], ["example-5, then", true],
+    ["example-5.5", false], ["example-5-mini", false], ["my-example-5", false],
+    ["example-51", false], ["v1.example-5", false], ["example-5_x", false],
+  ])("checks word boundaries in %s", async (value, match) => {
+    const options = { source: code(value), cinatra: declares("example-5") };
+    if (match) await refuses(options, `model id :: ${FILE} :: example-5`);
+    else await passes(options);
+  });
+
+  it("reports only the longer id and treats its point literally", async () => {
+    const r = await check({ source: code("Use example-5.5 or example-5x5"), cinatra: declares("example-5", "example-5.5") });
+    expect(r.counts?.items, text(r)).toBe(1);
+    expect(text(r)).toContain(`example-5.5 at ${FILE}:1 (${PACK})`);
+  });
+
+  const model = (value, count) => entry(count, value);
+  it.each([
+    ["with the same start", "org/example-5:latest",
+      ["org/example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, in the middle", "org/example-5:latest",
+      ["example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, at the end", "org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 1)]],
+    ["only overlapping", "org/model-5:latest",
+      ["org/model-5", "model-5:latest"], [model("model-5:latest", 1), model("org/model-5", 1)]],
+    ["twice in one text", "org/example-5 and org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 2)]],
+  ])("counts two ids that stand %s", (_, value, ids, entries) =>
+    passes({ source: code(value), cinatra: declares(...ids), entries }));
+
+  it.each([["example5", true], ["  example5  ", true], ["Use example5.", false]])(
+    "checks a plain id in %s", async (value, match) => {
+      const options = { source: code(value), cinatra: declares("example5") };
+      if (match) await refuses(options, `model id :: ${FILE} :: example5`);
+      else await passes(options);
+    },
+  );
+
+  it("counts both occurrences in one template on their own lines", () =>
+    refuses({ source: "const x = `Use\n" + MODEL + " or\n" + MODEL + ".`;", entries: [entry()] },
+      `(count 1 -> 2) at ${FILE}:2,3`));
+
+  it("counts an id in two parts of one template on their own lines", () =>
+    refuses({ source: "const x = `" + MODEL + " ${a}\nUse " + MODEL + " ${b}`;", entries: [entry()] },
+      `(count 1 -> 2) at ${FILE}:1,2`));
+
+  it("does not read an id of letters and digits alone in a part of a template", () =>
+    passes({ source: "const x = `example5 ${a} example5`;", cinatra: declares("example5") }));
+
+  // No character stands for a substitution, so an id is compared with written text alone.
+  it.each([["\u3400-5", "`${a}-5`"], ["5-\u3400", "`5-${a}`"], ["\ufffc-5", "`${a}-5`"], ["$-5", "`${a}-5`"], ["a-}", "`a-${a}`"]])(
+    "does not complete the id %s with a substitution", (id, template) =>
+      passes({ source: `const x = ${template};`, cinatra: declares(id) }));
+
+  it.each([["example-5", "-5"], ["example-5-mini", "example-5"]])(
+    "does not complete the id %s from the written part %s", (id, part) =>
+      passes({ source: "const x = `${a}" + part + "${b}`;", cinatra: declares(id) }));
+
+  it("counts two occurrences in one sentence", () =>
+    refuses({ source: code(`Use ${MODEL} or ${MODEL}.`), entries: [entry()] }, `(count 1 -> 2) at ${FILE}:1,1`));
 });
 
 describe("product files", () => {
+  it("names a broken JSON file", () =>
+    refuses({ files: { "src/broken.json": '{"x":' } }, "src/broken.json does not parse"));
+
+  it("reads a tsconfig with comments", () =>
+    refuses({ files: { "packages/example/tsconfig.json": `{ // config\n"name": "${MODEL}" }` } },
+      `model id :: packages/example/tsconfig.json :: ${MODEL}`));
+
+  it.each(["__tests__", "fixtures", "__fixtures__"])("skips JSON under %s", (dir) =>
+    passes({ files: { [`src/${dir}/data.json`]: { model: MODEL } } }));
+
   const skipped = [
     "node_modules", ".git", ".next", ".turbo", "dist", "build", "coverage", "__tests__", "tests",
     "__stubs__", "__mocks__", "__fixtures__", "__snapshots__", "fixtures", "test-support", "mocks", "e2e",
@@ -217,6 +347,9 @@ describe("product files", () => {
 });
 
 describe("skill names", () => {
+  it("ignores sentences, template spans and JSON", () =>
+    passes({ source: code(`Use ${SKILL}`) + "const x = `" + SKILL + "${a}`;", files: { "src/data.json": [SKILL] } }));
+
   it.each([false, [SKILL], { write: false }, { write: "" }])("ignores invalid capabilities %j", (capabilities) =>
     passes({ cinatra: { kind: "connector", capabilities }, source: code(SKILL) }));
 
@@ -226,7 +359,7 @@ describe("skill names", () => {
       source: code(SKILL),
     }, `skill name :: ${FILE} :: ${SKILL}`));
 
-  it("ignores skills without a kind and refuses them in a stage 1 list", async () => {
+  it("ignores skills without a kind", async () => {
     const folder = "example-page-reading";
     const capability = "example write";
     const options = {
@@ -234,7 +367,6 @@ describe("skill names", () => {
       folder, source: code("example-batch-job", capability, folder),
     };
     await passes(options);
-    await refuses({ ...options, base: { [LIST]: { entries: [entry(1, capability, "skill name")] } } }, "needs a kind");
   });
 
   it.each(["file", "chain"])("reads a linked SKILL.md (%s)", (linked) =>
@@ -394,6 +526,10 @@ describe("tool prefixes", () => {
     if (match) expect(text(r)).toContain(`tool prefix :: ${FILE} :: ${TOOL} at ${FILE}:2 (${PACK})`);
   });
 
+  it("gives the line of the whole literal, not of a part of a template", () =>
+    refuses({ source: "const x = `" + TOOL + "${a}`;\n" + code(TOOL), rows: [row(TOOL)] },
+      `tool prefix :: ${FILE} :: ${TOOL} at ${FILE}:2 (${PACK})`));
+
   it("keeps a recorded tool while its row stands without the prefix", () =>
     passes({ rows: [row(TOOL)], entries: [entry(1, TOOL, "tool prefix")], cinatra: unrelated }));
 });
@@ -409,8 +545,21 @@ describe("the recorded list", () => {
   ])("refuses a %s entry", (_, source, count, message) =>
     refuses({ source, entries: [entry(count)] }, message));
 
+  it("keeps the longer recorded id whole after both declarations leave", async () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const both = [entry(1, short), entry(1, long)];
+    const base = { [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(both), [FILE]: code(short, long) };
+    const previous = { llmProvider: { models: { allowed: [short, long] } } };
+    const options = { base, previous, cinatra: unrelated };
+    await passes({ ...options, source: code(long), entries: [entry(1, long)] });
+    await refuses({ ...options, source: code(short, long), entries: [entry(1, long)] }, `${short}. The base records this value`);
+  });
+
   it("counts every place even after the declaration is removed", () =>
     refuses({ source: code(MODEL, MODEL), entries: [entry()], cinatra: unrelated }, "count 1 -> 2"));
+
+  it("follows a recorded id inside a sentence after its declaration leaves", () =>
+    passes({ source: code(`Use ${MODEL}.`), entries: [entry()], cinatra: unrelated }));
 
   it.each([["dev", true], ["required", false]])("checks a missing %s pack", async (missing, ok) => {
     const r = await check({ source: code(MODEL), entries: [entry()], missing });
@@ -433,7 +582,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 3])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 3, 5])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -506,32 +655,38 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([[undefined, false], [1, false], [1, true]])(
-    "introduces skills over stage %s with a new model entry %s", async (stage, model) => {
-      const source = model ? code(SKILL, MODEL) : sourceSkill;
-      const base = { ...floor(source), [LIST]: { stage, entries: [] } };
-      const r = await check({ base, source, entries: model ? [skill, entry()] : [skill], change: "unchanged" });
-      expect(r.ok, text(r)).toBe(!model);
-      expect(text(r)).toContain("introduces skill names");
-      expect(text(r)).not.toContain(`${SKILL} (new)`);
-      if (model) expect(text(r)).toContain(`${MODEL} (new)`);
-    },
-  );
+  it.each([undefined, 1, 2, 3])("compares no entry with a base list of stage %s", async (stage) => {
+    const source = code(SKILL, MODEL, MODEL);
+    const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
+    const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("the base list is at an earlier stage. Its entries are not compared.");
+  });
 
-  it.each([[3, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
-    refuses({ base: { [LIST]: { stage, entries } } }, stage === 1 ? "needs a kind" : "stage must be"));
+  it("judges the head list against core when the base list is of an earlier stage", () =>
+    refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
-  it("keeps main's skill entry when the branch left its stage 2 list alone", () =>
+  it.each([
+    ["of a later stage", { stage: 5, entries: [] }, "stage must be"],
+    ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
+  ])("refuses a base list %s", (_, doc, message) =>
+    refuses({ base: { [LIST]: doc } }, message));
+
+  it("keeps main's skill entry when the branch left its list alone", () =>
     passes({
       base: floor(sourceSkill), main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }));
 
-  it("checks a changed list against main after main adopts stage 2", () =>
+  it("checks a changed list against main after main adopts this stage", () =>
     refuses({
       base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }, `skill name :: ${FILE} :: ${SKILL}. The base records this value`));
+
+  it("does not take a part of a template at the base for a whole skill name", () =>
+    refuses({ base: floor("const x = `" + SKILL + "${a}`;"), source: sourceSkill, entries: [skill], change: "moved" },
+      `skill name :: ${FILE} :: ${SKILL} (new)`));
 
   it("refuses a new entry in a new file", () =>
     refuses({ base: { [LIST]: list([]) }, ...head }, `${MODEL} (new)`));
@@ -632,8 +787,27 @@ describe("against the base branch", () => {
     expect(r.counts).toMatchObject({ packsRead: 1, items: 1, modelIds: 0, prefixes: 0 });
   });
 
-  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}`)])(
-    "refuses a new entry without a whole string in parseable base code %s", (source) =>
+  it("accepts a sentence at the base when a moved pin declares its id", () =>
+    passes({ base: floor(code(`use ${MODEL}`)), ...head, change: "moved" }));
+
+  it("reads the base with the ids it records, so a shorter id is not found inside a longer one", () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const declares = (id) => ({ llmProvider: { models: { allowed: [id] } } });
+    return refuses({
+      base: floor(code(long), [entry(1, long)]), source: code(short), entries: [entry(1, short)],
+      previous: declares(long), cinatra: declares(short), change: "moved",
+    }, `${short} (new)`);
+  });
+
+  it("refuses a new sentence when a moved pin declares its id", () =>
+    refuses({ base: floor(code()), ...head, source: code(`use ${MODEL}`) }, `${MODEL} (new)`));
+
+  it("checks a dropped base entry inside a sentence after the declaration leaves", () =>
+    refuses({ base: floor(head.source, head.entries), source: code(`use ${MODEL}`), previous: manifest, cinatra: unrelated },
+      `${MODEL}. The base records this value`));
+
+  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}-mini`)])(
+    "refuses a new entry without a whole word in parseable base code %s", (source) =>
       refuses({ base: floor(source), ...head }, `${MODEL} (new)`),
   );
 

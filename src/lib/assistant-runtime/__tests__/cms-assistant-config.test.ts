@@ -46,12 +46,12 @@ describe("CMS assistant configs — validity + distinctness (cinatra#1823)", () 
   });
 
   it("each builds a runtime whose system skill is the CMS authoring core + persona is the CMS persona", () => {
-    const wp = buildAssistantRuntimeConfig(wordpressAssistantConfig);
+    const wp = buildAssistantRuntimeConfig(wordpressAssistantConfig, { assistant: "wp" });
     expect(wp.systemSkillId).toContain(WORDPRESS_ASSISTANT_SKILL_BUNDLE[0]);
     expect(wp.systemSkillId).not.toContain("chat-assistant-core");
     expect(wp.fallbackPersona).toBe(wordpressAssistantConfig.persona);
 
-    const dr = buildAssistantRuntimeConfig(drupalAssistantConfig);
+    const dr = buildAssistantRuntimeConfig(drupalAssistantConfig, { assistant: "dr" });
     expect(dr.systemSkillId).toContain(DRUPAL_ASSISTANT_SKILL_BUNDLE[0]);
     expect(dr.systemSkillId).not.toContain("chat-assistant-core");
     expect(dr.fallbackPersona).toBe(drupalAssistantConfig.persona);
