@@ -755,6 +755,9 @@ export async function reinstallLatestExtensionPackage(
       );
       return { success: true };
     }
+    // One turn for both steps: a refused second step would leave the extension removed.
+    const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    return await withGlobalExtensionLifecycleLock(async () => {
     // cinatra#2698 (S4, change 2): CAPTURE THE ROW'S OWN ANCHOR BEFORE THE
     // UNINSTALL. A reinstall is the one lifecycle operation that genuinely
     // destroys and RE-CREATES the canonical row (for an unused extension the
@@ -799,6 +802,7 @@ export async function reinstallLatestExtensionPackage(
       };
     }
     return { success: true };
+    });
   } catch (err) {
     return {
       success: false,
