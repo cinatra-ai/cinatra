@@ -81,8 +81,8 @@ it.each(["README.md", "docs/readme", "__tests__/data", "src/__tests__/account.js
   },
 );
 
-it.each(["openapi.spec.json", "config.test.yaml", "tests/a", "x/test/b"])(
-  "reports a marked match in %s, which is no test file by the recorded rule",
+it.each(["openapi.spec.json", "config.test.yaml", "tests/a", "x/test/b", "readme-builder.ts"])(
+  "reports a marked match in %s, which is no README and no test file by the recorded rule",
   async (path) => {
     expect(await scan(path, token("DuMMy"))).toEqual([secret(path, 1)]);
   },
@@ -102,6 +102,7 @@ it.each([
   ["https", "reader", "127.0.0.1"],
   ["postgres", "sampler", "sub.example.net/db"],
   ["postgres", "reader@srv1", "sub.example.net/db"],
+  ["jdbc:mysql", "sampler", "sub.vendorless.net/db"],
 ])("reports an unmarked password in a README: %s, user %s at %s", async (scheme, user, host) => {
   expect(await scan("README.md", address(scheme, user, password, host))).toEqual([secret("README.md", 1)]);
 });
@@ -130,6 +131,11 @@ it.each(["preinstall", "install", "postinstall", "prepare"])("reports scripts.%s
   expect(await scan("package.json", data)).toEqual([{
     rule: "install.lifecycle-script", file: "package.json", line: 6, severity: "error", detail: expect.stringContaining(name),
   }]);
+});
+
+it("reads the last of two script blocks, as the package manager does", async () => {
+  const twice = '{"scripts":{"start":"run"},\n"scripts":{"install":"run",\n"install":"run"}}';
+  expect(await scan("package.json", twice)).toEqual([expect.objectContaining({ rule: "install.lifecycle-script", line: 3 })]);
 });
 
 it("skips other scripts and empty commands", async () => {
@@ -168,6 +174,18 @@ it.each([
   const error = await checkSubmissionFiles([entry(value)]).then(() => null, (reason) => reason);
   expect(error?.constructor.name).toBe("ScannerError");
   checkError(error, `(unreadable path) (${kind})`, value);
+});
+
+it.each([
+  ["another view of a token", () => new DataView(Uint8Array.from(Buffer.from(token())).buffer)],
+  ["elements of two bytes", () => Uint16Array.from(Buffer.from(token()))],
+  ["an object with a length", () => ({ length: "9" })],
+  ["a text", () => token()],
+  ["nothing", () => undefined],
+])("fails closed on bytes that are none: %s", async (_, given) => {
+  const error = await checkSubmissionFiles([{ path: "data", bytes: given() }]).then(() => null, (reason) => reason);
+  expect(error?.constructor.name).toBe("ScannerError");
+  checkError(error, "data (TypeError)", token());
 });
 
 it.each([

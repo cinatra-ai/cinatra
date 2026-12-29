@@ -6,7 +6,8 @@
 //   byte, or UTF-16 with a byte order mark), for the forms the detector's
 //   recommended rules know. Two npm forms are read only in the files they
 //   belong to (.npmrc, package.json, package-lock.json). A comment in a file
-//   switches nothing off. In a README (any file named readme) or a test file, a value marked as an example is not reported; in an address with a
+//   switches nothing off. In a README (any file named readme) or a test file, a value marked as an
+//   example is not reported; in an address with a
 //   password, only the password can carry the mark.
 // - install scripts: `scripts.preinstall`, `install`, `postinstall` and
 //   `prepare` of every package.json.
@@ -17,8 +18,8 @@
 // Not read yet: private keys (key blocks and service account documents), and
 // native build files other than `binding.gyp`.
 // Nothing is unpacked, decoded further or run. A finding names the file, the
-// line and the rule, never the value. What cannot be read throws: it is never
-// a pass.
+// line and the rule, never the value. A list, a path, bytes or a package.json
+// that cannot be read throws. The kinds named here as not read give no finding.
 // The detector compares every report with every other, so one file with very
 // many tokens takes long: the caller sets the time limit.
 
@@ -128,7 +129,10 @@ export async function checkSubmissionFiles(files) {
       const path = entry.path;
       if (typeof path !== "string") throw new TypeError();
       file = path;
-      const bytes = Buffer.from(entry.bytes);
+      // Only bytes are read: Buffer.from would make an empty file of some other values.
+      const given = entry.bytes;
+      if (!(given instanceof Uint8Array)) throw new TypeError();
+      const bytes = Buffer.from(given);
       const name = posix.basename(file);
       if (machineCode(name, bytes)) {
         findings.push({
