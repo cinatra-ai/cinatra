@@ -140,6 +140,8 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     const mounted = await mountPanel();
     const cards = mounted.container.querySelectorAll('[data-lifecycle-card="publish_decision"]');
     expect(cards).toHaveLength(1);
+    const plate = mounted.container.querySelector("[data-run-progress-panel]")!;
+    expect(plate.contains(cards[0]!), "The open card stands in the run's box").toBe(true);
     expect(cards[0]!.getAttribute("data-lifecycle-card-host")).toBe("run_card");
     expect(screen.queryByRole("link", { name: "Review approval" })).toBeNull();
     expect(mounted.container.querySelector('[data-testid="hitl-recovery-state"]')).toBeNull();
@@ -418,6 +420,18 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     publishStateMock.mockImplementation(async () => ({ ...PENDING, state: "declined", deciderName: "Ana", reason: null }));
     const mounted = await mountPanel(undefined, undefined, "running");
     expect(SETTLED_CARD(mounted.container, "publish-card-declined")).toEqual({ card: 1, marker: 1 });
+  });
+
+  // cinatra#7954: the closed card stands above the box that says how the run ended, not inside it.
+  it.each([["approved", "completed"], ["declined", "stopped"], ["expired", "stopped"]])("a decision that reads %s stands above the box of the ended run", async (state, status) => {
+    publishStateMock.mockImplementation(async () => ({ ...PENDING, state, deciderName: "Ana", reason: null }));
+    const mounted = await mountPanel(undefined, undefined, status);
+    expect(SETTLED_CARD(mounted.container, `publish-card-${state}`)).toEqual({ card: 1, marker: 1 });
+    const card = mounted.container.querySelector('[data-lifecycle-card="publish_decision"]')!;
+    const box = mounted.container.querySelector("[data-run-progress-panel]")!;
+    // Exactly "after": neither stands inside the other.
+    // red-first-expect: The run's box follows the closed card
+    expect(card.compareDocumentPosition(box), "The run's box follows the closed card").toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("a SETTLED declined decision keeps its record, once, after the run has ended", async () => {

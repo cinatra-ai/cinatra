@@ -56,13 +56,13 @@ const { getContextRouteCounterSnapshot, resetContextRouteCountersForTest } =
 
 const RUN_ID = "run-4146";
 const SLOT_ID = "draftContext";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 const PLANNER_FAULT = "the installed OAS could not be read";
 
 function slot(): AgentContextSlot {
   return {
     slotId: SLOT_ID,
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "override",
     minItems: 1,
@@ -76,7 +76,7 @@ function candidate(id: string): ContextCandidate {
     artifactId: id,
     representationRevisionId: `${id}-rev`,
     semanticAssertionId: `${id}-sem`,
-    extension: "@cinatra-ai/blog-idea-artifact",
+    extension: "@example/topic-idea-artifact",
     sourceScope: "user",
     ownerId: "user-1",
   };

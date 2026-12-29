@@ -138,12 +138,17 @@ beforeEach(() => {
 });
 
 describe("enqueueBackgroundJob auto-attribution cascade", () => {
+  it("has no job of the blog to queue: its agents do that work (cinatra#4866)", () => {
+    // red-first-expect: The blog's job names in core
+    expect(Object.keys(BACKGROUND_JOB_NAMES).filter((name) => name.startsWith("BLOG_")), "The blog's job names in core").toEqual([]);
+  });
+
   it("explicit options.actorContext wins over ALS and request fallbacks", async () => {
     alsCurrent = humanUserCtx; // would be picked up by tier-2
     requestActorMock.mockResolvedValue(humanUserCtx); // tier-3
     const explicit: ActorContext = { ...humanUserCtx, principalId: "u-explicit" };
     await enqueueBackgroundJob(
-      BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
+      BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
       { foo: 1 },
       { actorContext: explicit, skipWorker: true, jobId: "test-explicit" },
     );
@@ -154,7 +159,7 @@ describe("enqueueBackgroundJob auto-attribution cascade", () => {
   it("inherits a HumanUser ALS frame when no explicit context", async () => {
     alsCurrent = humanUserCtx;
     await enqueueBackgroundJob(
-      BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
+      BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
       { foo: 2 },
       { skipWorker: true, jobId: "test-als-human" },
     );
@@ -181,7 +186,7 @@ describe("enqueueBackgroundJob auto-attribution cascade", () => {
     };
     requestActorMock.mockResolvedValue(sessionCtx);
     await enqueueBackgroundJob(
-      BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION,
+      BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION,
       { foo: 3 },
       { skipWorker: true, jobId: "test-session-fallback" },
     );

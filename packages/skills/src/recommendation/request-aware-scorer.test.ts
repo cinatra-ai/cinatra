@@ -178,7 +178,7 @@ describe("displayName (cinatra#2841)", () => {
       intent: { promptText: "draft a blog post" },
       candidates: [
         cand({
-          skillId: "@cinatra-ai/blog-post-matcher-skill:blog-post-matcher",
+          skillId: "@example/field-note-matcher-skill:blog-post-matcher",
           name: "blog-post-matcher",
           displayName: "Blog Post Matcher Skill",
           description: "classifies a blog post",

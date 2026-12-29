@@ -30,17 +30,60 @@
  * DB-gated exactly as its sibling in this tier is. Run with:
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "pg";
 
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { findChatConversationPathForAgentRun } from "@/lib/agent-run-conversation-path";
+import { IMPLICIT_DEFAULT_ASSISTANT_PACKAGE, reconstructThreadPayload } from "@/lib/assistant-thread-store";
+import { readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
+import {
+  DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
+  resolveChatRoute,
+  resolveChatRouteForCurrentActor,
+} from "@/lib/chat-route-resolver";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import { mintTriggerScheduleProposalToken } from "@/lib/trigger-schedule-proposal-token";
+import { db } from "@cinatra-ai/agents/db";
+import { spendProposalWithinTx } from "../../../packages/agents/src/trigger-schedule-proposal-store";
 import { encodeScheduleRunRef, decodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { lifecycleRunOutbox } from "@/lib/lifecycle/lifecycle-run-outbox";
 import { setLifecyclePartOutbox } from "@cinatra-ai/agents/lifecycle-part-outbox";
 import { stateRunScheduleMoment } from "@cinatra-ai/agents/lifecycle-coordinator";
+
+// Who is signed in. Nobody is, while the link is made: a worker makes it too.
+const signedIn = vi.hoisted(() => ({ session: null as null | Record<string, unknown> }));
+vi.mock("@/lib/auth-session", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getAuthSession: async () => signedIn.session,
+}));
+
+// The real reader; one case lets it fail.
+vi.mock("@/lib/better-auth-db", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/better-auth-db")>();
+  return { ...real, readUserIsPlatformAdminStrict: vi.fn(real.readUserIsPlatformAdminStrict) };
+});
+
+// The real registry; one case adds an installed assistant that serves websites.
+const installed = vi.hoisted(() => ({ more: [] as unknown[] }));
+vi.mock("@/lib/assistant-registry-reader", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/assistant-registry-reader")>();
+  return {
+    ...real,
+    readAssistantRegistryForActor: async (...asked: Parameters<typeof real.readAssistantRegistryForActor>) =>
+      [...(await real.readAssistantRegistryForActor(...asked)), ...installed.more],
+  };
+});
+
+// The real store, watched: some cases ask which chats a lookup rebuilds.
+vi.mock("@/lib/postgres-sync", async (importOriginal) => {
+  const real = await importOriginal<Record<string, unknown>>();
+  return { ...real, runPostgresQueriesSync: vi.fn(real.runPostgresQueriesSync as typeof runPostgresQueriesSync) };
+});
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 // The CI placeholder DSN names `unused` in every field, so a connection string
@@ -292,27 +335,43 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     // …and the conversation gets nothing, because nothing invents a reference it
     // was not given.
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(0);
+
+    // The outbox swallows a failure, so show that the reference alone was missing.
+    await stateRunScheduleMoment({
+      run: { id: runId, orgId: ORG_ID },
+      cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
+      authority: writeAuthority(),
+    });
+    expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
   });
 
   it("writes nothing for a run that is not playing out in a conversation", async () => {
     const runId = "run-x3044-no-conversation";
     await seedWaitingRun(runId);
     // No thread, no turn — a schedule firing, another agent, an outside system.
+    // Another run's conversation is there: no card may land in it either.
+    await seedConversationTurn("run-x3044-of-somebody-else");
+    const turns = async () => (await admin.query(`SELECT * FROM ${TURNS} ORDER BY id`)).rows;
+    const before = await turns();
+    expect(before.map((turn) => turn.id)).toContain("turn-run-x3044-of-somebody-else");
 
+    const store = vi.mocked(runPostgresQueriesSync);
+    store.mockClear();
     await stateRunScheduleMoment({
       run: { id: runId, orgId: ORG_ID },
       cardRef: encodeScheduleRunRef({ runId, fromScheduleStep: true }),
       authority: writeAuthority(),
     });
+    // The outbox never throws, so say that it asked for the turn and got an answer.
+    const asked = store.mock.calls.findIndex(([call]) => JSON.stringify(call.queries[0]!.values).includes(runId));
+    expect(store.mock.results[asked]).toMatchObject({ type: "return", value: [{ rows: [] }] });
 
     const triple = await readTriple(runId);
-    expect(triple?.lifecycle_card_ref).not.toBeNull();
-    const res = await admin.query(
-      `SELECT count(*)::int AS n FROM ${TURNS} WHERE content::text LIKE '%trigger_schedule_proposal%'
-         AND content::text LIKE $1`,
-      [`%${runId}%`],
-    );
-    expect(res.rows[0].n).toBe(0);
+    expect(triple?.lifecycle_card_ref).toEqual(expect.any(String));
+    // A card is known by its reference; the run's id is not readable in it.
+    const after = await turns();
+    expect(JSON.stringify(after)).not.toContain(triple!.lifecycle_card_ref!);
+    expect(after).toEqual(before);
   });
 
   it("does not give the person a second card when the moment is stated again", async () => {
@@ -326,8 +385,415 @@ describeDb("a run a person started from a conversation reaches its schedule mome
     };
 
     await stateRunScheduleMoment(input);
+    const store = vi.mocked(runPostgresQueriesSync);
+    store.mockClear();
     await stateRunScheduleMoment(input);
 
+    // The second time the outbox read the turn too, and no read failed in between.
+    expect(store.mock.results.map((read) => read.type)).toEqual(store.mock.calls.map(() => "return"));
+    expect(JSON.stringify(store.mock.results.map((read) => read.value))).toContain(turnId);
     expect(scheduleParts(await readTurnContent(turnId))).toHaveLength(1);
+  });
+});
+
+describeDb("a run confirmed on a schedule card returns to the chat that shows the card", () => {
+  const userId = "reader-x7650";
+  const RUN = "run-x7650";
+  const DEFAULT_PACKAGE = IMPLICIT_DEFAULT_ASSISTANT_PACKAGE;
+  const SITE_PACKAGE = "@sample/site-assistant";
+
+  /** The id of a named chat: a real one, as the route takes no other. */
+  const id = (name: string) =>
+    createHash("sha256").update(name).digest("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
+
+  /**
+   * The chat that opens when the person follows the link, or null when the run
+   * keeps its own page. The /chat page's own resolver answers, with the person
+   * signed in and the organization of Confirm active. A link that the page would
+   * refuse fails here, and so does a lookup that fails: it throws.
+   */
+  async function openedChat(): Promise<string | null> {
+    const link = await findChatConversationPathForAgentRun(RUN);
+    if (link === null) return null;
+    signedIn.session = { user: { id: userId, role: "user" }, session: { activeOrganizationId: ORG_ID } };
+    const opened = await resolveChatRouteForCurrentActor(link.split("/").slice(2)).finally(() => { signedIn.session = null; });
+    expect(opened.kind, `the page opens ${link}`).toBe("resolved");
+    return opened.kind === "resolved" ? opened.threadId : null;
+  }
+
+  beforeAll(async () => {
+    // The built-in assistant, as the first start of the product stores it.
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
+         (id, name, description, source_nl, compiled_plan, input_schema, approval_policy, status, package_name, org_id, agent_kind, assistant_config, assistant_user_id)
+       VALUES ('tpl-x7650-assistant', 'Cinatra', '', '', '[]', '{}', '{"steps":[]}', 'published', $1, $2, 'assistant', '{}', 'assistant-x7650')`,
+      [DEFAULT_PACKAGE, ORG_ID],
+    );
+    await admin.query(
+      `INSERT INTO "${q(TEST_SCHEMA)}"."assistant_handles" (assistant_user_id, handle, package_name)
+       VALUES ('assistant-x7650', 'cinatra', $1)`,
+      [DEFAULT_PACKAGE],
+    );
+  });
+
+  beforeEach(async () => {
+    await admin.query(`DELETE FROM ${TURNS}`);
+    await admin.query(`DELETE FROM ${THREADS}`);
+    await admin.query(`DELETE FROM "${q(TEST_SCHEMA)}"."trigger_schedule_proposal_consumes"`);
+    await admin.query(`DELETE FROM "${q(TEST_SCHEMA)}"."trigger_schedule_install_outbox"`);
+  });
+
+  type MintOptions = { expired?: boolean; original?: boolean; userId?: string; orgId?: string };
+  function mint(nonce: string, opts: MintOptions = {}) {
+    return mintTriggerScheduleProposalToken({
+      templateId: TEMPLATE_ID,
+      orgId: opts.orgId ?? ORG_ID,
+      userId: opts.userId ?? userId,
+      schedule: opts.original
+        ? { kind: "scheduled", runAt: "2035-01-01T09:00", timezone: "UTC" }
+        : { kind: "immediate" },
+    }, { nonce, nowSeconds: opts.expired ? 1 : undefined })!;
+  }
+
+  const view = (ref: string) => ({ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref });
+
+  /** A chat with what the person wrote; `minutesOld` says when it last changed, `pack` is the assistant it belongs to. */
+  async function chat(threadId: string, {
+    org = ORG_ID, owner = userId, minutesOld = 0, saved = true,
+    pack = DEFAULT_PACKAGE as string | null, site = null as string | null, slug = null as string | null,
+  } = {}) {
+    await admin.query(
+      `INSERT INTO ${THREADS} (id, org_id, owner_user_id, updated_at, assistant_package, instance_id, title_slug)
+       VALUES ($1, $2, $3, now() - make_interval(mins => $4), $5, $6, $7)`,
+      [threadId, org, owner, minutesOld, pack, site, slug],
+    );
+    if (saved) await savedMessage(threadId, 0, { id: "asked", role: "user", content: "Plan it." });
+    return threadId;
+  }
+
+  /** A message as the chat page saves it. */
+  async function savedMessage(threadId: string, ordinal: number, message: Record<string, unknown>) {
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, role, status, content, ordinal)
+       VALUES ('legacy:' || $1 || ':' || $3::int, $1, $2, 'completed', $4::jsonb, $3::int)`,
+      [threadId, message.role, ordinal, JSON.stringify(message)],
+    );
+  }
+
+  /** The page's save of an answer with a card: at the call that made it, and in no other place. */
+  const savedCard = (threadId: string, ref: string, ordinal = 1) =>
+    savedMessage(threadId, ordinal, {
+      id: "answered",
+      role: "assistant",
+      content: "",
+      parts: [{ kind: "tool_call", id: "call-1", name: "schedule_proposal_render", views: [view(ref)] }],
+    });
+
+  /** The server's own record of an answer with a card. */
+  async function serverCard(threadId: string, ref: string, n = 1) {
+    const call = `call-${n}`;
+    await admin.query(
+      `INSERT INTO ${TURNS} (id, thread_id, run_id, role, status, content)
+       VALUES ($1 || '-' || $2, $1, 'stream-' || $1 || '-' || $2, 'assistant', 'completed', $3::jsonb)`,
+      [threadId, call, JSON.stringify({
+        format: "assistant-turn-v1",
+        role: "assistant",
+        content: "",
+        parts: [{ type: "tool_call", id: call, name: "schedule_proposal_render" }],
+        dataParts: [view(ref)],
+        dataPartSlots: [call],
+      })],
+    );
+  }
+
+  /** What Confirm stores, with the write Confirm itself uses. */
+  async function confirm(card: ReturnType<typeof mint>) {
+    await seedWaitingRun(RUN);
+    await db.transaction((tx) => spendProposalWithinTx(tx, {
+      consumeKey: card.consumeKey,
+      runId: RUN,
+      orgId: ORG_ID,
+      templateId: TEMPLATE_ID,
+      consumedBy: userId,
+      install: { triggerType: "immediate", scheduledAt: null, cronExpression: null, timezone: "UTC" },
+    }));
+  }
+
+  /** The cards of the chat, rebuilt from the store: beside an answer, and at the call that made them. */
+  function cardsOf(threadId: string): unknown[] {
+    type Message = { dataParts?: unknown[]; parts?: Array<{ kind: string; views?: unknown[] }> };
+    const messages = (reconstructThreadPayload(threadId)?.messages ?? []) as Message[];
+    return messages.flatMap((message) => [
+      ...(message.dataParts ?? []),
+      ...(message.parts ?? []).flatMap((part) => (part.kind === "tool_call" ? part.views ?? [] : [])),
+    ]);
+  }
+
+  /** The chats that were rebuilt since the last clear, in order; one whose read failed counts too. */
+  const rebuilt = () => vi.mocked(runPostgresQueriesSync).mock.calls
+    .map(([call]) => call)
+    .filter((call) => call.queries[1]?.text.includes(`"assistant_threads" WHERE id = $1`))
+    .map((call) => call.queries[1]!.values![0]);
+
+  it.each([
+    ["the server recorded", serverCard],
+    ["only the page saved, at the call that made it", savedCard],
+    ["only the page saved, beside the answer", (threadId: string, ref: string) =>
+      savedMessage(threadId, 1, { id: "answered", role: "assistant", content: "", dataParts: [view(ref)] })],
+  ])("finds the chat by a card that %s", async (_name, put) => {
+    const card = mint("shown");
+    await chat(id("chat-shown"));
+    await put(id("chat-shown"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-shown"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBe(id("chat-shown"));
+  });
+
+  it.each([
+    ["changed in a later answer", { original: true }, true],
+    ["changed on the card itself", { original: true }, false],
+    ["expired since", { expired: true }, false],
+  ])("finds the chat of a proposal that has %s", async (_name, first, again) => {
+    const shown = mint("same-proposal", first);
+    const confirmed = mint("same-proposal");
+    await chat(id("chat-changed"));
+    await serverCard(id("chat-changed"), shown.token);
+    if (again) await serverCard(id("chat-changed"), confirmed.token, 2);
+    await confirm(confirmed);
+    expect(await openedChat()).toBe(id("chat-changed"));
+  });
+
+  it.each([["before", true], ["after", false]])("finds the chat by the confirmed card %s a card of another proposal", async (_name, first) => {
+    const card = mint("one-of-two");
+    const other = mint("other-of-two");
+    const shown = first ? [card, other] : [other, card];
+    await chat(id("chat-two-cards"));
+    await serverCard(id("chat-two-cards"), shown[0]!.token, 1);
+    await serverCard(id("chat-two-cards"), shown[1]!.token, 2);
+    await confirm(card);
+    expect(cardsOf(id("chat-two-cards"))).toEqual(shown.map((one) => view(one.token)));
+    expect(await openedChat()).toBe(id("chat-two-cards"));
+  });
+
+  // What the /chat page opens for the person decides, in the organization of Confirm.
+  it.each([
+    ["finds a chat that was started in another organization", { org: "org-first" }, true],
+    ["finds a chat by its title", { slug: "plan-the-report" }, true],
+    ["finds a chat that no assistant was recorded for", { pack: null }, true],
+    ["finds such a chat by its title", { pack: null, slug: "plan-the-report" }, true],
+    ["keeps the run page for such a chat of another organization", { pack: null, org: "org-first" }, false],
+    ["keeps the run page for such a chat of another organization, by its title", { pack: null, org: "org-first", slug: "plan-the-report" }, false],
+    ["keeps the run page for a chat of an assistant that is not installed", { pack: "@sample/removed-assistant" }, false],
+    ["keeps the run page for a chat at a website that its assistant does not serve", { site: "site-1" }, false],
+  ])("%s", async (_name, place, opens) => {
+    const card = mint("place");
+    await chat(id("chat-place"), place);
+    await serverCard(id("chat-place"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-place"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBe(opens ? id("chat-place") : null);
+    if (opens) expect(await findChatConversationPathForAgentRun(RUN)).toBe(`/chat/${DEFAULT_PACKAGE.slice(1)}/${"slug" in place ? place.slug : id("chat-place")}`);
+  });
+
+  it("keeps the run page for a chat at a website, also where the right to the website is all that is missing", async () => {
+    installed.more = [{
+      packageName: SITE_PACKAGE, templateId: "tpl-x7650-site", assistantUserId: "site-x7650", handle: "site", displayName: "Site",
+      origin: "extension", aliases: [], isBuiltin: false, delivery: "host-runtime", launch: { kind: "remote", targetProvider: "wordpress" },
+    }];
+    onTestFinished(() => { installed.more = []; });
+    const card = mint("website");
+    await chat(id("chat-website"), { pack: SITE_PACKAGE, site: "site-1" });
+    await savedCard(id("chat-website"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-website"))).toEqual([view(card.token)]);
+    signedIn.session = { user: { id: userId, role: "user" }, session: { activeOrganizationId: ORG_ID } };
+    const withTheRight = await resolveChatRoute(["sample", "site-assistant", "site-1", id("chat-website")], {
+      ...DEFAULT_CHAT_ROUTE_RESOLVER_DEPS,
+      authorizeInstance: async () => true,
+    }).finally(() => { signedIn.session = null; });
+    expect(withTheRight).toMatchObject({ kind: "resolved", threadId: id("chat-website") });
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("passes over a newer chat that the page does not open", async () => {
+    const card = mint("two-chats");
+    await chat(id("chat-opens"), { minutesOld: 1 });
+    await savedCard(id("chat-opens"), card.token);
+    await chat(id("chat-does-not-open"), { pack: null, org: "org-first" });
+    await savedCard(id("chat-does-not-open"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-does-not-open"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBe(id("chat-opens"));
+  });
+
+  it("keeps the run page when the title leads to another chat", async () => {
+    const card = mint("same-title");
+    await chat(id("chat-with-card"), { pack: null, slug: "plan-the-report" });
+    await savedCard(id("chat-with-card"), card.token);
+    await chat(id("chat-same-title"), { slug: "plan-the-report" });
+    await confirm(card);
+    expect(cardsOf(id("chat-with-card"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("throws when a chat cannot be read, and does not go on to an older one", async () => {
+    const card = mint("read-fails");
+    await chat(id("chat-older"), { minutesOld: 1 });
+    await savedCard(id("chat-older"), card.token);
+    await chat(id("chat-read-fails"));
+    await savedCard(id("chat-read-fails"), card.token);
+    await confirm(card);
+    const store = vi.mocked(runPostgresQueriesSync);
+    const real = store.getMockImplementation()!;
+    store.mockImplementation((call) => {
+      if (call.queries.some((query) => query.values?.[0] === id("chat-read-fails"))) throw new Error("read fails");
+      return real(call);
+    });
+    store.mockClear();
+    try {
+      await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow("read fails");
+      expect(rebuilt()).toEqual([id("chat-read-fails")]);
+    } finally {
+      store.mockImplementation(real);
+    }
+    expect(await openedChat()).toBe(id("chat-read-fails"));
+  });
+
+  it("throws when the page's own check cannot be asked, and does not go on to an older chat", async () => {
+    const card = mint("check-fails");
+    await chat(id("chat-older"), { minutesOld: 1 });
+    await savedCard(id("chat-older"), card.token);
+    await chat(id("chat-check-fails"));
+    await savedCard(id("chat-check-fails"), card.token);
+    await confirm(card);
+    vi.mocked(runPostgresQueriesSync).mockClear();
+    vi.mocked(readUserIsPlatformAdminStrict).mockRejectedValueOnce(new Error("check fails"));
+    await expect(findChatConversationPathForAgentRun(RUN)).rejects.toThrow("check fails");
+    expect(rebuilt()).toEqual([id("chat-check-fails")]);
+    expect(await openedChat()).toBe(id("chat-check-fails"));
+  });
+
+  it("changes nothing in the chat it names", async () => {
+    const card = mint("only-reads");
+    await chat(id("chat-only-read"), { pack: null });
+    await savedCard(id("chat-only-read"), card.token);
+    await confirm(card);
+    const row = async () => [
+      (await admin.query(`SELECT * FROM ${THREADS}`)).rows,
+      (await admin.query(`SELECT * FROM ${TURNS} ORDER BY id`)).rows,
+    ];
+    const before = await row();
+    expect(await findChatConversationPathForAgentRun(RUN)).toContain(id("chat-only-read"));
+    expect(await row()).toEqual(before);
+  });
+
+  it("names no chat that was never saved", async () => {
+    const card = mint("not-saved");
+    await chat(id("chat-not-saved"), { saved: false });
+    await serverCard(id("chat-not-saved"), card.token);
+    await confirm(card);
+    expect(reconstructThreadPayload(id("chat-not-saved"))).toBeNull();
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("names no chat whose card was replaced by an edit or a new answer", async () => {
+    const card = mint("replaced");
+    await chat(id("chat-replaced"));
+    await serverCard(id("chat-replaced"), card.token);
+    await confirm(card);
+    expect(await openedChat()).toBe(id("chat-replaced"));
+    await admin.query(`UPDATE ${TURNS} SET superseded_at = now() WHERE run_id IS NOT NULL`);
+    expect(cardsOf(id("chat-replaced"))).toEqual([]);
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("passes over a newer chat whose card has a version that the chat cannot show", async () => {
+    const card = mint("other-version");
+    await chat(id("chat-shows-it"), { minutesOld: 1 });
+    await savedCard(id("chat-shows-it"), card.token);
+    await chat(id("chat-cannot-show-it"));
+    await savedMessage(id("chat-cannot-show-it"), 1, {
+      id: "answered", role: "assistant", content: "", dataParts: [{ ...view(card.token), schemaVersion: 99 }],
+    });
+    await confirm(card);
+    expect(cardsOf(id("chat-cannot-show-it"))).toEqual([{ ...view(card.token), schemaVersion: 99 }]);
+    expect(await openedChat()).toBe(id("chat-shows-it"));
+  });
+
+  it.each([
+    ["beside the text", (ref: string) => ({ dataParts: [view(ref)] })],
+    ["at a call", (ref: string) => ({ parts: [{ kind: "tool_call", id: "call-1", name: "schedule_proposal_render", views: [view(ref)] }] })],
+  ])("passes over a newer chat that has the card only in the person's own message, %s", async (_name, place) => {
+    const card = mint("own-message");
+    await chat(id("chat-shows-it"), { minutesOld: 1 });
+    await savedCard(id("chat-shows-it"), card.token);
+    await chat(id("chat-own-message"));
+    await savedMessage(id("chat-own-message"), 1, { id: "asked-again", role: "user", content: "Again.", ...place(card.token) });
+    await savedCard(id("chat-own-message"), mint("another-card").token, 2);
+    await confirm(card);
+    expect(cardsOf(id("chat-own-message"))).toContainEqual(view(card.token));
+    expect(await openedChat()).toBe(id("chat-shows-it"));
+  });
+
+  it.each([
+    ["beside it is found", true],
+    ["at its call is not found", false],
+  ])("an answer that ended in an error: the card %s", async (_name, beside) => {
+    const card = mint("failed-answer");
+    const call = { kind: "tool_call", id: "call-1", name: "schedule_proposal_render" };
+    await chat(id("chat-failed-answer"));
+    await savedMessage(id("chat-failed-answer"), 1, {
+      id: "answered", role: "assistant", content: "", error: "The answer stopped.",
+      ...(beside ? { parts: [call], dataParts: [view(card.token)] } : { parts: [{ ...call, views: [view(card.token)] }] }),
+    });
+    await confirm(card);
+    expect(cardsOf(id("chat-failed-answer"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBe(beside ? id("chat-failed-answer") : null);
+  });
+
+  it.each([
+    ["person", { userId: "somebody-else" }],
+    ["organization", { orgId: "org-other" }],
+  ])("names no chat whose card was made for another %s", async (_name, other) => {
+    const card = mint("made-for");
+    const foreign = mint("made-for", other);
+    expect(foreign.consumeKey).toBe(card.consumeKey);
+    await chat(id("chat-foreign-card"));
+    await savedCard(id("chat-foreign-card"), foreign.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-foreign-card"))).toEqual([view(foreign.token)]);
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("names no chat of another person", async () => {
+    const card = mint("shared");
+    await chat(id("chat-shared"), { owner: "somebody-else" });
+    await serverCard(id("chat-shared"), card.token);
+    await confirm(card);
+    expect(cardsOf(id("chat-shared"))).toEqual([view(card.token)]);
+    expect(await openedChat()).toBeNull();
+  });
+
+  it("rebuilds only the person's chats with a schedule card, newest first, up to the first hit", async () => {
+    const card = mint("among-many");
+    await chat(id("chat-hit"), { minutesOld: 10 });
+    await savedCard(id("chat-hit"), card.token);
+    for (const n of [1, 2, 3]) {
+      await chat(id(`chat-newer-${n}`), { minutesOld: n });
+      await serverCard(id(`chat-newer-${n}`), mint(`other-${n}`).token);
+      await chat(id(`chat-older-${n}`), { minutesOld: 10 + n });
+      await savedCard(id(`chat-older-${n}`), card.token);
+      await chat(id(`chat-without-card-${n}`));
+      await savedMessage(id(`chat-without-card-${n}`), 1, {
+        id: "answered", role: "assistant", content: "A trigger schedule proposal, or trigger_schedule_proposal.",
+      });
+      await chat(id(`chat-of-another-${n}`), { owner: "somebody-else" });
+      await serverCard(id(`chat-of-another-${n}`), card.token);
+    }
+    await confirm(card);
+
+    vi.mocked(runPostgresQueriesSync).mockClear();
+    expect(await openedChat()).toBe(id("chat-hit"));
+    expect(rebuilt()).toEqual([id("chat-newer-1"), id("chat-newer-2"), id("chat-newer-3"), id("chat-hit")]);
   });
 });

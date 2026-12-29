@@ -271,6 +271,34 @@ describe("flag ON + session + EXECUTOR — tool + cue delivered together (S2)", 
   });
 });
 
+describe("flag ON + session + EXECUTOR + a step's tool list (cinatra#6457)", () => {
+  const calls = async (stepToolPolicy: { kind: "declared"; tools: string[] } | { kind: "undeclared" }) => {
+    enablePlane();
+    const common = { provider: "openai" as const, system: "SYS", actorContext: ctx, executionSession: session, executionExecutor: makeExecutor(), stepToolPolicy };
+    const seen: Array<{ tools?: LlmTool[]; system?: string; maxSteps?: number }> = [];
+    await generate({ ...common, prompt: "hi" });
+    seen.push(_capturedGenerate!);
+    await runDeterministicLlmTask({ ...common, user: "hi" });
+    seen.push(_capturedGenerate!);
+    await runSkillAwareDeterministicLlmTask({ ...common, injectedSkills: await emptyInjectedSkillSet(), user: "hi" });
+    seen.push(_capturedGenerate!);
+    await stream({ ...common, messages: [{ role: "user", content: "hi" }], ...noopStreamCallbacks });
+    seen.push(_capturedStream!);
+    return seen.map((c) => [hasSandboxTool(c.tools), cueLeaked(c.system), c.maxSteps]);
+  };
+
+  it("a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one", async () => {
+    for (const tools of [[], ["made_up_records_list"]]) {
+      for (const [tool, cue, steps] of await calls({ kind: "declared", tools })) expect([tool, cue, steps ?? 1]).toEqual([false, false, 1]);
+    }
+  });
+
+  // red-first-pin: a step without a list keeps the sandbox and its cue
+  it("a step without a list keeps the sandbox and its cue", async () => {
+    for (const [tool, cue] of await calls({ kind: "undeclared" })) expect([tool, cue]).toEqual([true, true]);
+  });
+});
+
 describe("flag ON + session + EXECUTOR + declared ENVIRONMENT — matrix (S3, cinatra#1708)", () => {
   const MOUNT = {
     imageRef: "cinatra-sandbox-l1:matrix-recipe",
