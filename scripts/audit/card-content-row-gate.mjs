@@ -14,10 +14,12 @@
  *     of a step that declares `publishes: true`, whose input takes the output `text` of a
  *     content read, straight or by steps that pass it on.
  *   - A STEP THAT PASSES IT ON: a template step or an extract step that takes that text and
- *     nothing else, so every input of it that an edge fills takes the output `text` of such
- *     a read, another output of a content read, or the output of a step that takes only
- *     these. What it puts out counts as the text of the item, whatever its template or query
- *     makes of it: neither is parsed. Of an input that several edges fill, one is enough.
+ *     nothing else: every input of it takes the output `text` of such a read, or the output
+ *     of another such step; beside these it may take another output of the read itself (the
+ *     address, the revision), and an input that no edge fills when it has a default and is no
+ *     context pick. What it puts out counts as the text of the item, whatever its template or
+ *     query makes of it: neither is parsed. Of an input that several edges fill, one with the
+ *     text is enough.
  *     Behind such a step a row of kind list is judged too.
  *   - THE READ: a passthrough step whose `data` is an object with the tool
  *     `artifact_content_read`, no `references`, and an `artifactId` that is one placeholder
@@ -46,8 +48,8 @@
  * all: a step whose `tool` is a template itself, whole or in part, or whose text is no JSON
  * object with these marks in it (one with `{% if %}`, one with a `}}` inside an expression,
  * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a value
- * that a step makes of the item's text together with something else, the title or the address
- * of the item from its record included; a text that goes into a sub-flow, where a step inside
+ * that a step makes of the item's text together with something else, the title
+ * of the item from its record, a context pick and the step's own earlier answer included; a text that goes into a sub-flow, where a step inside
  * shows it; a text the agent files as an item in the
  * same run (`artifact_materialize`, `contentFrom`); the record of an item
  * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
@@ -126,12 +128,14 @@ function addressInput({ data }) {
   return /^\{\{\s*(\w+)\s*\}\}$/.exec(data.input.artifactId.trim())?.[1];
 }
 
-/** What an edge carries: the text of an approved item; a text of an item this stage does not judge; an output of a content read beside the text. */
+/** What an edge carries: the text of an approved item; a text of an item this stage does not judge; another output of the read of an approved item. */
 const APPROVED = "approved text";
 const OTHER = "other text";
 const BESIDE = "beside the text";
 /** The steps that make a value of what they take and ask nobody. */
 const PASSES_ON = ["PluginTemplateNode", "PluginExtractNode"];
+/** The inputs into which the product puts what a person picked as context, by an edge that it adds itself (docker/wayflow/context_subflow_injection.py). */
+const CONTEXT_PICK = /^(?:c|.+C)ontextSlotBindings$/;
 
 /** The text and list rows a publishing step declares. */
 function rowsOf(step) {
@@ -167,17 +171,21 @@ export function judgeDocument(product, document) {
   const holdsOf = ({ source, output }, behind = []) => {
     if (reads.has(source)) {
       if (output === "text" && approvedReads.has(source)) return APPROVED;
-      return ["text", "contents"].includes(output) ? OTHER : BESIDE;
+      if (["text", "contents"].includes(output)) return OTHER;
+      return approvedReads.has(source) ? BESIDE : undefined;
     }
     const taken = edges.filter((edge) => edge.destination === source);
-    if (behind.includes(source) || taken.length === 0 || source.metadata?.cinatra?.publishes === true) return undefined;
-    const inputs = [...new Set(taken.map((edge) => edge.input))].map((input) => {
+    if (behind.includes(source) || source.metadata?.cinatra?.publishes === true) return undefined;
+    // An input that no edge fills is a constant when it has a default. Without one, or as a context pick, the product fills it.
+    const filled = new Set(taken.map((edge) => edge.input));
+    if ((source.inputs ?? []).some(({ title, default: constant }) => !filled.has(title) && (constant === undefined || CONTEXT_PICK.test(title)))) return undefined;
+    const inputs = [...filled].map((input) => {
       const ways = into(source, input).map((edge) => holdsOf(edge, [...behind, source]));
-      return [APPROVED, OTHER, BESIDE].find((what) => ways.includes(what));
+      return [APPROVED, OTHER].find((what) => ways.includes(what)) ?? (ways.every((way) => way === BESIDE) ? BESIDE : undefined);
     });
     if (inputs.includes(undefined)) return undefined;
     if (inputs.includes(OTHER)) return OTHER;
-    if (!inputs.includes(APPROVED)) return BESIDE;
+    if (!inputs.includes(APPROVED)) return undefined;
     return PASSES_ON.includes(source.component_type) ? APPROVED : OTHER;
   };
 

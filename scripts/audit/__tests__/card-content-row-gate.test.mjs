@@ -94,7 +94,7 @@ function ownEnds({ component_type: type, data, template, output_values, metadata
 }
 /**
  * A flow of `nodes`; each edge is "from.output > to.input". A step declares what it has of its own and what its edges use.
- * An input that a step names and no edge of the case fills gets a start value: no case differs by an input that is left empty.
+ * `unfilled` are inputs that a step declares and no edge fills. An input that a step names and no edge of the case fills gets a start value: no case differs by an input that is left empty.
  */
 function flow(nodes, given) {
   const filled = new Set(given.map((edge) => edge.split(" > ")[1]));
@@ -103,7 +103,8 @@ function flow(nodes, given) {
   const declared = (own, id, side) => [...new Set([...own, ...ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title)])].map((title) => ({ title, type: "string" }));
   const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")].map((step) => {
     const { inputs, outputs } = ownEnds(step);
-    return { ...step, inputs: declared(inputs, step.id, 1), outputs: declared(outputs, step.id, 0) };
+    const { unfilled = [], ...rest } = step;
+    return { ...rest, inputs: [...declared(inputs, step.id, 1), ...unfilled], outputs: declared(outputs, step.id, 0) };
   });
   return {
     agentspec_version: "26.1.0",
@@ -195,7 +196,8 @@ describe("a row that repeats the approved item", () => {
     ["the text with its own address and revision in one template", passed([mix], ["read.text > mix.text", "read.artifactId > mix.id", "read.representationRevisionId > mix.revision", "mix.output > send.body"])],
     ["the texts of two approved items in one template", passed([call("again", "artifact_content_read"), mix], ["check.artifactId > again.artifactId", "read.text > mix.text", "again.text > mix.more", "mix.output > send.body"])],
     ["the text as one of two ways into the template", passed([mix], ["start.note > mix.text", "read.text > mix.text", "mix.output > send.body"])],
-    ["the text by a step that also takes its own answer", passed([mix], ["read.text > mix.text", "mix.output > mix.text", "mix.output > send.body"])],
+    ["the text in a template with an input that only has a default", passed([{ ...mix, unfilled: [{ title: "note", type: "string", default: "" }] }], ["read.text > mix.text", "mix.output > send.body"])],
+    ["the text by a step that also takes its own answer in the same input", passed([mix], ["read.text > mix.text", "mix.output > mix.text", "mix.output > send.body"])],
     ["a list an extract step makes of the text", passed([title], ["read.text > title.text", "title.title > send.body"], TEXTS)],
     ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
     ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
@@ -236,6 +238,18 @@ describe("a row that does not repeat it", () => {
     }), saw],
     ["an extract step behind such a template", passed([mix, title], ["read.text > mix.text", "start.destination > mix.to", "mix.output > title.text", "title.title > send.body"]), saw],
     ["a template that takes the address of the item and not its text", passed([mix], ["read.artifactId > mix.text", "mix.output > send.body"]), saw],
+    ...[["a person", question, "id"], ["the record of the item", call("record", "artifacts_get", { artifactId: "{{ id }}" }), "id"], ["a model step", model(), "text"]].map(([who, step, input]) => [
+      `a template that takes the text and what ${who} answers to the address of the item`,
+      passed([step, mix], [`read.artifactId > ${step.id}.${input}`, "read.text > mix.text", `${step.id}.answer > mix.more`, "mix.output > send.body"]), saw,
+    ]),
+    ["a template that takes the text and the address of another item", passed([call("again", "artifact_content_read"), mix], ["start.id > again.artifactId", "read.text > mix.text", "again.artifactId > mix.more", "mix.output > send.body"]), saw],
+    ["a template that takes the text, and a start value or the address in one input", passed([mix], ["read.text > mix.text", "start.note > mix.more", "read.artifactId > mix.more", "mix.output > send.body"]), saw],
+    ...["contextSlotBindings", "voiceContextSlotBindings"].flatMap((name) => [{}, { default: "" }].map((beside) => [
+      `a template that takes the text and a context pick, ${name} ${JSON.stringify(beside)}`,
+      passed([{ ...mix, unfilled: [{ title: name, type: "string", ...beside }] }], ["read.text > mix.text", "mix.output > send.body"]), saw,
+    ])),
+    ["a template that takes the text and an input that nothing fills", passed([{ ...mix, unfilled: [{ title: "note", type: "string" }] }], ["read.text > mix.text", "mix.output > send.body"]), saw],
+    ["a template that takes the text and its own earlier answer in another input", passed([mix], ["read.text > mix.text", "mix.output > mix.before", "mix.output > send.body"]), saw],
     ["a template that takes only a start value", passed([mix], ["start.note > mix.text", "mix.output > send.body"]), saw],
     ["a template that takes nothing", passed([node("PluginTemplateNode", "mix", { template: "Draft" })], ["mix.output > send.body"]), saw],
     ["a step that takes only its own answer", passed([mix], ["mix.output > mix.text", "mix.output > send.body"]), saw],

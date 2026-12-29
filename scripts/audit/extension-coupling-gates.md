@@ -2567,9 +2567,11 @@ may only shrink.
     content read, straight or by steps that pass it on. Behind such a step a row of
     kind list is read too;
   - a step that passes it on: a template step or an extract step that takes that
-    text and nothing else. Every input of it that a data edge fills takes the text,
-    another output of a content read, or the output of a step that takes only these;
-    of an input that several edges fill, one is enough. What the step puts out
+    text and nothing else. Every input of it takes the text or the output of another
+    such step. Beside these it may take another output of the read itself (the
+    address, the revision), and an input that no edge fills when it has a default and
+    is no context pick. Of an input that several edges fill, one with the text is
+    enough. What the step puts out
     counts as the text of the item, whatever its template or query makes of it;
   - that read: a passthrough step whose `data` is an object with the tool
     `artifact_content_read`, no `references`, and an `artifactId` that is one
@@ -2603,7 +2605,8 @@ may only shrink.
   example one with `{% if %}`, one with a `}}` inside an expression, or one that is
   a single placeholder: it is no content read here, its row is not named, and
   a recorded item of it counts as gone. A value that a step
-  makes of the item's text together with something else. A text that goes into a
+  makes of the item's text together with something else, a context pick and its own
+  earlier answer included. A text that goes into a
   sub-flow, where a step inside shows it. A step that is written into the list `nodes` itself, where the product's
   own walk does not go. A text the agent files as an item in the same run, and
   the record of an
