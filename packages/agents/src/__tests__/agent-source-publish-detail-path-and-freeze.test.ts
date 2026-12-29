@@ -11,6 +11,8 @@
  * source write-file rescoping setup; the only additional mocks are the
  * publish-path dependencies (license, destination resolver, dev-extensions
  * override).
+ *
+ * red-first-pin: agent_source_publish — detailPath + freeze-on-publish wiring reads the caller's organization once, so a later failed read does not stop the publish
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -225,7 +227,7 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 import { resolvePublishDestination } from "@cinatra-ai/extensions/destination-resolver";
 import { updateAgentTemplateOrigin } from "../store";
-import { getAuthSession } from "@/lib/auth-session";
+import { getAuthSession, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { preflightAgentPublishClaim } from "../agent-template-identity";
 import { installAgentFromPackage } from "../install-from-package";
 
@@ -397,6 +399,27 @@ describe("agent_source_publish — detailPath + freeze-on-publish wiring", () =>
 
     expect(result.published).toBe(true);
     expect(result.namespaceFreezeWarning).toBe("identity-store down");
+  });
+
+  // Catches: reading the membership again after the gate, where a failed read escapes as an error.
+  it("reads the caller's organization once, so a later failed read does not stop the publish", async () => {
+    vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "u-admin", role: "admin" }, session: { activeOrganizationId: "org-session" } } as never);
+    vi.mocked(resolveOrgRoleForUser).mockResolvedValueOnce("member" as never).mockRejectedValueOnce(new Error("membership read failed"));
+    mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
+      packageName: `@cinatra/${TEST_SLUG}`,
+      packageVersion: "0.1.0",
+      registryUrl: "http://registry.test",
+      published: true,
+      alreadyPublished: false,
+    });
+    try {
+      const answer = await Promise.resolve(getSourcePublishHandler()(buildSourcePublishRequest())).catch((error: unknown) => ({ rejected: String(error) }));
+      expect(answer).toMatchObject({ published: true });
+      expect(vi.mocked(preflightAgentPublishClaim).mock.lastCall![0]).toMatchObject({ publisherOrgId: "org-session" });
+    } finally {
+      vi.mocked(getAuthSession).mockResolvedValue(null);
+      vi.mocked(resolveOrgRoleForUser).mockReset();
+    }
   });
 
   it("does NOT call markFirstPublishedIfCurrentScope when publish fails (neither published nor alreadyPublished)", async () => {

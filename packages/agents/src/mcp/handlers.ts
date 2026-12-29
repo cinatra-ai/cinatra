@@ -3775,7 +3775,12 @@ async function handleAgentBuilderGitPublish(
   //   - denial           → requireAccess emits decision:"denied"; we also emit an
   //                        explicit denial audit when the actor is neither admin
   //                        nor a release_manager (defense-in-depth + uniform
-  //                        attribution at this gate).
+  //                        attribution at this gate), or when the organization of
+  //                        the caller's session is refused.
+  // Read once: the gate, the claim preflight and the install use the same organization.
+  const publisherOrgId = await resolveOrgIdFromSession(
+    request.actor as { orgId?: string | null } | undefined,
+  ).catch(() => null);
   const isAdmin = await resolveIsPlatformAdminFromSession(
     request.actor as { platformRole?: string } | undefined,
 );
@@ -3798,8 +3803,21 @@ async function handleAgentBuilderGitPublish(
     // ("packageSlug is required.") still rejects the missing-slug case after
     // the auth gate has audited; the sentinel only feeds the authz resource ref.
     const gateResourceId = gatePackageSlug ?? "<unknown>";
-    const gateOrgId = await resolveOrgIdFromSession(gateActor).catch(() => null);
-    if (gateOrgId === null) return { error: "Active organization required." };
+    if (publisherOrgId === null) {
+      void logAuditEvent({
+        actorPrincipalId: gateActor?.userId,
+        actorPrincipalType: (gateActor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
+        authSource: (gateActor?.source as AuditEventInput["authSource"]) ?? "mcp",
+        resourceType: "marketplace_template",
+        resourceId: gatePackageSlug,
+        operation: "publish",
+        decision: "denied",
+        policyVersion: POLICY_VERSION,
+        metadata: { via: "session_organization", code: "forbidden" },
+      });
+      return { error: "Active organization required." };
+    }
+    const gateOrgId = publisherOrgId;
 
     if (isAdmin) {
       // Admin superset allow — audit the allowed authz decision explicitly
@@ -4066,11 +4084,10 @@ async function handleAgentBuilderGitPublish(
 
   // the publisher's identity, threaded through the install below so the upserted
   // agent_templates row carries creator_id + org_id and is visible in the caller's
-  // own org-scoped /agents list. cinatra#2675 — resolved HERE, before the registry
-  // write, so the preflight and the authoritative DB claim adjudicate the SAME
-  // claimant. Hoisting it is inert: the auth gate above already resolved this value.
-  const publisherActor = request.actor as { userId?: string; orgId?: string | null } | undefined;
-  const publisherOrgId = await resolveOrgIdFromSession(publisherActor);
+  // own org-scoped /agents list. cinatra#2675 — the organization is the one the auth
+  // gate above resolved, before the registry write, so the preflight and the
+  // authoritative DB claim adjudicate the SAME claimant.
+  const publisherActor = request.actor as { userId?: string } | undefined;
 
   // cinatra#2675 — the READ-ONLY claimability preflight. A name held by another
   // organization refuses HERE with NOTHING written to the registry; before this
