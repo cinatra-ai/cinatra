@@ -381,6 +381,32 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
         : { status: 403, contacts: [] });
     });
 
+  it("a list holds a server only while it is registered for the whole installation", async () => {
+    const { server, key } = await register(true, "organization", { allowedCatalogTools: null });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(OWNER);
+    const call = { userId: OWNER, organizationId: OWN };
+    expect(await findInList(server.id)).toMatchObject(directly(server, key));
+    expect(await compileFor(call)).toEqual([`${server.serverUrl} Bearer ${key}`]);
+    await inAnotherProcess(() => upsertExternalMcpServer({ ...server, scope: "user", userId: OWNER }));
+    expect(await findInList(server.id)).toBeNull();
+    expect(await compileFor(call)).toEqual([]);
+    // Its person still gets it by name.
+    expect(await nameServer(server.id)).toMatchObject(directly(server, key));
+  });
+
+  it("a server whose saved key cannot be read is left out", async () => {
+    const { server, connectionId, key } = await register(true, "organization", { allowedCatalogTools: null });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    signIn(MEMBER);
+    const call = { userId: MEMBER, organizationId: OWN };
+    expect(await nameServer(server.id)).toMatchObject(directly(server, key));
+    h.keys.delete(connectionId);
+    expect(await nameServer(server.id)).toBeNull();
+    expect(await findInList(server.id)).toBeNull();
+    expect(await compileFor(call)).toEqual([]);
+  });
+
   it("binds the key to the registration that was decided", async () => {
     const { server, key } = await register(true, "organization");
     onTestFinished(() => deleteExternalMcpServer(server.id));

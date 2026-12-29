@@ -160,7 +160,11 @@ async function listToolNamesFromServer(serverId: string, call: ConnectionCall): 
     deadline,
     "the decision on the use of the server",
   );
+  // The list that named the server can be older than its registration.
+  if (server.scope !== "global") throw new Error("it is not registered for the whole installation any more");
   const key = await withinDeadline(readKey(), deadline, "reading the key of the server");
+  // A server whose use was decided has a saved key.
+  if (!key) throw new Error("the saved key of the server could not be read");
 
   const transport = new StreamableHTTPClientTransport(new URL(server.serverUrl), {
     fetch: budgetedFetch(deadline),
@@ -171,7 +175,7 @@ async function listToolNamesFromServer(serverId: string, call: ConnectionCall): 
     // peer, 4 on a legacy one, instead of 1). Content-Type and Accept are the
     // SDK's to set; the pre-migration code's hand-set `Accept: application/json`
     // is exactly what a spec-conformant peer answers `406`.
-    ...(key ? { requestInit: { headers: { Authorization: `Bearer ${key}` } } } : {}),
+    requestInit: { headers: { Authorization: `Bearer ${key}` } },
   });
 
   const client = new Client(

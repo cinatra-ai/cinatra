@@ -1121,7 +1121,7 @@ export async function buildRegisteredExternalMcpServerTools(call?: ConnectionCal
   try {
     const askedBy = call ?? (await callOfActorFrame());
     const tools = await Promise.all(
-      listEnabledGlobalExternalMcpServers().map((row) => buildSingleExternalMcpTool(row.id, askedBy)),
+      listEnabledGlobalExternalMcpServers().map((row) => buildToolOfServer(row.id, askedBy, true)),
     );
     return tools.filter((tool) => tool !== null);
   } catch (err) {
@@ -1153,12 +1153,22 @@ async function callOfActorFrame(): Promise<ConnectionCall> {
  * the actor frame. The list this process holds only says which server is
  * meant. The address, the settings and the key are the ones that were decided on.
  *
- * Null when no server has the name, when its use is refused, or when it cannot
- * be offered to a provider: the agent then works without this one server.
+ * Null when no server has the name, when its use is refused, when its saved key
+ * cannot be read, or when it cannot be offered to a provider: the agent then works
+ * without this one server.
  */
-export async function buildSingleExternalMcpTool(
+export function buildSingleExternalMcpTool(
   idOrLabel: string,
   call?: ConnectionCall,
+): Promise<LlmMcpServerTool | null> {
+  return buildToolOfServer(idOrLabel, call, false);
+}
+
+/** `forAll`: only when the server is still registered for the whole installation. */
+async function buildToolOfServer(
+  idOrLabel: string,
+  call: ConnectionCall | undefined,
+  forAll: boolean,
 ): Promise<LlmMcpServerTool | null> {
   try {
     const allRows = listExternalMcpServers();
@@ -1175,6 +1185,10 @@ export async function buildSingleExternalMcpTool(
     // or the agent gets a server that it did not name.
     if (!byId && server.label !== idOrLabel) {
       console.warn(`[external-mcp-registry] the server "${idOrLabel}" is left out: it has another name now`);
+      return null;
+    }
+    if (forAll && server.scope !== "global") {
+      console.warn(`[external-mcp-registry] ${server.label} is left out: it is not registered for the whole installation any more`);
       return null;
     }
     if (isPrivateUrl(server.serverUrl)) {
@@ -1196,7 +1210,12 @@ export async function buildSingleExternalMcpTool(
     }
 
     // The proxy route decides each call again and adds the key itself.
-    const key = usesProxyRoute(server) ? null : await readKey();
+    const throughProxy = usesProxyRoute(server);
+    const key = throughProxy ? null : await readKey();
+    if (!throughProxy && !key) {
+      console.warn(`[external-mcp-registry] ${server.label} is left out: its saved key could not be read`);
+      return null;
+    }
 
     return {
       type: "mcp",

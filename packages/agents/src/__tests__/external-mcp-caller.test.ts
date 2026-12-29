@@ -103,7 +103,7 @@ beforeEach(() => {
   clientIndex = 0;
   script = [];
   listEnabledGlobalExternalMcpServers.mockReset().mockReturnValue([]);
-  readKey.mockReset().mockResolvedValue(null);
+  readKey.mockReset().mockResolvedValue("tok-of-the-server");
   // Everybody may use every listed server, unless a test says otherwise.
   decideExternalMcpServerUse.mockReset().mockImplementation(async (id: string) => ({
     server: (listEnabledGlobalExternalMcpServers() as Array<{ id: string }>).find((listed) => listed.id === id),
@@ -186,16 +186,31 @@ describe("credential wiring", () => {
     expect(options.authProvider).toBeUndefined();
   });
 
-  it("omits requestInit entirely when the row has no bearer", async () => {
-    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    readKey.mockResolvedValue(null);
-    script = [{ tools: [] }];
+  it.each([null, ""])("leaves out a server whose saved key is read as %j, and goes on with the next", async (key) => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
+    readKey.mockResolvedValueOnce(key);
+    script = [{ tools: [{ name: "beta" }] }];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames(CALL);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
 
-    const options = transportCtorCalls[0][1] as { requestInit?: unknown };
-    expect(options.requestInit).toBeUndefined();
+    expect(transportCtorCalls.map(([url]) => url.href)).toEqual(["https://peer-b.example/mcp"]);
+    expect(log.mock.calls).toEqual([["[external-mcp-caller] skipping Peer A: the saved key of the server could not be read"]]);
+  });
+
+  it.each(["user", "org"])("leaves out a server that is registered for %s by the time it is decided on", async (scope) => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
+    decideExternalMcpServerUse.mockResolvedValueOnce({ server: { ...row("a", "Peer A"), scope }, readKey });
+    script = [{ tools: [{ name: "beta" }] }];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const { fetchExternalMcpToolNames } = await load();
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
+
+    expect(transportCtorCalls.map(([url]) => url.href)).toEqual(["https://peer-b.example/mcp"]);
+    expect(readKey).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls).toEqual([["[external-mcp-caller] skipping Peer A: it is not registered for the whole installation any more"]]);
   });
 
   it("decides each server for the person and the organization of the call", async () => {
