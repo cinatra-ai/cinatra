@@ -434,8 +434,11 @@ describe("the in-process road to the image's copy", () => {
     imageRecords();
     await loadStaticBundleExtensions();
     const { dispatchTarget } = plannedNow(OUTWARD);
-    expect(dispatchTarget).toMatchObject({ kind: "extension-default", version: VERSION,
-      loadedIdentity: registered().loadedIdentity });
+    expect(dispatchTarget).toMatchObject({ kind: "extension-default", version: VERSION });
+    // The outward check accepts the planned identity, and it is the registration's own object, not an equal copy.
+    const planned = (dispatchTarget as { loadedIdentity?: unknown }).loadedIdentity;
+    expect(planned).toBe(registered().loadedIdentity);
+    expect(assertOutwardActionLoadedIdentity(planned)).toBe(planned);
     await dispatchAuthorizedExtensionPrimitive(dispatchTarget!, {});
     expect(ran).toEqual(["bundled"]);
     // Replaced by a reactivation: the registration that was planned never runs.
@@ -604,8 +607,11 @@ describe("a runtime lifecycle event of the package ends the identity of the imag
     imageRecords();
     await loadStaticBundleExtensions();
     const call = await plannedCall();
+    let reactivated: unknown;
     await installThrough("2.0.0", { ...passes,
-      bootstrap: (async () => { await reactivateBundledFallbackInProcess(PACKAGE); }) as never });
+      bootstrap: (async () => { reactivated = await reactivateBundledFallbackInProcess(PACKAGE); }) as never });
+    // Without a reactivation that succeeded there is no overlap: the install attempt alone would refuse.
+    expect(reactivated).toEqual({ ok: true });
     await expectBundledRefused(call);
   });
 
