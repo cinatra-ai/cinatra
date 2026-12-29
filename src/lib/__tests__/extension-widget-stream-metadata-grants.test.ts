@@ -32,7 +32,7 @@ import {
 } from "@/lib/extension-capability-ownership-grants";
 
 const PKG = "@example/wordpress-mcp-connector";
-const OTHER = "@cinatra-ai/squatter-connector";
+const OTHER = "@example/squatter-connector";
 const SLUG = "wordpress-runtime-editor";
 const TOKEN_KEY = "wordpress_widget_auth";
 const BUILD_SLUG = "wordpress-content-editor"; // simulated build-time map entry
