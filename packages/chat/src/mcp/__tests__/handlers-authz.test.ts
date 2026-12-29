@@ -32,18 +32,15 @@ vi.mock("../actor-context", () => ({
   }),
 }));
 
-vi.mock("@/lib/assistant-mention-answer", () => ({
+vi.mock("@/lib/assistant-thread-store", () => ({
+  reconstructThreadPayload: () => h.thread,
+  scanPendingMentionsForAssistant: () => h.pending,
   answerWaitingMention: async (answer: Record<string, unknown>) => {
     h.meanwhile?.();
     if (h.meanwhile) return false;
     h.answers.push(answer);
     return true;
   },
-}));
-
-vi.mock("@/lib/assistant-thread-store", () => ({
-  reconstructThreadPayload: () => h.thread,
-  scanPendingMentionsForAssistant: () => h.pending,
 }));
 
 import { createChatPrimitiveHandlers } from "../handlers";

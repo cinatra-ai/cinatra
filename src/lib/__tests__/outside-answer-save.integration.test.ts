@@ -18,7 +18,6 @@ type Thread = { id: string; messages: Message[] } & Record<string, unknown>;
 let admin: Client;
 let store: typeof import("@/lib/assistant-thread-store");
 let inheritance: typeof import("@/lib/project-inheritance");
-let mention: typeof import("@/lib/assistant-mention-answer");
 let other: Client;
 
 beforeAll(async () => {
@@ -34,7 +33,6 @@ beforeAll(async () => {
   (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
   store = await import("@/lib/assistant-thread-store");
   inheritance = await import("@/lib/project-inheritance");
-  mention = await import("@/lib/assistant-mention-answer");
 }, 60_000);
 
 afterAll(async () => {
@@ -64,7 +62,7 @@ function chat(id: string, messages: Message[], over: Record<string, unknown> = {
 }
 
 const answerNow = (threadId: string, text: string, assistantUserId = OTHER) =>
-  mention.answerWaitingMention({ threadId, messageId: "u1", assistantUserId, text, orgId: null });
+  store.answerWaitingMention({ threadId, messageId: "u1", assistantUserId, text, orgId: null });
 
 /** Waits until this many calls wait for a lock in the schema of the suite. */
 async function untilWaiting(count: number): Promise<void> {
@@ -198,7 +196,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   ])("stores no answer for %s", async (name, messageId, assistantUserId, mentionState) => {
     const before = [{ id: "u1", role: "user", content: "what is new?", ...(mentionState ? { mentionState } : {}) }];
     await save(chat(name, before));
-    expect(await mention.answerWaitingMention({ threadId: name, messageId, assistantUserId, text: "late", orgId: null })).toBe(false);
+    expect(await store.answerWaitingMention({ threadId: name, messageId, assistantUserId, text: "late", orgId: null })).toBe(false);
     expect(stored(name)).toMatchObject({ messages: before, updatedAt: "2026-01-01T00:00:00.000Z" });
     expect(stored(name).taggedAssistantUserIds ?? []).toEqual([]);
   });
@@ -332,7 +330,7 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       await admin.query(q.text, q.values);
     }
     const started = Date.now();
-    expect(await mention.answerWaitingMention({ threadId: name, messageId: "u1", assistantUserId: OTHER, text: "one", orgId: "org-of-the-call" })).toBe(true);
+    expect(await store.answerWaitingMention({ threadId: name, messageId: "u1", assistantUserId: OTHER, text: "one", orgId: "org-of-the-call" })).toBe(true);
     const { rows } = await admin.query(`SELECT org_id, updated_at FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [name]);
     expect(rows[0].org_id).toBe(expected);
     expect(rows[0].updated_at.getTime()).toBeGreaterThan(started - 60_000);

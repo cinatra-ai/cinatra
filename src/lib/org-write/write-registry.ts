@@ -1468,7 +1468,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
-    module: "src/lib/assistant-mention-answer.ts",
+    module: "src/lib/assistant-thread-store.ts",
     exportName: "answerWaitingMention",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (the answer is keyed by thread id and the waiting mark of its message)",

@@ -16,8 +16,8 @@ import "server-only";
 // the AUTHORITATIVE structured store (never the legacy chat_threads table):
 //   - chat_mentions_poll  → scanPendingMentionsForAssistant
 //   - chat_mention_reply  → reconstructThreadPayload + answerWaitingMention
-import { answerWaitingMention } from "@/lib/assistant-mention-answer";
 import {
+  answerWaitingMention,
   reconstructThreadPayload,
   scanPendingMentionsForAssistant,
 } from "@/lib/assistant-thread-store";

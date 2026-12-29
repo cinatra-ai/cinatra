@@ -181,7 +181,6 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/assistant-thread-store.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
-    "src/lib/assistant-mention-answer.ts",
   ];
 
   it("segmenter coverage guard: no store module uses a grouped `export {}` list or `export default` (either would bypass the export-form scan — extend the segmenter before introducing one)", () => {
@@ -222,15 +221,14 @@ describe("newly registered stores — writer-set lockstep", () => {
       // Deliberately re-pinned.
       // cinatra#2815 S3: the set-once assignment-scope freeze adds the eleventh.
       // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
-      "src/lib/assistant-thread-store.ts": 12,
+      // 12 -> 16 (cinatra#7877): the numbers of older messages; then the mark, the
+      // conversation and the answer of an outside assistant, in one statement.
+      "src/lib/assistant-thread-store.ts": 16,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7877: the numbers of older messages; then the mark, the conversation and the
-      // answer, in one statement.
-      "src/lib/assistant-mention-answer.ts": 4,
     });
   });
 
@@ -321,6 +319,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       .map((s) => s.name)
       .sort();
     expect(detected).toEqual([
+      // cinatra#7877: the answer of an outside assistant.
+      "answerWaitingMention",
       "appendAssistantTurn",
       "bindAssistantThread",
       // cinatra#2650 — the creation-seam container bind (registered below).
@@ -336,15 +336,6 @@ describe("newly registered stores — writer-set lockstep", () => {
       "updateAssistantTurn",
     ]);
     expect(registryWriters("src/lib/assistant-thread-store.ts")).toEqual(detected);
-  });
-
-  it("assistant-mention-answer: the answer is its module's only DML export and stays registered", () => {
-    // red-first-expect: ENOENT: no such file or directory
-    const detected = exportedSegments("src/lib/assistant-mention-answer.ts")
-      .filter((s) => RAW_VERBS.test(s.body))
-      .map((s) => s.name);
-    expect(detected).toEqual(["answerWaitingMention"]);
-    expect(registryWriters("src/lib/assistant-mention-answer.ts")).toEqual(detected);
   });
 
   it("assistant-turn-supersede: the tombstone builder is its module's only DML export and stays registered", () => {
