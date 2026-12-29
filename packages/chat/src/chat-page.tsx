@@ -1153,7 +1153,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         canSubmitEmpty={hasActiveEmbed}
         onSubmit={(value) => void sendMessage(value)}
         submitAriaLabel={hasActiveEmbed ? "Save form" : "Send message"}
-        onStop={() => stopAnswers(activeThreadId, streams.abortAll())}
+        onStop={() => stopAnswers(activeThreadId, streams.abortAll(), (update) => setMessages(activeThreadId, update))}
         onAttachmentsSelected={handleAttachmentsSelected}
         autosave={autosaveProp}
         remoteChat={remoteChat}

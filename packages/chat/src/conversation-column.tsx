@@ -1068,8 +1068,8 @@ export function useConversationColumnTurns({
     // NOT a reset: stopping does not leave the thread, so each aborted turn is
     // ended by its own drive into the ledger and stays nameable — which is the
     // whole point of stopping one.
-    stopAnswers(threadId, turnStreams.abortAll(), transport);
-  }, [threadId, transport, turnStreams]);
+    stopAnswers(threadId, turnStreams.abortAll(), (update) => writeMessages(update(listRef.current)), transport);
+  }, [threadId, transport, turnStreams, writeMessages]);
 
   // Abort every in-flight turn when the column goes away (codex round 2). The
   // embed used to hold its own controller and abort it when the bridge tore

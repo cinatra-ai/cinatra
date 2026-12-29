@@ -12,9 +12,13 @@ const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => {
   return { status: reply } as Response;
 });
 
-async function stop(...args: Parameters<typeof stopAnswers>): Promise<number> {
+type Messages = Parameters<Parameters<Parameters<typeof stopAnswers>[2]>[0]>[0];
+/** The messages of the page. */
+let page: Messages;
+
+async function stop(threadId: string | null, messageIds: string[], transport?: Parameters<typeof stopAnswers>[3]): Promise<number> {
   expect(stopAnswers, "the request exists").toBeTypeOf("function");
-  stopAnswers(...args);
+  stopAnswers(threadId, messageIds, (update) => { page = update(page); }, transport);
   await vi.advanceTimersByTimeAsync(60_000);
   return fetchStub.mock.calls.length;
 }
@@ -25,6 +29,7 @@ describe("the request behind Stop", () => {
     vi.stubGlobal("fetch", fetchStub);
     fetchStub.mockClear();
     replies.length = 0;
+    page = ["m-1", "m-2"].map((id) => ({ id, role: "assistant", content: `Half of ${id}` }));
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -51,17 +56,35 @@ describe("the request behind Stop", () => {
   it("asks again after a failure, but not after a clear no", async () => {
     replies.push("no connection", 503, 204);
     expect(await stop("t-1", ["m-2"])).toBe(3);
-    for (const no of [400, 401, 404]) {
+    for (const no of [400, 404]) {
       fetchStub.mockClear();
       replies.push(no);
       expect(await stop("t-1", ["m-2"]), String(no)).toBe(1);
     }
+    expect(page.some(({ error }) => error)).toBe(false);
+  });
+
+  it("asks again when its keys have just ended, and after the third time the answer says that it goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    replies.push(401, 401, 204);
+    expect(await stop("t-1", ["m-2"])).toBe(3);
+    expect(page.some(({ error }) => error)).toBe(false);
+    fetchStub.mockClear();
+    replies.push(401, 503, 401, 401);
+    expect(await stop("t-1", ["m-2"])).toBe(4);
+    expect(page).toEqual([
+      { id: "m-1", role: "assistant", content: "Half of m-1" },
+      { id: "m-2", role: "assistant", content: "Half of m-2", error: "The answer could not be stopped. Reload the page and try again." },
+    ]);
   });
 
   it("asks again when a try gets no reply", async () => {
     replies.push("no reply", 204);
     expect(await stop("t-1", ["m-2"])).toBe(1);
-    await vi.advanceTimersByTimeAsync(1_000);
+    // The server itself can need 71 s.
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(fetchStub).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(fetchStub).toHaveBeenCalledTimes(2);
   });
 
@@ -70,6 +93,7 @@ describe("the request behind Stop", () => {
     replies.push(...Array<number>(40).fill(503));
     expect(await stop("t-1", ["m-2"])).toBe(30);
     expect(said).toHaveBeenCalledOnce();
+    expect(page.map(({ error }) => Boolean(error))).toEqual([false, true]);
     fetchStub.mockClear();
     expect(await stop(null, ["m-2"])).toBe(0);
   });
