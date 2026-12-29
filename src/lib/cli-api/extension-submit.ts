@@ -10,10 +10,15 @@ import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submi
 /** Stable code the CLI keys on when the instance holds no marketplace login. */
 export const MARKETPLACE_LOGIN_MISSING_CODE = "marketplace-login-missing";
 
-/** The marketplace's cap on a package tarball; the route's 413 names it. */
-export const MAX_SUBMIT_PACKAGE_BYTES = 50 * 1024 * 1024;
+/**
+ * A copy of the marketplace's limit for a package tarball, named by the route's
+ * 413. Change it here when it changes there.
+ */
+export const MAX_SUBMIT_PACKAGE_BYTES = 16 * 1024 * 1024;
 
-// Above the package cap: base64 adds a third, plus the other JSON fields.
+// The body carries the package in base64 (a third larger) and the other JSON
+// fields. This limit is set on its own, well above the base64 size of a
+// package at the package limit.
 export const MAX_SUBMIT_BODY_BYTES = 72 * 1024 * 1024;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;

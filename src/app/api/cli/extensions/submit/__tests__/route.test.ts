@@ -144,7 +144,7 @@ describe("POST /api/cli/extensions/submit", () => {
     it("names the package limit for a stated length one byte above the body limit", async () => {
       const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES + 1));
       expect(res.status).toBe(413);
-      expect(await res.json()).toEqual({ error: "The package is larger than the 50 MB limit." });
+      expect(await res.json()).toEqual({ error: "The package is larger than the 16 MB limit." });
       expect(stub.calls).toEqual([]);
     });
 
