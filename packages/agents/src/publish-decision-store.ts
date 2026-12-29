@@ -39,6 +39,10 @@ import { sendFenceLost, SendFenceLostError, sendFenceHolds } from "./run-send-fe
  *  when the run row is gone. Exported so every reader of a run's decisions judges the attempt by this one predicate. */
 export const CURRENT_ATTEMPT = sql<boolean>`coalesce(coalesce(${agentRunPublishDecisions.runGeneration}, (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId})) = (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId}), false)`;
 
+/** The generation of the run a decision belongs to, read in the same statement as CURRENT_ATTEMPT: the attempt of a
+ *  current decision, also of one that has no generation of its own. */
+export const ATTEMPT_GENERATION = sql<number>`(select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId})`;
+
 export const PUBLISH_DECISION_STATUSES = ["parked", "released", "declined", "expired", "run_ended"] as const;
 export type PublishDecisionStatus = (typeof PUBLISH_DECISION_STATUSES)[number];
 export type PublishDecisionOutcome = Exclude<PublishDecisionStatus, "parked">;

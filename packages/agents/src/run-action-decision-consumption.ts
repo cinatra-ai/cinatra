@@ -55,7 +55,7 @@
 // node already used is refused, unless the application recorded that it refused the
 // earlier call before the handler ran (cinatra#7272).
 // ---------------------------------------------------------------------------
-import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { OUTWARD_BELONGS_TO_ARGUMENT } from "@cinatra-ai/mcp-server/capability-plan";
@@ -73,7 +73,7 @@ import {
   agentRuns,
   artifactReviewActionConsumptions,
 } from "./schema";
-import { CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
+import { ATTEMPT_GENERATION, CURRENT_ATTEMPT, decisionRevisionsCurrent, decodeStoredPublishDecision, lockDecisionArtifacts, publishDecisionItemsShown, publishRowItemsRecorded, publishRowItemsShown, type PublishDecisionRow } from "./publish-decision-store";
 import { cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -1008,12 +1008,14 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   if (!fieldValid(orgId) || !fieldValid(runId)) return refuse("run_decision_not_released");
   if (!fieldValid(stepId)) return refuse("run_decision_step_invalid");
   const d = agentRunPublishDecisions;
-  const [stored] = await executor.select().from(d)
+  const [stored] = await executor.select({ ...getTableColumns(d), attemptGeneration: ATTEMPT_GENERATION }).from(d)
     .where(and(eq(d.runId, runId), eq(d.nodeId, stepId), eq(d.status, "released"), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
   if (!stored) return refuse("run_decision_not_released");
   const decision = decodeStoredPublishDecision(stored);
+  // A current release may have no generation of its own. It then belongs to the run's current one, as in the call check.
+  const generation = decision.runGeneration ?? stored.attemptGeneration;
   if (decision.runId !== runId || decision.status !== "released" ||
       (decision.orgId !== null && decision.orgId !== orgId)) {
     return refuse("run_decision_not_released");
@@ -1027,7 +1029,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
   for (const rowInput of drawn) {
     const shown = await publishRowItemsRecorded({ run: { id: runId, orgId }, decision, declared, input: rowInput,
       executor: executor as Parameters<typeof publishRowItemsRecorded>[0]["executor"],
-      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation: decision.runGeneration, executor,
+      elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId, orgId, generation, executor,
         requiredReview: decision.releaseBasis ?? "earlier_reviews",
         items: { releaser: decision.decidedBy, card: async () => ({ declared, surfacedValues: surfaced }) } }) });
     if (!shown.shown) continue;
@@ -1047,8 +1049,7 @@ export async function readRunDecisionItemsUsed(input: { orgId: string; runId: st
     if (typeof row.gateId === "string" && row.consumedAt instanceof Date) usedAt.set(row.gateId, row.consumedAt);
   }
   // An item used before the retry is refused under this release, so it reads as used, at that earlier time.
-  const earlier = await itemsUsedBeforeRetry(executor, { orgId, runId, nodeId: decision.nodeId,
-    runGeneration: decision.runGeneration ?? 0 });
+  const earlier = await itemsUsedBeforeRetry(executor, { orgId, runId, nodeId: decision.nodeId, runGeneration: generation });
   return Object.freeze({
     decisionUsedWhole: usedAt.has(wholeKey),
     items: Object.freeze(items.map(({ artifactId, representationRevisionId, key }) => {

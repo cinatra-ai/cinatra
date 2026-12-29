@@ -1273,6 +1273,13 @@ describe("the values a bound outward call takes from the released decision (cina
         });
       });
 
+      it("refuses the item under a release after the retry that has no generation", async () => {
+        await consume(itemInput());
+        const again = retry();
+        releases().at(-1)!.runGeneration = null;
+        expect(await codeOf(itemInput(again))).toBe(USED);
+      });
+
       it("refuses an item used two retries ago", async () => {
         await consume(itemInput());
         await consume(itemInput({ ...retry(), subject: ITEMS[0] }));
@@ -1356,12 +1363,18 @@ describe("the values a bound outward call takes from the released decision (cina
       });
 
       it.each([
-        { name: "answers", handler: () => ({ sent: true }) },
-        { name: "answers with an error", handler: () => ({ isError: true, content: [{ type: "text", text: "no answer" }] }) },
-        { name: "throws", handler: () => { throw new Error("connection lost"); } },
-        { name: "gives an answer that cannot be written down", handler: () => ({ toJSON() { throw new Error("unreadable"); } }) },
-      ])("keeps the item used when the handler $name", async ({ handler }) => {
-        await send(handler).catch(() => null);
+        { name: "answers", answer: () => ({ sent: true }), result: { structuredContent: { sent: true } } },
+        { name: "answers with an error", answer: () => ({ isError: true, content: [{ type: "text", text: "no answer" }] }),
+          result: { isError: true, content: [{ type: "text", text: "no answer" }] } },
+        { name: "throws", answer: () => { throw new Error("connection lost"); }, error: "connection lost" },
+        { name: "gives an answer that cannot be written down", answer: () => ({ toJSON() { throw new Error("unreadable"); } }),
+          error: "unreadable" },
+      ])("keeps the item used when the handler $name", async ({ answer, result, error }) => {
+        const handler = vi.fn(answer);
+        const sent = send(handler);
+        if (error) await expect(sent).rejects.toThrow(error);
+        else await expect(sent).resolves.toMatchObject(result!);
+        expect(handler).toHaveBeenCalledExactlyOnceWith(ITEM);
         expect(outcomes()).toEqual([null]);
         expect(await codeOf(itemInput(retry()))).toBe(USED);
       });

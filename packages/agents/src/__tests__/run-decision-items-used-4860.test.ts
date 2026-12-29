@@ -32,14 +32,15 @@ const isRevisionTable = (table: unknown) => {
 };
 
 /** The decision read: the run, the node, the released status and the current attempt, newest first, one row. */
-function decisionRead(where: unknown, order: unknown[] | null, limit: number): Row[] {
+function decisionRead(columns: Row | undefined, where: unknown, order: unknown[] | null, limit: number): Row[] {
   const asked = dialect.sqlToQuery(where as SQL);
   const [runId, nodeId] = asked.params as string[];
   // The releases of earlier attempts (cinatra#7272).
   const generation = asked.params[2] as unknown as number;
   if (asked.sql === dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId!), eq(agentRunPublishDecisions.nodeId,
     nodeId!), lt(agentRunPublishDecisions.runGeneration, generation))!).sql) {
-    return t.decisions.filter((r) => r.runId === runId && r.nodeId === nodeId && (r.runGeneration as number) < generation);
+    return t.decisions.filter((r) => r.runId === runId && r.nodeId === nodeId && r.runGeneration !== null &&
+      (r.runGeneration as number) < generation);
   }
   const known = dialect.sqlToQuery(and(eq(agentRunPublishDecisions.runId, runId!), eq(agentRunPublishDecisions.nodeId,
     nodeId!), eq(agentRunPublishDecisions.status, "released"), CURRENT_ATTEMPT)!);
@@ -57,7 +58,7 @@ function decisionRead(where: unknown, order: unknown[] | null, limit: number): R
       (r.runGeneration ?? run.resetGeneration) === run.resetGeneration)
     .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime())
     .slice(0, limit)
-    .map((r) => ({ ...r }));
+    .map((r) => ({ ...r, ...(columns && "attemptGeneration" in columns ? { attemptGeneration: run!.resetGeneration } : {}) }));
 }
 
 /** The consumption read: the run, the organization and the asked keys. */
@@ -85,7 +86,7 @@ function revisionRead(where: unknown): Row[] {
 }
 
 const reader = {
-  select: () => ({
+  select: (columns?: Row) => ({
     from: (table: unknown) => {
       let where: unknown = null; let order: unknown[] | null = null; let limit = Infinity;
       const chain = {
@@ -94,7 +95,7 @@ const reader = {
         limit: (n: number) => { limit = n; return chain; },
         then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => {
           try {
-            if (table === agentRunPublishDecisions) return resolve(decisionRead(where, order, limit));
+            if (table === agentRunPublishDecisions) return resolve(decisionRead(columns, where, order, limit));
             if (table === artifactReviewActionConsumptions) return resolve(consumptionRead(where));
             if (isRevisionTable(table)) return resolve(revisionRead(where));
             throw Error("the read asked a table it does not need");
@@ -214,9 +215,10 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
     expect(await refusal()).toBe("run_decision_not_released");
   });
 
-  it("answers an item used before the retry as used, at that time, and not one refused before its handler ran (cinatra#7272)", async () => {
+  // A release with no generation belongs to the run's current attempt, as the call that uses it reads it.
+  it.each([1, null])("answers an item used before the retry as used, at that time, and not one refused before its handler ran (cinatra#7272), release of generation %s", async (runGeneration) => {
     t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
-    t.decisions = [decisionRow(), decisionRow({ id: "decision-2", runGeneration: 1, createdAt: new Date("2026-12-01T10:00:00Z") })];
+    t.decisions = [decisionRow(), decisionRow({ id: "decision-2", runGeneration, createdAt: new Date("2026-12-01T10:00:00Z") })];
     const named = (decisionId: string, item: (typeof ITEMS)[number], at: string, outcome: string | null) =>
       used(itemKey(decisionId, item), at, { outcome, toolIdentity: { toolName: "example_send", subject: item, perItem: true } });
     t.consumptions = [named("decision-1", ITEMS[0]!, "2026-12-01T09:00:00Z", null),
@@ -227,6 +229,20 @@ describe("which items of the run's released decision were used (cinatra#4860)", 
       { ...ITEMS[1], used: false },
       { ...ITEMS[2], used: true, usedAt: "2026-12-01T11:00:00.000Z" },
     ] });
+  });
+
+  it.each([1, null])("asks for the reviews of the run's current attempt when the run did not make an item, release of generation %s", async (runGeneration) => {
+    t.runs = [{ id: "run-1", orgId: "org-1", resetGeneration: 1 }];
+    t.decisions = [decisionRow({ runGeneration })];
+    t.revisions = [];
+    const hasPendingProducedReview = vi.fn(async () => true);
+    vi.stubGlobal("__cinatraArtifactReviewGateSeam", { listReviews: vi.fn(), hasPendingProducedReview });
+    try {
+      expect(await readUsed()).toEqual({ decisionUsedWhole: false, items: [] });
+      expect(hasPendingProducedReview).toHaveBeenCalledWith({ orgId: "org-1", runId: "run-1", generation: 1 }, reader);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("answers no field beyond the four named, and no item of a row the card could not show", async () => {

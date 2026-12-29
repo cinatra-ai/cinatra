@@ -1070,7 +1070,7 @@ export const agentRunPublishDecisions = cinatraSchema.table("agent_run_publish_d
   declaredRows:   text("declared_rows"),
   // The run's reset_generation at the park (core__0133): the decision belongs to the run's current attempt only while
   // this equals agent_runs.reset_generation. -1 = an attempt already ended (a park of a run not held at a gate, or a
-  // legacy row the migration found stale); null = a row written by code older than the column, read as generation 0.
+  // legacy row the migration found stale); null = a row written by code older than the column, read as the run's current attempt.
   runGeneration:  integer("run_generation"),
   // The run's pause_generation at which the Allow released this decision (core__0134), written in the releasing UPDATE.
   // A run still pending_approval at this generation waits at the very pause released here; any other generation means
