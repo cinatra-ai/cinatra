@@ -337,6 +337,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
+    "secrets.key-in-package",
   ],
 });
 
@@ -344,6 +345,7 @@ export const RULE_DAYS = Object.freeze({
 export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
+  secret: "secrets.key-in-package",
 });
 
 // ---------------------------------------------------------------------------
@@ -5172,13 +5174,17 @@ export function isEnvFile(path) {
   return !/[\r\n\u2028\u2029]/.test(path.slice(start + 5));
 }
 
+/** A test file, by the recorded rule: a code file named `*.test.*` or `*.spec.*`, and a `__tests__` folder. */
+export const TEST_CODE_FILE_RE = /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/;
+export const TESTS_FOLDER_RE = /(^|\/)__tests__(\/|$)/;
+
 const FORBIDDEN_PACK_PATTERNS = [
   { re: { test: isEnvFile }, label: "an env file" },
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
-  { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
+  { re: TEST_CODE_FILE_RE, label: "a test file" },
+  { re: TESTS_FOLDER_RE, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
   { re: /(^|\/)\.planning(\/|$)/, label: "a .planning working file" },
