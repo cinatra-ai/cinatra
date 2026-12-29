@@ -381,7 +381,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
       // loop's system dispatch authority, handed in. It mints no authority.
       "packages/agents/src/run-dead-sender-sweep.ts",
-      "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
       "src/lib/agent-run-enqueue.ts",

@@ -63,7 +63,7 @@ import {
 } from "@/lib/connection-credential-resolver";
 
 const ACTOR = { principalId: "u1", organizationId: "org1" } as never;
-const PKG = "@cinatra-ai/apollo-connector";
+const PKG = "@example/contact-source-connector";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -82,7 +82,7 @@ describe.each([
       runConnectorPreflight({ [PKG]: { range: "*", requirement: "required" } }, ACTOR, "use"),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/cinatra-ai/apollo-connector/setup",
+      settingsHref: "/connectors/example/contact-source-connector/setup",
       reason,
     });
   });
