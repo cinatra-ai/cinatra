@@ -13,9 +13,13 @@ import {
   isPlatformAdmin,
 } from "@/lib/auth-session";
 import { canDo } from "@/lib/authz/enforce";
-import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
+import {
+  authorizeThreadForTurn,
+  evaluateChatThreadAccess,
+  homeOfChat,
+  ownAssistantPackageOfChat,
+} from "@/lib/chat-thread-access";
 import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
-import { authorizeThreadForTurn, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   getAssistantThread,

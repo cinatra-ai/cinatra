@@ -24,10 +24,10 @@ function thread(over: Partial<AssistantThread> = {}): AssistantThread {
 }
 
 describe("the assistant a conversation belongs to", () => {
-  let ownAssistantPackageOfChat: typeof import("../chat-own-assistant").ownAssistantPackageOfChat;
+  let ownAssistantPackageOfChat: typeof import("../chat-thread-access").ownAssistantPackageOfChat;
   beforeEach(async () => {
-    // red-first-expect: chat-own-assistant
-    ({ ownAssistantPackageOfChat } = await import("../chat-own-assistant"));
+    // red-first-expect: ownAssistantPackageOfChat is not a function
+    ({ ownAssistantPackageOfChat } = await import("../chat-thread-access"));
   });
 
   it("is the stored one, whatever the request names", () => {

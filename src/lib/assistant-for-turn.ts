@@ -4,7 +4,7 @@ import "server-only";
 
 import { findVisibleAssistantByPackage, sessionSelectorCaller } from "@/lib/assistant-selector-audience";
 import { getAssistantThread, listPausedParticipants, type ThreadContainer } from "@/lib/assistant-thread-store";
-import { CINATRA_SELECTOR, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { CINATRA_SELECTOR, homeOfChat, ownAssistantPackageOfChat } from "@/lib/chat-thread-access";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 
 /**

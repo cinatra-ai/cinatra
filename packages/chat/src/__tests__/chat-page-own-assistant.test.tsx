@@ -166,7 +166,7 @@ let together = false;
 
 const HOST = {
   kind: "assistant" as const, assistantUserId: "id-host", handle: "cinatra-2", packageName: null,
-  token: { kind: "handle" as const, raw: "@cinatra", handle: "cinatra", offset: 0, length: 8 },
+  token: { kind: "flat" as const, raw: "@cinatra", handle: "cinatra", offset: 0, length: 8 },
 };
 /** The real decision, from what the page really asks. The one name it knows is Cinatra. */
 function realDecision(ownAssistant: ChatOwnAssistant | null, delivery: AssistantDeliveryKind = "host-runtime") {
