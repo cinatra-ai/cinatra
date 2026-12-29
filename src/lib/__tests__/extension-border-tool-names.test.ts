@@ -109,7 +109,7 @@
 //     src/app/api/agents/passthrough/route.ts, the agents package's actions and handlers, the
 //     objects port): READ.
 //   - Run-bound serving: an agent run's verified run id (src/lib/mcp-server.ts:500
-//     `listAgentRunServedReadOnlyToolNames`, the mount for an agent-run delegation) appends the versioned-
+//     `listAgentRunServedToolNames`, the mount for an agent-run delegation) appends the versioned-
 //     only names of the version the run's dependent pins (src/lib/extension-edge-bound-serving.ts:917-927).
 //     LIMIT: the dependent comes from the run's database row (`readAgentRunById`, :368) and its
 //     install row's dependency edges, and the version's names from the version-keyed registry,
