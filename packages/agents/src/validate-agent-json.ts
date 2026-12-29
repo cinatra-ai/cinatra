@@ -202,9 +202,8 @@ const PLACEHOLDER_PATTERNS: RegExp[] = [
   /^\s*REDACTED\s*$/i,
 ];
 
-// Substrings whose presence (case-insensitive) marks a token as a doc example
-// and prevents flagging.
-const PLACEHOLDER_SUBSTRINGS = ["example", "redacted", "placeholder"];
+// Words whose presence (case-insensitive) marks a token as a doc example.
+const PLACEHOLDER_WORDS = /example|redacted|placeholder/gi;
 
 // Min length for an opaque entropy-based token candidate.
 const ENTROPY_MIN_LENGTH = 24;
@@ -215,6 +214,10 @@ const ENTROPY_THRESHOLD = 4.5;
 
 // Token splitter — separates words, JSON punctuation, and brackets.
 const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
+
+// Splits a token further at the characters of an assignment, an address, a
+// path, emphasis and an escape.
+const PART_SPLIT_RE = /(?:\\[bfnrtv]|[/?=&#@*\\])+/;
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -229,28 +232,37 @@ function computeShannonEntropy(s: string): number {
   return h;
 }
 
-// Whole-value placeholder check — matches only the explicit placeholder
-// patterns (no EXAMPLE/REDACTED substring check). The substring check is
-// applied at the token level after known-prefix matching so that genuine
-// AWS example keys (e.g. AKIAIOSFODNN7EXAMPLE) are still flagged but
-// `Bearer sk-EXAMPLE` is not.
-function isPlaceholderValue(v: string): boolean {
-  const trimmed = v.trim();
-  for (const re of PLACEHOLDER_PATTERNS) {
-    if (re.test(trimmed)) return true;
-  }
-  return false;
+// Asked about one part at a time. A part holds no blank, brace, angle bracket or
+// star, because the splitters take them off, so the entries of the list above
+// that need one of these marks match no part; the name that is left is short.
+function isPlaceholderForm(token: string): boolean {
+  return PLACEHOLDER_PATTERNS.some((re) => re.test(token));
 }
 
-function isPlaceholderToken(token: string): boolean {
-  for (const re of PLACEHOLDER_PATTERNS) {
-    if (re.test(token)) return true;
+// One part of a token. A placeholder word excuses it only when what is
+// left without the word is too short to be a key of its own.
+function isPlaceholderPart(part: string): boolean {
+  if (isPlaceholderForm(part)) return true;
+  const rest = part.replace(PLACEHOLDER_WORDS, "");
+  return rest !== part && rest.length < ENTROPY_MIN_LENGTH;
+}
+
+function isRandomLooking(token: string): boolean {
+  return token.length >= ENTROPY_MIN_LENGTH && computeShannonEntropy(token) >= ENTROPY_THRESHOLD;
+}
+
+// The rules for one part of a token. A full stop or an exclamation mark that
+// ends a sentence is not part of a known key.
+function detectKeyInPart(part: string): string | null {
+  let end = part.length;
+  while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
+  const bare = part.slice(0, end);
+  for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
+    if (re.test(bare)) return name;
   }
-  const lower = token.toLowerCase();
-  for (const sub of PLACEHOLDER_SUBSTRINGS) {
-    if (lower.includes(sub)) return true;
-  }
-  return false;
+  const jwt = matchJwtShape(part);
+  if (jwt && !isPlaceholderPart(jwt[0])) return "jwt";
+  return !isPlaceholderPart(part) && isRandomLooking(part) ? "high-entropy-token" : null;
 }
 
 // Inspect a single scanned string value and return the first detected
@@ -262,25 +274,15 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
-  if (isPlaceholderValue(value)) return null;
 
   // JWT scan operates on the whole value (its body fragments are not always
   // word-split friendly).
   const jwtMatch = matchJwtShape(value);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
+  if (jwtMatch && !isPlaceholderPart(jwtMatch[0])) {
     return "jwt";
   }
 
-  // Bearer-token handling: when the value starts with `Bearer `, extract the
-  // suffix and re-evaluate against the same skip list / pattern set.
-  const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
-  if (bearerMatch) {
-    const inner = bearerMatch[1];
-    if (isPlaceholderToken(inner)) return null;
-    return detectCredentialPattern(inner);
-  }
-
-  // Tokenize, then score each candidate token independently.
+  // Tokenize, then judge each token and each of its parts on its own.
   const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
   for (const token of tokens) {
     // Known prefix match — flag immediately regardless of entropy. The
@@ -290,17 +292,18 @@ export function detectCredentialPattern(value: string): string | null {
     // — they are intentionally flagged as positive fixtures even though
     // they contain the substring "EXAMPLE", because the AKIA prefix +
     // length is high-signal enough on its own.
-    for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-      if (re.test(token)) return name;
+    for (const part of token.split(PART_SPLIT_RE)) {
+      const found = detectKeyInPart(part);
+      if (found) return found;
     }
 
-    if (isPlaceholderToken(token)) continue;
-
-    // High-entropy opaque token.
-    if (token.length >= ENTROPY_MIN_LENGTH) {
-      const h = computeShannonEntropy(token);
-      if (h >= ENTROPY_THRESHOLD) return "high-entropy-token";
-    }
+    // High-entropy opaque token. Without a placeholder word it is scored whole.
+    // With one, each run of it that holds no placeholder part is scored.
+    const random =
+      token.search(PLACEHOLDER_WORDS) === -1
+        ? !isPlaceholderForm(token) && isRandomLooking(token)
+        : token.split(/[?=&#@*\\]+/).some((run) => !run.split("/").some(isPlaceholderPart) && isRandomLooking(run));
+    if (random) return "high-entropy-token";
   }
 
   return null;
@@ -348,9 +351,9 @@ function walkOasForScannableStrings(
  * Detect literal credentials baked into an OAS Flow document.
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
- * params, system_prompt, prompt_template, message, system, user). Skips
- * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
+ * params, system_prompt, prompt_template, message, system, user). A
+ * placeholder ({{var}}, ${VAR}, <KEY>, ***, REDACTED, a short part that holds
+ * "example" / "redacted" / "placeholder") excuses only itself. Flags known credential prefixes,
  * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
  */

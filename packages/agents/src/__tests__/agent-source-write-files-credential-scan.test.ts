@@ -259,3 +259,20 @@ describe("agent_source_write_files in-memory credential scan", () => {
     }
   });
 });
+
+describe("artifact and skill writes judge each part of a line (cinatra#8339)", () => {
+  const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const oneLine = JSON.stringify({ name: "@cinatra/x", description: "Set ${TOKEN}", token: key });
+
+  it.each(["agent_source_write_files", "artifact_source_write", "skill_source_write"])("%s refuses a key beside a placeholder", async (primitive) => {
+    const handler = createAgentBuilderPrimitiveHandlers()[primitive];
+    const result = (await handler({
+      ...buildRequest({ packageSlug: TEST_SLUG, packageJson: oneLine, ...(primitive === "skill_source_write" ? { skillMd: "---\nname: x\n---\nText" } : {}) }),
+      primitiveName: primitive,
+    })) as { code?: string; blockers?: Array<{ location?: string }> };
+
+    expect(result.code).toBe("review_blocked");
+    expect(result.blockers!.map((b) => b.location)).toEqual(["package.json:1"]);
+    expect(JSON.stringify(result)).not.toContain(key);
+  });
+});
