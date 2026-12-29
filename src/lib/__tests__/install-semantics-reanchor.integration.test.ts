@@ -631,7 +631,8 @@ describe.skipIf(!HAS_DB)("cinatra#8353 — a copy beside the default row", () =>
   it("an install in several steps reads the default's journal entry only, also when a copy finished before and after it", async () => {
     const ops = await import("@/lib/extension-install-ops");
     const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
-    const { readInstallOp } = await makeDefaultInstallBatchSagaDeps();
+    const deps = await makeDefaultInstallBatchSagaDeps();
+    const readInstallOp = (name: string, orgId: string) => deps.readInstallOp(name, orgId, { organizationId: orgId, ownerLevel: "organization" });
     const finish = async (name: string, version?: string) => {
       const installOpId = `${name}-${randomUUID().slice(0, 12)}`;
       await ops.beginInstallOp({ installOpId, packageName: PKG, orgId: ORG_A, digest: name, ...(version ? { version } : {}) });

@@ -23,7 +23,7 @@ type Row = {
 
 const { store, pipeline, journal, agent } = vi.hoisted(() => ({
   agent: { runs: 0 },
-  journal: { ops: [] as Array<{ version: string; installOpId: string; phase: string }>, advanceInstallOpPhase: vi.fn() },
+  journal: { ops: [] as Array<{ version: string; installOpId: string; phase: string; place?: null }>, advanceInstallOpPhase: vi.fn() },
   store: { rows: [] as Row[] },
   pipeline: vi.fn(),
 }));
@@ -71,16 +71,18 @@ vi.mock("@/lib/extension-install-pipeline", () => ({
   makeDefaultInstallPipelineDeps: async () => ({}),
 }));
 // The journal in memory, with the two readings of the real one: finished entries
-// first and the default's namespace first among them, or one namespace only.
+// first and the default's namespace first among them, or one namespace only. An
+// entry belongs to the organization, or with `place: null` to none.
 vi.mock("@/lib/extension-install-ops", async (original) => ({
   ...(await original<object>()),
   advanceInstallOpPhase: journal.advanceInstallOpPhase,
-  readInstallOp: async () => {
-    const finished = journal.ops.filter((op) => op.phase === "finalized");
-    return finished.find((op) => op.version === "0.0.0") ?? finished.at(-1) ?? journal.ops.at(-1) ?? null;
+  readInstallOp: async (_name: string, orgId: string | null) => {
+    const ops = journal.ops.filter((op) => (op.place === null) === (orgId === null));
+    const finished = ops.filter((op) => op.phase === "finalized");
+    return finished.find((op) => op.version === "0.0.0") ?? finished.at(-1) ?? ops.at(-1) ?? null;
   },
-  readInstallOpForVersion: async (_name: string, _place: string | null, version: string) =>
-    journal.ops.filter((op) => op.version === version).at(-1) ?? null,
+  readInstallOpForVersion: async (_name: string, orgId: string | null, version: string) =>
+    journal.ops.filter((op) => (op.place === null) === (orgId === null) && op.version === version).at(-1) ?? null,
 }));
 vi.mock("@cinatra-ai/agents", () => ({
   withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
@@ -113,8 +115,8 @@ import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 
 const PACKAGE = "@acme/harbor-thing";
-const ORGANIZATION = { organizationId: "org-1", ownerLevel: "organization", ownerId: "org-1" };
-const WORKSPACE = { organizationId: null, ownerLevel: "workspace", ownerId: "__platform__" };
+const ORGANIZATION = { organizationId: "org-1", ownerLevel: "organization" as const, ownerId: "org-1" };
+const WORKSPACE = { organizationId: null, ownerLevel: "workspace" as const, ownerId: "__platform__" };
 const PLATFORM = { organizationId: null, ownerLevel: "platform", ownerId: null };
 const actor: Actor = { actorType: "human", userId: "u1", source: "ui", orgId: "org-1", orgRole: "org_admin" };
 
@@ -342,16 +344,41 @@ describe("an install works on the default row only (cinatra#8353)", () => {
 
   // The whole install in several steps with its real readings of rows and journal.
   // Doubles: the plan, the installation of a step, and the ledger that is read here.
-  it.each([
-    { left: "only a copy", def: "missing" as const, ops: [copyOp], before: { present: false }, step: {} },
-    { left: "the default and a copy", def: "live" as const, ops: [defaultOp, copyOp], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "finalized" }, step: { installOpId: "op" } },
-    { left: "a finished copy and an unfinished default", def: "live" as const, ops: [copyOp, { ...defaultOp, phase: "failed" }], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "failed" }, step: { installOpId: "op" } },
-  ])("an install in several steps writes the default's state and journal entry to its ledger, never a copy's: $left", async ({ def, ops, before, step }) => {
+  // `platformDefault` is a live default of the same package at another place.
+  const platformDefault = { ...row("other-default", "5.0.0", "agent", "live", PLATFORM), isDefault: true };
+  const platformOp = { ...defaultOp, installOpId: "platform-op", place: null };
+  type Step = { name: string; def: State | "missing"; noCopy?: boolean; other?: Row; copyAt?: typeof WORKSPACE; ops: typeof journal.ops; member?: object; makes?: (typeof journal.ops)[number]; before: object; step: object[] };
+  const installed = (more: object = {}) => [{ status: "installed", ...more }];
+  it.each<Step>([
+    { name: "only a copy", def: "missing", ops: [copyOp], before: { present: false }, step: installed() },
+    { name: "the default and a copy", def: "live", ops: [defaultOp, copyOp], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "finalized" }, step: installed({ installOpId: "op" }) },
+    { name: "a finished copy and an unfinished default", def: "live", ops: [copyOp, { ...defaultOp, phase: "failed" }], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "failed" }, step: installed({ installOpId: "op" }) },
+    { name: "only a copy, and the platform's default", def: "missing", other: platformDefault, ops: [copyOp, platformOp], before: { present: false }, step: installed() },
+    { name: "only a copy after a failed default, and the platform's default", def: "missing", other: platformDefault, ops: [{ ...defaultOp, phase: "failed" }, platformOp], before: { present: false, installOpId: "op", installOpPhase: "failed" }, step: installed({ installOpId: "op" }) },
+    { name: "the default, and the platform's default", def: "live", other: platformDefault, ops: [defaultOp, platformOp], before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "finalized" }, step: installed({ installOpId: "op" }) },
+    { name: "in the workspace only a copy, and the platform's default", def: "missing", other: platformDefault, copyAt: WORKSPACE, ops: [platformOp], member: { rowOwnership: WORKSPACE }, makes: { ...platformOp, installOpId: "made" }, before: { present: false }, step: installed({ installOpId: "made" }) },
+    { name: "a member without a planned place, and the platform's default", def: "missing", other: platformDefault, ops: [platformOp], member: { rowOwnership: undefined }, before: { present: false }, step: installed() },
+  ])("an install in several steps writes the state and journal entry of its own place to its ledger, never a copy's: $name", ledgerOfInstall);
+
+  // Not a fresh install, so as before this change: the row of the organization, a
+  // copy too, else the platform's.
+  it.each<Step>([
+    { name: "an update where only a copy is left", def: "missing", other: platformDefault, ops: [copyOp, platformOp], member: { action: "update" }, before: { present: true, version: "0.9.0", installOpId: "copy-op", installOpPhase: "finalized" }, step: installed({ installOpId: "copy-op" }) },
+    { name: "a copy that satisfies the member", def: "missing", other: platformDefault, ops: [copyOp, platformOp], member: { alreadyInstalled: true }, before: { present: true, version: "0.9.0", installOpId: "copy-op", installOpPhase: "finalized" }, step: [] },
+    { name: "an update of the platform's default", def: "missing", noCopy: true, other: platformDefault, ops: [], member: { action: "update" }, before: { present: true, version: "5.0.0" }, step: installed() },
+    { name: "a platform's default that satisfies the member", def: "missing", noCopy: true, other: platformDefault, ops: [], member: { alreadyInstalled: true }, before: { present: true, version: "5.0.0" }, step: [] },
+    { name: "a new copy beside the default", def: "live", noCopy: true, ops: [defaultOp, { ...copyOp, version: "2.0.0" }], member: { action: "install-side-by-side", version: "2.0.0", sideBySideScopeOrgId: "org-1" }, before: { present: true, version: "1.0.0", installOpId: "op", installOpPhase: "finalized" }, step: installed({ installOpId: "copy-op" }) },
+  ])("an install in several steps writes for every other member what it wrote before: $name", ledgerOfInstall);
+
+  async function ledgerOfInstall({ def, noCopy, other, copyAt, ops, member: own, makes, before, step }: Step) {
     const { makeDefaultInstallBatchSagaDeps, installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
     given("agent", def, "live");
-    journal.ops = ops;
-    const own = { organizationId: "org-1", ownerLevel: "organization" as const, ownerId: "org-1" };
-    const member = (packageName: string) => ({ packageName, version: "1.0.0", typeId: "agent" as const, action: "install" as const, alreadyInstalled: false, requestedBy: [], rowOwnership: own });
+    if (noCopy) store.rows.shift();
+    if (copyAt) Object.assign(store.rows[0]!, copyAt);
+    // First, so that a choice by the order of the rows would take it.
+    if (other) store.rows.unshift(structuredClone(other));
+    journal.ops = [...ops];
+    const member = (packageName: string) => ({ packageName, version: "1.0.0", typeId: "agent" as const, action: "install" as const, alreadyInstalled: false, requestedBy: [], rowOwnership: ORGANIZATION });
     const members: Array<Record<string, unknown>> = [];
     const batch = { batchId: "b", rootPackage: "@acme/root", orgId: "org-1", phase: "installing", members, createdAt: "", updatedAt: "" } as never;
     const written: Array<Record<string, unknown>> = [];
@@ -363,8 +390,12 @@ describe("an install works on the default row only (cinatra#8353)", () => {
       withPackageInstallLock: async (_name, run) => run(),
       triggerAgentRuntimeReload: async () => ({ ok: true }) as never,
       agentRuntimeNotLoaded: async () => null,
-      plan: async () => ({ ordered: [member(PACKAGE), member("@acme/root")], root: { packageName: "@acme/root", version: "1.0.0" }, source: "manifest-walk", memberKinds: new Map() }) as never,
-      installMember: async () => undefined,
+      plan: async () => ({ ordered: [{ ...member(PACKAGE), ...own }, member("@acme/second"), member("@acme/root")], root: { packageName: "@acme/root", version: "1.0.0" }, source: "manifest-walk", memberKinds: new Map() }) as never,
+      installMember: async ({ packageName }) => {
+        if (makes && packageName === PACKAGE) journal.ops.push(makes);
+      },
+      updateMemberPackage: async () => undefined,
+      installMemberSideBySide: async () => undefined,
       ledger: {
         begin: async (input) => {
           members.push(...(input.members as never[]));
@@ -379,15 +410,15 @@ describe("an install works on the default row only (cinatra#8353)", () => {
       },
     });
     expect(members.find((m) => m.packageName === PACKAGE)!.preState).toEqual(before);
-    expect(written).toEqual([{ status: "installed", ...step }]);
-  });
+    expect(written).toEqual(step);
+  }
 
   it("an install in several steps reads the default for its state before, never a copy", async () => {
     const { makeDefaultInstallBatchSagaDeps } = await import("@/lib/extension-install-batch");
     const deps = await makeDefaultInstallBatchSagaDeps();
     given("agent", "live", "live");
-    expect(await deps.readLiveRowVersion(PACKAGE, "org-1")).toEqual({ present: true, version: "1.0.0" });
+    expect(await deps.readLiveRowVersion(PACKAGE, "org-1", ORGANIZATION)).toEqual({ present: true, version: "1.0.0" });
     given("agent", "missing", "live");
-    expect(await deps.readLiveRowVersion(PACKAGE, "org-1")).toEqual({ present: false });
+    expect(await deps.readLiveRowVersion(PACKAGE, "org-1", ORGANIZATION)).toEqual({ present: false });
   });
 });
