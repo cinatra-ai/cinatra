@@ -206,7 +206,8 @@ async function theWindow() {
 }
 const bothCards = async () => [await card(), await cardInTheConversation()];
 
-// red-first-pin: a one-off whose start was refused for a missing connection while the schedule is still being installed neither card offers the save -6981
+// red-first-pin: a one-off whose start was refused for a missing connection while its installation is pending no card offers the save, and the save is refused -6981
+// red-first-pin: a one-off whose start was refused for a missing connection while its installation is installing no card offers the save, and the save is refused -6981
 describe("a one-off whose start was refused for a missing connection", () => {
   beforeEach(async () => {
     state.missing = ["Made-up CRM"];
@@ -230,9 +231,21 @@ describe("a one-off whose start was refused for a missing connection", () => {
     expect(await theWindow()).toMatchObject({ kind: "armed_schedule_form", canSave: true, refusal: null });
   });
 
-  it("while the schedule is still being installed neither card offers the save -6981", async () => {
-    state.intent = { status: "installing", triggerType: "scheduled", scheduledAt: new Date(FIRST), cronExpression: null, timezone: "UTC" };
+  const install = (status: string) => ({ status, triggerType: "scheduled", scheduledAt: new Date(FIRST), cronExpression: null, timezone: "UTC" });
+
+  // The installer writes the first time again, so a new one would be lost.
+  it.each(["pending", "installing"])("while its installation is %s no card offers the save, and the save is refused -6981", async (status) => {
+    state.intent = install(status);
     for (const shown of await bothCards()) expect(shown).toMatchObject({ canSave: false, saveRefusal: null });
+    expect(await save(SECOND)).toEqual({ ok: false, error: SAVE_SCHEDULE_REFUSALS.firedOneOff });
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(FIRST) });
+  });
+
+  it.each(["done", "failed"])("once its installation is %s both cards offer the save, and it is taken -6981", async (status) => {
+    state.intent = install(status);
+    for (const shown of await bothCards()) expect(shown).toMatchObject({ canSave: true, saveRefusal: null });
+    expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
   });
 
   it("an administrator may set the new time -6981", async () => {

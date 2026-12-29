@@ -90,6 +90,7 @@ vi.mock("../trigger-claim", async (importOriginal) => {
 vi.mock("../store", () => store);
 vi.mock("../trigger-store", () => triggerStore);
 vi.mock("../trigger-schedule", () => schedule);
+vi.mock("../trigger-schedule-proposal-store", () => ({ readInstallIntent: async () => null }));
 vi.mock("../recommendation-hold", () => ({
   maybeHoldRunForRecommendation: vi.fn(async () => ({ held: false })),
 }));

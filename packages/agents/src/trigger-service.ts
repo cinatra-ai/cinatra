@@ -27,6 +27,7 @@ import {
 import { agentStartRefusalSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
+import { readInstallIntent } from "./trigger-schedule-proposal-store";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -547,10 +548,13 @@ async function refusalByRun(
 /**
  * Did this one-off miss its start (cinatra#6981)? The release job refuses a start while a
  * required connection is missing: the time has passed, nothing released the schedule, and
- * a time can still start its run. Such a schedule takes a new time.
+ * a time can still start its run. Such a schedule takes a new time, but not while it is
+ * still being installed: the installer writes the row again with the time it was given.
  */
 export async function missedItsStart(trigger: TriggerRecord | null): Promise<boolean> {
   if (!trigger?.scheduledAt || saveScheduleGuardRefusal(trigger) !== SAVE_SCHEDULE_REFUSALS.firedOneOff) return false;
+  const install = await readInstallIntent(trigger.runId);
+  if (install && install.status !== "done" && install.status !== "failed") return false;
   const run = await readAgentRunById(trigger.runId);
   return run !== null && (await refusalByRun("scheduled", trigger, run)) === null;
 }

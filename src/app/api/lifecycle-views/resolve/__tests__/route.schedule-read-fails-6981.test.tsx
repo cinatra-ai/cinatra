@@ -13,7 +13,7 @@ import { encodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 import { POST } from "../route";
 
 // The stores behind the real endpoint, for the cases that go through it.
-const store = vi.hoisted(() => ({ scheduledAt: new Date(0), run: null as object | null, fails: {} as Record<string, unknown> }));
+const store = vi.hoisted(() => ({ scheduledAt: new Date(0), run: null as object | null, intent: null as object | null, fails: {} as Record<string, unknown> }));
 const read = vi.hoisted(() => (name: string, value: () => unknown) => async () => {
   if (name in store.fails) throw store.fails[name];
   return value();
@@ -30,7 +30,7 @@ vi.mock("../../../../../../packages/agents/src/trigger-store", () => ({
 }));
 vi.mock("../../../../../../packages/agents/src/trigger-schedule-proposal-store", () => ({
   readProposalConsumeByRunId: read("consumed", () => null),
-  readInstallIntent: read("intent", () => null),
+  readInstallIntent: read("intent", () => store.intent),
 }));
 vi.mock("../../../../../../packages/agents/src/trigger-duration-estimate", () => ({ estimateRunDuration: async () => null }));
 vi.mock("../../../../../../packages/agents/src/runtime-install-gate", () => ({ assertAgentPackageRunnable: async () => null }));
@@ -55,6 +55,7 @@ async function mountOverTheEndpoint() {
   vi.stubEnv("BETTER_AUTH_SECRET", "test-secret-6981");
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   store.fails = {};
+  store.intent = null;
   store.run = { id: "run-6981", orgId: "org", runBy: "owner", status: "armed", templateId: "t" };
   store.scheduledAt = new Date(Date.now() + 60_000);
   const statuses: number[] = [];
@@ -86,10 +87,16 @@ async function mountOverTheEndpoint() {
 for (const name of ["consumed", "run", "template", "trigger", "intent"]) {
   it(`a failed ${name} read keeps the open card and its edit, and the next read finds a missed time that takes it -6981`, async () => {
     const { focus, row, lines, saveButton, draft } = await mountOverTheEndpoint();
+    // Its time passes while it is still being installed, so the save is off until the last read.
     store.scheduledAt = new Date(Date.now() - 120_000);
+    store.intent = { status: "installing", triggerType: "scheduled", scheduledAt: store.scheduledAt, cronExpression: null, timezone: "UTC" };
+    await focus(200);
+    await waitFor(() => expect(saveButton()?.disabled).toBe(true));
+    store.intent = null;
     store.fails = { [name]: new Error("store down") };
     for (let i = 0; i < 2; i++) {
       await focus(503);
+      expect(saveButton()?.disabled).toBe(true);
       expect(row()?.value).toBe(draft);
       expect(lines()).toEqual([]);
     }
