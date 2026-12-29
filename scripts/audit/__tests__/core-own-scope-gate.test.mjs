@@ -186,6 +186,8 @@ describe("the uses of a constant that holds the scope", () => {
     ["an inner constant that is spelled alike", 'function f() { const SCOPE = "@acme"; return SCOPE; }'],
     ["a property that is spelled alike", "use(row.SCOPE, { SCOPE: 1 });"],
     ["a type, an export and a name taken out of a value", "type Own = typeof SCOPE; export { SCOPE as OWN }; const { SCOPE: other } = row;"],
+    ["the type of a variable", "const row: typeof SCOPE = other;"],
+    ["a type of its name behind implements", "interface SCOPE { a: string }\nclass Made implements SCOPE { a = other; }"],
     ["a written scope beside another constant, which is a place", `const KIND = "npm"; use(${T}\${KIND}:@cinatra-ai/\${slug}${T});`],
     ["a constant with another scope", 'const LABS = "@cinatra-ai-labs"; use(LABS);'],
     ["two constants that hold each other", "const A = B; const B = A; use(A);"],
@@ -264,16 +266,16 @@ describe("the uses of a constant that holds the scope", () => {
       expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
     });
 
-    it("reads the source beside types that the project's settings name, and ends red without one", async () => {
+    it.each([["d.ts", "js"], ["d.mts", "mjs"], ["d.cts", "cjs"]])("reads the source beside types .%s that the project's settings name, and ends red without one", async (types, source) => {
       const m = await gate();
       const own = {
-        "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: true, module: "esnext", moduleResolution: "bundler", paths: { "@example-org/mapped/own": ["./packages/mapped/src/own.d.ts"] } } }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: true, module: "esnext", moduleResolution: "bundler", paths: { "@example-org/mapped/own": [`./packages/mapped/src/own.${types}`] } } }),
         "packages/mapped/package.json": JSON.stringify({ name: "@example-org/mapped", main: "./src/index.ts" }),
         "packages/mapped/src/index.ts": "export {};\n",
-        "packages/mapped/src/own.d.ts": "export declare const SCOPE: string;\n",
+        [`packages/mapped/src/own.${types}`]: "export declare const SCOPE: string;\n",
         "src/lib/a.ts": 'import { SCOPE } from "@example-org/mapped/own";\nuse(SCOPE); // cinatra-ai\n',
       };
-      expect(await usesOf({ ...own, "packages/mapped/src/own.js": SCOPE })).toEqual(["src/lib/a.ts: SCOPE"]);
+      expect(await usesOf({ ...own, [`packages/mapped/src/own.${source}`]: SCOPE })).toEqual(["src/lib/a.ts: SCOPE"]);
       const got = run(m, project({ ...own, [LIST]: listOf() }));
       expect(got.code, got.text).toBe(2);
     });
