@@ -117,11 +117,11 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
     const bad = findUnsatisfiableHiddenInputs({
       properties: { spec: { type: "string" }, packageSlug: hidden() },
       alreadySupplied: { spec: "build me an agent" },
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.1",
     });
     expect(bad).toEqual([
-      { agent: "@cinatra-ai/author-agent@0.1.1", input: "packageSlug" },
+      { agent: "@example/flow-author-agent@0.1.1", input: "packageSlug" },
     ]);
   });
 
@@ -133,7 +133,7 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
           packageSlug: hidden({ default: "" }),
         },
         alreadySupplied: { spec: "s" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.2",
       }),
     ).toEqual([]);
@@ -144,7 +144,7 @@ describe("findUnsatisfiableHiddenInputs — the pre-dispatch rule", () => {
       findUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: { packageSlug: "@acme/new-agent" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
       }),
     ).toEqual([]);
   });
@@ -308,12 +308,12 @@ describe("assertUnsatisfiableHiddenInputs — confirm before refuse", () => {
       assertUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: {},
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.1",
         readOas: async () => oasWithHidden("packageSlug", false),
       });
     await expect(failing()).rejects.toThrow(/"packageSlug"/);
-    await expect(failing()).rejects.toThrow(/@cinatra-ai\/author-agent@0\.1\.1/);
+    await expect(failing()).rejects.toThrow(/@example\/flow-author-agent@0\.1\.1/);
     await expect(failing()).rejects.toThrow(/missing inputs/);
     // The remedy the message offers must be one that actually works.
     await expect(failing()).rejects.toThrow(
@@ -357,7 +357,7 @@ describe("assertUnsatisfiableHiddenInputs — confirm before refuse", () => {
       assertUnsatisfiableHiddenInputs({
         properties: { packageSlug: hidden() },
         alreadySupplied: { packageSlug: "@acme/target" },
-        packageName: "@cinatra-ai/author-agent",
+        packageName: "@example/flow-author-agent",
         packageVersion: "0.1.1",
         readOas: async () => {
           reads += 1;

@@ -285,27 +285,27 @@ describe("normalizeDetailDependencies", () => {
     expect(
       normalizeDetailDependencies([
         {
-          packageName: "@cinatra-ai/email-connector",
+          packageName: "@example/mail-connector",
           kind: "connector",
           edgeType: "capability",
           versionConstraint: { kind: "semver-range", range: "^2.0.0" },
           requirement: "required",
         },
         {
-          package_name: "@cinatra-ai/pdf-extractor",
+          package_name: "@example/page-extractor",
           version_constraint: { kind: "exact", version: "0.4.0" },
         },
       ]),
     ).toEqual([
       {
-        packageName: "@cinatra-ai/email-connector",
-        name: "@cinatra-ai/email-connector",
+        packageName: "@example/mail-connector",
+        name: "@example/mail-connector",
         kind: "connector",
         versionRange: "^2.0.0",
       },
       {
-        packageName: "@cinatra-ai/pdf-extractor",
-        name: "@cinatra-ai/pdf-extractor",
+        packageName: "@example/page-extractor",
+        name: "@example/page-extractor",
         kind: null,
         versionRange: "0.4.0",
       },

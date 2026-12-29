@@ -57,7 +57,6 @@ import {
   type MergedReviewReport,
 } from "./review-merge";
 import {
-  BLOCKER_AUTHORIZED_SOURCES,
   type ReviewFinding,
   type ReviewFindingSource,
 } from "./validate-agent-json";
@@ -262,7 +261,7 @@ export type AgentCreationReviewResult = MergedReviewReport & {
    *  shape so chat consumers don't need to branch. */
   ranAdvisoryAgents: string[];
   /** The agent whose rule-check step ran the fixed rule check (the claimant of
-   *  the `agent-lint-policy` role, cinatra#6323), or null when the check ran
+   *  the `new-agent-rule-check` role, cinatra#6323), or null when the check ran
    *  without it, the review stopped before it, or the proposal has no agent
    *  flow to check (an artifact or a skill). */
   ranPolicyAgent: string | null;
@@ -290,7 +289,7 @@ function actorOrgIdOf(actor: unknown): string | null {
 // ---------------------------------------------------------------------------
 // Lane 1 — the fixed rule check, through the lint policy agent (cinatra#6323).
 //
-// The check runs THROUGH the agent that claims the `agent-lint-policy` role:
+// The check runs THROUGH the agent that claims the `new-agent-rule-check` role:
 // that agent's flow is one step that calls the host's lint scan tool
 // (`/api/oas-lint/scan-all`) with the flow's `oasJson` and `packageJson`
 // inputs. The review runs that step in-process, the same way it runs each
@@ -382,9 +381,9 @@ function isOnTheOnlyPath(
  * path from start to end.
  */
 async function findScanStep(): Promise<ScanStep> {
-  const packageName = findAgentRole("agent-lint-policy");
+  const packageName = findAgentRole("new-agent-rule-check");
   if (!packageName) {
-    return { ok: false, reason: 'no present agent claims the role "agent-lint-policy"' };
+    return { ok: false, reason: 'no present agent claims the role "new-agent-rule-check"' };
   }
   // The installed flow: the runtime mount first (where a production image
   // materialises its agents), the dev source tree second in strict development
@@ -458,15 +457,15 @@ async function runLintPolicyLane(
   // host scan route) runs. Without the step, the same function still runs.
   const findings = runLintPolicyScan(parsedOas, parsedPackageJson);
   if (step.ok) return { findings, policyAgent: step.packageName };
-  console.warn(`[agent_creation_review] lint_policy_agent_not_dispatched: ${step.reason}`);
+  console.warn(`[agent_creation_review] rule_check_agent_not_dispatched: ${step.reason}`);
   return {
     findings: [
       {
-        code: "lint_policy_agent_not_dispatched",
+        code: "rule_check_agent_not_dispatched",
         severity: "warning",
         message:
           "The fixed rule check ran without the lint policy agent (no installed agent with that role and its rule-check step was found). The same rules ran, so its blockers are unchanged.",
-        source: "agent-lint-policy",
+        source: "rule-check",
       },
       ...findings,
     ],
@@ -1343,7 +1342,7 @@ export async function handleAgentCreationReview(
       ? await runLintPolicyLane(reviewedOas ?? {}, parsedPackageJson)
       : { findings: [], policyAgent: null };
   const ranPolicyAgent = policyLane.policyAgent;
-  const lintFindings = restampLaneSource(policyLane.findings, "agent-lint-policy");
+  const lintFindings = restampLaneSource(policyLane.findings, "rule-check");
 
   // Early-exit on lint blockers (matches handleAgentSourceReview behavior —
   // no point running LLM advisors when the OAS is structurally unfit).
@@ -1393,17 +1392,6 @@ export async function handleAgentCreationReview(
     return errorResult(
       "no_reviewer_for_kind",
       `agent_creation_review: no reviewer agent runs on this ${kind} proposal (none declares the kind "${kind}" in cinatra.newAgentReview).`,
-    );
-  }
-  // A declared lane can never take a blocker-authorized source identity: its
-  // findings would then survive the advisory blocker downgrade.
-  const reservedLane = applicableReviewers.find((r) =>
-    BLOCKER_AUTHORIZED_SOURCES.has(reviewerLaneSource(r.lane)),
-  );
-  if (reservedLane) {
-    return errorResult(
-      "reviewer_lane_reserved",
-      `agent_creation_review: ${reservedLane.packageName} declares the new-agent review lane "${reservedLane.lane}", whose source identity is reserved for the deterministic policy lane.`,
     );
   }
   const ranAdvisoryAgents: string[] = applicableReviewers.map((r) =>
