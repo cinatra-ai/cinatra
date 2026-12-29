@@ -93,13 +93,16 @@ vi.mock("../inline-hitl-classify", async (importOriginal) => {
   };
 });
 
-type Drive = { boundCard?: unknown; assistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
+type Drive = { ui: { updateMessages: (next: (prev: unknown[]) => unknown[]) => void }; boundCard?: unknown; assistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
 const drives: Drive[] = [];
+/** What a turn answers, when it does. */
+let answer = "";
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
   driveAssistantChatTurn: vi.fn(async (req: Drive) => {
     drives.push(req);
+    if (answer) req.ui.updateMessages((prev) => [...prev, { id: "a-new", role: "assistant", content: answer, authorUserId: req.authorUserId }]);
   }),
 }));
 
@@ -133,10 +136,6 @@ const SUMMARY = {
   id: THREAD, title: "Own", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", ...CONTAINER,
 };
 const mention = (handle: string) => ({ handle, assistantUserId: `id-${handle}`, offset: 0, length: 0 });
-const OWN = {
-  shouldCallLlm: true, activeHandle: "acme", chatEndpoint: "/api/assistants/chat", hostRuntimeMention: mention("acme"),
-};
-
 const FORM = {
   wizard: {
     steps: [],
@@ -165,11 +164,15 @@ let tagged: string[] = [];
 /** Whether the page shows the conversation in the layout with several participants. */
 let together = false;
 
-/** The real decision, for a message without a name, from what the page really asks. */
+const HOST = {
+  kind: "assistant" as const, assistantUserId: "id-host", handle: "cinatra-2", packageName: null,
+  token: { kind: "handle" as const, raw: "@cinatra", handle: "cinatra", offset: 0, length: 8 },
+};
+/** The real decision, from what the page really asks. The one name it knows is Cinatra. */
 function realDecision(ownAssistant: ChatOwnAssistant | null, delivery: AssistantDeliveryKind = "host-runtime") {
   resolveMessageRouting.mockImplementation(async (...asked: unknown[]) =>
     decideMessageRouting({
-      classified: [], deliveryFor: () => delivery, cinatraHostId: "id-host",
+      classified: String(asked[0]).includes("@cinatra") ? [HOST] : [], deliveryFor: () => delivery, cinatraHostId: "id-host",
       broadcastContext: asked[3] as RoutingBroadcastContext, ownAssistant, cardWaits: asked[5] as boolean | undefined,
     }));
 }
@@ -216,13 +219,14 @@ async function send(view: ReturnType<typeof render>, text: string) {
 
 beforeEach(() => {
   drives.length = 0;
+  answer = "";
   paused = [];
   tagged = [];
   together = false;
   waiting = null;
   waitingRun = null;
   resolveMessageRouting.mockReset();
-  resolveMessageRouting.mockResolvedValue(OWN);
+  realDecision(ACME);
 });
 
 afterEach(() => {
@@ -238,13 +242,12 @@ describe("the page in the chat of another assistant", () => {
     await send(view, "what is new?");
     await waitFor(() => expect(drives).toHaveLength(1));
     expect(resolveMessageRouting.mock.calls[0]?.[4]).toEqual(CONTAINER);
-    expect(drives[0]).toMatchObject({ assistant: "acme" });
+    // Nobody was named, so the request names nobody: the server decides with the pause that is stored then.
+    expect(drives[0]).toMatchObject({ authorUserId: "id-acme" });
+    expect(drives[0].assistant).toBeUndefined();
   });
 
   it("names Cinatra in the request when the message named it", async () => {
-    resolveMessageRouting.mockResolvedValue({
-      shouldCallLlm: true, activeHandle: "cinatra", hostAssistantUserId: "id-host", hostSelector: "cinatra",
-    });
     const view = await mount();
     await send(view, "@cinatra look at this");
     await waitFor(() => expect(drives).toHaveLength(1));
@@ -344,17 +347,21 @@ describe("Cinatra goes on as before, and the request names it", () => {
   });
 
   it.each([
-    ["nobody", "acme", () => realDecision(ACME)],
-    ["Cinatra", "cinatra", () => resolveMessageRouting.mockResolvedValue({ shouldCallLlm: true, activeHandle: "cinatra", hostAssistantUserId: "id-host", hostSelector: "cinatra" })],
-  ] as const)("an edited message that names %s follows the rule where others take part", async (_whom, answers, decision) => {
+    ["nobody", "what is new today?", { assistant: undefined, authorUserId: "id-acme" }, "acme"],
+    ["Cinatra", "@cinatra what is new today?", { assistant: "cinatra" }, "cinatra"],
+  ] as const)("an edited message that names %s follows the rule where others take part, and the answer shows who gave it", async (_whom, text, turn, shown) => {
     // red-first-expect: expected undefined to deeply equal
     tagged = ["id-other"];
     together = true;
-    decision();
+    answer = "Here is the news";
     const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before", mentions: [mention("other")] }]);
-    await edit(view, "what is new today?");
+    await edit(view, text);
     expect(resolveMessageRouting.mock.calls.at(-1)?.[4]).toEqual(CONTAINER);
-    expect(drives.map((d) => d.assistant)).toEqual([answers]);
+    expect(resolveMessageRouting.mock.calls.at(-1)?.[0]).toBe(text);
+    expect(drives).toHaveLength(1);
+    expect({ assistant: undefined, ...drives[0] }).toMatchObject(turn);
+    await waitFor(() => expect(view.getByText("Here is the news")).toBeTruthy());
+    expect(view.queryAllByText(/^(acme|cinatra|other)$/i).map((e) => e.textContent?.toLowerCase())).toEqual([shown]);
   });
 });
 

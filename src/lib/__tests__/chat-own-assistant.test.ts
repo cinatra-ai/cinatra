@@ -64,6 +64,13 @@ describe("the assistant a conversation belongs to", () => {
     ).toBeNull();
   });
 
+  it("is Cinatra in the chat of a team, for its members and for an admin, also when it is stored with another one", () => {
+    const team = thread({ ownerUserId: null, teamId: "team-1", assistantPackage: STORED });
+    for (const isAdmin of [false, true]) {
+      expect(ownAssistantPackageOfChat({ thread: team, assertedPackage: ASSERTED, actor: { ...actor, isAdmin } })).toBeNull();
+    }
+  });
+
   it("is not told to a person who does not own the conversation", () => {
     const foreign = thread({ ownerUserId: "user-2", assistantPackage: STORED });
     expect(ownAssistantPackageOfChat({ thread: foreign, assertedPackage: null, actor })).toBeNull();

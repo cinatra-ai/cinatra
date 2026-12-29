@@ -64,8 +64,10 @@ describe("a message that names no assistant, in the chat of another assistant", 
     // red-first-expect: expected undefined to be 'id-own'
     const r = await route("what is new?");
     expect(r.hostRuntimeMention?.assistantUserId).toBe("id-own");
-    expect(r).toEqual({ ...(await route("@acme what is new?")), activeHandle: undefined });
-    expect(turnSelector(r)).toBe("acme");
+    expect(r).toEqual({ ...(await route("@acme what is new?")), activeHandle: undefined, nobodyNamed: true });
+    // The request says a name only when the message did: a pause that comes meanwhile stops this one.
+    expect(turnSelector(r)).toBeUndefined();
+    expect(turnSelector(await route("@acme what is new?"))).toBe("acme");
     expect(resolveDispatchPlan(r, r.activeHandle)).toMatchObject({ kind: "stream", authorUserId: "id-own" });
   });
 
@@ -97,14 +99,14 @@ describe("a name counts for its own message", () => {
   it("the second assistant answers its message, the next one goes back to the chat's own", async () => {
     const named = await route("@helper look at this");
     expect(turnSelector(named)).toBe("helper");
-    expect(turnSelector(await route("and now?"))).toBe("acme");
+    expect(turnSelector(await route("and now?"))).toBeUndefined();
   });
 
   it("Cinatra answers when it is named, and the request says so", async () => {
     const named = await route("@cinatra look at this");
     expect(named.hostAssistantUserId).toBe("id-host");
     expect(turnSelector(named)).toBe("cinatra");
-    expect(turnSelector(await route("and now?"))).toBe("acme");
+    expect(turnSelector(await route("and now?"))).toBeUndefined();
   });
 
   it("the request stays as it was when Cinatra is named in its own chat", async () => {

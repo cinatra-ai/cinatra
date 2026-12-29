@@ -96,10 +96,10 @@ export function attachRoutingMentionsToMessage(
   );
 }
 
-/** What the turn request sends as `assistant`: the assistant that answers when
- *  the server must not take the one of the chat, else nothing. */
+/** What the turn request sends as `assistant`: the assistant that the message named,
+ *  when the server would take another one without the name, else nothing. */
 export function turnSelector(routing: MessageRoutingResult): string | undefined {
-  return routing.hostRuntimeMention?.handle ?? routing.hostSelector;
+  return routing.nobodyNamed ? undefined : routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */
@@ -120,6 +120,10 @@ export type MessageRoutingResult = {
    *  generalized former built-in path, cinatra#1875 W2 AC#2). Its turn is
    *  attributed to the assistant's OWN principal (not Cinatra). */
   hostRuntimeMention?: Mention;
+  /** Set when that assistant answers because the chat is its own (cinatra#7877). The
+   *  turn request then names nobody, so the server decides again, with the pause that
+   *  is stored when the turn starts. */
+  nobodyNamed?: true;
   /** cinatra#1037 P2.4 (attribution, I4): the HOST Cinatra assistant's own
    *  principal id, set on every branch where Cinatra itself produces the reply
    *  (default / @cinatra / broadcast-with-Cinatra). Threaded onto the reply

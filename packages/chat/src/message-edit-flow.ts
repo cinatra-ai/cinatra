@@ -18,7 +18,7 @@
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
 import type { ChatTurnContainer } from "./chat-client-url";
-import { applyExternalMentionsToMessages, turnSelector } from "./chat-routing";
+import { applyExternalMentionsToMessages, applyHostRuntimeMentionToMessages, turnSelector } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
@@ -368,6 +368,9 @@ export async function editAndResend(
     editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
     editSelector = turnSelector(routing);
+    // The edited message carries who answers it, as a sent one does: the answer shows that name.
+    const answers = routing.hostRuntimeMention;
+    if (answers) setMessages((prev) => applyHostRuntimeMentionToMessages(prev, editedMessage.id, answers));
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;

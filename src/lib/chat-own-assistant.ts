@@ -33,8 +33,9 @@ export function ownAssistantPackageOfChat(input: {
   actor: { userId: string; orgId: string | null; isAdmin: boolean };
 }): string | null {
   const { thread, assertedPackage, actor } = input;
-  // Read for the owner only. The turn route lets the members of a team in too, and
-  // Cinatra answers them, as before; it refuses everybody else.
+  // The chat of a team is a chat of Cinatra, for an admin as for every member.
+  if (thread?.teamId) return null;
+  // Read for the owner and an admin only: the turn route refuses everybody else.
   if (thread && thread.ownerUserId !== actor.userId && !actor.isAdmin) return null;
   if (thread?.assistantPackage) return notCinatra(thread.assistantPackage);
   const asserted = notCinatra(assertedPackage);

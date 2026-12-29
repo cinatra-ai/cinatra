@@ -142,6 +142,7 @@ function routeToOwnAssistant(
     shouldCallLlm: true,
     chatEndpoint: HOST_RUNTIME_ENDPOINT,
     hostRuntimeMention: pushToMention(own),
+    nobodyNamed: true,
     ...(others.length > 0 ? { externalMentions: others, isBroadcast: true } : {}),
   };
 }
