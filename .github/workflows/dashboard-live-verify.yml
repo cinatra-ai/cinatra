@@ -95,6 +95,8 @@ jobs:
               - 'packages/sdk-dashboard/**'
               - 'src/app/api/dashboards/**'
               - 'src/app/agents/**'
+              - 'src/app/personal/**'
+              - 'src/components/dashboards/**'
               - 'tests/e2e/dashboards/**'
               - 'tests/e2e/config/dashboards.config.ts'
               - 'tests/e2e/config/base.ts'
