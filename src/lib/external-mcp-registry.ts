@@ -74,7 +74,7 @@ export type ExternalMcpServerRecord = {
   /**
    * MCP wire transport this server speaks (llm-providers S2, #1713). Legacy
    * rows classify as `"unknown"` (the migration backfills the column default);
-   * `toRecord` coerces any unexpected stored value through
+   * `toExternalMcpServerRecord` coerces any unexpected stored value through
    * `normalizeExternalMcpTransport`. Persisted end-to-end so the injection
    * layer never infers transport from the URL.
    */
@@ -135,7 +135,7 @@ function invalidateCache(): void {
 // Row mapping
 // ---------------------------------------------------------------------------
 
-type RawRow = {
+export type ExternalMcpServerRow = {
   id: string;
   label: string;
   server_url: string;
@@ -151,7 +151,7 @@ type RawRow = {
   updated_at: string | Date;
 };
 
-function toRecord(row: RawRow): ExternalMcpServerRecord {
+export function toExternalMcpServerRecord(row: ExternalMcpServerRow): ExternalMcpServerRecord {
   const scope: ExternalMcpServerScope =
     row.scope === "org" ||
     row.scope === "team" ||
@@ -386,7 +386,7 @@ export function listExternalMcpServers(): ExternalMcpServerRecord[] {
       },
     ],
   });
-  const rows = ((result?.rows ?? []) as RawRow[]).map(toRecord);
+  const rows = ((result?.rows ?? []) as ExternalMcpServerRow[]).map(toExternalMcpServerRecord);
   if (!managedEndpointSweepDone) {
     managedEndpointSweepDone = true;
     try {
@@ -438,8 +438,8 @@ export function getExternalMcpServerByIdFresh(id: string): ExternalMcpServerReco
       },
     ],
   });
-  const rows = (result?.rows ?? []) as RawRow[];
-  return rows.length > 0 ? toRecord(rows[0]) : null;
+  const rows = (result?.rows ?? []) as ExternalMcpServerRow[];
+  return rows.length > 0 ? toExternalMcpServerRecord(rows[0]) : null;
 }
 
 /** Gate one external-MCP row's connection use (cinatra#952 W2). Returns true
@@ -500,11 +500,10 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
 }
 
 /**
- * Resolve the upstream bearer for an external MCP server row via Nango. Used
- * by both the LLM-side injection (when the row has no catalog allowlist and
- * the bearer is forwarded directly in the Authorization header) and by the
- * host-side Layer B proxy route (when the row has a catalog allowlist and
- * the proxy forwards the bearer server-side after validating the toolName).
+ * Resolve the upstream bearer for an external MCP server row via Nango, for the
+ * LLM-side injection, which forwards it in the Authorization header when the row
+ * has no catalog allowlist. The proxy route does not use this: it reads the key
+ * of the server that `decideExternalMcpServerUse` decided (cinatra#7169).
  *
  * Returns null when Nango is not configured, the row has no Nango connection,
  * or credential resolution fails. Callers must treat null as "no auth header"
@@ -525,6 +524,14 @@ export async function resolveExternalMcpServerBearer(
   // credential is ever fetched past a deny.
   const gated = await gateExternalMcpConnectionUse(row);
   if (!gated) return null;
+  return readExternalMcpServerKey(row);
+}
+
+/** Read the saved key of a server whose use was already decided. Null without a key, or when it cannot be read. */
+export async function readExternalMcpServerKey(
+  row: Pick<ExternalMcpServerRecord, "nangoConnectionId">,
+): Promise<string | null> {
+  if (!row.nangoConnectionId || !isNangoConfigured()) return null;
   try {
     const credentials = await getNangoCredentials(
       EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
@@ -1950,6 +1957,6 @@ export async function listExternalMcpServersForPreflight(): Promise<ExternalMcpS
     const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
     const [result] = await runPostgresQueriesAsync({connectionString:getPostgresConnectionString(),transaction:false,queries:[{text:`SELECT id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at FROM "${q(postgresSchema)}"."external_mcp_servers" ORDER BY created_at ASC`}]});
     if (!Array.isArray(result?.rows)) throw new Error();
-    return (result.rows as RawRow[]).map(toRecord);
+    return (result.rows as ExternalMcpServerRow[]).map(toExternalMcpServerRecord);
   } catch { throw new Error("Connection metadata unavailable"); }
 }
