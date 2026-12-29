@@ -4,12 +4,14 @@ import {
   countOpenAgentCreationRequestsByAuthor,
   listAgentCreationReviewAuthorIds,
 } from "@/lib/agent-creation-requests-store";
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
-import { logAuditEventStrict } from "@/lib/authz/audit";
+import { changeConnectorConfigWithRecord } from "@/lib/connector-config-change";
+import { postgresSchema } from "@/lib/database";
+import { auditEventInsertQuery } from "@/lib/authz/audit";
 import {
   AGENT_CREATION_LIMIT_CEILINGS,
   DEFAULT_AGENT_CREATION_LIMITS,
   LIMITS_CONFIG_KEY,
+  agentCreationLimitsOf,
   blockedReviewRunsKeyPrefix,
   readAgentCreationLimits,
   reviewRunsInWindow,
@@ -22,7 +24,7 @@ import {
 // ceilings, and how much of each this organization uses now. The values are
 // the instance's `agent_creation` setting, the same one the propose and edit
 // handlers read; a write keeps the other keys of that setting
-// (`allowSelfApproval`).
+// (`allowSelfApproval`) and lands together with its audit record.
 // ---------------------------------------------------------------------------
 
 export type { AgentCreationLimits };
@@ -96,34 +98,36 @@ export async function writeAgentCreationLimits(input: {
     }
     next[key] = value;
   }
-  // The other keys of the setting (allowSelfApproval) are kept: a setting that
-  // cannot be read, or is not an object, stops the save, so nothing is erased.
-  let stored: unknown;
+  // Only the four limits change: the other keys (allowSelfApproval) are taken
+  // from the row as it is stored now. A setting that cannot be read, or is not
+  // an object, stops the save, so nothing is erased.
   try {
-    stored = readConnectorConfigFromDatabase<unknown>(LIMITS_CONFIG_KEY, {});
+    changeConnectorConfigWithRecord(LIMITS_CONFIG_KEY, (stored) => {
+      if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
+        throw new Error(`the stored "${LIMITS_CONFIG_KEY}" setting is not an object`);
+      }
+      return {
+        value: { ...stored, ...next },
+        record: (when) =>
+          auditEventInsertQuery(
+            postgresSchema,
+            {
+              ...(input.orgId ? { organizationId: input.orgId } : {}),
+              actorPrincipalId: input.actorUserId,
+              actorPrincipalType: "human",
+              authSource: "ui",
+              resourceType: "agent_creation_limits",
+              resourceId: LIMITS_CONFIG_KEY,
+              operation: "update",
+              decision: "allowed",
+              metadata: { before: agentCreationLimitsOf(stored), after: next },
+            },
+            when,
+          ),
+      };
+    });
   } catch (err) {
-    return {
-      ok: false,
-      error: `The current setting could not be read, so nothing was saved: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return { ok: false, error: `Nothing was saved: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (stored === null || stored === undefined) stored = {};
-  if (typeof stored !== "object" || Array.isArray(stored)) {
-    return { ok: false, error: `The stored "${LIMITS_CONFIG_KEY}" setting is not an object, so nothing was saved.` };
-  }
-  const current = stored as Record<string, unknown>;
-  const before = readAgentCreationLimits();
-  writeConnectorConfigToDatabase(LIMITS_CONFIG_KEY, { ...current, ...next });
-  await logAuditEventStrict({
-    ...(input.orgId ? { organizationId: input.orgId } : {}),
-    actorPrincipalId: input.actorUserId,
-    actorPrincipalType: "human",
-    authSource: "ui",
-    resourceType: "agent_creation_limits",
-    resourceId: LIMITS_CONFIG_KEY,
-    operation: "update",
-    decision: "allowed",
-    metadata: { before, after: next },
-  });
   return { ok: true, limits: next };
 }

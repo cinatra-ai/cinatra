@@ -57,6 +57,7 @@ const storeMock = vi.hoisted(() => {
       return read(id);
     }),
     readAgentCreationRequestById: vi.fn((id: string) => read(id)),
+    listAgentCreationReviewRecords: vi.fn(() => []),
     listAgentCreationRequests: vi.fn(() => []),
     editRejectedRequest: vi.fn((input: { id: string; newSnapshot: unknown; newReviewReport?: unknown; packageVersion?: string }) => {
       const r = state.rows.get(input.id)!;

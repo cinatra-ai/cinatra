@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const storeMock = vi.hoisted(() => ({
   createAgentCreationRequest: vi.fn(),
   readAgentCreationRequestById: vi.fn(),
+  listAgentCreationReviewRecords: vi.fn(() => []),
   listAgentCreationRequests: vi.fn(() => []),
   editRejectedRequest: vi.fn(),
   decideAgentCreationRequestCas: vi.fn(),

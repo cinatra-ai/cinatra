@@ -158,7 +158,6 @@ const KNOWN_STATUSES: AgentCreationRequestStatus[] = [
   "approved",
   "rejected",
   "published",
-  "withdrawn",
 ];
 
 /** Select the "Your requests" rows for the requested history window. Default

@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
 const storeMock = vi.hoisted(() => ({
   createAgentCreationRequest: vi.fn(),
   readAgentCreationRequestById: vi.fn(),
+  listAgentCreationReviewRecords: vi.fn((q: { orgId: string; authorId: string }) =>
+    h.rows.filter((r) => r.orgId === q.orgId && r.authorId === q.authorId),
+  ),
   listAgentCreationRequests: vi.fn(
     (q: { orgId: string; status?: string; authorId?: string; limit?: number }) =>
       h.rows
