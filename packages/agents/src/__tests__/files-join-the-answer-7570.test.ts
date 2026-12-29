@@ -2,7 +2,7 @@
 // red-first-pin: an answer without files and a Try again are the same payload
 import { describe, expect, it } from "vitest";
 
-import { carryGateAnswer } from "../hitl-gate-submit";
+import { carryGateAnswer, readWayflowSubmittedValues } from "../hitl-gate-submit";
 import { choiceRetryPayload } from "../orchestrator-gate-predicate";
 
 const TASK = "wayflow-task-1";
@@ -30,6 +30,27 @@ describe("carryGateAnswer: the files that wait join the answer", () => {
     expect(carry({ userResponse: withFiles("a b", 1) }, [1, 2])).toEqual({ userResponse: withFiles("a b", 1, 2) });
     expect(carry({ userResponse: withFiles("a b", 1) })).toEqual({ userResponse: withFiles("a b", 1) });
     expect(carry({ userResponse: "a b" }, [1, 1])).toEqual({ userResponse: withFiles("a b", 1) });
+  });
+
+  it("a file that words hold twice is held once", () => {
+    expect(carry({ userResponse: withFiles("a b", 1, 1) }, [2])).toEqual({ userResponse: withFiles("a b", 1, 2) });
+    const twenty = Array.from({ length: 19 }, (_, i) => i + 2);
+    expect(carry({ userResponse: withFiles("a b", 1, 1) }, twenty)).toEqual({ userResponse: withFiles("a b", 1, ...twenty) });
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ["a named text answer", { userResponse: "yes", userResponseFieldName: "decision", decision: "yes" }, { decision: "yes" }],
+    ["words that are the values", { userResponse: '{"tone":"warm"}' }, { tone: "warm" }],
+    ["plain words beside other values", { userResponse: "a b", kept: 1 }, { kept: 1 }],
+    ["a note that reads as JSON", { approvalNote: "42" }, { approvalNote: "42" }],
+    ["a note that reads as values", { approvalNote: '{"tone":"warm"}' }, { approvalNote: '{"tone":"warm"}' }],
+  ])("the files change nothing of what is recorded: %s", (_what, payload, recorded) => {
+    expect(readWayflowSubmittedValues(carry(payload, []))).toEqual(recorded);
+    expect(readWayflowSubmittedValues(carry(payload))).toEqual(recorded);
+  });
+
+  it("an answer that records nothing else keeps its words and files on record", () => {
+    expect(readWayflowSubmittedValues(carry({ userResponse: "a b" }))).toEqual(JSON.parse(withFiles("a b", 1)));
   });
 
   it.each<[string, unknown, unknown]>([

@@ -82,8 +82,8 @@ export function wrapUserResponseWithAttachments(
   // the words, and a file they do not hold yet joins theirs (cinatra#7570).
   const read = tryParseWrappedUserResponse(payloadText);
   const held = read !== null && read.attachments.length > 0 ? read : null;
-  const valid: LlmAttachmentRef[] = held === null ? [] : [...held.attachments];
-  for (const r of attachments) {
+  const valid: LlmAttachmentRef[] = [];
+  for (const r of [...(held?.attachments ?? []), ...attachments]) {
     if (valid.length >= MAX_ATTACHMENTS) break;
     const sanitized = sanitizeAttachmentRefForEmit(r);
     if (!sanitized) continue;

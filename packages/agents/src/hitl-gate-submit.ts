@@ -1762,7 +1762,15 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
   if (!valuesObj) return null;
   const own = (key: string): unknown =>
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
-  const userResponseRaw = own("userResponse");
+  const sent = own("userResponse");
+  // Files that joined an answer are read past: what is recorded is what its words say. An answer whose words
+  // record nothing is kept as it was sent, words and files.
+  const wrapped = typeof sent === "string" ? tryParseWrappedUserResponse(sent) : null;
+  const filed = wrapped !== null && wrapped.attachments.length > 0 ? wrapped : null;
+  // Words that were taken from the approval note are no `userResponse` of the answer.
+  const note = own("approvalNote");
+  const userResponseRaw = filed === null ? sent : typeof note === "string" && filed.text === note.trim() ? undefined : filed.text;
+  const asSent = () => (filed === null ? null : (JSON.parse(sent as string) as Record<string, unknown>));
   if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
     const fieldName = own("userResponseFieldName");
     if (
@@ -1785,14 +1793,14 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed as Record<string, unknown>;
       }
-      return null;
+      return asSent();
     } catch {
       const { userResponse: _u, ...rest } = valuesObj;
       void _u;
-      return Object.keys(rest).length > 0 ? rest : null;
+      return Object.keys(rest).length > 0 ? rest : asSent();
     }
   }
   const { userResponse: _u, ...rest } = valuesObj;
   void _u;
-  return Object.keys(rest).length > 0 ? rest : null;
+  return Object.keys(rest).length > 0 ? rest : asSent();
 }
