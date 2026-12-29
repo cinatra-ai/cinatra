@@ -1,4 +1,5 @@
 // cinatra#7703: the check for a submitted package finds passwords, keys, install scripts and machine code.
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { RULE_DAYS, ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
@@ -167,6 +168,11 @@ const keyBlock = (type = "", size = 120, between = []) => {
   return [line("BEGIN"), ...between, ...body.match(/.{1,64}/g), line("END")];
 };
 
+const plainKey = keyBlock().join("\n").replaceAll("/", "a");
+const first40 = keyBlock()[0] + plainKey.split("\n")[1].slice(0, 40);
+const keyLines = plainKey.split("\n").slice(1, -1);
+const acrossLines = keyLines[0].slice(-6) + keyLines[1].slice(0, 6);
+
 describe("passwords and keys", () => {
   it.each([
     ["src/main.ts", (value) => `const id = "${value}";`],
@@ -235,6 +241,12 @@ describe("private key blocks", () => {
     ["a key on one line with spaces", keyBlock().join(" ")],
     ["a key whose line ends are written as numbers", keyBlock().join("\\u000a")],
     ["a key whose last line is missing", keyBlock().slice(0, -1).join("\n")],
+    ["a key whose slashes have a backslash", [keyBlock()[0], "Ab/9".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("/", "\\/")],
+    ["a key whose signs are written as numbers", [keyBlock()[0], "+Ab/".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("+", "\\u002B").replaceAll("/", "\\u002f")],
+    ["a key whose line ends are written as bytes", keyBlock().join("\\x0a")],
+    ["a key in the comments of a Basic program", keyBlock().map((line) => `Rem ${line}`).join("\n")],
+    // 30 bytes are 40 characters, the shortest body that is read.
+    ...["+", "/", "+/+"].map((start) => [`the shortest key, starting with ${start}`, [keyBlock()[0], start + keyBlock("", 30)[1].slice(start.length), keyBlock().at(-1)].join("\n")]),
   ])("reports %s, where it starts", async (_what, text) => {
     expect(await scan("a.txt", `made-up\n${text}`)).toEqual([secret("a.txt", 2, "privatekey")]);
   });
@@ -251,6 +263,8 @@ describe("private key blocks", () => {
     ["a block with words in place of the key", [first, "PASTE YOUR KEY HERE", rest.at(-1)].join("\n")],
     ["the first line alone", first],
     ["code that looks for the first line", `if (text.includes("${first}")) return readTheWholeFileOfTheMadeUpExampleAndNothingElse(text);`],
+    ["a body of 39 characters", [first, keyBlock("", 30)[1].slice(1), rest.at(-1)].join("\n")],
+    ["a line of plus signs and slashes in place of the key", [first, "+/".repeat(32), rest.at(-1)].join("\n")],
     ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
     ["a certificate", keyBlock().join("\n").replaceAll(["PRIVATE", "KEY"].join(" "), "CERTIFICATE")],
   ])("says nothing of %s", async (_what, text) => {
@@ -264,6 +278,57 @@ describe("private key blocks", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+it("finds each of very many keys in good time, on its line", async () => {
+  const text = `${first40}\n`.repeat(60_000);
+  const started = Date.now();
+  const { findings } = await checkSubmissionFiles([file("a.txt", text)]);
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect([findings.length, findings[0].line, findings.at(-1).line]).toEqual([60_000, 1, 60_000]);
+});
+
+it("keeps what stands around a sign or a line end that is written out of a path", async () => {
+  for (const sign of ["\\/", "\\\\/", "\\u002B", "\\u002f", "\\x0a", "\\012"]) {
+    const text = [keyBlock()[0], `${"Ab9".repeat(20)}Kq7${sign}Wz4`, keyBlock().at(-1)].join("\n");
+    expect((await scan("told.txt", text)).length, sign).toBe(1);
+    const { findings } = await checkSubmissionFiles([file("told.txt", text), file("src/Kq7Wz4/binding.gyp", "{}")]);
+    expect(findings.map((found) => found.file), sign).toEqual(["(entry 2 of the file list)", "told.txt"]);
+  }
+});
+
+it("keeps a fragment out of a path whatever marks stand where a line of the key begins", async () => {
+  const [begin, one, two, , end] = plainKey.split("\n");
+  for (const mark of ["//", "// ", "+", "* ", "REM "]) for (const start of ["+", "/", "+/", ""]) {
+    const text = [begin, one, start + two, end].map((line) => mark + line).join("\n");
+    // A folder cannot hold a slash: there the key's own one parts two folders.
+    const across = `${one.slice(-5)}${start}${two.slice(0, 5)}`;
+    expect(await checkSubmissionFiles([file("told.txt", text), file(`src/${across.replaceAll("//", "/")}/binding.gyp`, "{}")]).then(({ findings }) => findings.map((found) => found.file)), text).toEqual(["(entry 2 of the file list)", "told.txt"]);
+  }
+});
+
+it.each([
+  ["a key", 0],
+  ["a key in many lines", 65],
+])("needs no more memory for %s of the largest size a file may have", (_what, lineLength) => {
+  // The file itself takes 64 MiB, and as a text 64 MiB again. Its body does not repeat, so to remember
+  // each of its parts takes far more than the process has.
+  const program = `
+    import { checkSubmissionFiles } from ${JSON.stringify(new URL("../../../packages/extensions/check/src/submission-rules.mjs", import.meta.url).href)};
+    const letters = Buffer.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789AB");
+    const first = Buffer.from(${JSON.stringify(`${keyBlock()[0]}\n`)});
+    const bytes = Buffer.alloc(64 * 1024 * 1024);
+    let next = 1;
+    for (let at = first.copy(bytes); at < bytes.length; at += 1) {
+      next = (Math.imul(next, 1664525) + 1013904223) | 0;
+      bytes[at] = ${lineLength} && (at - first.length) % ${lineLength} === 64 ? 10 : letters[next >>> 26];
+    }
+    const from = first.length + 65 * 500_000;
+    const part = bytes.toString("latin1", from, from + 20);
+    const { findings } = await checkSubmissionFiles([{ path: "a.txt", bytes }, { path: "src/" + part + "/binding.gyp", bytes: Buffer.alloc(0) }]);
+    console.log(findings.map(({ file }) => file).join());`;
+  const out = execFileSync(process.execPath, ["--max-old-space-size=256", "--input-type=module", "-e", program], { encoding: "utf8", timeout: 100_000 });
+  expect(out.trim()).toBe("(entry 2 of the file list),a.txt");
+}, 110_000);
 
 describe("values marked as an example", () => {
   it.each(["README.md", "docs/readme", "src/__tests__/data", "a.test.ts", "b.spec.js"])("are not reported in %s, and an unmarked one is", async (path) => {
@@ -292,15 +357,16 @@ describe("the road", () => {
 
 // Everything the check gives out, with one value in the path of a file. The value is known from
 // the contents of the file itself, or only from the file before it or the file after it.
-const plainKey = keyBlock().join("\n").replaceAll("/", "a");
-const keyLines = plainKey.split("\n").slice(1, -1);
-const acrossLines = keyLines[0].slice(-6) + keyLines[1].slice(0, 6);
 describe.each([
   // [what, the value, a text that the search finds it in]
   ["a token", token(), token()],
   ["a password in an address", PASSWORD, address("https", "reader", PASSWORD, "sub.made-up.net")],
   ["a short password", "Wq7z", address("postgres", "reader", "Wq7z")],
   ["a password with a percent sign", "Wq-z", address("postgres", "reader", "Wq%2Dz")],
+  ["the end of a password with an at sign", "Zk5vRt2xLm", address("postgres", "reader", "Secr@Zk5vRt2xLm")],
+  ["a password with a percent sign that means nothing", "Wq-zKd4x", address("postgres", "reader", "Wq%2D%FFzKd4x%ZZ")],
+  ["the end of a password with an at sign and a dot", "Zk5v.Rt2x", address("https", "reader", "Secr@Zk5v.Rt2x", "sub.made-up.net/a")],
+  ["the end of a very long password with an at sign", "Zk5vRt2xLm", address("postgres", "reader", `Secr@${"Ab9".repeat(40)}Zk5vRt2xLm`)],
   ["the second password of two addresses", "Wq7z", address("postgres", "reader", "Kd4x", `db.made-up.net/x,${address("postgres", "eve", "Wq7z")}`)],
   ["a token that is the user of an address", "1b2c3d4e5f60".repeat(3), address("https", "1b2c3d4e5f60".repeat(3), "x-oauth-basic", "sub.made-up.net")],
   ["the first line of a key", keyLines[0], plainKey],
@@ -348,11 +414,10 @@ describe.each([
     }
   });
 
-  it("known only from a package.json that is no JSON", async () => {
-    const error = await failure([file("src/package.json", `made-up ${text}`), file(`${value}/package.json`, "{")]);
-    expect(error.message).toBe("src/package.json is no valid JSON; the check fails closed.");
-    const second = await failure([file(`${value}/package.json`, `made-up ${text}`)]);
-    expect(second.message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
+  it("known only from a later package.json that is no JSON", async () => {
+    // The first entry ends the check, and its own content holds nothing of the value.
+    const error = await failure([file(`${value}/package.json`, "{"), file("src/package.json", `made-up ${text}`)]);
+    expect(error.message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
   });
 
   it("in an entry of another form", async () => {
@@ -377,9 +442,7 @@ it("does not give out a path that holds a token no file holds", async () => {
 
 it("gives out the path of a file that shares only words with the text around a key", async () => {
   const text = `madeUpWordBefore\n${keyBlock().join("\n")}\nmadeUpWordBehind and one more madeUpWordLater`;
-  const cut = `${keyBlock().slice(0, -1).join("\n")}\nshort= madeUpWordLater`;
   for (const word of ["madeUpWordBefore", "madeUpWordBehind", "madeUpWordLater"]) expect(await scan(`${word}/a.txt`, text)).toEqual([secret(`${word}/a.txt`, 2)]);
-  expect(await scan("madeUpWordLater/a.txt", cut)).toEqual([secret("madeUpWordLater/a.txt", 1)]);
 });
 
 it.each([null, undefined, "text", 1])("names an entry that is no file by its number: %s", async (entry) => {

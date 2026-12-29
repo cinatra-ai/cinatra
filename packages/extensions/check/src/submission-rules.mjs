@@ -16,12 +16,19 @@
 //   program by the first bytes of the file, whatever it is called.
 // Not read yet: PGP key blocks, which placeholder texts in a key block are
 // examples (one that reads as an encoded body is reported), a key that is encoded
-// once more as a whole, and native build files other than `binding.gyp`.
+// once more as a whole, a key whose headers stand on one line with its body, and
+// native build files other than `binding.gyp`.
 //
 // NOTHING OF A FOUND VALUE LEAVES THIS MODULE. Every content and every path is
-// searched first, and every match is kept in `found`, also one that is not
-// reported. Only then is a finding written, and a path is given out by `nameOf`
-// alone: when it holds a part of a match, the number of the entry stands for it.
+// searched first, and of every match its secret texts go into `found`, also of one
+// that is not reported (`secretTexts`: of an address its passwords, long user
+// names, and all from the first password to its last at sign). Only then is a
+// finding written, and a path is given out by `nameOf` alone: when it holds a part
+// of a match, the number of the entry stands for it.
+// Only letters and digits are compared, PART of them in a row, so the marks around
+// the lines of a key do not count. The parts are kept in a table of a fixed size
+// (`partTable`), whatever the size of the files. Two parts can share a place in it:
+// then a path is held back that holds nothing, never the other way round.
 // An error about the list names an entry by its number.
 //
 // The list is an array of `{ path, bytes }`: `path` is a plain path below the
@@ -59,41 +66,34 @@ const DETECTORS = recommendedRules.map((rule) => ({ rule, name: rule.meta.id.rep
 const CONFIG = { rules: DETECTORS.map(({ rule }) => ({ id: rule.meta.id, rule })) };
 const NAMES = new Map(DETECTORS.map(({ rule, name }) => [rule.meta.id, name]));
 
-// The first line of a private key block and the first line of its encoded body (group 1), which
-// follows it at once. Between them, and before each line, any marks may stand that are no letter
-// and no digit (line ends, quotes, the marks of a comment), a line end that is written out, and
-// the words that begin a comment line. The headers of an encrypted key can stand there too.
-const LINE_END = String.raw`\\(?:[nrt]|u000[adAD])`;
-const COMMENT_WORD = String.raw`(?:REM|rem|dnl)(?=[ \t])`;
+// The first line of a private key block, up to the start of its encoded body: 40 characters,
+// at once, of which a plus sign or a slash can be written with a backslash, as in JSON. Between them any marks may stand that are no letter and no digit (line ends, quotes,
+// the marks of a comment), a line end that is written out, and the words that begin a comment
+// line. The headers of an encrypted key can stand there too.
+const LINE_END = String.raw`\\(?:[nrt]|u000[adAD]|x0[adAD]|01[25])`;
+const COMMENT_WORD = String.raw`(?:[Rr][Ee][Mm]|dnl)(?=[ \t])`;
+const WRITTEN_SIGN = String.raw`\\{1,7}u002[bBfF]`;
+const SIGN = String.raw`(?:\\{0,7}[+/]|${WRITTEN_SIGN})`;
 const BETWEEN = `(?:${LINE_END}|${COMMENT_WORD}|[^A-Za-z0-9]){0,200}`;
 const HEADER = String.raw`[A-Za-z][A-Za-z-]{0,39}: [^\r\n\\]{1,200}(?=[\r\n\\])`;
-const KEY_BLOCK = new RegExp(`-{5}BEGIN (?:[A-Z0-9]{1,20} )?PRIVATE KEY-{5}${BETWEEN}(?:${HEADER}${BETWEEN}){0,5}([A-Za-z0-9][A-Za-z0-9+/]{39,})`, "g");
-const BETWEEN_LINES = new RegExp(`\\\\{0,7}${LINE_END}(?:${COMMENT_WORD})?|\\b${COMMENT_WORD}|[^A-Za-z0-9+/=]+`);
+const KEY_BLOCK = new RegExp(`-{5}BEGIN (?:[A-Z0-9]{1,20} )?PRIVATE KEY-{5}${BETWEEN}(?:${HEADER}${BETWEEN}){0,5}(?=(?:[A-Za-z0-9]|${SIGN}){40})(?=${SIGN}{0,39}[A-Za-z0-9])`, "g");
 
-/**
- * The encoded body that begins at `start`, all its lines in one text. It is given twice, because
- * a `/` or `+` before a line can be a mark of a comment or a part of the key. A block without its
- * last line ends with the first line that is shorter than the one before.
- */
-function bodiesOf(text, start) {
-  const end = text.indexOf("-----", start);
-  const closed = end !== -1 && text.startsWith("-----END", end);
-  const lines = [];
-  for (const line of text.slice(start, end === -1 ? undefined : end).split(BETWEEN_LINES)) {
-    if (/^[+/]*$/.test(line)) continue;
-    lines.push(line);
-    if (!closed && line.length < lines[0].length) break;
-  }
-  return [lines.join(""), lines.map((line) => line.replace(/^[+/]+/, "")).join("")];
-}
+/** What follows a match up to the last at sign of the same word: in an address the detector can take the end of a password for the host. */
+const afterMatch = (text, end) => /^[^\s"'`]*@/.exec(text.slice(end, end + 1000))?.[0] ?? "";
 
-/** What one text holds: `{ kind, line }` for each match, with its `value` or the `bodies` of a key block. */
+/** What one text holds: `{ kind, line }` for each match, with its `value`, of a key block all that stands before its last line. */
 async function search(path, text) {
   const source = { content: text, filePath: path, contentType: "text", ext: "" };
   const { messages } = await lintSource({ source, options: { config: CONFIG, maskSecrets: true, noPhysicFilePath: true } });
-  const matches = messages.map(({ ruleId, range: [start, end], loc }) => ({ kind: NAMES.get(ruleId) ?? "unknown", value: text.slice(start, end), line: loc.start.line }));
+  const matches = messages.map(({ ruleId, range: [start, end], loc }) => ({ kind: NAMES.get(ruleId) ?? "unknown", value: text.slice(start, end), rest: afterMatch(text, end), line: loc.start.line }));
+  // The lines are counted once, from one key to the next.
+  let line = 1;
+  let lineEnd = text.indexOf("\n");
   for (const match of text.matchAll(KEY_BLOCK)) {
-    matches.push({ kind: "privatekey", bodies: bodiesOf(text, match.index + match[0].length - match[1].length), line: text.slice(0, match.index).split("\n").length });
+    for (; lineEnd !== -1 && lineEnd < match.index; lineEnd = text.indexOf("\n", lineEnd + 1)) line += 1;
+    const start = match.index + match[0].length;
+    const end = text.indexOf("-----", start);
+    matches.push({ kind: "privatekey", value: text.slice(start, end === -1 ? undefined : end), line });
   }
   return matches;
 }
@@ -115,24 +115,59 @@ function isExample({ kind, value }) {
 }
 const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || TEST_CODE_FILE_RE.test(path) || TESTS_FOLDER_RE.test(path);
 
-// A path holds a part of a value when it has this many of its characters in a row, or all of a shorter password.
-const PART = 8;
-const partsOf = (text) => (text.length <= PART ? [text] : Array.from({ length: text.length - PART + 1 }, (_, at) => text.slice(at, at + PART)));
+const PART = 6;
+const PLACES = 2 ** 27;
+// A run of letters and digits (group 1), or a line end or a sign that is written out, or a comment word: those are no part of a value.
+const RUNS = new RegExp(`${WRITTEN_SIGN}|\\\\{0,7}${LINE_END}(?:${COMMENT_WORD})?|\\b${COMMENT_WORD}|([\\p{L}\\p{N}]{1,1000})`, "gu");
 
-/** The texts of a match that no path may hold: the whole match, of a key block its body, or of an address each password, also with its percent signs read, and a long user name. */
-function secretTexts({ value, bodies }) {
-  if (bodies) return bodies;
+/** The place in the table of each part of a text, one after the other. */
+function* placesOf(text) {
+  let run = "";
+  for (const [, more] of text.matchAll(RUNS)) {
+    if (more === undefined) continue;
+    run = run.slice(1 - PART) + more;
+    for (let at = 0; at + PART <= run.length; at += 1) {
+      let place = 0;
+      for (let next = at; next < at + PART; next += 1) place = Math.imul(place ^ run.charCodeAt(next), 0x01000193) ^ (place >>> 15);
+      yield (place >>> 0) % PLACES;
+    }
+  }
+}
+
+/** Remembers the parts of the texts it gets, and tells whether a path holds one. A text without a part is compared as a whole. */
+function partTable() {
+  const table = new Uint8Array(PLACES / 8);
+  const short = new Set();
+  return {
+    add(text) {
+      let whole = true;
+      for (const place of placesOf(text)) {
+        table[place >> 3] |= 1 << (place & 7);
+        whole = false;
+      }
+      if (whole && text !== "") short.add(text);
+    },
+    isIn(path) {
+      for (const text of short) if (path.includes(text)) return true;
+      for (const place of placesOf(path)) if (table[place >> 3] & (1 << (place & 7))) return true;
+      return false;
+    },
+  };
+}
+
+/** A text with its percent signs read, each as one byte. */
+const percentRead = (text) => text.replace(/(?:%[0-9a-fA-F]{2})+/g, (written) => Buffer.from(written.replaceAll("%", ""), "hex").toString());
+
+/** The texts of a match that no path may hold: the whole match, or of an address each password, also with its percent signs read, and a long user name.
+ * A password can hold an at sign, so all from the first password to the last at sign counts too. */
+function secretTexts({ kind, value, rest }) {
+  if (kind === "privatekey") return [value];
   const logins = loginsOf(value);
   if (logins.length === 0) return [value];
-  return logins.flatMap(({ user, password }) => {
-    let read = password;
-    try {
-      read = decodeURIComponent(password);
-    } catch {
-      // Not written with percent signs: the text as it stands is the password.
-    }
-    return [password, read, ...(user.length < PART ? [] : [user])];
-  });
+  const [{ user, password }] = logins;
+  const word = value + rest;
+  const all = word.slice(word.indexOf(`${user}:${password}@`) + user.length + 1, word.lastIndexOf("@"));
+  return [all, ...logins.map((login) => login.password)].flatMap((text) => [text, percentRead(text)]).concat(logins.map((login) => login.user).filter((name) => name.length >= 8));
 }
 
 function installScripts(path, bytes) {
@@ -156,9 +191,9 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
   const severity = road === "submission" ? "error" : "warning";
   if (!Array.isArray(files)) throw new ScannerError("the file list is no list; the check fails closed.");
 
-  // First everything is read, and every match is kept.
+  // First everything is read, and the secret texts of every match are remembered.
   const entries = [];
-  const found = new Set();
+  const found = partTable();
   for (const [index, listed] of files.entries()) {
     const entry = `entry ${index + 1} of the file list`;
     if (typeof listed !== "object" || listed === null) throw new ScannerError(`${entry} is no file; the check fails closed.`);
@@ -177,18 +212,18 @@ export async function checkSubmissionFiles(files, { road = "submission" } = {}) 
       // The reason can quote the text, so it is left out.
       throw new ScannerError(`the search for passwords and keys failed in ${entry}; the check fails closed.`);
     }
-    for (const part of [...matches, ...inPath].flatMap(secretTexts).filter(Boolean).flatMap(partsOf)) found.add(part);
-    entries.push({ path, bytes, matches, entry });
+    for (const text of [...matches, ...inPath].flatMap(secretTexts)) found.add(text);
+    // The values themselves are not kept.
+    entries.push({ path, bytes, entry, matches: matches.map((match) => ({ kind: match.kind, line: match.line, example: isExample(match) })) });
   }
-  const shorter = [...found].filter((part) => part.length < PART);
-  const nameOf = ({ path, entry }) => (shorter.some((part) => path.includes(part)) || partsOf(path).some((part) => found.has(part)) ? `(${entry})` : path);
+  const nameOf = ({ path, entry }) => (found.isIn(path) ? `(${entry})` : path);
 
   const findings = [];
   for (const file of entries) {
     const { path, bytes, matches } = file;
     const say = (rule, detail, line) => findings.push({ rule, file: nameOf(file), ...(line === undefined ? {} : { line }), severity, detail });
     for (const match of matches) {
-      if (canHoldExamples(path) && isExample(match)) continue;
+      if (match.example && canHoldExamples(path)) continue;
       say(SUBMISSION_RULES.secret, `Remove the password or key from the package (${match.kind}) and make it invalid where it was issued.`, match.line);
     }
     const name = posix.basename(path);
