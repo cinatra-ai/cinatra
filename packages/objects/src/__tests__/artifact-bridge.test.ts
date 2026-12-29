@@ -789,7 +789,7 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // cinatra#1896 / epic #1883 §D8 — the CROSS-NAMESPACE renderer-registration
 // bridge. Registration previously registered semantic renderers ONLY for a
 // pack's self-owned declared types; a meaning-type dashboard pack must render
-// the BASE `@cinatra-ai/dashboard-artifact:dashboard` rows (whose meaning is the
+// the BASE `@example/base-dashboard-artifact:dashboard` rows (whose meaning is the
 // pack's, via its eligible assertion) even though the base pack OWNS that type.
 // A well-formed cross-namespace `objectTypes` claim now also registers the pack's
 // `ui.renderers` for the foreign type — keyed by (foreignType, THIS pack, slot),
@@ -797,9 +797,9 @@ describe("registerArtifactExtensions — semantic slot registration (S7 listRow)
 // and never shadows the owner's own renderer, and never REGISTERS the foreign
 // type (the owner is the sole registrar).
 describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatra#1896)", () => {
-  const BASE = "@cinatra-ai/dashboard-artifact:dashboard";
+  const BASE = "@example/base-dashboard-artifact:dashboard";
   const MEANING_PKG = "@cinatra-ai/web-analytics-dashboard-artifact";
-  const BASE_PKG = "@cinatra-ai/dashboard-artifact";
+  const BASE_PKG = "@example/base-dashboard-artifact";
   const meaningWinner: EffectiveIdentity = { kind: "extension", extension: MEANING_PKG };
   const baseWinner: EffectiveIdentity = { kind: "extension", extension: BASE_PKG };
 
@@ -826,7 +826,7 @@ describe("registerArtifactExtensions — cross-namespace renderer bridge (cinatr
         accepts: { file: { mimeTypes: ["application/json"] } },
         objectTypes: [
           { type: `${MEANING_PKG}:web-analytics-dashboard`, claim: "dedicated", schema: { type: "object" } },
-          // CROSS-NAMESPACE: owned by @cinatra-ai/dashboard-artifact, not this pack.
+          // CROSS-NAMESPACE: owned by @example/base-dashboard-artifact, not this pack.
           { type: BASE, claim: "dedicated", schema: { type: "object" } },
         ],
         ui: {
@@ -1027,20 +1027,20 @@ describe("registerParsedArtifactManifest — explicit declared types (entry 95, 
     const registered = registerParsedArtifactManifest(
       {
         accepts: { file: { mimeTypes: ["text/markdown"] } },
-        skills: { matchers: ["@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher"] },
+        skills: { matchers: ["@example/plan-notes-artifact:plan-notes-matcher"] },
         matcherConfidenceThreshold: 0.7,
       } as unknown as SemanticArtifactManifest,
-      "@cinatra-ai/marketing-strategy-artifact",
+      "@example/plan-notes-artifact",
     );
     // No object type minted (the no-objectTypes deprecation path).
     expect(registered).toBe(false);
     expect(objectTypeRegistry.listArtifacts()).toHaveLength(0);
     // …but the meaning surface IS in the channel — the matcher runtime can now
     // discover it.
-    const meaning = matcherManifestRegistry.get("@cinatra-ai/marketing-strategy-artifact");
+    const meaning = matcherManifestRegistry.get("@example/plan-notes-artifact");
     expect(meaning).not.toBeNull();
     expect(meaning!.matcherSkillIds).toEqual([
-      "@cinatra-ai/marketing-strategy-artifact:marketing-strategy-matcher",
+      "@example/plan-notes-artifact:plan-notes-matcher",
     ]);
     expect(meaning!.matcherConfidenceThreshold).toBe(0.7);
     expect(meaning!.fileMimeTypes).toEqual(["text/markdown"]);
