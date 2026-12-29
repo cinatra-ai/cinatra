@@ -94,6 +94,7 @@ import {
   BatchNotSupportedError,
   isBatchNotSupportedError,
 } from "../index";
+import { LLM_PROVIDERS } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
 import type { LlmBatchV2Request } from "../index";
 
 // ---------------------------------------------------------------------------
@@ -147,7 +148,7 @@ describe("probeBatchCapability", () => {
     });
   });
 
-  it.each(["openai", "anthropic", "gemini"] as const)(
+  it.each(LLM_PROVIDERS)(
     "the v1 methods alone are NOT a batch surface, whoever carries them (%s)",
     async (provider) => {
       h.adaptersByProvider[provider] = legacyAdapter(provider);
@@ -252,7 +253,7 @@ describe("core PREFERS v2 when the adapter declares it", () => {
 // V1 ONLY — refused, and never driven
 // ---------------------------------------------------------------------------
 describe("an adapter that carries ONLY the v1 methods is refused, never driven", () => {
-  it.each(["openai", "anthropic", "gemini"] as const)(
+  it.each(LLM_PROVIDERS)(
     "all four v2 entry points refuse %s and call none of its v1 methods",
     async (provider) => {
       h.adaptersByProvider[provider] = legacyAdapter(provider);
