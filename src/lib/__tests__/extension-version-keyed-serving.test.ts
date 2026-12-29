@@ -121,6 +121,19 @@ describe("retain → commit → serve (positive path)", () => {
   });
 });
 
+describe("who answers a capability for a version", () => {
+  it("cannot be changed through a record that a lookup handed out", () => {
+    retainAndCommit(PKG, V);
+    const lookup = () => {
+      const served = resolveVersionKeyedCapabilityProviders(PKG, V, "sib-cap");
+      if (served.kind !== "serve") throw new Error(served.message);
+      return served.value[0]!;
+    };
+    expect(() => Object.assign(lookup(), { packageName: "@other/pack", impl: {} })).toThrow(TypeError);
+    expect(lookup()).toEqual({ packageName: PKG, impl: { hi: true } });
+  });
+});
+
 describe("FAIL-CLOSED matrix — a lookup never falls through to a default/global serve", () => {
   it("UNPINNED: a lookup with no version refuses (never matches a default)", () => {
     retainAndCommit(PKG, V);

@@ -237,7 +237,9 @@ export function beginVersionKeyedRegistration(
             `with no capability id`,
         );
       }
-      entry.capabilityProviders.set(capability, provider);
+      // A copy that cannot be changed: a lookup hands this record out, also to
+      // other extensions, and it says who answers for the version.
+      entry.capabilityProviders.set(capability, Object.freeze({ ...provider }));
     },
     retainObjectType: (descriptor) => {
       if (descriptor == null || typeof descriptor !== "object") {
@@ -448,6 +450,14 @@ export function resolveVersionKeyedCapabilityProviders(
     );
   }
   return { kind: "serve", value: [provider] };
+}
+
+/** Whether any servable non-default version of the package registered a provider for the capability. */
+export function hasVersionKeyedCapabilityProvider(packageName: string, capability: string): boolean {
+  for (const entry of registry.values()) {
+    if (entry.servable && entry.packageName === packageName && entry.capabilityProviders.has(capability)) return true;
+  }
+  return false;
 }
 
 /** Serve a non-default version's object type by id, fail-closed (refuses an unregistered id). */
