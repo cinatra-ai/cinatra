@@ -1109,7 +1109,9 @@ export function openDevSetupPorts(packageName: string, organizationId: string) {
   }
 
   return {
-    settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
+    settings: {
+      get: wrap(settings.get), set: wrap(settings.set), compareAndSet: wrap(settings.compareAndSet!), delete: wrap(settings.delete),
+    },
     secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
     run(hook: () => ExtensionDevSetupStatus | PromiseLike<ExtensionDevSetupStatus>) {
       return new Promise<ExtensionDevSetupStatus>((resolve, reject) => {
@@ -1180,7 +1182,7 @@ function makeSettings(
     compareAndSet: async (key, rawExpected, rawNext) => {
       const expected = settingsJson(rawExpected);
       const next = settingsJson(rawNext);
-      const orgId = await requireExtensionOrganizationId(packageName);
+      const orgId = await organizationId();
       return compareAndSetExtensionSetting(
         `ext:${packageName}:${orgId}:${key}`, devFixtureProvenanceKey(packageName, orgId, key), expected, next,
       );
