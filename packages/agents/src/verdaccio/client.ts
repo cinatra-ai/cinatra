@@ -447,13 +447,13 @@ export async function isVersionPublished(
 /**
  * Reads a file of at most `limit` bytes from a folder below the source root. The
  * file is opened once, without following a link, and then checked and read through
- * that open file. After opening, its path must lead to it through real folders
- * below the root, which itself can be reached through a link. A link and a pipe
- * are refused. Null when the file is not there.
+ * that open file. `file` is built from the root as the caller resolved it, so after
+ * opening, its path must lead to it as it is. A link and a pipe are refused. Null
+ * when the file is not there.
  * Stated limit: an open file cannot be asked where it lies, so folders that are
  * exchanged several times during these checks are not detected.
  */
-async function readSourceFile(root: string, file: string, limit: number, unreadable: () => Error): Promise<Buffer | null> {
+async function readSourceFile(file: string, limit: number, unreadable: () => Error): Promise<Buffer | null> {
   const name = path.basename(file);
   const irregular = () => new Error(`${name} is not a regular file.`);
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -463,8 +463,8 @@ async function readSourceFile(root: string, file: string, limit: number, unreada
   });
   if (!handle) return null;
   try {
-    const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]).catch(() => { throw unreadable(); });
-    if (realFile !== path.join(realRoot, path.relative(root, file))) {
+    const realFile = await realpath(file).catch(() => { throw unreadable(); });
+    if (realFile !== file) {
       throw new Error("The source folder of this package is reached through a link. Put the files in the folder itself, then try again.");
     }
     // The file at that place is read first, then the open one: the two must be the same.
@@ -507,16 +507,19 @@ async function stageTemplateLicense(
   // A license goes out only under the name of the package that declares it.
   if (name !== publishedName) return;
   const { resolveAgentRootDirForRead } = await import("../mcp/agent-source-paths");
-  const dir = resolveAgentRootDirForRead(name.slice(name.lastIndexOf("/") + 1));
-  if (!dir) return;
+  const found = resolveAgentRootDirForRead(name.slice(name.lastIndexOf("/") + 1));
+  if (!found) return;
 
   const { MAX_SCAN_BYTES, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   const unreadable =
     "The license file of this package cannot be read. Correct the file or its permissions, then try again.";
   const badSource = () => new LicenseFileUnreadableError("package.json");
   const { resolveDevExtensionSourceRoot } = await import("../agent-runtime-mount");
+  // The source root can be reached through a link. It is resolved once, so that every file comes from one source.
   const root = resolveDevExtensionSourceRoot();
-  const sourceBytes = await readSourceFile(root, path.join(dir, "package.json"), MAX_SCAN_BYTES, badSource);
+  const realRoot = await realpath(root).catch(() => { throw badSource(); });
+  const dir = path.join(realRoot, path.relative(root, found));
+  const sourceBytes = await readSourceFile(path.join(dir, "package.json"), MAX_SCAN_BYTES, badSource);
   if (!sourceBytes) return;
   let source: { name?: unknown; license?: unknown } | null;
   try {
@@ -525,11 +528,8 @@ async function stageTemplateLicense(
     throw badSource();
   }
   if (source?.name !== name) return;
-  const entry = source.license;
-  if (entry === undefined || entry === null || entry === "") return;
-  const built = buildAgentPackageFiles({ ...input, license: entry }, config);
-  const manifest = built.files["package.json"];
-  if (Buffer.byteLength(manifest) > MAX_SCAN_BYTES) throw new Error("package.json is too large to scan for credentials.");
+  // Without an entry the license file of the folder still goes along.
+  const entry = source.license === null || source.license === "" ? undefined : source.license;
 
   // At most one license file is taken, under one of the usual names: no name from package.json is opened or packed.
   const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
@@ -537,8 +537,12 @@ async function stageTemplateLicense(
   if (licenseFiles.length > 1) {
     throw new Error(`The folder of this package holds more than one license file: ${licenseFiles.join(", ")}. Keep one, then try again.`);
   }
+  if (entry === undefined && licenseFiles.length === 0) return;
+  const built = buildAgentPackageFiles({ ...input, license: entry }, config);
+  const manifest = built.files["package.json"];
+  if (Buffer.byteLength(manifest) > MAX_SCAN_BYTES) throw new Error("package.json is too large to scan for credentials.");
   for (const file of licenseFiles) {
-    const bytes = await readSourceFile(root, path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
+    const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
     // The file was listed: without it the package would go out without the text of the author.
     if (!bytes) throw new Error(unreadable);
     const notText = () => new Error(`${file} is not a text file.`);
@@ -562,13 +566,14 @@ async function stageTemplateLicense(
       );
     }
   }
-  // The folder has an entry, so no header is read. A missing text is told in own words: the detection names the file of the entry.
+  // With an entry no header is read; without one the header of the license file is judged, and a file without
+  // one goes along as it is. A missing text is told in own words: the detection names the file of the entry.
   const verdict = await detectSpdxLicense(tempDir);
-  if (verdict.tier === "reject") {
+  if (verdict.tier === "reject" && !(entry === undefined && verdict.reason === "missing")) {
     throw new Error(verdict.reason === "no-text" ? "The license text required by package.json is missing or empty."
       : verdict.reason === "unreadable" ? unreadable : verdict.message);
   }
-  if (verdict.tier === "copyleft") throw new Error("The copyleft license in package.json requires acknowledgement, which template publishing cannot accept.");
+  if (verdict.tier === "copyleft") throw new Error(`The copyleft license ${entry === undefined ? "of the license file" : "in package.json"} requires acknowledgement, which template publishing cannot accept.`);
   return built;
 }
 

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { x as extractTar } from "tar";
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, openSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ sourceRoot: "", root: vi.fn() }));
@@ -21,6 +21,15 @@ import { publishAgentPackage } from "../verdaccio/client";
 import { ownRegistryRecordRefusal } from "../mcp/agent-source-review-checks";
 
 const PKG = "@lantern-ns/lantern-courier-agent";
+
+/** Does the file system of the fixtures hold `license` and `LICENSE` as two files? */
+const tellsCaseApart = (() => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lantern-case-"));
+  writeFileSync(path.join(dir, "a"), "");
+  const apart = !existsSync(path.join(dir, "A"));
+  rmSync(dir, { recursive: true, force: true });
+  return apart;
+})();
 
 let server: Server;
 let registryUrl = "";
@@ -53,7 +62,7 @@ beforeEach(async () => {
   held = [];
   sent = [];
   state.root.mockReset().mockImplementation(() => state.sourceRoot);
-  work = await mkdtemp(path.join(tmpdir(), "lantern-template-license-"));
+  work = await fs.realpath(await mkdtemp(path.join(tmpdir(), "lantern-template-license-")));
   state.sourceRoot = path.join(work, "extensions");
 });
 afterEach(async () => {
@@ -155,14 +164,35 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     return () => spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
   }
 
-  // red-first-pin: ignores an SPDX header when the entry is undefined
-  // red-first-pin: ignores an SPDX header when the entry is null
-  // red-first-pin: ignores an SPDX header when the entry is ""
-  it.each([undefined, null, ""])("ignores an SPDX header when the entry is %j", async (license) => {
-    const dir = await writeSource({ license }, { LICENSE: "SPDX-License-Identifier: MIT\n" });
-    const reads = sourceReads();
+  it.each([undefined, null, ""])("carries the license file without adding an entry when the entry is %j", async (license) => {
+    const bytes = "SPDX-License-Identifier: MIT\n";
+    await writeSource({ license }, { LICENSE: bytes });
+    await publish();
+    const { dir, manifest, listed } = await received();
+    expect(manifest).not.toHaveProperty("license");
+    expect(listed).not.toHaveProperty("license");
+    expect(await readFile(path.join(dir, "LICENSE"), "utf8")).toBe(bytes);
+  });
+
+  it("carries a license file without a header when there is no entry", async () => {
+    await writeSource({}, { "LICENSE.md": "Lantern terms." });
+    await publish();
+    expect(await readFile(path.join((await received()).dir, "LICENSE.md"), "utf8")).toBe("Lantern terms.");
+  });
+
+  it("publishes as before without an entry and without a license file", async () => {
+    await writeSource({});
     await unchanged();
-    expect(reads()).not.toContain(path.join(dir, "LICENSE"));
+  });
+
+  it("refuses two license files when there is no entry", async () => {
+    await writeSource({}, { LICENSE: "Terms", COPYING: "Other terms" });
+    await refused(/more than one license file/i);
+  });
+
+  it("refuses a copyleft header when there is no entry", async () => {
+    await writeSource({}, { LICENSE: "SPDX-License-Identifier: GPL-3.0-only\n" });
+    expect(await refused(/copyleft license of the license file/i)).not.toContain("GPL-3.0");
   });
 
   // red-first-pin: ignores another package with the same slug
@@ -212,7 +242,8 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect((await fs.readdir(dir)).sort()).toEqual([name, "README.md", "cinatra", "package.json"].sort());
   });
 
-  it.each([["LICENSE", "license"], ["LICENSE", "LICENSE.md"], ["COPYING", "license.txt"]])("refuses the two license files %s and %s by name", async (one, two) => {
+  const pairs = [["LICENSE", "LICENSE.md"], ["COPYING", "license.txt"], ...(tellsCaseApart ? [["LICENSE", "license"]] : [])];
+  it.each(pairs)("refuses the two license files %s and %s by name", async (one, two) => {
     await writeSource({ license: "MIT" }, { [one]: "Terms", [two]: "Other terms" });
     const message = await refused(/more than one license file/i);
     expect(message).toContain(one);
@@ -516,6 +547,29 @@ describe("cinatra#6986: the license of a package built from a stored template", 
       return real(file, flags);
     }) as never);
     expect(await refused(/cannot be read/)).toBe("The license file of this package cannot be read. Correct the file or its permissions, then try again.");
+  });
+
+  it("takes every file from one source, also when the linked source root is exchanged between two reads", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms of the first source" });
+    const first = state.sourceRoot;
+    state.sourceRoot = path.join(work, "second");
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms of the second source" });
+    const second = state.sourceRoot;
+    const root = path.join(work, "linked-root");
+    await fs.symlink(first, root);
+    state.sourceRoot = root;
+    const real = fs.open.bind(fs);
+    let exchanged = false;
+    vi.spyOn(fs, "open").mockImplementation((async (target: string, flags?: never) => {
+      if (!exchanged && String(target).endsWith(`${path.sep}LICENSE`)) {
+        exchanged = true;
+        await fs.unlink(root);
+        await fs.symlink(second, root);
+      }
+      return real(target, flags);
+    }) as never);
+    expect(await readFile(path.join(await carried("MIT"), "LICENSE"), "utf8")).toBe("Terms of the first source");
+    expect(exchanged).toBe(true);
   });
 
   /** While `file` is opened, its folder is exchanged for a link to one outside, and put back when `restore`. */
