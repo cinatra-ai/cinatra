@@ -175,9 +175,7 @@
       "@cinatra-ai/apollo-connector": 5
     },
     "packages/agents/src/__tests__/oas-runtime-invariants.test.ts": {
-      "@cinatra-ai/drupal-agent": 1,
-      "@cinatra-ai/email-drafting-agent": 3,
-      "@cinatra-ai/wordpress-agent": 1
+      "@cinatra-ai/email-drafting-agent": 3
     },
     "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts": {
       "@cinatra-ai/blog-linkedin-publish-agent": 2,
@@ -186,11 +184,9 @@
     },
     "packages/agents/src/__tests__/platform-supplied-flow-inputs.test.ts": {
       "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/drupal-agent": 1,
       "@cinatra-ai/email-drafting-agent": 3,
       "@cinatra-ai/email-follow-up-agent": 1,
-      "@cinatra-ai/email-test-delivery-agent": 1,
-      "@cinatra-ai/wordpress-agent": 1
+      "@cinatra-ai/email-test-delivery-agent": 1
     },
     "packages/agents/src/__tests__/removal-gate.test.ts": {
       "@cinatra-ai/code-reviewer-agent": 1
