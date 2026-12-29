@@ -131,6 +131,10 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a step that calls no model", flow({ ask: model({ cinatra_llm: NEED }, "/api/llm-bridge/status") })],
     ["an example in a schema", flow({ start: { component_type: "StartNode", inputs: [{ title: "x", default: model({ cinatra_llm: NEED }) }] } })],
     ["data as a text with a template", flow({ ask: model('{"items": {{ items | tojson }}}') })],
+    ["a templated text that names the settings in a prompt", flow({ ask: model('{"prompt":"Explain cinatra_llm","items":{{ items | tojson }}}') })],
+    ["a templated text with the key quoted in a prompt", flow({ ask: model('{"prompt":"Write \\"cinatra_llm\\": {}","items":{{ items | tojson }}}') })],
+    ["a templated text with the key deeper in it", flow({ ask: model('{"example":{"cinatra_llm":{"preferredProvider":"openai"}},"items":{{ items | tojson }}}') })],
+    ["a templated text with a condition and no settings", flow({ ask: model('{"about":"cinatra_llm"{% if items %},"items":{{ items | tojson }}{% endif %}}') })],
     ["no object", null],
   ])("%s states none", (_, document) => {
     expect(llmRequirementsFromFlow(document)).toEqual([]);
@@ -147,8 +151,21 @@ describe("the need that a flow states (cinatra#7022)", () => {
     expect(() => llmRequirementsFromFlow(flow({}, settings))).toThrow("$.metadata.cinatra.llm");
   });
 
-  it("settings in a text that is no JSON are refused", () => {
-    expect(() => llmRequirementsFromFlow(flow({ ask: model('{"cinatra_llm": {{ settings }}}') }))).toThrow("$.$referenced_components.ask.data");
+  it("settings that are written out in a templated text are read", () => {
+    const text = `{"cinatra_llm": ${JSON.stringify(NEED)}, "prompt": "{{ prompt | default("x") }}", "items": {{ items | tojson }}{% if more %}, "more": {{ more }}{% endif %}}`;
+    expect(llmRequirementsFromFlow(flow({ ask: model(text) }))).toEqual([NEED]);
+  });
+
+  it.each([
+    ["settings that a template fills in", '{"cinatra_llm": {{ settings }}}'],
+    ["a provider that a template fills in", '{"cinatra_llm": {"preferredProvider": "{{ provider }}"}, "items": {{ items }}}'],
+    ["a provider that a template ends", '{"cinatra_llm": {"preferredProvider": "gemini{{ suffix }}"}, "items": {{ items }}}'],
+    ["a provider that a condition picks in its text", '{"cinatra_llm": {"preferredProvider": "{% if a %}openai{% else %}gemini{% endif %}"}}'],
+    ["a provider that a condition picks", '{"cinatra_llm": {"preferredProvider": {% if a %}"openai"{% else %}"gemini"{% endif %}}}'],
+    ["settings that a condition picks", '{ {% if a %}"cinatra_llm": {"preferredProvider": "openai"},{% else %}"cinatra_llm": {"preferredProvider": "gemini"},{% endif %} "x": 1}'],
+    ["a template that does not end", '{"cinatra_llm": {"preferredProvider": "openai"}, "items": {{ items'],
+  ])("%s in a templated text are refused", (_, text) => {
+    expect(() => llmRequirementsFromFlow(flow({ ask: model(text) }))).toThrow("$.$referenced_components.ask.data");
   });
 });
 
@@ -167,6 +184,8 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
   it("keeps a well formed entry and reads a badly formed one as absent", () => {
     expect(parse([NEED])).toEqual([NEED]);
     expect(parse([{ capabilityRequired: "other" }])).toBeUndefined();
+    for (const preferredProvider of ["Bad Provider", "{{ provider }}", "-gemini", "a".repeat(65)]) expect(parse([{ preferredProvider }]), preferredProvider).toBeUndefined();
+    expect(parse([{ preferredProvider: "a".repeat(64) }])).toHaveLength(1);
     expect(parse([])).toBeUndefined();
     expect(parse([{}])).toBeUndefined();
   });

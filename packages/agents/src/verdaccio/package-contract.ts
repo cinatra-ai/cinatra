@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { builtInRules } from "../../../extensions/check/src/constants.mjs";
 import type { ReviewFinding } from "../validate-agent-json";
 import {
   collectArtifactBindingsFromOasDocument,
@@ -422,7 +423,7 @@ export const cinatraAgentPackageMetadataSchema = z.object({
     .array(
       z
         .object({
-          preferredProvider: z.string().min(1).optional(),
+          preferredProvider: z.string().regex(new RegExp(String(builtInRules().llmProviderIdPattern))).optional(),
           capabilityRequired: z.enum(["media_input", "function_tools", "native_mcp"]).optional(),
         })
         .strict()

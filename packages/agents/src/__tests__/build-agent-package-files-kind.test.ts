@@ -77,6 +77,7 @@ describe("buildAgentPackageFiles - cinatra.kind + apiVersion injection", () => {
   it("states no cinatra.llmRequirements when the built flow states no need", () => {
     const result = buildAgentPackageFiles(baseInput, baseConfig as never);
     expect(result.files["cinatra/oas.json"]).not.toContain("cinatra_llm");
+    expect(JSON.parse(result.files["cinatra/oas.json"]).metadata.cinatra).not.toHaveProperty("llm");
     expect(JSON.parse(result.files["package.json"]).cinatra).not.toHaveProperty("llmRequirements");
   });
 

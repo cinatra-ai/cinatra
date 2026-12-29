@@ -27,14 +27,40 @@ function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
 
-/** The model settings in the data of a step. Data can be written as a text; one that is no JSON is refused only when it names them. */
+// A place that a template fills in at run time, and a tag that only steers it.
+const [FILLED, STEERED] = ["\ue000", "\ue001"];
+
+/**
+ * The value of a text whose templates are not filled in yet. A place that a
+ * template fills in reads as a text with a mark, which is no form of any setting.
+ * A text whose settings are not certain before the run is refused; one without
+ * the key of the settings states none, whatever its other texts say.
+ */
+function templatedValue(/** @type {string} */ text, /** @type {string} */ place) {
+  const marked = text.replace(/\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}/gs, (tag) => (tag.startsWith("{{") ? FILLED : STEERED));
+  let keys = 0;
+  const filled = marked.replace(/("(?:[^"\\]|\\.)*")(\s*:)?|\ue000|\ue001/gs, (part, string, colon) => {
+    if (string === undefined) return part === FILLED ? `"${FILLED}"` : " ";
+    if (string === '"cinatra_llm"' && colon !== undefined) keys += 1;
+    return part;
+  });
+  if (keys === 0) return undefined;
+  try {
+    if (keys === 1) return JSON.parse(filled);
+  } catch {
+    // Refused below.
+  }
+  throw new UnreadableNeed(`${place} is a text whose model settings are not certain before the run`);
+}
+
+/** The model settings in the data of a step. Data can be written as a text, also with templates in it. */
 function settingsIn(/** @type {unknown} */ data, /** @type {string} */ place) {
   let value = data;
   if (typeof data === "string") {
     try {
       value = JSON.parse(data);
     } catch {
-      if (data.includes("cinatra_llm")) throw new UnreadableNeed(`${place} is a text with model settings that is no JSON`);
+      value = templatedValue(data, place);
     }
   }
   return isPlainObject(value) ? value.cinatra_llm : undefined;
