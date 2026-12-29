@@ -2528,6 +2528,7 @@ const EQUALITY_TOKENS = new Set([
 const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
 const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
 const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isNullish = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
 const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
 
 /** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
@@ -4615,6 +4616,11 @@ const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-
 
 /** What an imported image file and a value of an icon package stand for. */
 const OUTSIDE_PICTURE = Symbol("picture");
+/** What such a file or package stands for as a whole (`import * as`), and what React does. */
+const PICTURE_MODULE = Symbol("picture module");
+const REACT_MODULE = Symbol("react");
+/** The properties of an imported image that are its address. */
+const IMAGE_ADDRESS_KEYS = new Set(["src", "blurDataURL"]);
 
 /** The checker of each file whose names were followed (singleFileChecker). */
 const nameCheckers = new WeakMap();
@@ -4646,8 +4652,8 @@ function productModuleReader({ repoRoot, options }) {
 /** What a written value stands for: the value itself, or what a name or a property leads to. A name is
  *  followed by TypeScript's own checker in the scopes of its file, through `const` declarations and
  *  imports, to a value, a function declaration, a whole module (`import * as`) or OUTSIDE_PICTURE. A
- *  property is read from the object literal, or from the module, that stands before it. Nothing else is
- *  followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
+ *  property is read from the object literal, or from the module, that what stands before it gives (givenBy).
+ *  Nothing else is followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
  *  productModuleReader; `path` holds the declarations on the way, so a circle ends. */
 function standsFor(node, modules, path = []) {
   const n = node && unwrap(node);
@@ -4659,30 +4665,77 @@ function standsFor(node, modules, path = []) {
   }
   const key = ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) ? stringValue(n.argumentExpression) : null;
   if (key === null) return [n];
-  return standsFor(n.expression, modules, path).flatMap((owner) => {
-    if (owner === OUTSIDE_PICTURE) return [owner];
-    if (ts.isSourceFile(owner)) return exportedAs(owner, key, modules, path);
+  return givenBy(n.expression, modules, path).flatMap((owner) => {
+    if (owner === OUTSIDE_PICTURE) return IMAGE_ADDRESS_KEYS.has(key) ? [owner] : [];
+    if (owner === PICTURE_MODULE) return [OUTSIDE_PICTURE];
+    if (owner === REACT_MODULE) return key === "createElement" ? [OUTSIDE_PICTURE] : [];
+    if (ts.isSourceFile(owner)) return exportedAs(owner, key, modules, path) ?? [];
     const member = ts.isObjectLiteralExpression(owner) ? owner.properties.find((m) => memberKey(m) === key) : null;
     return member && !path.includes(member) ? standsFor(memberValue(member), modules, [...path, member]) : [];
   });
 }
 
-/** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
-function importedAs(specifier, name, from, modules, path) {
-  if (IMAGE_ADDRESS_RE.test(specifier) || ICON_PACKAGE_RE.test(specifier)) return [OUTSIDE_PICTURE];
-  const file = modules(specifier, from.fileName);
-  if (!file) return [];
-  return name === null ? [file] : exportedAs(file, name, modules, path);
+/** What a value gives when a property of it is read: what it stands for, and behind `await`, a call of a product
+ *  function and a getter, what those give. A choice, `&&`, `||` and `??` end it: which side counts is not read. */
+function givenBy(node, modules, path) {
+  return standsFor(node, modules, path).flatMap((value) => {
+    if (typeof value === "symbol") return [value];
+    if (path.includes(value)) return [];
+    const from = (...nodes) => nodes.flatMap((x) => givenBy(x, modules, [...path, value]));
+    if (ts.isAwaitExpression(value)) return from(value.expression);
+    if (ts.isGetAccessorDeclaration(value)) return from(...returnedBy(value.body));
+    if (!ts.isCallExpression(value)) return [value];
+    return from(value.expression).flatMap((called) => (ts.isFunctionLike(called) ? from(...returnedBy(called.body)) : []));
+  });
 }
 
+/** What the body of a function, or a statement, returns; a function inside it has its own. */
+function returnedBy(body) {
+  if (!body) return [];
+  if (!ts.isBlock(body) && !ts.isStatement(body)) return [body];
+  const out = [];
+  const visit = (x) => {
+    if (ts.isFunctionLike(x)) return;
+    if (ts.isReturnStatement(x) && x.expression) out.push(x.expression);
+    ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return out;
+}
+
+/** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
+function importedAs(specifier, name, from, modules, path) {
+  if (givesPictures(specifier)) return [name === null ? PICTURE_MODULE : OUTSIDE_PICTURE];
+  if (specifier === "react") return name === "createElement" ? [OUTSIDE_PICTURE] : name === null || name === "default" ? [REACT_MODULE] : [];
+  const file = modules(specifier, from.fileName);
+  if (!file) return [];
+  return name === null ? [file] : (exportedAs(file, name, modules, path) ?? []);
+}
+
+const givesPictures = (specifier) => IMAGE_ADDRESS_RE.test(specifier) || ICON_PACKAGE_RE.test(specifier);
+
+/** The answer for a name that no product file exports and an icon package behind an `export *` may. */
+const OF_AN_ICON_PACKAGE = [OUTSIDE_PICTURE];
+
+/** The same for a module that was read; null when it does not export the name. A name that `export *` can
+ *  take from a product file comes from there; only without one is it a value of the icon package beside it. */
 function exportedAs(module, name, modules, path) {
   const checker = nameCheckerOf(module);
   const own = checker.getSymbolAtLocation(module);
   const symbol = own && checker.tryGetMemberInModuleExports(name, own);
   if (symbol) return (symbol.declarations ?? []).flatMap((d) => declaredAs(d, modules, path));
-  return module.statements
-    .filter((d) => ts.isExportDeclaration(d) && !d.exportClause && !path.includes(d))
-    .flatMap((d) => importedAs(d.moduleSpecifier.text, name, module, modules, [...path, d]));
+  // `export *` passes on every name but the default one.
+  if (name === "default") return null;
+  let picture = null;
+  for (const d of module.statements) {
+    if (!ts.isExportDeclaration(d) || d.exportClause || path.includes(d)) continue;
+    if (givesPictures(d.moduleSpecifier.text)) picture = OF_AN_ICON_PACKAGE;
+    const file = modules(d.moduleSpecifier.text, module.fileName);
+    const given = file && exportedAs(file, name, modules, [...path, d]);
+    if (given === OF_AN_ICON_PACKAGE) picture = given;
+    else if (given) return given;
+  }
+  return picture;
 }
 
 function declaredAs(d, modules, path) {
@@ -4706,7 +4759,7 @@ function declaredAs(d, modules, path) {
  *  that returns one, an object, array or condition with one in it, or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
- *  read so far stand for, so a circle ends. */
+ *  read so far stand for, so a circle ends. Of a statement, what it returns is read. */
 function isPicture(node, seen, modules) {
   const n = node && unwrap(node);
   if (!n) return false;
@@ -4714,24 +4767,19 @@ function isPicture(node, seen, modules) {
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
   if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
+  if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
   if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    return standsFor(n, modules).some((x) => x === OUTSIDE_PICTURE || (x !== n && !seen.has(x) && seen.add(x) && holds(x)));
+    return standsFor(n, modules).some((x) =>
+      typeof x === "symbol" ? x !== REACT_MODULE : x !== n && !seen.has(x) && seen.add(x) && holds(x));
   }
   if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
-    if (!n.body) return false;
-    if (!ts.isBlock(n.body)) return holds(n.body);
-    let found = false;
-    const visit = (x) => {
-      if (found || ts.isFunctionLike(x)) return;
-      if (ts.isReturnStatement(x)) found = holds(x.expression);
-      ts.forEachChild(x, visit);
-    };
-    ts.forEachChild(n.body, visit);
-    return found;
+    return holds(n.body);
   }
+  if (ts.isBlock(n) || ts.isStatement(n)) return returnedBy(n).some(holds);
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
   if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return holds(n.right);
-  if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
+  if (ts.isBinaryExpression(n) && (isLogical(n) || isNullish(n))) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;
@@ -4745,10 +4793,52 @@ function memberValue(m) {
   return ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m) ? m : null;
 }
 
+/** The value of one property of a JSX element; null for a spread and for a property without a value. */
+function attributeValue(a) {
+  const value = ts.isJsxAttribute(a) ? a.initializer : null;
+  return (value && ts.isJsxExpression(value) ? value.expression : value) ?? null;
+}
+
+/** The condition of `if (c) …`, `c ? … : …` or `c && …`, and what stands for its yes: an expression, or the
+ *  statement of the `if`. Empty for any other node. */
+function conditionOf(n) {
+  if (ts.isIfStatement(n)) return [n.expression, n.thenStatement];
+  if (ts.isConditionalExpression(n)) return [n.condition, n.whenTrue];
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return [n.left, n.right];
+  return [];
+}
+
+/** Whether what an expression gives is only asked, and not used: it is the condition of an `if`, a choice, `&&` or
+ *  a loop, or stands under `!`, `typeof`, an equality or `Boolean(…)`. An expression that hands it on (a branch of
+ *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. A
+ *  property picked from it counts as asked: which picture it gives is not read. */
+function isOnlyAsked(n) {
+  const { parent } = n;
+  if (conditionOf(parent)[0] === n || isNot(parent) || isEquality(parent) || ts.isTypeOfExpression(parent)) return true;
+  if (ts.isWhileStatement(parent) || ts.isDoStatement(parent)) return true;
+  if (ts.isForStatement(parent)) return parent.condition === n;
+  if (ts.isCallExpression(parent)) return parent.arguments[0] === n && ts.isIdentifier(parent.expression) && parent.expression.text === "Boolean";
+  if (ts.isPropertyAccessExpression(parent) || (ts.isElementAccessExpression(parent) && parent.expression === n)) return true;
+  const handsOn = unwrap(parent) !== parent || ts.isAwaitExpression(parent) || ts.isConditionalExpression(parent) ||
+    isLogical(parent) || isNullish(parent);
+  return handsOn && isOnlyAsked(parent);
+}
+
+/** The texts a condition asks for with `===` or `==`, alone or joined by `&&` and `||`. */
+function comparedTexts(condition) {
+  const n = unwrap(condition);
+  if (!ts.isBinaryExpression(n)) return [];
+  if (isLogical(n)) return [...comparedTexts(n.left), ...comparedTexts(n.right)];
+  if (n.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken && n.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsToken) return [];
+  return [stringValue(n.left), stringValue(n.right)].filter((text) => text !== null);
+}
+
 /** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
- *  reads. A row names the extension by EXACTLY one of `names` in one of three places: as an object key
+ *  reads. A row names the extension by EXACTLY one of `names` in one of these places: as an object key
  *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
- *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`).
+ *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). Read like a
+ *  row: the properties of one JSX element, and a condition that asks for a name with a capital letter in it
+ *  and gives a picture. The vendor short-name rules read the names without one there.
  *  `modules` reads the other files that a picture comes from (productModuleReader). */
 export function scanExtensionPictureTables({ file, text, names, modules = () => null }) {
   const sf = parseLiteralRuleFile(file, text);
@@ -4770,6 +4860,16 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
     if (ts.isArrayLiteralExpression(n) && n.elements.length > 1) {
       const name = stringValue(n.elements[0]);
       if (name !== null && names.has(name) && n.elements.slice(1).some(holdsPicture)) report(n, name, "pair");
+    }
+    if (ts.isJsxAttributes(n)) {
+      for (const a of n.properties) {
+        const name = stringValue(attributeValue(a));
+        if (name !== null && names.has(name) && n.properties.some((o) => o !== a && holdsPicture(attributeValue(o)))) report(a, name, "JSX properties");
+      }
+    }
+    const [condition, then] = conditionOf(n);
+    for (const name of new Set(condition ? comparedTexts(condition) : [])) {
+      if (names.has(name) && name !== name.toLowerCase() && holdsPicture(then) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
     }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
