@@ -157,19 +157,18 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 // OAS/JSON string values (see scanOasForLiteralSecrets -> walkOasForScannableStrings),
 // that quadratic blowup is a reachable ReDoS (js/polynomial-redos).
 //
-// This scanner is behaviorally identical to the old regex (verified against the
-// original via a 500k-case fuzz, including the exact matched substring) but
-// runs in O(n): it splits on "." once and checks consecutive segment triples.
+// This scanner reads the matches of the old regex, passes over a sample, and runs
+// in O(n): it splits on "." once and checks consecutive segment triples.
 const JWT_FULL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/; // anchored => linear
 const JWT_LEADING_SEGMENT_RE = /^[A-Za-z0-9_-]+/; // leading base64url run
 
 /**
- * Returns `[matchedToken]` when `value` contains a JWT-shaped substring
- * (`eyJ<b64url>.eyJ<b64url>.<b64url>`), else `null`. The single-element tuple
- * mirrors the `RegExpMatchArray` shape the caller relies on (`jwtMatch[0]`).
+ * Whether `value` contains a JWT-shaped substring
+ * (`eyJ<b64url>.eyJ<b64url>.<b64url>`) that is no sample. A sample excuses only
+ * itself, so the search goes on behind it.
  */
-function matchJwtShape(value: string): [string] | null {
-  if (value.indexOf("eyJ") === -1) return null;
+function holdsJwt(value: string): boolean {
+  if (value.indexOf("eyJ") === -1) return false;
   const parts = value.split(".");
   for (let i = 0; i + 2 < parts.length; i++) {
     // First segment: take the leftmost `eyJ` header start, then require the
@@ -187,17 +186,20 @@ function matchJwtShape(value: string): [string] | null {
     // non-base64url char, matching the old `[A-Za-z0-9_-]+`).
     const tail = parts[i + 2].match(JWT_LEADING_SEGMENT_RE);
     if (tail === null) continue;
-    return [`${seg0}.${seg1}.${tail[0]}`];
+    if (!isPlaceholderToken(`${seg0}.${seg1}.${tail[0]}`)) return true;
   }
-  return null;
+  return false;
 }
 
-// Placeholder patterns that short-circuit a scanned value to "no finding".
+// Placeholders that may stand beside other text. A placeholder excuses only
+// itself (cinatra#8339): it is taken out, and the rest of the value is judged.
+const PLACEHOLDER_IN_TEXT_RE = /\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>/g; // ${TOKEN}, <API_KEY>
+
+// Placeholder patterns that short-circuit a scanned value to "no finding". Each
+// describes the whole value.
 const PLACEHOLDER_PATTERNS: RegExp[] = [
-  /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
+  /^\s*\{\{(?:[^{}]*|\{[^{}]*\})\}\}\s*$/, // {{var}}, {{{var}}}
   /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -262,14 +264,12 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
+  value = value.replace(PLACEHOLDER_IN_TEXT_RE, " ");
   if (isPlaceholderValue(value)) return null;
 
   // JWT scan operates on the whole value (its body fragments are not always
   // word-split friendly).
-  const jwtMatch = matchJwtShape(value);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
-    return "jwt";
-  }
+  if (holdsJwt(value)) return "jwt";
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set.
@@ -349,8 +349,9 @@ function walkOasForScannableStrings(
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
- * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
+ * placeholders ({{var}}, ${VAR}, <KEY>, $VAR, ***, REDACTED); a placeholder
+ * excuses only itself, never the text beside it. Skips samples (a token with
+ * "EXAMPLE" / "redacted" / "placeholder" in it). Flags known credential prefixes,
  * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
  */

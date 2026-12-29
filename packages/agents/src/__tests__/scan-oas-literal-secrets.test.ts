@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { scanOasForLiteralSecrets } from "../validate-agent-json";
+import { detectCredentialPattern, scanOasForLiteralSecrets } from "../validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Minimal OAS Flow 26.1.0 fixture builders. Each helper hosts a single
@@ -310,5 +310,95 @@ describe("scanOasForLiteralSecrets — negative fixtures yield zero findings", (
   it.each(NEGATIVE_FIXTURES)("$name", ({ oas }) => {
     const findings = scanOasForLiteralSecrets(oas);
     expect(findings).toEqual([]);
+  });
+});
+
+// cinatra#8339: a placeholder excuses only itself. Every key here is made up and
+// put together at run time.
+describe("a value with a placeholder in it (cinatra#8339)", () => {
+  const tail = "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const jwt = (signature: string) => ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", signature].join(".");
+  const keys: Array<[string, string]> = [
+    ["openai-sk", ["s", "k-"].join("") + tail],
+    ["github-pat", ["gh", "p_"].join("") + tail],
+    ["google-oauth", ["ya", "29."].join("") + tail],
+    ["slack-token", ["xo", "xb-"].join("") + tail],
+    ["aws-access-key", ["AK", "IA"].join("") + "QZ7LANTERN2COURI"],
+    ["jwt", jwt("bGFudGVybi1zaWduZWQ")],
+    ["high-entropy-token", tail],
+  ];
+
+  it.each<[string, (text: string) => string]>([
+    ["after ${NAME}", (text) => `\${HOST} ${text}`],
+    ["before ${NAME}", (text) => `${text} \${HOST}`],
+    ["directly behind ${NAME}", (text) => `v1\${HOST}${text}`],
+    ["after <NAME>", (text) => `<API_URL> ${text}`],
+    ["before <NAME>", (text) => `${text} <API_URL>`],
+    ["directly behind <NAME>", (text) => `v1<API_URL>${text}`],
+    ["between two placeholders of each form", (text) => `\${HOST} \${PORT} <PATH> ${text} <QUERY> \${MODE}`],
+    ["between two placeholders in braces", (text) => `{{first}} ${text} {{last}}`],
+    ["between two placeholders in braces, on lines of their own", (text) => `{{first}}\n${text}\n{{last}}\n`],
+    ["in a JSON file of one line", (text) => `{"url":"\${BASE_URL}","auth":{"token":"${text}"}}`],
+    ["in a header", (text) => `curl -H "Authorization: Bearer ${text}" \${BASE_URL}/v1`],
+  ])("finds a key %s, and nothing where a word stands instead", (_where, write) => {
+    for (const [pattern, key] of keys) {
+      expect([pattern, detectCredentialPattern(write(key))]).toEqual([pattern, pattern]);
+    }
+    expect(detectCredentialPattern(write("lantern"))).toBeNull();
+    expect(detectCredentialPattern(write("sk-EXAMPLE"))).toBeNull();
+  });
+
+  it("finds a JSON web token behind a sample of one, and the samples alone are none", () => {
+    expect(detectCredentialPattern(`${jwt("redacted")} ${keys[5]![1]}`)).toBe("jwt");
+    expect(detectCredentialPattern(`${jwt("redacted")} ${jwt("example")}`)).toBeNull();
+  });
+
+  // Most names here look like a key, so the placeholder itself has to be excused.
+  const name = ["AS", "IA"].join("") + "PACIFICREGIONKEY";
+  it.each([
+    `{{${name}}}`,
+    `  {{ ${name} }}\n`,
+    `{{\n  ${name} | upper\n}}`,
+    `\${${name}}`,
+    `$${name}`,
+    `$${tail.toUpperCase()}`,
+    ...[`${name.slice(0, -3)}2KEY`, `${tail.toUpperCase().slice(0, 12)}_${tail.toUpperCase().slice(12)}`].flatMap((other) => [
+      `\${${other}}`,
+      `<${other}>`,
+      `$${other}`,
+      `Send \${${other}} to <${other}>.`,
+    ]),
+    `{{{${name}}}}`,
+    ` {{{ ${name} }}} `,
+    `<${name}>`,
+    `Bearer {{${name}}}`,
+    `Bearer \${${name}}`,
+    `Bearer <${name}>`,
+    `Set \${${name}} and <${name}>, then \${${name}} and <${name}> again.`,
+    `https://\${${name}}.acme.test/<${name}>/v1`,
+    "***",
+    " **** ",
+    "REDACTED",
+    " redacted ",
+    "{{first}} and {{last}}",
+    "{{#if user.name}}Hello {{user.name}}{{/if}}",
+    "Use `Bearer {{token}}` or `${TOKEN}`.",
+    "Bearer sk-EXAMPLE",
+  ])("still accepts the placeholder %s", (value) => {
+    expect(detectCredentialPattern(value)).toBeNull();
+  });
+
+  it("is judged the same in a field of the definition file, which the finding names", () => {
+    const [pattern, key] = keys[1]!;
+    const findings = scanOasForLiteralSecrets(buildOasWithApiNodeBody({ url: "${BASE_URL}", note: `\${BASE_URL} ${key}` }));
+    expect(findings.map((f) => f.code)).toEqual(["literal_credential_detected"]);
+    expect(findings[0]!.location).toMatch(/\.body\.note$/);
+    expect(findings[0]!.message).toContain(`pattern=${pattern}`);
+    expect(JSON.stringify(findings)).not.toContain(tail);
+  });
+
+  // The text comes from authors, so a long one must not stall the search.
+  it("reads a long run of opened placeholders at once", () => {
+    for (const open of ["${A", "<A", "{{a", "{{"]) expect(detectCredentialPattern(open.repeat(200_000))).toBeNull();
   });
 });
