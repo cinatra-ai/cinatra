@@ -37,6 +37,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // lifecycle actions into every row-targeting op. TYPE-ONLY — the resolver module
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
+import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
 
 // ---------------------------------------------------------------------------
@@ -2232,6 +2233,9 @@ class ExtensionRegistryImpl {
       actor,
       options?.rowSelector,
     );
+    await assertNobodyOnlySignsInThrough(
+      ref.packageName, "uninstall", isPlatformAdminActor(actor) ? undefined : row.id,
+    );
     const { fireExtensionCapabilityTeardown } = await import("./capability-teardown-hook");
 
     // ORG-ADMIN parity: uninstall routes to the SOFT (archive) path only. The
@@ -2394,6 +2398,10 @@ class ExtensionRegistryImpl {
       ref.packageName,
       actor,
       options?.rowSelector,
+    );
+    // A platform archive drops registrations even when another row survives.
+    await assertNobodyOnlySignsInThrough(
+      ref.packageName, "archive", isPlatformAdminActor(actor) ? undefined : row.id,
     );
     await this.resolve(typeId).archive(ref, actor);
     // cinatra#1454: FAIL-CLOSED artifact claim archival before the durable row
@@ -2587,6 +2595,7 @@ class ExtensionRegistryImpl {
     // inside handler.uninstall. handler.uninstall acquires the same lock
     // re-entrantly via AsyncLocalStorage — no deadlock.
     return withInstallLock(ref.packageName, async () => {
+      await assertNobodyOnlySignsInThrough(ref.packageName, "force_delete");
       const snapshot = await readAgentTemplateByPackageName(ref.packageName);
       const { computeDanglingReferences, writeExtensionLifecycleAuditEntry } =
         await import("./audit-log");

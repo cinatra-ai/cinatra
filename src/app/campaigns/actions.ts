@@ -42,6 +42,8 @@ import {
   type ExternalMcpServerScope,
 } from "@/lib/external-mcp-registry";
 import {
+  changedAddressNeedsKey,
+  changedAddressNeedsKeyMessage,
   deleteExternalMcpServerRowWithIdentities,
   keylessIdentityCollisionAtCreate,
   keylessIdentityCollisionMessage,
@@ -430,8 +432,10 @@ export async function createExternalMcpServerAction(formData: FormData) {
   let preservedUserId: string | null | undefined;
   // This form carries no API-key field, so it must never DECIDE anything about
   // the row's key: an edit preserves the connection the row already stores
-  // (cinatra#3485). Writing null here dropped a stored key on a label or URL
-  // edit and left the credential behind with nothing pointing at it.
+  // (cinatra#3485). Writing null here dropped a stored key on a label edit and
+  // left the credential behind with nothing pointing at it. An edit that changes
+  // the address of a server with a key is refused: the key has to be given
+  // again (cinatra#8258).
   let preservedNangoConnectionId: string | null | undefined;
   if (requestedId) {
     const existing = getExternalMcpServerByIdFresh(requestedId);
@@ -468,6 +472,9 @@ export async function createExternalMcpServerAction(formData: FormData) {
         // seventh round). The connector setup handler has always required
         // platform standing here, and these actions reach the same rows.
         await requireAdminSession();
+      }
+      if (changedAddressNeedsKey(existing, parsed.serverUrl)) {
+        throw new Error(changedAddressNeedsKeyMessage(existing));
       }
       // The compare-and-write guard is the WITNESSED existing scope+owner AND
       // its current connection (cinatra#3485): this write now carries that

@@ -35,6 +35,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  readProvenPublishDecisionSubject,
   readPublishDecisionIslandSubject,
   readRevisionsMadeByRun,
   type PublishDecisionIslandSubject,
@@ -99,21 +100,9 @@ export async function loadPublishDecisionIslandSurfaceWith(
 ): Promise<PublishDecisionIslandSurface> {
   const roads = args.roads ?? null;
   try {
-    // 1. The row, through the card's own access door.
-    const subject = await ports.readSubject({
-      runId: args.runId,
-      decisionId: args.decisionId,
-      input: args.input,
-      who: { actor: args.actorCtx.actor, roleHints: args.actorCtx.roleHints },
-    });
-    if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return REFUSED;
-    // 2. The reader's organization is the run's.
-    if (subject.orgId !== args.actorCtx.orgId) return REFUSED;
-    // 3. The run made every target or the subject read just admitted them by review.
-    if (subject.itemsFrom !== "earlier-reviews" &&
-        (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets })) !== true) {
-      return REFUSED;
-    }
+    // 1. to 3. The row, the reader's organization and every target, proven as one set.
+    const subject = await readProvenPublishDecisionSubject(args, ports);
+    if (!subject) return REFUSED;
     // 4. The one core, over exactly the proven set.
     const begun = await ports.begin({
       runId: subject.runId,
