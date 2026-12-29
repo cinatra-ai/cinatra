@@ -89,6 +89,17 @@ describe("the synchronous Postgres bridge answers a failed worker with a throw",
     expect(() => runPostgresQueriesSync(CALL)).toThrow(/57P01/);
   });
 
+  it("gives the database's error code on, so a caller can tell a refusal from a lost answer", () => {
+    nextResponse = { error: { message: "violates check constraint", code: "23514" } };
+    let thrown: unknown;
+    try {
+      runPostgresQueriesSync(CALL);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ message: "violates check constraint", postgresErrorCode: "23514" });
+  });
+
   it("still throws for an error that describes nothing at all", () => {
     nextResponse = { error: {} };
     expect(() => runPostgresQueriesSync(CALL)).toThrow(/worker/i);

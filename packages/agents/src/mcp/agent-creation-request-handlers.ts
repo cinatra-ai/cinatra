@@ -736,12 +736,16 @@ const MAX_KEPT_RUNS = 50;
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
 function readAgentCreationLimits(): AgentCreationLimits {
-  let cfg: Partial<Record<keyof AgentCreationLimits, unknown>> = {};
   try {
-    cfg = readConnectorConfigFromDatabase<typeof cfg>(LIMITS_CONFIG_KEY, {}) ?? {};
+    return agentCreationLimitsOf(readConnectorConfigFromDatabase<unknown>(LIMITS_CONFIG_KEY, {}));
   } catch {
-    cfg = {};
+    return agentCreationLimitsOf({});
   }
+}
+
+/** The limits a stored setting puts in force: its valid values, else the defaults. */
+function agentCreationLimitsOf(stored: unknown): AgentCreationLimits {
+  const cfg = (stored ?? {}) as Partial<Record<keyof AgentCreationLimits, unknown>>;
   const pick = (key: keyof AgentCreationLimits): number => {
     const value = cfg[key];
     if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
@@ -756,6 +760,15 @@ function readAgentCreationLimits(): AgentCreationLimits {
     reviewWindowMinutes: pick("reviewWindowMinutes"),
   };
 }
+
+// For the administrator's screen (agent-creation-limits-settings.ts, cinatra#6427).
+export {
+  AGENT_CREATION_LIMIT_CEILINGS,
+  DEFAULT_AGENT_CREATION_LIMITS,
+  LIMITS_CONFIG_KEY,
+  agentCreationLimitsOf,
+  type AgentCreationLimits,
+};
 
 /** Bounds of a proposal's text; the database refuses NUL and lone surrogates. */
 const MAX_NAME_LENGTH = 214;

@@ -321,6 +321,11 @@ export const SYNC_CALLER_CLASSIFICATIONS: Record<string, SyncCallerClassificatio
     justification:
       "Agent-creation request ledger read/written on request paths. Migratable; sync signatures converted in a staged store PR.",
   },
+  "src/lib/connector-config-change.ts": {
+    class: "migratable-request-path",
+    justification:
+      "One stored setting changed together with its audit record (cinatra#6427): an administrator's save, not a hot path. Migratable with the metadata primitives it builds on.",
+  },
   "src/lib/agent-run-skills-used.ts": {
     class: "migratable-request-path",
     justification:

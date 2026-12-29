@@ -452,6 +452,50 @@ export async function logAuditEventStrict(
 }
 
 // ---------------------------------------------------------------------------
+// auditEventInsertQuery — the audit record of a change that is written in the
+// SAME statement as the change (cinatra#6427).
+//
+// The two are then one: no change without its record, and no record of a change
+// that did not land. `when` names a CTE of that statement that returns a row
+// when the change landed; the record is inserted only then. The caller reads how
+// many rows this INSERT wrote: a trigger can drop the record without an error.
+// Its values are $1 to $17; the caller's come after.
+// ---------------------------------------------------------------------------
+
+export function auditEventInsertQuery(
+  schemaName: string,
+  input: AuditEventInput,
+  when: string,
+): { text: string; values: unknown[] } {
+  const metadata = sanitizeMetadata(input.metadata);
+  const row: Array<[column: string, value: string | null | undefined]> = [
+    ["id", randomUUID()],
+    ["organization_id", input.organizationId],
+    ["actor_principal_id", input.actorPrincipalId],
+    ["actor_principal_type", input.actorPrincipalType],
+    ["auth_source", input.authSource],
+    ["delegated_by", input.delegatedBy],
+    ["impersonated_user_id", input.impersonatedUserId],
+    ["resource_type", input.resourceType],
+    ["resource_id", input.resourceId],
+    ["operation", input.operation],
+    ["decision", input.decision],
+    ["policy_version", input.policyVersion],
+    ["request_id", input.requestId],
+    ["run_id", input.runId],
+    ["a2a_task_id", input.a2aTaskId],
+    ["ip", input.ip],
+    ["metadata", metadata && JSON.stringify(metadata)],
+  ];
+  const typed = row.map(([column], i) => `$${i + 1}::${column === "metadata" ? "jsonb" : "text"}`);
+  return {
+    text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."audit_events" (${row.map(([column]) => column).join(", ")})
+SELECT ${typed.join(", ")} WHERE EXISTS (SELECT 1 FROM ${when})`,
+    values: row.map(([, value]) => value ?? null),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // logDeniedAuditEventStrictWithCooldown — durable DENY writes WITH the
 // denied-event flood control (cinatra#952 W2, codex round-1 finding 1 of the
 // W2 convergence).
