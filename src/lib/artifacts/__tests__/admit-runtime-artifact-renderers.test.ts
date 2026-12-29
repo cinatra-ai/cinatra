@@ -26,7 +26,7 @@ import {
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 import { admitRuntimeArtifactRenderersForStoreDir } from "@/lib/artifacts/admit-runtime-artifact-renderers";
 
-const PKG = "@cinatra-ai/json-artifact";
+const PKG = "@example/structured-note-artifact";
 const BUNDLE_BYTES = Buffer.from("export default function JsonArtifact(){return null}\n", "utf8");
 
 function sha512Hex(b: Buffer): string {
@@ -115,7 +115,7 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     expect(runtimeAssetRegistry.inRuntimeAssetRegistry(runtimeAssetRegistry.keyFor(PKG, "detail"))).toBe(true);
 
     // Materialized into the content-addressed serving store (<root>/artifact/<slug>/<digest>/<entry>).
-    const served = path.join(dataRoot, "artifact", "cinatra-ai", "json-artifact", t.digest, "bundle.js");
+    const served = path.join(dataRoot, "artifact", "example", "structured-note-artifact", t.digest, "bundle.js");
     expect(existsSync(served)).toBe(true);
     expect(readFileSync(served)).toEqual(BUNDLE_BYTES);
   });
@@ -158,7 +158,7 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     expect(outcomes[0]?.reason).toBe("materialize-failed");
     expect(runtimeAssetRegistry.isActiveTuple(t)).toBe(false);
     // Nothing written into the CAS for a tampered bundle.
-    expect(existsSync(path.join(dataRoot, "artifact", "cinatra-ai", "json-artifact", t.digest, "bundle.js"))).toBe(false);
+    expect(existsSync(path.join(dataRoot, "artifact", "example", "structured-note-artifact", t.digest, "bundle.js"))).toBe(false);
   });
 
   it("an INTEGRITY-mismatched manifest (wrong SRI) is REFUSED at materialize", async () => {
@@ -185,7 +185,7 @@ describe("admitRuntimeArtifactRenderersForStoreDir — the full admission chain"
     const integrity = sha512Sri(BUNDLE_BYTES);
     writeManifest({ tuple: legit, integrity, signature: signBundle(legit, integrity) });
     expect((await admitRuntimeArtifactRenderersForStoreDir({ packageName: PKG, storeDir }))[0]?.ok).toBe(true);
-    const servedLegit = path.join(dataRoot, "artifact", "cinatra-ai", "json-artifact", legit.digest, "bundle.js");
+    const servedLegit = path.join(dataRoot, "artifact", "example", "structured-note-artifact", legit.digest, "bundle.js");
     expect(readFileSync(servedLegit)).toEqual(BUNDLE_BYTES);
 
     // 2. An attacker manifest targets the ALREADY-ACTIVE legit digest with
