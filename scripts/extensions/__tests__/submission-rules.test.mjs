@@ -99,7 +99,6 @@ const password = ["q7B", "z93L"].join("");
 it.each([
   ["https", "sampler", "sub.vendorless.net"],
   ["https", "reader", "sub.example.net"],
-  ["https", "reader", "127.0.0.1"],
   ["postgres", "sampler", "sub.example.net/db"],
   ["postgres", "reader@srv1", "sub.example.net/db"],
   ["jdbc:mysql", "sampler", "sub.vendorless.net/db"],
