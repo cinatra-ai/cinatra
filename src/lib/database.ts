@@ -864,6 +864,26 @@ export function writeConnectorConfigToDatabase(connectorId: string, value: unkno
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }
 
+/** Applies `change` to the settings that are stored now, never to a cached copy. It is stored only when no other process
+ *  changed the row meanwhile; else `change` runs again on the new row. */
+export function updateConnectorConfigInDatabase(connectorId: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) {
+  // A field that is stored sealed has to pass `writeConnectorConfigToDatabase`.
+  if (hasSecretFields(connectorId)) throw new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
+  const cacheKey = `connector_config:${connectorId}`;
+  getConnectorConfigCache().delete(cacheKey);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const raw = readRawMetadataStringInternal(cacheKey);
+    if (raw === null) {
+      writeMetadataValueIfAbsentInternal(cacheKey, {});
+      continue;
+    }
+    const stored = safeParseJson<unknown>(raw, null);
+    const isObject = typeof stored === "object" && stored !== null && !Array.isArray(stored);
+    if (compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(change(isObject ? (stored as Record<string, unknown>) : {})), raw)) return;
+  }
+  throw new Error(`The settings "${connectorId}" were not saved, because they kept changing. Try again.`);
+}
+
 // Physically delete a single connector-config key (true row removal, NOT a
 // write of JSON "null"). Evicts the cache entry so a stale TTL'd value can't be
 // re-served after deletion.

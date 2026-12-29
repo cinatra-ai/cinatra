@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { readConnectorConfigFromDatabase, updateConnectorConfigInDatabase } from "@/lib/database";
 
 type McpLoggingSettings = {
   serverLoggingEnabled?: boolean;
@@ -18,10 +18,6 @@ declare global {
 
 function readSettings() {
   return readConnectorConfigFromDatabase<McpLoggingSettings>(MCP_LOGGING_CONNECTOR_ID, {});
-}
-
-function writeSettings(value: McpLoggingSettings) {
-  writeConnectorConfigToDatabase(MCP_LOGGING_CONNECTOR_ID, value);
 }
 
 function sanitizeLogLabel(value: string) {
@@ -149,14 +145,13 @@ export function getMcpLoggingSettings() {
   };
 }
 
-export async function saveMcpLoggingSettings(input: {
-  serverEnabled: boolean;
-  clientEnabled: boolean;
-}) {
-  writeSettings({
-    serverLoggingEnabled: input.serverEnabled,
-    clientLoggingEnabled: input.clientEnabled,
-  });
+/** Saves the logs that are given, in one write. A log that is left out keeps its stored setting. */
+export async function saveMcpLoggingSettings(input: { serverEnabled?: boolean; clientEnabled?: boolean }) {
+  updateConnectorConfigInDatabase(MCP_LOGGING_CONNECTOR_ID, (stored) => ({
+    ...stored,
+    ...(input.serverEnabled === undefined ? {} : { serverLoggingEnabled: input.serverEnabled }),
+    ...(input.clientEnabled === undefined ? {} : { clientLoggingEnabled: input.clientEnabled }),
+  }));
 }
 
 export function isMcpServerLoggingEnabled() {

@@ -1,13 +1,12 @@
 import "server-only";
 
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
-import { getMcpLoggingSettings, saveMcpLoggingSettings } from "@/lib/mcp-logging";
+import { saveMcpLoggingSettings } from "@/lib/mcp-logging";
 
-/** The two MCP logs share one stored value, so one write saves both. A log that was not changed keeps its setting. */
-async function saveMcpLogs(server: boolean | undefined, client: boolean | undefined): Promise<void> {
-  if (server === undefined && client === undefined) return;
-  const stored = getMcpLoggingSettings();
-  await saveMcpLoggingSettings({ serverEnabled: server ?? stored.serverEnabled, clientEnabled: client ?? stored.clientEnabled });
+/** The two MCP logs share one stored value, so one write saves both. A log that was not changed is not written. */
+async function saveMcpLogs(serverEnabled: boolean | undefined, clientEnabled: boolean | undefined): Promise<void> {
+  if (serverEnabled === undefined && clientEnabled === undefined) return;
+  await saveMcpLoggingSettings({ serverEnabled, clientEnabled });
 }
 
 /** Has the active connector that owns the log `id` save its setting; refuses when none offers the common save. */

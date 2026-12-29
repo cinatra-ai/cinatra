@@ -57,9 +57,10 @@ vi.mock("@/lib/connector-client-providers", () => ({
 vi.mock("@/lib/database", async (original) => ({
   ...(await original<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: (key: string, fallback: unknown) => h.config[key] ?? fallback,
-  writeConnectorConfigToDatabase: (key: string, value: unknown) => {
-    h.config[key] = value;
-    h.mcpWrites.push(value);
+  updateConnectorConfigInDatabase: (key: string, change: (stored: object) => object) => {
+    h.config[key] = change((h.config[key] as object | undefined) ?? {});
+    // What the change sets by itself.
+    h.mcpWrites.push(change({}));
   },
 }));
 
@@ -130,11 +131,10 @@ describe("the logging boxes of Configuration > Telemetry", () => {
 
       await post(on ? [one] : others);
       expect(await ticked(), one).toEqual(on ? [one] : others);
-      // The two MCP logs share one stored value: the other one of the two is written as it was.
       const isMcp = one.startsWith("mcp");
       expect(h.saves, one).toEqual(isMcp ? [] : [one.replace("LoggingEnabled", "")]);
       expect(h.mcpWrites, one).toEqual(
-        isMcp ? [{ serverLoggingEnabled: (one === "mcpServerLoggingEnabled") === on, clientLoggingEnabled: (one === "mcpClientLoggingEnabled") === on }] : [],
+        isMcp ? [{ [one === "mcpServerLoggingEnabled" ? "serverLoggingEnabled" : "clientLoggingEnabled"]: on }] : [],
       );
     }
   });
@@ -170,7 +170,7 @@ describe("the logging boxes of Configuration > Telemetry", () => {
     await boxes();
     await post(["mcpServerLoggingEnabled"]);
     expect(h.mcpWrites).toEqual([
-      { serverLoggingEnabled: false, clientLoggingEnabled: true },
+      { clientLoggingEnabled: true },
       { serverLoggingEnabled: true, clientLoggingEnabled: false },
     ]);
   });
@@ -221,10 +221,13 @@ describe("the logging boxes of Configuration > Telemetry", () => {
     expect(h.revalidated).toContain("/configuration/telemetry");
   });
 
-  it("refuses an id that no log of an active connector has, and passes it to no connector", async () => {
-    h.absent.add("made-up").add("constructor");
-    drawnHidden = [["logsShownEmpty", "made-up"], ["logsShownTicked", "constructor"]];
-    await expect(post(["made-upLoggingEnabled"])).rejects.toThrow("No active connector saves the log");
+  it.each([
+    { id: "made-up", shown: "logsShownEmpty", ticks: ["made-upLoggingEnabled"] },
+    { id: "constructor", shown: "logsShownTicked", ticks: [] },
+  ])("refuses the id '$id' that no log of an active connector has, and passes it to no connector", async ({ id, shown, ticks }) => {
+    h.absent.add(id);
+    drawnHidden = [[shown, id]];
+    await expect(post(ticks)).rejects.toThrow(`No active connector saves the log "${id}".`);
     expect(h.saves).toEqual([]);
     expect(h.mcpWrites).toEqual([]);
   });
