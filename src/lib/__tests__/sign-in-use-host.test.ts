@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -66,6 +67,21 @@ describe("the installation that goes", () => {
       readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration: { signInMethods } })]);
       await expect(count("a")).rejects.toThrow("Invalid signInMethods");
     });
+
+  it.each(["", "acme", '{"signInMethods":["acme"]}', [], ["acme"], [{ signInMethods: ["acme"] }], 0, 1, false, true]
+    .map((declaration) => [declaration]))(
+    "refuses when the stored declaration is %j and no object", async (connectorConnectionDeclaration) => {
+      readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration })]);
+      await expect(count("a")).rejects.toThrow("Invalid connection declaration");
+      await expect(count()).rejects.toThrow("Invalid connection declaration");
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+  it.each([null, undefined, {}])("offers no method when the stored declaration is %j", async (connectorConnectionDeclaration) => {
+    readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration })]);
+    expect(await count("a")).toBe(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe("an installation that stays", () => {
@@ -121,6 +137,11 @@ describe("an installation that stays", () => {
   it("does not help when a start cannot choose between two", async () => {
     readRows.mockResolvedValue([installation("a"), installation("b"), installation("c")]);
     expect(await count("a")).toBe(3);
+  });
+
+  it("stops the removal when its stored declaration is no object", async () => {
+    readRows.mockResolvedValue([installation("a"), installation("b", { connectorConnectionDeclaration: ["acme"] })]);
+    await expect(count("a")).rejects.toThrow("Invalid connection declaration");
   });
 
   it("stops the removal when it cannot be looked up", async () => {

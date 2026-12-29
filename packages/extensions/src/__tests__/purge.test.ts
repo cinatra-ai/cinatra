@@ -180,7 +180,7 @@ describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => 
       people: null,
       sentence: "We could not check whether anyone needs this extension to sign in. Nothing was changed. Please try again.",
     },
-  ])("refuses under lock before audit, deletion or teardown (count $people)", async ({ people, sentence }) => {
+  ])("refuses under lock before quarantine, audit, deletion or teardown (count $people)", async ({ people, sentence }) => {
     const packageName = "@cinatra-ai/foo-agent";
     const deps = makeDeps({
       withLifecycleLock: async (pkg, run) => {
@@ -209,7 +209,7 @@ describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => 
       expect(error).toMatchObject({ message: `Cannot purge ${packageName}. ${sentence}` });
       expect(error).not.toHaveProperty("cause");
       expect(count.mock.calls).toEqual([[packageName, undefined]]);
-      expect(calls).toEqual(["enter " + packageName, "quarantine", "count", "leave " + packageName]);
+      expect(calls).toEqual(["enter " + packageName, "count", "leave " + packageName]);
       if (people === null) {
         expect(log).toHaveBeenCalledWith("[sign-in-use]", "purge", packageName, raw);
       }
@@ -331,7 +331,6 @@ describe("purgeExtension saga — fail-closed gates (nothing destroyed)", () => 
       ),
     ).rejects.toBeInstanceOf(ExtensionPurgeRefused);
     expect(calls).toEqual(["quarantine"]);
-    expect(count).not.toHaveBeenCalled();
   });
 });
 

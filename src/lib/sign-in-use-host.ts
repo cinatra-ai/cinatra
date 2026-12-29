@@ -4,7 +4,13 @@ import { sql } from "drizzle-orm";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
 function signInMethods({ id, connectorConnectionDeclaration }: InstalledExtension): string[] {
-  const methods = connectorConnectionDeclaration?.signInMethods;
+  // The store returns the column as it is, so its shape is checked here.
+  const declaration: unknown = connectorConnectionDeclaration ?? null;
+  if (declaration === null) return [];
+  if (typeof declaration !== "object" || Array.isArray(declaration)) {
+    throw new Error(`Invalid connection declaration on installation ${id}`);
+  }
+  const methods = (declaration as Record<string, unknown>).signInMethods;
   if (methods === undefined) return [];
   if (
     !Array.isArray(methods) ||
