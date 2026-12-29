@@ -974,16 +974,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
 
     // Routing: broadcast to all non-paused participants when there is no @mention.
-    const routing = await resolveMessageRouting(
-      trimmed,
-      threadId,
-      activeAssistantHandle,
-      participants(),
-      chatTurnContainer(threadId),
-    );
-    // The answer is for this message in this conversation only (cinatra#8188): the
-    // reader may have opened another one, in this page or in one built after it, or
-    // edited the message, meanwhile. The turns below name the conversation themselves.
+    const routing = await resolveMessageRouting(trimmed, threadId, activeAssistantHandle, participants(), chatTurnContainer(threadId));
+    // The answer is for this message in this conversation only (cinatra#8188), which the
+    // reader may have left, or edited, meanwhile. The turns below name it themselves.
     const isGone = () => !isOpen(threadId) || isEditedAway(userMessage.id);
     if (isGone()) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
@@ -1008,9 +1001,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
       showWaitingFor(plan.handle, () => {
-        // Cinatra takeover — launch the stream FIRST so beginStream() registers the
-        // abort controller in the same render batch that clears pendingExternalHandle
-        // (removes the visible gap before the cinatra thinking indicator).
+        // Cinatra takeover — the stream starts FIRST, so that its abort controller is there
+        // in the render that clears pendingExternalHandle (no gap before "thinking").
         if (!isGone() && routing.hostMayStepIn !== false) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
       });
       return;
