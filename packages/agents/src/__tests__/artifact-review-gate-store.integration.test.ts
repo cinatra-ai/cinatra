@@ -325,6 +325,32 @@ afterAll(async () => {
     expect(state.status).toBe("pending");
   });
 
+  it("TICKED ROWS: a list of 200 rows is continued without three of them; a key of no row stores nothing (cinatra#7947)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const list: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-2" };
+    const keys = Array.from({ length: 200 }, (_, i) => `row-${i + 1}`);
+    const kept = keys.filter((key) => !["row-3", "row-14", "row-15"].includes(key));
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets: [list] });
+    const go = (rows: string[]) =>
+      submitReviewDecisionCore(
+        {
+          ...mkDecision({ runId, reviewTaskId, disposition: "approve", targets: [list] }),
+          tickedRows: { representationRevisionId: "rev-2", rows },
+        },
+        { ...makeDecidePorts(), readItemRowKeys: async () => keys },
+      );
+
+    const before = await readDecisionRows(gateId);
+    expect(await go([...kept, "row-201"])).toMatchObject({ ok: false, error: { kind: "row-not-in-item" } });
+    expect(await readDecisionRows(gateId)).toEqual(before);
+
+    expect(await go(kept)).toMatchObject({ ok: true, idempotent: false });
+    expect(await go([...kept].reverse())).toMatchObject({ ok: true, idempotent: true });
+    expect(await go(keys)).toMatchObject({ ok: false, error: { kind: "gate-conflict" } });
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ ...list, disposition: "approve", tickedRows: kept }]);
+    expect(kept).toHaveLength(197);
+  });
+
   it("OPEN READ: an artifact reads as under review only while a gate of its organization is open on it", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const artifactId = `art-${randomUUID()}`;

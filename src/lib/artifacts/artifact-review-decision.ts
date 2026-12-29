@@ -231,6 +231,52 @@ function normalizeIdList(raw: unknown, label: string): IdListResult {
 }
 
 // ---------------------------------------------------------------------------
+// The TICKED ROWS (cinatra#7947) — which rows of a reviewed list go on.
+// ---------------------------------------------------------------------------
+
+/** Hard bounds on SHAPE, so a forged body is refused before any store read. */
+export const MAX_TICKED_ROWS = 2_000;
+export const MAX_TICKED_ROW_KEY_CHARS = 200;
+
+/** The rows a person left ticked in the reviewed version, by their keys. The
+ *  version is named, the item is read from the gate, and no value is carried. */
+export interface TickedRowsOfRevision {
+  representationRevisionId: string;
+  rows: string[];
+}
+
+/** The ticks as a review submits them, with the mark of the person its frame was
+ *  drawn for (`review-reader-mark.ts`). The core never sees the mark. */
+export interface ReportedTickedRows extends TickedRowsOfRevision {
+  reader: string;
+}
+
+/** Sorted, so the same choice is always the same decision. Null is "no ticks"; a
+ *  choice without a row, or with the same row twice, is refused. */
+function normalizeTickedRows(
+  raw: TickedRowsOfRevision | null | undefined,
+): { ok: true; ticked: TickedRowsOfRevision | null } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, ticked: null };
+  const { representationRevisionId, rows }: { representationRevisionId?: unknown; rows?: unknown } = raw;
+  if (typeof representationRevisionId !== "string" || representationRevisionId === "") {
+    return { ok: false, error: "`tickedRows` must name the reviewed version." };
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, error: "Tick at least one row to continue." };
+  }
+  if (rows.length > MAX_TICKED_ROWS) {
+    return { ok: false, error: "`tickedRows` names more rows than one decision keeps." };
+  }
+  if (!rows.every((row) => typeof row === "string" && row !== "" && row.length <= MAX_TICKED_ROW_KEY_CHARS)) {
+    return { ok: false, error: "`tickedRows` holds something that is no row key." };
+  }
+  if (new Set(rows).size !== rows.length) {
+    return { ok: false, error: "`tickedRows` names the same row twice." };
+  }
+  return { ok: true, ticked: { representationRevisionId, rows: [...(rows as string[])].sort() } };
+}
+
+// ---------------------------------------------------------------------------
 // The versioned decision payload (client-supplied WHAT + disposition only).
 // ---------------------------------------------------------------------------
 
@@ -308,6 +354,9 @@ export interface ArtifactReviewDecision {
    * the immutable pinned snapshot at apply time.
    */
   suggestionDecisions?: SuggestionDecisionPartition | null;
+  /** The rows left ticked in the review of a list (cinatra#7947); null/absent for
+   *  an item whose view sent no ticks. Terminal decisions only. */
+  tickedRows?: TickedRowsOfRevision | null;
 }
 
 /**
@@ -335,6 +384,8 @@ export function reviewDecisionFingerprint(decision: {
   comment: string | null;
   reviewedTargets: ReadonlyArray<ArtifactReviewTarget>;
   suggestionDecisions?: SuggestionDecisionPartition | null;
+  /** As `normalizeTickedRows` answers them: sorted, or null. */
+  tickedRows?: TickedRowsOfRevision | null;
 }): string {
   const targetKeys = decision.reviewedTargets.map(reviewTargetKey).sort();
   const partition = decision.suggestionDecisions ?? null;
@@ -353,6 +404,8 @@ export function reviewDecisionFingerprint(decision: {
     // Key ABSENT (not null) when there is no partition — an added-with-null key
     // would change the legacy bytes just as much as an added-with-value one.
     ...(carriesPartition ? { suggestions: suggestionPartitionMaterial(partition) } : {}),
+    // The ticks are part of what was decided; absent without them, as above.
+    ...(decision.tickedRows ? { tickedRows: decision.tickedRows } : {}),
   });
   return createHash("sha256").update(material).digest("hex");
 }
@@ -365,6 +418,9 @@ export interface ReviewAuditRow {
   artifactId: string;
   representationRevisionId: string;
   disposition: ReviewDisposition;
+  /** The keys of the ticked rows of THIS version, in the item's order, each proven
+   *  to be one of its rows (cinatra#7947). Absent when its view sent no ticks. */
+  tickedRows?: string[];
   /** Host-derived — the renderer the artifact's type resolves to at submit time. */
   rendererProvenance: ReviewRendererProvenance;
 }
@@ -507,6 +563,10 @@ export interface SubmitDecisionPorts {
     runId: string,
     reviewTaskId: string,
   ): Promise<SurfacedSuggestionSet | null> | SurfacedSuggestionSet | null;
+  /** The row keys of a reviewed version, in its order; null = it is no list. THROWS
+   *  when they cannot be read (cinatra#7947). Asked only for a decision that carries
+   *  ticks; a host that binds none refuses such a decision. */
+  readItemRowKeys?(target: ArtifactReviewTarget): Promise<string[] | null>;
   /** Persist the plan ATOMICALLY (gate CAS stamping `fingerprint` + audit rows +
    * dispositions + the resume outbox intent, in ONE transaction). Returns
    * committed / already-resolved (matching-fingerprint race) / conflict; MUST
@@ -534,6 +594,9 @@ export type SubmitDecisionError =
    * uniform refusal exactly as they do the other pre-CAS errors.
    */
   | { kind: "suggestion-not-surfaced"; suggestionIds: string[] }
+  /** The ticks name another version than the one reviewed item, or a key that is no row of
+   *  that version (cinatra#7947). Raised before any write. */
+  | { kind: "row-not-in-item"; representationRevisionId: string; rows: string[] }
   | { kind: "gate-conflict" }
   | { kind: "commit-failed"; message: string };
 
@@ -579,6 +642,9 @@ export async function submitReviewDecisionCore(
       `A suggestion partition requires decisionApiVersion ${ARTIFACT_REVIEW_DECISION_API_VERSION}.`,
     );
   }
+  const normalizedTicks = normalizeTickedRows(decision.tickedRows);
+  if (!normalizedTicks.ok) return invalid(normalizedTicks.error);
+  const tickedRows = normalizedTicks.ticked;
   const normalized = normalizeReviewTargets(decision.reviewedTargets);
   if (!normalized.ok) return invalid(normalized.error);
   // CANONICAL ORDER: sort the deduped targets by key and drive EVERY plan effect
@@ -597,6 +663,7 @@ export async function submitReviewDecisionCore(
     // gate that never resolves.
     return invalid("Suggestion decisions require a terminal disposition (approve or reject).");
   }
+  if (tickedRows && decision.disposition !== "approve") return invalid("Ticked rows are kept with Continue only.");
   const fingerprint = reviewDecisionFingerprint({
     runId: decision.runId,
     reviewTaskId: decision.reviewTaskId,
@@ -604,6 +671,7 @@ export async function submitReviewDecisionCore(
     comment: decision.comment,
     reviewedTargets,
     suggestionDecisions: partition,
+    tickedRows,
   });
 
   // 2. Run access for the decision op.
@@ -677,6 +745,32 @@ export async function submitReviewDecisionCore(
     };
   }
 
+  // 4d. TICKED ROWS (cinatra#7947): only on a review of ONE item, of exactly its
+  // version, and each key a row of that version, read from its stored content.
+  let tickedInOrder: string[] | null = null;
+  if (tickedRows) {
+    const { representationRevisionId, rows } = tickedRows;
+    const [only, ...others] = reviewedTargets;
+    let keys: string[] = [];
+    if (others.length === 0 && only.representationRevisionId === representationRevisionId) {
+      try {
+        keys = (await ports.readItemRowKeys?.(only)) ?? [];
+      } catch (err) {
+        return {
+          ok: false,
+          error: { kind: "commit-failed", message: err instanceof Error ? err.message : String(err) },
+        };
+      }
+    }
+    const known = new Set(keys);
+    const unknown = rows.filter((row) => !known.has(row));
+    if (unknown.length > 0) {
+      return { ok: false, error: { kind: "row-not-in-item", representationRevisionId, rows: unknown } };
+    }
+    const chosen = new Set(rows);
+    tickedInOrder = keys.filter((key) => chosen.has(key));
+  }
+
   // 5. Per target: re-check membership (submit-time TOCTOU) AND derive the
   // server-authoritative renderer provenance from the type. Any vanished revision
   // aborts the WHOLE decision before any effect.
@@ -693,6 +787,7 @@ export async function submitReviewDecisionCore(
       artifactId: target.artifactId,
       representationRevisionId: target.representationRevisionId,
       disposition: decision.disposition,
+      ...(tickedInOrder ? { tickedRows: tickedInOrder } : {}),
       rendererProvenance,
     });
   }

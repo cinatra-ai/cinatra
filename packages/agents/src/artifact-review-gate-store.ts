@@ -1118,6 +1118,7 @@ export async function commitReviewDecision(
             artifactId: r.artifactId,
             representationRevisionId: r.representationRevisionId,
             disposition: r.disposition,
+            tickedRows: r.tickedRows ?? null,
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
@@ -1959,6 +1960,8 @@ export interface ReviewAuditRowRead {
   artifactId: string;
   representationRevisionId: string;
   disposition: string;
+  /** The keys of the rows left ticked in this version; null when no ticks were sent (cinatra#7947). */
+  tickedRows: string[] | null;
   rendererKind: string;
   rendererPackage: string | null;
   rendererDigest: string | null;
@@ -1977,6 +1980,7 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
     artifactId: r.artifactId,
     representationRevisionId: r.representationRevisionId,
     disposition: r.disposition,
+    tickedRows: r.tickedRows,
     rendererKind: r.rendererKind,
     rendererPackage: r.rendererPackage,
     rendererDigest: r.rendererDigest,

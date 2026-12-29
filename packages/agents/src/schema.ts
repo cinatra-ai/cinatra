@@ -809,6 +809,8 @@ export const artifactReviewAudit = cinatraSchema.table("artifact_review_audit", 
   artifactId:               text("artifact_id").notNull(),
   representationRevisionId: text("representation_revision_id").notNull(),
   disposition:              text("disposition").notNull(),
+  // cinatra#7947 (core__0164): the keys of the rows the person left ticked in this version; null = no ticks were sent.
+  tickedRows:               jsonb("ticked_rows").$type<string[]>(),
   // HOST-derived renderer provenance (re-resolved from the artifact TYPE at
   // submit; never a client claim). digest only for a runtime (dynamic) load.
   rendererKind:             text("renderer_kind").notNull(),

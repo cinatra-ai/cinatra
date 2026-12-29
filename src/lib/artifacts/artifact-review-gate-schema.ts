@@ -426,6 +426,8 @@ export function lifecycleInterceptionsSchemaQueries(schemaName: string): QueryIn
     // -----------------------------------------------------------------------
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS expires_at timestamptz` },
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0` },
+    // cinatra#7947 (core__0164): the keys of the rows ticked in the reviewed version; nullable, no backfill.
+    { text: `ALTER TABLE "${q}"."artifact_review_audit" ADD COLUMN IF NOT EXISTS ticked_rows jsonb` },
     // cinatra#4762 (core__0135): the run's reset_generation at the gate's raise; nullable, no backfill.
     { text: `ALTER TABLE "${q}"."artifact_review_gates" ADD COLUMN IF NOT EXISTS run_generation integer` },
     // cinatra#4762 (core__0135): the producing attempt's reset_generation, stamped when the event is written.
