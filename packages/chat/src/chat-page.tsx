@@ -74,6 +74,8 @@ import {
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  shownAssistant,
+  turnSelector,
 } from "./chat-routing";
 import { useConversationOnPage } from "./conversation-on-page";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
@@ -627,7 +629,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
   // AG-UI stream driver (cinatra#1218) — the turn drive lives headlessly in
   // ./ag-ui-chat-client. This wrapper owns registry + guard.
-  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
+  async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, shown?: string) {
     const assistantId = generateId();
     const abortController = new AbortController();
     const token = beginStream(assistantId, abortController, anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
@@ -636,8 +638,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threadId,
         assistantId,
         authorUserId,
-        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra/default neither. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
-        ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
+        // Host-runtime assistant: explicit producer endpoint + selector; @cinatra only where it has to be named. `chatContainer` is the thread's HOME (cinatra#2650) — resolved from the LIVE list + mount binding at dispatch, never the producer.
+        ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), ...(shown ? { shownAssistant: shown } : {}), chatContainer: chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
         messages: contextMessages.map((m) => ({
@@ -681,7 +683,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // negotiation surfaces a turn error on a never-blank assistant bubble —
   // there is no legacy fallback to retry over. Externals are webhook-polled
   // and never touch this dispatcher.
-  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current) {
+  // Without `assistant` the server takes the assistant of the chat (cinatra#7877);
+  // a turn that is Cinatra's in every chat names it.
+  async function streamResponse(contextMessages: Message[], handle?: string, endpoint = "/api/assistants/chat", authorUserId?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }, threadId = activeThreadIdRef.current, shown?: string) {
     if (!threadId) {
       // Unreachable in practice: every caller dispatches inside an active
       // thread (sendMessage creates + pins the thread id before dispatch).
@@ -700,7 +704,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       }]);
       return;
     }
-    return streamAgUiResponse(contextMessages, threadId, handle, authorUserId, endpoint, assistant, anchorMessageId, boundCard);
+    return streamAgUiResponse(contextMessages, threadId, handle, authorUserId, endpoint, assistant, anchorMessageId, boundCard, shown);
   }
 
   async function submitEmbed() {
@@ -734,7 +738,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
       const updatedMessages = [...messages, confirmMsg];
       setMessages(threadId, updatedMessages);
-      await streamResponse(updatedMessages);
+      await streamResponse(updatedMessages, undefined, undefined, undefined, "cinatra");
     }
   }
 
@@ -758,7 +762,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
     const updatedMessages = [...messages, confirmMsg];
     setMessages(threadId, updatedMessages);
-    await streamResponse(updatedMessages);
+    await streamResponse(updatedMessages, undefined, undefined, undefined, "cinatra");
   }
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
@@ -782,7 +786,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threads,
         activeAssistantHandle,
         setActiveAssistantHandle,
-        taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse, chatContainer: chatTurnContainer(activeThreadId),
       },
       messageId,
       newContent,
@@ -961,6 +965,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      chatTurnContainer(threadId),
+      boundCardClaim !== null,
     );
     // The answer is for this message in this conversation only (cinatra#8188): the
     // reader may have opened another one, in this page or in one built after it, or
@@ -1001,7 +1007,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
         // (removes the visible gap before the cinatra thinking indicator).
-        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
+        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
@@ -1009,18 +1015,18 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra/default carry NO selector (undefined ⇒ byte-identical runChatTurn).
-    const streamSelector = routing.hostRuntimeMention?.handle;
+    // @cinatra is named only in the chat of another assistant (`turnSelector`).
+    const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
-      const displayHandle = nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
-      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
+      const displayHandle = routing.hostRuntimeMention?.handle ?? nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
+      void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing)).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.
       try {
-        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId);
+        await streamResponse(currentMessages, undefined, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId, shownAssistant(routing));
       } finally {
         settleTheClaimedCards();
       }

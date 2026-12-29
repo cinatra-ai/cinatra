@@ -17,7 +17,8 @@
  */
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
-import { applyExternalMentionsToMessages } from "./chat-routing";
+import type { ChatTurnContainer } from "./chat-client-url";
+import { applyExternalMentionsToMessages, applyHostRuntimeMentionToMessages, shownAssistant, turnSelector } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
@@ -76,6 +77,8 @@ export type EditAndResendDeps = {
   pausedParticipants: string[];
   assistantHandleMap: Map<string, string>;
   userId?: string;
+  /** The assistant whose chat the page is in, for the routing of the edited message. */
+  chatContainer?: ChatTurnContainer;
   /** `contextMessages` is what the MODEL is asked to answer, which for this
    *  flow is NOT the transcript it persists: the payload carries what arrived
    *  during the hold, the dispatch context ends at the edited prompt.
@@ -90,6 +93,9 @@ export type EditAndResendDeps = {
     authorUserId?: string,
     assistant?: string,
     anchorMessageId?: string | null,
+    boundCard?: undefined,
+    threadId?: undefined,
+    shown?: string,
   ) => Promise<void>;
 };
 
@@ -325,7 +331,8 @@ export async function editAndResend(
 
   // ChatGPT (normal) mode — preserve the single-stream block.
   if (!isSlackMode) {
-    await streamResponse(dispatchContext, undefined, undefined, undefined, undefined, editedMessage.id);
+    // Cinatra answers here in every chat, so the request names it (cinatra#7877).
+    await streamResponse(dispatchContext, undefined, undefined, undefined, "cinatra", editedMessage.id);
     return;
   }
 
@@ -334,6 +341,7 @@ export async function editAndResend(
   let editHandle: string | undefined = activeAssistantHandle;
   let editAuthorId: string | undefined;
   let editSelector: string | undefined;
+  let editShown: string | undefined;
   // A routing decline (honest no-responder / out-of-band push) must NOT force a
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
@@ -349,6 +357,7 @@ export async function editAndResend(
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      deps.chatContainer,
     );
     // THE SECOND SUSPENSION POINT, and the same rule. Routing is an await
     // too, so the switch can land here instead — and everything below it is
@@ -360,17 +369,24 @@ export async function editAndResend(
     if (routing.chatEndpoint) editEndpoint = routing.chatEndpoint;
     const nextHandle = routing.activeHandle !== undefined ? (routing.activeHandle || undefined) : activeAssistantHandle;
     if (routing.activeHandle !== undefined) deps.setActiveAssistantHandle(nextHandle);
-    editHandle = nextHandle ?? activeAssistantHandle;
+    editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
-    editSelector = routing.hostRuntimeMention?.handle;
+    editSelector = turnSelector(routing);
+    editShown = shownAssistant(routing);
+    // The edited message carries who answers it, as a sent one does: the answer shows that name.
+    const answers = routing.hostRuntimeMention;
+    if (answers) setMessages((prev) => applyHostRuntimeMentionToMessages(prev, editedMessage.id, answers));
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;
   } catch {
-    // Routing failed — proceed with current assistant context (legacy stream).
+    // Routing failed: Cinatra answers. The request names it, so that the one who
+    // answers is the one that the reply shows (cinatra#7877).
     // The switch can have landed during a routing await that REJECTED too, and
-    // the legacy stream this falls through to is still the edit's turn.
+    // the stream this falls through to is still the edit's turn.
     if (!stillOnOriginThread()) return;
+    editHandle = "cinatra";
+    editSelector = "cinatra";
   }
 
   if (editDeclined) {
@@ -383,5 +399,5 @@ export async function editAndResend(
   }
 
   // Fire the stream so the user gets a regenerated response on edit.
-  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id);
+  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id, undefined, undefined, editShown);
 }

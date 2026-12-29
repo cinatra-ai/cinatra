@@ -13,10 +13,6 @@ import {
   updateAssistantTurn,
   type ThreadContainer,
 } from "@/lib/assistant-thread-store";
-import {
-  isActorTeamMemberForChat,
-  readChatThreadOwnershipById,
-} from "@/lib/chat-thread-store";
 import { xaddRunEvent, expireRunStream } from "@cinatra-ai/a2a";
 import { subscribeToAgUiEventsWithId } from "@cinatra-ai/agent-ui-protocol/server";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
@@ -65,73 +61,7 @@ export type AgUiChatRunProducer = (
   turnIdentity: { turnId: string; runId: string },
 ) => Promise<void>;
 
-export type ThreadAuthorization =
-  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
-  | { ok: false; status: number; error: string };
-
-/** Authorize the caller against the thread's PERSISTED ownership axes (the
- *  POST /api/chat/save matrix), never against request-body claims. Shared by
- *  every AG-UI chat producer so the authorization posture cannot drift between
- *  endpoints. */
-export function authorizeThreadForTurn(params: {
-  threadId: string;
-  callerId: string;
-  isAdmin: boolean;
-  sessionOrgId: string | null;
-}): ThreadAuthorization {
-  const { threadId, callerId, isAdmin, sessionOrgId } = params;
-
-  const legacy = readChatThreadOwnershipById(threadId);
-  if (legacy) {
-    if (legacy.ownerUserId) {
-      if (legacy.ownerUserId !== callerId && !isAdmin) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      return {
-        ok: true,
-        mirrorOrgId: sessionOrgId,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    if (legacy.teamId) {
-      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      // Team threads keep the NULL org anchor (P2b mirror policy; the
-      // team→org anchoring decision is flagged on #1218 — set-once keeps it
-      // repairable).
-      return {
-        ok: true,
-        mirrorOrgId: null,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    // Legacy unowned thread — grandfathered writable (save-route parity).
-    return {
-      ok: true,
-      mirrorOrgId: null,
-      needsStructuredRow: getAssistantThread(threadId) === null,
-    };
-  }
-
-  // No legacy row. A structured row may exist (created by a previous turn on
-  // this wire before the client's unawaited legacy save landed, or a
-  // post-cutover thread): authorize against ITS owner axis. FAIL-CLOSED for
-  // an ownerless structured row (owner-or-admin only) — this route always
-  // claims new rows with an owner, and the resume route denies ownerless
-  // structured rows to non-admins too (POST/GET policy symmetry).
-  const structured = getAssistantThread(threadId);
-  if (structured) {
-    if (!isAdmin && structured.ownerUserId !== callerId) {
-      return { ok: false, status: 403, error: "Forbidden" };
-    }
-    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
-  }
-
-  // Absent everywhere — a brand-new /chat-initiated personal thread; the
-  // caller claims it.
-  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
-}
+export { authorizeThreadForTurn, type ThreadAuthorization } from "@/lib/chat-thread-access";
 
 /** Publish one AG-UI event to the durable log. FAIL-LOUD (unlike the
  *  best-effort publishAgUiEvent): the log IS the wire here — a lost append
@@ -181,6 +111,13 @@ export async function streamAgUiChatTurn(params: {
   userId: string;
   isAdmin: boolean;
   runProducer: AgUiChatRunProducer;
+  /**
+   * Asked once the home of the thread is stored, or was refused, right before the turn
+   * is (cinatra#7877): does the assistant that `runProducer` runs still answer in the
+   * thread as it is now? The home, or a pause, can have been stored since it was chosen.
+   * If not, the turn is refused. Absent where the assistant does not depend on the thread.
+   */
+  stillAnswers?: () => Promise<boolean>;
   /**
    * OPTIONAL resume-credential mint (S5 broker-auth widget path, cinatra#1221).
    * Given the freshly-minted `runId`, returns a DISTINCT run-bound resume token
@@ -288,7 +225,8 @@ export async function streamAgUiChatTurn(params: {
     // a different assistant is a PRODUCER change, never a re-homing.
     //
     // Nothing downstream reads the outcome; it is typed so the decision table is
-    // testable and so a future caller cannot mistake a refusal for a bind.
+    // testable and so a future caller cannot mistake a refusal for a bind. Who answers
+    // is asked again below, for the row as it is then.
     bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
@@ -299,6 +237,10 @@ export async function streamAgUiChatTurn(params: {
     // on already froze its scopes in its own insert, so this call finds nothing
     // to do for it.
     freezeAssistantThreadAssignmentScopeIfAbsent(threadId);
+  }
+  // The last question before the turn is stored: nothing waits between the two.
+  if (params.stillAnswers && !(await params.stillAnswers())) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
   const runId = randomUUID();
   const turn = appendAssistantTurn({

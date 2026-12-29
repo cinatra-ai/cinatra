@@ -725,6 +725,7 @@ describe("driveAssistantChatTurn", () => {
         messages: [{ role: "user", content: "retry me" }],
         slack: false,
         endpoint: "/api/assistants/custom-producer",
+        shownAssistant: "acme",
         signal: new AbortController().signal,
         ui: f.port,
       });
@@ -735,6 +736,11 @@ describe("driveAssistantChatTurn", () => {
       // never a silent downgrade to the Cinatra default endpoint.
       expect(fetchMock.mock.calls[0][0]).toBe("/api/assistants/custom-producer");
       expect(fetchMock.mock.calls[1][0]).toBe("/api/assistants/custom-producer");
+      // Both say whom the page shows (cinatra#7877).
+      for (const [, init] of fetchMock.mock.calls) {
+        // red-first-expect: expected undefined to be 'acme'
+        expect(JSON.parse((init as { body: string }).body).shownAssistant).toBe("acme");
+      }
     } finally {
       vi.useRealTimers();
     }

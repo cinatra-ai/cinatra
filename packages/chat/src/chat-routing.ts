@@ -72,8 +72,9 @@ export function applyHostRuntimeMentionToMessages(
 /**
  * Attach a routing result's mention chips to the user message: the pending
  * external (webhook/mcp-poll) mentions the connector polls, then the in-band
- * host-runtime assistant's mention. These are mutually exclusive in practice (the
- * routing decision returns at most one), so order is immaterial. Pure transform —
+ * host-runtime assistant's mention. Both are present only in the chat of a
+ * host-runtime assistant with other participants (cinatra#7877): the message
+ * then carries them all, and only the external ones are pending. Pure transform —
  * shared by the send and edit paths.
  */
 export function attachRoutingMentionsToMessage(
@@ -85,10 +86,27 @@ export function attachRoutingMentionsToMessage(
   if (routing.externalMentions && routing.externalMentions.length > 0) {
     next = applyExternalMentionsToMessages(next, userMessageId, routing.externalMentions);
   }
-  if (routing.hostRuntimeMention) {
-    next = applyHostRuntimeMentionToMessages(next, userMessageId, routing.hostRuntimeMention);
+  const host = routing.hostRuntimeMention;
+  if (!host) return next;
+  if (!routing.externalMentions?.length) {
+    return applyHostRuntimeMentionToMessages(next, userMessageId, host);
   }
-  return next;
+  return next.map((m) =>
+    m.id === userMessageId ? { ...m, mentions: [...(m.mentions ?? []), host] } : m,
+  );
+}
+
+/** What the turn request sends as `assistant`: the assistant that the message named,
+ *  when the server would take another one without the name, else nothing. */
+export function turnSelector(routing: MessageRoutingResult): string | undefined {
+  return routing.nobodyNamed ? undefined : routing.hostRuntimeMention?.handle ?? routing.hostSelector;
+}
+
+/** Whom the page shows as the author of an answer whose request names nobody. The
+ *  request says it apart from the name: the server chooses, and refuses the turn when
+ *  it is another one (cinatra#7877). */
+export function shownAssistant(routing: MessageRoutingResult): string | undefined {
+  return turnSelector(routing) === undefined ? routing.hostRuntimeMention?.handle ?? "cinatra" : undefined;
 }
 
 /** Newly-tagged external assistant ids from a routing result's mentions. */
@@ -109,12 +127,20 @@ export type MessageRoutingResult = {
    *  generalized former built-in path, cinatra#1875 W2 AC#2). Its turn is
    *  attributed to the assistant's OWN principal (not Cinatra). */
   hostRuntimeMention?: Mention;
+  /** Set when that assistant answers because the chat is its own (cinatra#7877). The
+   *  turn request then names nobody, so the server decides again, with the pause that
+   *  is stored when the turn starts. */
+  nobodyNamed?: true;
   /** cinatra#1037 P2.4 (attribution, I4): the HOST Cinatra assistant's own
    *  principal id, set on every branch where Cinatra itself produces the reply
    *  (default / @cinatra / broadcast-with-Cinatra). Threaded onto the reply
    *  message as `authorUserId` so the host turn is attributed to @cinatra —
    *  the legacy gap where only @-mentioned externals carried attribution. */
   hostAssistantUserId?: string;
+  /** Set when Cinatra was named in the chat of another assistant (cinatra#7877):
+   *  the turn request has to name it, because a request without a name goes to
+   *  the assistant of the chat. */
+  hostSelector?: string;
 };
 
 export type DispatchPlan =
