@@ -35,7 +35,7 @@ type SlotOverrides = Record<string, unknown>;
 function slot(slotId: string, over: SlotOverrides = {}): Record<string, unknown> {
   return {
     slotId,
-    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    acceptedArtifactExtensions: ["@example/house-style-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 0,
@@ -263,14 +263,14 @@ describe("acceptance item 5 — an incompatible declaration is refused", () => {
     const v = verdict({
       childSlot: {
         acceptedArtifactExtensions: [
-          "@cinatra-ai/brand-voice-artifact",
-          "@cinatra-ai/style-guide-artifact",
+          "@example/house-style-artifact",
+          "@example/style-guide-artifact",
         ],
       },
     });
     expect(v.compatible).toBe(false);
     if (v.compatible) throw new Error("unreachable");
-    expect(v.conflicts.join("\n")).toMatch(/@cinatra-ai\/style-guide-artifact/);
+    expect(v.conflicts.join("\n")).toMatch(/@example\/style-guide-artifact/);
     expect(v.conflicts.join("\n")).toMatch(/hand down nothing for those/);
   });
 

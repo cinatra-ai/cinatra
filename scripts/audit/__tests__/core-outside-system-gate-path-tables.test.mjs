@@ -14,7 +14,7 @@ function check(files, paths = [], endpoints = {}) {
     },
     [RECORDED_REL]: {
       dependencies: [], "fixed-outside-host-in-call-stage": 3, "fixed-outside-host-in-call": [],
-      [`${rule}-stage`]: 4, [rule]: paths,
+      [`${rule}-stage`]: 5, [rule]: paths,
       "fixed-outside-host-in-script": [], "fixed-outside-host-in-shell-script": [],
     },
     "src/app/api/flight/route.ts": "",
@@ -31,7 +31,8 @@ function check(files, paths = [], endpoints = {}) {
 
 function expectFound(r, found) {
   const text = r.lines.join("\n");
-  for (const line of found) expect(text).toContain(line);
+  const reported = text.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+  expect(reported.sort()).toEqual(found.map((line) => `+ ${line}`).sort());
   expect(r.counts.pathFindings, text).toBe(found.length);
   expect(r.ok, text).toBe(found.length === 0);
 }
