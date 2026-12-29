@@ -34,6 +34,8 @@ const shared = vi.hoisted(() => ({
     leaseHeld: true,
   },
   log: [] as string[],
+  /** What stood in `log` at each closing of the waiting calls (cinatra#6469). */
+  closedCalls: [] as string[][],
   runRow: { status: "running" } as { status: string } | null,
   updateCalls: 0,
   failOnUpdateCall: null as number | null,
@@ -106,6 +108,7 @@ vi.mock("../db", async () => {
       if (/delete/i.test(text) && text.includes("org_archive_lease")) {
         shared.log.push("settle");
       }
+      if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...shared.log]);
       return inner.execute(q);
     },
   });
@@ -150,6 +153,7 @@ const RUN = "run-1";
 beforeEach(() => {
   vi.clearAllMocks();
   shared.log.length = 0;
+  shared.closedCalls.length = 0;
   shared.auditEvents.length = 0;
   shared.updateCalls = 0;
   shared.failOnUpdateCall = null;
@@ -213,6 +217,12 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
     const outcome = await finalizeExpiredLeaseRun(ORG, RUN);
     expect(outcome).toEqual({ outcome: "settled", mode: "run-and-lease", from: "running", won: true });
     expect(shared.log).toEqual(["set:failed", "set:failed", "settle"]);
+  });
+
+  it("closes the calls of the run that wait for a person once, after the run is failed (cinatra#6469)", async () => {
+    await finalizeExpiredLeaseRun(ORG, RUN);
+    expect(shared.closedCalls).toHaveLength(1);
+    expect(shared.closedCalls[0]).toContain("set:failed");
   });
 
   it("never settles to `stopped` — always `failed` (an expired window is a failure, not user intent)", async () => {

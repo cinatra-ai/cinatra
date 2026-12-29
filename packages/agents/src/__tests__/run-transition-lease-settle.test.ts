@@ -31,6 +31,8 @@ const shared = vi.hoisted(() => ({
   },
   // Unified ordered op log: "set:<status>" (CAS + meta), "insert", "settle".
   log: [] as string[],
+  /** What stood in `log` at each closing of the waiting calls (cinatra#6469). */
+  closedCalls: [] as string[][],
   returningRows: [] as Array<Array<{ id: string }>>,
   updateCalls: 0,
   failOnUpdateCall: null as number | null,
@@ -99,6 +101,7 @@ vi.mock("../db", async () => {
       if (/delete/i.test(text) && text.includes("org_archive_lease")) {
         shared.log.push("settle");
       }
+      if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...shared.log]);
       return inner.execute(q);
     },
   });
@@ -197,6 +200,7 @@ function derivationCapture() {
 beforeEach(() => {
   vi.clearAllMocks();
   shared.log.length = 0;
+  shared.closedCalls.length = 0;
   shared.returningRows = [];
   shared.updateCalls = 0;
   shared.failOnUpdateCall = null;
@@ -226,6 +230,15 @@ describe("terminal-tx lease-settle fold — statement order (Decision 4)", () =>
     expect(shared.log.indexOf("settle")).toBeGreaterThan(shared.log.indexOf("insert"));
   });
 
+  it.each([
+    ["the plain edge", undefined],
+    ["the edge with a derivation record", { derivationOutbox: derivationCapture() }],
+  ])("%s closes the run's waiting calls once, in the same transaction and after the CAS (cinatra#6469)", async (_name, meta) => {
+    await transitionRunStatus(RUN, "running", "completed", meta, SESSION);
+    expect(shared.closedCalls).toHaveLength(1);
+    expect(shared.closedCalls[0]).toContain("set:completed");
+  });
+
   it("the new pending_trigger->stopped edge terminalizes AND settles the lease", async () => {
     await transitionRunStatus(RUN, "pending_trigger", "stopped", undefined, SESSION);
     expect(shared.log).toContain("settle");
@@ -237,6 +250,7 @@ describe("terminal-tx lease-settle fold — negative + rollback pins", () => {
   it("a NON-terminal transition issues NO lease settle", async () => {
     await transitionRunStatus(RUN, "pending_input", "queued", undefined, SESSION);
     expect(shared.log).not.toContain("settle");
+    expect(shared.closedCalls).toEqual([]);
   });
 
   it("an injected meta-write failure never issues the settle (lease row intact) and suppresses post-commit", async () => {
