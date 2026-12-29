@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -389,6 +389,24 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project: ["src/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...withoutTests],
       },
       "packages/*": {
+        includeEntryExports: true,
+        entry: [],
+        project,
+      },
+      // Extensions import these, and knip does not read extensions.
+      "packages/mcp-client": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-dashboard": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-extensions": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-ui": {
         entry: [],
         project,
       },
@@ -397,6 +415,7 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/agents": {
+        includeEntryExports: true,
         vitest: false,
         entry: [
           "vitest.config.ts",
@@ -413,12 +432,16 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
           "src/__tests__/__mocks__/verdaccio-config.ts",
         ],
         project,
+        // Stand-ins that a test configuration puts in the place of a module.
+        ignoreIssues: { "src/__tests__/__mocks__/**": ["exports", "types"] },
       },
       "packages/agent-ui-protocol": {
+        includeEntryExports: true,
         entry: [],
         project,
       },
       "packages/execution-plane": {
+        includeEntryExports: true,
         entry: [
           "src/__tests__/e2e/support/kill-broker-harness.ts",
           "src/service/__tests__/audit-spool-kill-child.ts",
@@ -429,14 +452,17 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/cli": {
+        includeEntryExports: true,
         entry: ["bin/cinatra.mjs!"],
         project,
       },
       "packages/google-oauth-connection": {
+        includeEntryExports: true,
         entry: [],
         project,
       },
       "packages/design": {
+        includeEntryExports: true,
         entry: ["scripts/generate-brand-colors.mjs!"],
         project,
       },
@@ -854,3 +880,77 @@ test.each([
 ])("a tag holds for the name it leads to: %s", (_, text, names) => {
   expect([...declared("src/example.ts", text)].sort()).toEqual(names);
 });
+
+// A package of the workspace with an entry file that passes on what another file declares.
+const { workspaces } = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
+function withPackage(folder, passedOn) {
+  const project = madeUpProject({
+    "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
+    "knip.json": JSON.stringify({
+      workspaces: {
+        ".": { entry: ["src/main.ts!", "src/app/**/page.tsx!", "src/__tests__/lib.test.ts"], project: workspaces["."].project },
+        "packages/*": workspaces["packages/*"],
+        "packages/sdk-ui": workspaces["packages/sdk-ui"],
+      },
+    }),
+    [`packages/${folder}/package.json`]: `{"name":"@cinatra-ai/${folder}","type":"module","main":"./src/index.ts","exports":{".":"./src/index.ts"}}`,
+    [`packages/${folder}/src/index.ts`]: passedOn,
+    [`packages/${folder}/src/lib.ts`]: lib,
+    "src/main.ts": `import { first } from "@cinatra-ai/${folder}";\nfirst();\n`,
+    "src/__tests__/lib.test.ts": "export {};\n",
+  });
+  mkdirSync(join(project.dir, "node_modules/@cinatra-ai"), { recursive: true });
+  symlinkSync(join(project.dir, "packages", folder), join(project.dir, "node_modules/@cinatra-ai", folder));
+  return project;
+}
+
+test.each([
+  ["export *", 'export * from "./lib.ts";\n', "../../packages/tools/src/lib.ts"],
+  ["export *", 'export * from "./lib.ts";\n', "../../packages/tools/src/index.ts"],
+  ["export *", 'export * from "./lib.ts";\n', "@cinatra-ai/tools"],
+  ["a name", 'export { first, second, fresh } from "./lib.ts";\n', "@cinatra-ai/tools"],
+])("a new export that a package's entry file passes on with %s is refused when only a test uses it (%#)", (_, passedOn, from) => {
+  const project = withPackage("tools", passedOn);
+  try {
+    project.asBase();
+    const fresh = ["exports", "packages/tools/src/lib.ts", "fresh"];
+    project.write("packages/tools/src/lib.ts", `${lib}export function fresh() {}\n`);
+    project.write("src/__tests__/lib.test.ts", `import { fresh } from "${from}";\nfresh();\n`);
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(fresh)}`);
+    expect(result.stderr).toContain(threeWays.slice(0, -1));
+    expect(result.status).toBe(1);
+    // Production code that reaches it through the entry file makes it used.
+    project.write("src/main.ts", 'import { first, fresh } from "@cinatra-ai/tools";\nfirst();\nfresh();\n');
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("a page that passes on an export of a package uses it, and only that one", () => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\nexport function Other() {}\n`);
+    project.write("src/app/tools/page.tsx", 'export { Screen as default } from "@cinatra-ai/tools";\n');
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "Other"])}`);
+    expect(result.stderr).not.toContain("Screen");
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// red-first-pin: an export of an SDK package that core does not use is accepted: an extension may import it
+test("an export of an SDK package that core does not use is accepted: an extension may import it", () => {
+  const project = withPackage("sdk-ui", 'export * from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/sdk-ui/src/lib.ts", `${lib}export function fresh() {}\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 120_000);

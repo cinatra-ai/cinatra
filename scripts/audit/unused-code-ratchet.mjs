@@ -27,15 +27,19 @@
 // Ways out: remove it, use it in production code, or tag an export @internal if
 // it exists only for tests. A whole file that only helps tests belongs in a
 // __tests__, tests or test-support folder.
-// Next stage, not read: a re-export of everything (export * and export * as),
-// members of enums and namespaces, and, in a file that only tests use, export
+// Next stage, not read: members of enums and namespaces, and, in a file that only
+// tests use, a re-export of everything (export * and export * as), export
 // namespace, export import, export = , a destructuring export, assignments to
-// module.exports and a tag on a declaration that stands in another file. Exports of a package's entry file and extensions are outside
-// both runs.
+// module.exports and a tag on a declaration that stands in another file.
+// An export of a core package counts as used only when code imports it. A package's entry file that passes it on,
+// by name or with export *, is no use of it: knip.json sets includeEntryExports for core's packages. A page or
+// route under src/app that passes it on from the package is one, because Next.js reads what it exports.
+// Outside both runs: what the entry files of mcp-client, sdk-dashboard, sdk-extensions and sdk-ui pass on, because
+// extensions import it and are not read; the entry files of the extension check, of src and of scripts.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import ts from "typescript";
@@ -103,6 +107,28 @@ export function scan(source = () => runKnip()) {
 /** The files, exports and types of the production run that the first run does not report. */
 export function testOnly(production, all) {
   return new Set([...production.difference(all)].filter((key) => testOnlyKinds.includes(JSON.parse(key)[0])));
+}
+
+/**
+ * The findings without the exports of a package that a page or route passes on from it: export { X as default } from
+ * "@cinatra-ai/dashboards/screens". Knip takes that for a re-export like the one of a package's entry file.
+ */
+export function withoutPageExports(found, root = "src/app") {
+  const used = new Set();
+  const files = existsSync(root) ? readdirSync(root, { recursive: true }) : [];
+  for (const file of files.filter((name) => /\.tsx?$/.test(name) && !/(^|\/)__tests__\/|\.(test|spec)\./.test(name))) {
+    const { statements } = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.Latest);
+    for (const { moduleSpecifier, exportClause } of statements.filter(ts.isExportDeclaration)) {
+      const name = moduleSpecifier?.text.match(/^@cinatra-ai\/([^/]+)/)?.[1];
+      if (!name || !exportClause || !ts.isNamedExports(exportClause)) continue;
+      for (const item of exportClause.elements) used.add(JSON.stringify([name, (item.propertyName ?? item.name).text]));
+    }
+  }
+  return new Set([...found].filter((key) => {
+    const [kind, file, name] = JSON.parse(key);
+    const [top, folder] = file.split("/");
+    return !(["exports", "types"].includes(kind) && top === "packages" && used.has(JSON.stringify([folder, name])));
+  }));
 }
 
 function baselineKeys(doc) {
@@ -339,12 +365,12 @@ function main() {
   const [mode, ...rest] = process.argv.slice(2);
   if (rest.length || ![undefined, "--write", "--init"].includes(mode)) throw new Error("Unknown arguments");
   const ref = process.env.UNUSED_CODE_RATCHET_BASE;
-  const all = scan();
+  const all = withoutPageExports(scan());
   const runs = [
     { record: path, label: "unused-code-ratchet", current: all },
     {
       record: testOnlyPath, label: "unused-code-ratchet test-only", hint: testOnlyHint,
-      current: testOnly(scan(() => runKnip("--production")), all),
+      current: testOnly(withoutPageExports(scan(() => runKnip("--production"))), all),
     },
   ].map((run) => ({
     ...run,

@@ -34,6 +34,51 @@
       ]
     },
     "packages/*": {
+      "includeEntryExports": true,
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/mcp-client": {
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/sdk-dashboard": {
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/sdk-extensions": {
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/sdk-ui": {
       "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
@@ -56,6 +101,7 @@
       ]
     },
     "packages/agents": {
+      "includeEntryExports": true,
       "vitest": false,
       "entry": [
         "vitest.config.ts",
@@ -78,9 +124,16 @@
         "!**/tests/**!",
         "!**/test-support/**!",
         "!**/vitest*{config,setup}.*!"
-      ]
+      ],
+      "ignoreIssues": {
+        "src/__tests__/__mocks__/**": [
+          "exports",
+          "types"
+        ]
+      }
     },
     "packages/agent-ui-protocol": {
+      "includeEntryExports": true,
       "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
@@ -92,6 +145,7 @@
       ]
     },
     "packages/execution-plane": {
+      "includeEntryExports": true,
       "entry": [
         "src/__tests__/e2e/support/kill-broker-harness.ts",
         "src/service/__tests__/audit-spool-kill-child.ts",
@@ -109,6 +163,7 @@
       ]
     },
     "packages/cli": {
+      "includeEntryExports": true,
       "entry": [
         "bin/cinatra.mjs!"
       ],
@@ -122,6 +177,7 @@
       ]
     },
     "packages/google-oauth-connection": {
+      "includeEntryExports": true,
       "entry": [],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
@@ -133,6 +189,7 @@
       ]
     },
     "packages/design": {
+      "includeEntryExports": true,
       "entry": [
         "scripts/generate-brand-colors.mjs!"
       ],
