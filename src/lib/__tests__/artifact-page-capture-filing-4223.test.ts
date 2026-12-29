@@ -42,8 +42,8 @@ import {
   type ArtifactPageCaptureToolDeps,
 } from "@/lib/artifact-page-capture-tool";
 
-const EXT = "@cinatra-ai/screenshot-artifact";
-const SHOT_TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const EXT = "@example/page-capture-artifact";
+const SHOT_TYPE = "@example/page-capture-artifact:screenshot";
 const PAGE_URL = "https://blog.example.com/about/";
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const OLD = { capturedUrl: PAGE_URL, viewport: { width: 1280, height: 900 }, capturedAt: "2026-10-16T08:00:00.000Z" };

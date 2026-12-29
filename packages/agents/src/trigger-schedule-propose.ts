@@ -27,6 +27,7 @@ import {
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -84,6 +85,8 @@ export type ProposeRefusalReason =
 
 export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
+  /** The assistant of the turn cannot start this agent; `sentence` says so. */
+  | { ok: false; reason: "assistant_refused"; sentence: string }
   | { ok: false; reason: ProposeRefusalReason };
 
 /**
@@ -131,6 +134,11 @@ async function mintProposal(
   if (template.orgId && template.orgId !== input.orgId) {
     return { ok: false, reason: "cross_org" };
   }
+  // An offer made in a chat asks for the assistant of the turn too, as a start
+  // does (cinatra#7915). A press on the card carries no turn and is not asked.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const refused = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (refused) return { ok: false, reason: "assistant_refused", sentence: refused.error };
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant

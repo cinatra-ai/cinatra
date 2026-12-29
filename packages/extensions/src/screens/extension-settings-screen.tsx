@@ -14,6 +14,7 @@ import "server-only";
 import type { ReactNode } from "react";
 import { notFound, redirect } from "next/navigation";
 import { requireAdminSession } from "@/lib/auth-session";
+import { connectorCatalogDefaultVisibility } from "@/lib/connector-access-config-host";
 import { readOrgsWithTeamsForUserActiveOnly, readProjectsForUser } from "@/lib/better-auth-db";
 import type { AvailableScopes } from "@/components/access-scope";
 import { readMarketplaceVendorStatus } from "@/app/configuration/environment/marketplace-publish-actions";
@@ -32,6 +33,7 @@ import {
   isRegisteredMarketplaceVendor,
   resolveServingState,
   resolveSettingsAffordances,
+  resolveShownAccessVisibility,
   resolveUpdateRow,
 } from "./extension-settings-model";
 // §V Maintenance · Update — the SAME state derivation the §III card chip uses
@@ -53,6 +55,7 @@ import {
 // actions use. Nothing about the addressing rule is re-derived here or shipped
 // to the client.
 import { buildLifecycleActorFromSession } from "../lifecycle-actor";
+import { canSubmitInstalledContents } from "../marketplace-submit";
 import { submitExtensionForReviewAction } from "../marketplace-submit-action";
 import {
   describeLifecycleCapabilities,
@@ -363,7 +366,8 @@ export async function ExtensionSettingsScreen({
     isRegisteredVendor,
     kind: extKind,
     versionKnown,
-  });
+    packageVersion,
+  }) && (extKind === "agent" || await canSubmitInstalledContents({ packageName, packageVersion }));
 
   // Permissions control (connector / artifact / workflow — the canonical-row
   // access identity). Agent / skill manage access on their own surfaces.
@@ -405,7 +409,13 @@ export async function ExtensionSettingsScreen({
     }
     permissions = (
       <ExtensionAccessControl
-        initialValue={effective.runListVisibility}
+        initialValue={resolveShownAccessVisibility(
+          extKind,
+          stored?.runListVisibility ?? null,
+          DEFAULT_EXTENSION_ACCESS_POLICY.runListVisibility,
+          canonical.accessDeclaration,
+          () => connectorCatalogDefaultVisibility(packageName),
+        )}
         scopes={scopes}
         save={saveAccess}
       />

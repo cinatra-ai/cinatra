@@ -9,12 +9,14 @@
   "exports": {
     ".": "./src/index.mjs",
     "./rules": "./src/conformance-rules.mjs",
+    "./tarball": "./src/read-tarball.mjs",
     "./assistant-declaration": "./src/assistant-declaration.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
+    "tar": "7.5.16",
     "typescript": "6.0.3"
   }
 }

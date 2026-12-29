@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ConnectionStatusCard } from "../connection-status-card";
 
 // The sdk-ui vitest env is `node` (no DOM render — see vitest.config.ts). Like
-// the Tabs + connectors-grid contract tests, this is a module-load smoke +
+// the Tabs + connectors-grid contract tests, this includes a module-load smoke +
 // source-text contract over the connection-status setup primitives, asserting
 // their conformance to design/specs/app-connectors.html §II: the connection(s)
 // status card (single + multi), the Connections list, the two-column setup
@@ -83,6 +85,30 @@ describe("ConnectionStatusBadge — solid green/red language + Checking transien
 });
 
 describe("ConnectionStatusCard (single) — spec §II 'One connection' right column", () => {
+  it("keeps the heading and action when the status is unknown", () => {
+    const html = renderToStaticMarkup(
+      <ConnectionStatusCard status={null} action={<span>Check</span>} />,
+    );
+    expect(html).toContain("Connection status");
+    expect(html).toContain('<p class="text-sm text-muted-foreground">Status not known</p>');
+    expect(html).not.toContain('data-slot="connection-status-badge"');
+    expect(html).toContain("<span>Check</span>");
+  });
+  it("uses the supplied label for an unknown status", () => {
+    const html = renderToStaticMarkup(
+      <ConnectionStatusCard status={null} label="Awaiting first check" />,
+    );
+    expect(html).toContain("Awaiting first check");
+    expect(html).not.toContain("Status not known");
+    expect(html).not.toContain('data-slot="connection-status-badge"');
+  });
+  it("still renders the disconnected badge", () => {
+    const html = renderToStaticMarkup(
+      <ConnectionStatusCard status="disconnected" />,
+    );
+    expect(html).toContain('data-slot="connection-status-badge"');
+    expect(html).toContain("Disconnected");
+  });
   it("reuses the info-card chrome: --surface panel, hairline, heading over a divider", () => {
     expect(cardSrc).toContain("border border-line bg-surface");
     expect(cardSrc).toContain("border-b border-line"); // heading divider

@@ -215,23 +215,6 @@ function addConstraintIfAbsentSql(schemaName: string, table: string, constraint:
         END IF;`;
 }
 
-/**
- * cinatra#1456: the partial expression indexes on the email correlation keys in
- * `objects.data`, shared between the bootstrap DDL (buildCreateStoreSchemaQueries)
- * and the operator-upgrade migration (core__0062). Exported as data so the
- * migration + its contract test build the EXACT same DDL. `objects_data_contact_idx`
- * leads with connectorId because a provider-native contactId is only meaningful
- * within its connector (the contact view filters connectorId AND contactId).
- */
-export function buildEmailCorrelationIndexQueries(schemaName: string): QueryInput[] {
-  const t = `"${schemaName.replaceAll('"', '""')}"."objects"`;
-  return [
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_thread_idx ON ${t} (org_id, (data->>'threadId')) WHERE data->>'threadId' IS NOT NULL` },
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_campaign_idx ON ${t} (org_id, (data->>'campaignId')) WHERE data->>'campaignId' IS NOT NULL` },
-    { text: `CREATE INDEX IF NOT EXISTS objects_data_contact_idx ON ${t} (org_id, (data->>'connectorId'), (data->>'contactId')) WHERE data->>'contactId' IS NOT NULL` },
-  ];
-}
-
 export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {
   const queries: QueryInput[] = [
     { text: `CREATE SCHEMA IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"` },
@@ -1346,25 +1329,6 @@ END $$`,
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
     // Nullable server receipt: legacy captures remain unconfirmed, with no backfill.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS dispatch_receipt jsonb` },
-    // agent_run_test_sends: per-action idempotency + crash ledger for the run-scoped
-    // test-delivery send primitive (#1625, DESIGN-V3 contract (4)). TWIN of
-    // migrations/core/core__0067 — the two DDLs MUST stay identical.
-    { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (
-      id text PRIMARY KEY,
-      run_id text NOT NULL REFERENCES "${schemaName.replaceAll('"', '""')}"."agent_runs"(id) ON DELETE CASCADE,
-      submission_id text NOT NULL,
-      seq integer NOT NULL,
-      status text NOT NULL DEFAULT 'sending',
-      recipient_email text,
-      selected_draft_ids jsonb NOT NULL,
-      result_json jsonb,
-      claimed_at timestamptz NOT NULL DEFAULT now(),
-      lease_expires_at timestamptz NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    )` },
-    { text: `CREATE UNIQUE INDEX IF NOT EXISTS agent_run_test_sends_run_id_submission_id_uniq ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id, submission_id)` },
-    { text: `CREATE INDEX IF NOT EXISTS agent_run_test_sends_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_test_sends" (run_id)` },
     // agent_run_output_derivations: transactional outbox for the produces-scoped
     // capture of an unbound agent run's final output (cinatra#1893, epic #1883
     // A5). ONE row per non-empty WayFlow terminal-success run, written ATOMICALLY
@@ -2104,14 +2068,6 @@ $body$` },
     // (WHERE … IS NOT NULL) keeps storage tight for non-agent rows.
     { text: `CREATE INDEX IF NOT EXISTS objects_run_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (run_id) WHERE run_id IS NOT NULL` },
     { text: `CREATE INDEX IF NOT EXISTS objects_agent_id_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (agent_id) WHERE agent_id IS NOT NULL` },
-    // cinatra#1456: partial expression indexes on the email correlation keys in
-    // the JSONB `data` column, backing the indexed thread / campaign / contact
-    // lookups (listObjectsByFilter dataEquals).
-    // Partial (WHERE key IS NOT NULL) → only correlation-carrying rows enter, so
-    // each index is tiny + selective. Mirrored onto the operator upgrade path by
-    // migrations/core/core__0062_email-correlation-data-indexes.mjs (core__0050
-    // convention: bootstrap ledger-fakes the migration on a fresh install).
-    ...buildEmailCorrelationIndexQueries(schemaName),
     // Postgres-primary projection metadata + outbox.
     // The version column is required by the version-guard SQL in the projector
     // the 5 graphiti_* columns are the projection state machine the
