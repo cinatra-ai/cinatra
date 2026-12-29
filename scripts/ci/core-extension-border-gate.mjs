@@ -2909,7 +2909,7 @@ function exemptTag(readTags) {
   return readTags ? () => false : isTagOperand;
 }
 
-/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`,
+/** A type that names a tag of core's own: `RowKind`, `rows.RowKind`, `import("./rows").RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`,
  *  `typeof row.kind`, `(typeof ROW_KINDS)[number]`. */
 function isTagType(type) {
   const t = unwrapType(type);
@@ -2918,8 +2918,9 @@ function isTagType(type) {
   if (ts.isIndexedAccessTypeNode(t)) {
     return t.indexType.kind === ts.SyntaxKind.NumberKeyword ? isTagType(t.objectType) : isOwnTagName(literalTypeValue(t.indexType) ?? "");
   }
-  if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName)) return false;
-  return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName(t.typeName.text);
+  const name = ts.isTypeReferenceNode(t) ? t.typeName : ts.isImportTypeNode(t) ? t.qualifier : null;
+  if (!name) return false;
+  return name.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName((name.right ?? name).text);
 }
 
 /** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
@@ -3627,7 +3628,7 @@ function literalTypeValue(type) {
 /** One vendor short name in a type position of a core product file of any source kind (cinatra#5481,
  *  stage 7). Read with the TypeScript parser, in the files the leaf rule reads: a string literal type
  *  (a string or a template without a substitution, also as a member of a union, through parentheses)
- *  equal to a short name of `vendors` (deriveVendorShortNames), at four positions:
+ *  equal to a short name of `vendors` (deriveVendorShortNames), at five positions:
  *  - the index of an INDEXED ACCESS TYPE, `T["<name>"]`, `<name> vs <T> (indexed access type)`;
  *  - the extends type of a CONDITIONAL TYPE, `P extends "<name>" ? A : B`,
  *    `<name> vs <P> (conditional type)`;
@@ -3635,9 +3636,11 @@ function literalTypeValue(type) {
  *    `Extract`, `Exclude`), `<name> vs <first argument> (<utility> type argument)`;
  *  - the declared type of a declaration whose name ends like an identity value (IDENTITY_NAME_ENDINGS,
  *    case ignored: a property signature, a class property, a parameter, a variable, a type alias),
- *    `provider: "<name>"`, `<name> vs <declared name> (identity type)`.
+ *    `provider: "<name>"`, `<name> vs <declared name> (identity type)`;
+ *  - any other type argument that is one string (cinatra#7325), `Row<"<name>">`, `rowFor<"<name>">()`,
+ *    `<name> vs <what takes it> (type argument)`.
  *  In a JavaScript file (`.js`, `.mjs`, `.cjs`, `.jsx`) the types are JSDoc type expressions, read at
- *  the same positions (after the first review): the three picks anywhere in a JSDoc type, and the
+ *  the same positions (after the first review): the picks and type arguments anywhere in a JSDoc type, and the
  *  identity position on `@param {T} name`, `@property {T} name`, `@typedef {T} Name` and `@type {T}` on
  *  a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
  *  Not read: a short name that is also a host port name the SDK declares (`portNames`,
@@ -3648,8 +3651,8 @@ function literalTypeValue(type) {
  *  vocabulary such as the share networks or an install source kind holds one); a declaration whose
  *  name does not end like an identity value (a tag such as `source: "<name>"`).
  *
- *  Stated limits: a type argument of any other generic type or of a call (`port<"<name>">()`), a type
- *  predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+ *  Stated limits: a name inside an object or tuple type that is a type argument, the default of a type
+ *  parameter, a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
  *  substitution, a literal type reached through another type name, and names outside the derived
  *  vendor set are not read. An identity value declared under a name that does not end like one takes
  *  a disguise. */
@@ -3685,6 +3688,8 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
     if (values.length === 0 || values.some((v) => v === null || !vendors.has(v))) return;
     read(type, declared, node, "identity type");
   };
+  const isPickingUtility = (n) =>
+    ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) && n.typeArguments?.length === 2;
   // The three pick positions, in TypeScript type syntax and in a JSDoc type expression alike.
   const readPick = (n) => {
     if (ts.isIndexedAccessTypeNode(n)) {
@@ -3693,10 +3698,23 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
       return false;
     } else if (ts.isConditionalTypeNode(n)) {
       read(n.extendsType, n.checkType.getText(sf), n, "conditional type");
-    } else if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && PICKING_UTILITY_TYPES.has(n.typeName.text) && n.typeArguments?.length === 2) {
+    } else if (isPickingUtility(n)) {
       read(n.typeArguments[1], n.typeArguments[0].getText(sf), n, `${n.typeName.text} type argument`);
     } else return false;
     return true;
+  };
+  // Any other type argument that is one string (cinatra#7325), whatever takes it: a type, a call, `new`,
+  // an `extends` clause, a tag of a screen. A union there is read by `vendor-name-in-type-union`.
+  const readArguments = (n) => {
+    const picks = isPickingUtility(n);
+    const taker = n.typeName ?? n.expression ?? n.tagName ?? n.tag ?? n.exprName ?? n.qualifier ?? n.argument;
+    // The exception goes first: what takes the argument and every argument beside it name no connector and no connection.
+    const beside = [taker, ...n.typeArguments, ...(ts.isImportTypeNode(n) ? [n.argument] : [])];
+    const ownTag = () => !beside.some(namesConnection) && (isOwnTagOperand(taker.right ?? taker) || n.typeArguments.some(isTagType));
+    n.typeArguments.forEach((type, i) => {
+      if ((picks && i === 1) || literalTypeValue(type) === null || (readTags === "connection" && ownTag())) return;
+      read(type, taker.getText(sf), n, "type argument");
+    });
   };
   // A JSDoc tag in a JavaScript file, the identity position: `@param {T} name`, `@property {T} name`,
   // `@typedef {T} Name`, and `@type {T}` on a declaration of one name.
@@ -3715,15 +3733,17 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
   const jsFile = JS_FILE_RE.test(file);
   walk(sf, (n) => {
     // cinatra#5481, stage 7, after the first review: in a JavaScript file the types are JSDoc type
-    // expressions, read at the same four positions. A JSDoc comment in a TypeScript file declares no
+    // expressions, read at the same positions. A JSDoc comment in a TypeScript file declares no
     // type there and is not read.
     if (jsFile && n.jsDoc) {
       for (const doc of n.jsDoc) {
         walk(doc, (j) => {
+          if (j.typeArguments) readArguments(j);
           if (!readPick(j)) readJsDocIdentity(j, n);
         });
       }
     }
+    if (n.typeArguments) readArguments(n);
     if (readPick(n)) return;
     if (
       (ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n)) &&

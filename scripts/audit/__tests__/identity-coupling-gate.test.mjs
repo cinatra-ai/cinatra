@@ -16,11 +16,15 @@ describe("identity-coupling-gate — SDK capability authority", () => {
     // Both naming forms must be picked up (codex finding #2).
     expect(values.get("email-send")).toBe("EMAIL_SEND_CAPABILITY");
     expect(values.get("llm-toolbox")).toBe("LLM_TOOLBOX_CAPABILITY");
-    expect(values.get("crm-list-reader")).toBe("CRM_LIST_READER_CAPABILITY_ID");
+    expect(values.get("appointment-schedules")).toBe("APPOINTMENT_SCHEDULES_CAPABILITY_ID");
     expect(values.get("email-sender-identities")).toBe("EMAIL_SENDER_IDENTITIES_CAPABILITY_ID");
     // nango-system lives in a SEPARATE contract file — the scan must be tree-wide.
     expect(values.get("nango-system")).toBe("NANGO_SYSTEM_CAPABILITY");
     expect(values.size).toBeGreaterThanOrEqual(15);
+  });
+
+  it("no longer discovers the CRM list reader as an SDK capability", () => {
+    expect(discoverSdkCapabilityValues().has("crm-list-reader")).toBe(false);
   });
 });
 
@@ -28,7 +32,7 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
   const sdkValues = new Map([
     ["email-send", "EMAIL_SEND_CAPABILITY"],
     ["llm-toolbox", "LLM_TOOLBOX_CAPABILITY"],
-    ["crm-list-reader", "CRM_LIST_READER_CAPABILITY_ID"],
+    ["appointment-schedules", "APPOINTMENT_SCHEDULES_CAPABILITY_ID"],
   ]);
 
   it("flags a const re-declaring an SDK capability value", () => {
@@ -41,7 +45,7 @@ describe("identity-coupling-gate — capability re-declaration findings", () => 
 
   it("flags let/var re-declarations too", () => {
     expect(capabilityRedeclarationFindings("src/x.ts", `let cap = "llm-toolbox";`, sdkValues)).toHaveLength(1);
-    expect(capabilityRedeclarationFindings("src/x.ts", `var cap = "crm-list-reader";`, sdkValues)).toHaveLength(1);
+    expect(capabilityRedeclarationFindings("src/x.ts", `var cap = "appointment-schedules";`, sdkValues)).toHaveLength(1);
   });
 
   it("flags TS-annotated and single-quoted re-declarations (broadened matcher)", () => {

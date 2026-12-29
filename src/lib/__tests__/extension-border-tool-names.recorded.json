@@ -48,7 +48,6 @@
     { "file": "src/lib/authz/inventory-augment.ts", "name": "crm_list_member_remove", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "crm_list_members_get", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "crm_list_search", "issue": "cinatra#5365", "reading": "property-name" },
-    { "file": "src/lib/authz/inventory-augment.ts", "name": "drupal_content_editor_run", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "drupal_instances_list", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "drupal_node_create_draft_revision", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "drupal_node_get", "issue": "cinatra#5365", "reading": "property-name" },
