@@ -36,7 +36,6 @@ const NEW_TURN_COLUMNS = [
   "answer_slot", "end_reason", "lease_expires_at", "message_id",
   "prompt_message_id", "stop_requested_at",
 ];
-const NEW_THREAD_COLUMNS = ["last_writer_id", "last_writer_seq", "write_version"];
 const ONE_RUNNING = "assistant_turns_one_running_answer_uniq";
 const ONE_PER_MESSAGE = "assistant_turns_answer_message_uniq";
 const BY_MESSAGE = "assistant_turns_message_idx";
@@ -62,7 +61,7 @@ async function buildTheShapeBefore(): Promise<void> {
   await db.query(`CREATE TABLE ${threads()} (
     id text PRIMARY KEY, assistant_user_id text, owner_user_id text, org_id text,
     project_id text, team_id text, origin text, scalars jsonb, title text, context_id text,
-    assistant_package text, instance_id text, title_slug text, assignment_scope_snapshot jsonb,
+    assistant_package text, instance_id text, title_slug text, assignment_scope_snapshot jsonb, launch_scope_anchor jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
   await db.query(`CREATE TABLE ${turns()} (
     id text PRIMARY KEY, thread_id text NOT NULL REFERENCES ${threads()} (id) ON DELETE CASCADE,
@@ -108,9 +107,9 @@ async function shape(schema = SCHEMA) {
 /** The rows, without the columns that the migration adds. */
 async function rowsAsBefore() {
   const strip = (r: Record<string, unknown>) =>
-    Object.fromEntries(Object.entries(r).filter(([k]) => ![...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS].includes(k)));
+    Object.fromEntries(Object.entries(r).filter(([k]) => !NEW_TURN_COLUMNS.includes(k)));
   return {
-    threads: (await db.query(`SELECT * FROM ${threads()} ORDER BY id`)).rows.map(strip),
+    threads: (await db.query(`SELECT * FROM ${threads()} ORDER BY id`)).rows,
     turns: (await db.query(`SELECT * FROM ${turns()} ORDER BY id`)).rows.map(strip),
   };
 }
@@ -129,9 +128,9 @@ async function save(id: string, texts: string[]): Promise<string[]> {
     .rows.map((r) => r.text);
 }
 
-const newColumns = async (table: string, schema = SCHEMA) =>
-  (await shape(schema)).columns.filter((c) => c.startsWith(`${table} `)).map((c) => c.split(" ")[1])
-    .filter((c) => [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS].includes(c)).sort();
+const newColumns = async () =>
+  (await shape()).columns.filter((c) => c.startsWith("assistant_turns ")).map((c) => c.split(" ")[1]!)
+    .filter((c) => NEW_TURN_COLUMNS.includes(c)).sort();
 
 const ledger = async () =>
   (await db.query(`SELECT name FROM "${SCHEMA}"."pgmigrations" ORDER BY id`)).rows
@@ -155,10 +154,17 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
   it("goes up on a database with rows, and changes none of them", async () => {
     const before = await rowsAsBefore();
     await migrate();
-    expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
-    expect(await newColumns("assistant_threads")).toEqual(NEW_THREAD_COLUMNS);
+    expect(await newColumns()).toEqual(NEW_TURN_COLUMNS);
     expect(await rowsAsBefore()).toEqual(before);
-    expect((await db.query(`SELECT DISTINCT write_version::int AS v FROM ${threads()}`)).rows).toEqual([{ v: 1 }]);
+  });
+
+  it("leaves the table of the conversations as it was, in an old database and in a new one", async () => {
+    const conversations = async () => (await shape()).columns.filter((column) => column.startsWith("assistant_threads "));
+    const before = await conversations();
+    await migrate();
+    expect(await conversations()).toEqual(before);
+    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    expect(await conversations()).toEqual(before);
   });
 
   it("does not fail on three old running answers in one conversation, because an old row has no slot", async () => {
@@ -185,7 +191,6 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     // What the new code wrote in between must not stop the way back.
     await db.query(`INSERT INTO ${turns()} (id, thread_id, run_id, status, message_id, prompt_message_id, answer_slot, lease_expires_at)
       VALUES ('new-1', 't-new', 'r-9', 'running', 'm-9', 'm-8', 'conversation', now())`);
-    await db.query(`UPDATE ${threads()} SET write_version = 7, last_writer_id = 'page', last_writer_seq = 3`);
     await migrate("down");
     expect(await shape()).toEqual(shapeBefore);
     expect(await ledger()).toEqual([]);
@@ -211,12 +216,12 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await db.query(`CREATE SCHEMA "${FRESH}"`);
     for (const q of assistantThreadSchemaQueries(FRESH)) await db.query(q.text);
     const isNew = (line: string) =>
-      [...NEW_TURN_COLUMNS, ...NEW_THREAD_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
+      [...NEW_TURN_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
     const only = (s: Awaited<ReturnType<typeof shape>>) => ({
       columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), checks: s.checks.filter(isNew),
     });
     const upgraded = only(await shape());
-    expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length + NEW_THREAD_COLUMNS.length);
+    expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length);
     expect(upgraded.indexes).toHaveLength(3);
     expect(upgraded.checks).toHaveLength(1);
     expect(upgraded.checks[0]).not.toContain("NOT VALID");
@@ -227,7 +232,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     // The application adds the columns at its start, before or after the migration.
     for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
     const booted = await shape();
-    expect(await newColumns("assistant_turns")).toEqual(NEW_TURN_COLUMNS);
+    expect(await newColumns()).toEqual(NEW_TURN_COLUMNS);
     await migrate();
     expect(await shape()).toEqual(booted);
     expect(await ledger()).toHaveLength(1);
@@ -241,9 +246,10 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
       // A save writes the conversation first and then its messages, in one transaction.
       await saving.query("BEGIN");
       await saving.query(`UPDATE ${threads()} SET title = 'Saved' WHERE id = 't-old'`);
+      await saving.query(`UPDATE ${turns()} SET updated_at = now() WHERE id = 'done-1'`);
       const migration = migrate(direction).then(() => "done", (error: Error) => error.message);
       await vi.waitFor(async () => {
-        const waits = await db.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)`, [threads()]);
+        const waits = await db.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)`, [turns()]);
         expect(waits.rows).toHaveLength(1);
       }, { timeout: 10_000 });
       await saving.query(`UPDATE ${turns()} SET updated_at = now() WHERE thread_id = 't-old'`);

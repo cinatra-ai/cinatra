@@ -1,10 +1,10 @@
 // The server owns the answer of a conversation (cinatra#7964): the columns and
-// indexes for it on `assistant_turns` and `assistant_threads`.
+// indexes for it on `assistant_turns`.
 // Operator-upgrade twin of the fresh-install bootstrap DDL
 // (`assistantThreadSchemaQueries` in src/lib/assistant-thread-schema.ts),
 // shipped in the SAME change.
 //
-// WHAT, on `assistant_turns` (all nullable, no default):
+// WHAT (all nullable, no default):
 //   message_id, prompt_message_id  the message that shows this answer, and the
 //                                  message that it answers;
 //   answer_slot                    the place that a running answer takes in its
@@ -15,9 +15,6 @@
 //   end_reason                     done, stopped, error, lost (its server is
 //                                  gone) or left (its page is gone). `status`
 //                                  keeps its three values.
-// On `assistant_threads`: write_version, last_writer_id and last_writer_seq: which
-// save of the conversation was the last. Every old row has version 1; 0 is kept for a
-// conversation that no save has written yet (src/lib/thread-write-version.ts).
 //
 // TWO UNIQUE INDEXES, both partial. The first allows one RUNNING answer per place
 // and conversation, the second one answer per message. An answer that was lost
@@ -34,25 +31,18 @@
 // start empty, and no old row changes.
 //
 // WHY `destructive` IN THE FRAGMENT. migrations/README.md counts a unique index
-// and a CHECK on an existing table as such. Nothing is removed or rewritten:
-// `write_version` has a constant default, which Postgres stores in the catalog.
+// and a CHECK on an existing table as such. Nothing is removed or rewritten.
 //
-// The application waits for both tables until `up` is done. THE CONVERSATIONS COME FIRST,
-// also in `down`: a save locks them before their messages, and in the other order one of
-// the two would fail. The application adds the same columns itself when it starts, and
-// `up` then finds everything done.
+// The application waits for the table until `up` is done. It adds the same columns itself
+// when it starts, and `up` then finds everything done.
 //
-// DOWN drops only what `up` added: versions, leases and end reasons. No message
-// and no text of an answer is in these columns.
+// DOWN drops only what `up` added: leases and end reasons. No message and no text of an
+// answer is in these columns.
 //
 // Unqualified names ride the runner's search_path (the app schema).
 
 /** Idempotent DDL mirroring the bootstrap leaf: safe to run before or after it. */
 export const serverOwnedAnswersUpSql = [
-  `ALTER TABLE assistant_threads
-    ADD COLUMN IF NOT EXISTS write_version bigint NOT NULL DEFAULT 1,
-    ADD COLUMN IF NOT EXISTS last_writer_id text,
-    ADD COLUMN IF NOT EXISTS last_writer_seq bigint`,
   `ALTER TABLE assistant_turns
     ADD COLUMN IF NOT EXISTS message_id text,
     ADD COLUMN IF NOT EXISTS prompt_message_id text,
@@ -83,10 +73,6 @@ export const serverOwnedAnswersUpSql = [
 
 /** The statements of `down`: they remove only what `up` added. */
 export const serverOwnedAnswersDownSql = [
-  `ALTER TABLE assistant_threads
-    DROP COLUMN IF EXISTS last_writer_seq,
-    DROP COLUMN IF EXISTS last_writer_id,
-    DROP COLUMN IF EXISTS write_version`,
   "DROP INDEX IF EXISTS assistant_turns_message_idx",
   "DROP INDEX IF EXISTS assistant_turns_answer_message_uniq",
   "DROP INDEX IF EXISTS assistant_turns_one_running_answer_uniq",
