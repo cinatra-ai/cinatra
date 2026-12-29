@@ -8,31 +8,9 @@ import type { FetchLike, VersionNegotiationOptions } from "@modelcontextprotocol
 // GET the 2025-era leg opens. Same reason as packages/objects/src/graphiti-client.ts.
 import { fetch as undiciFetch } from "undici";
 
-import {
-  listEnabledGlobalExternalMcpServers,
-  resolveExternalMcpServerBearer,
-  type ExternalMcpServerRecord,
-} from "@/lib/external-mcp-registry";
-
-// ---------------------------------------------------------------------------
-// Internal helper — resolve the bearer for a server row. Routed through the
-// registry's `resolveExternalMcpServerBearer` (cinatra#952 W2), which gates
-// EVERY external-MCP credential mint through the per-connection use-gate
-// (identity row, audited InternalWorker bound to the row's organization) —
-// this module no longer touches the raw credential fetch primitives.
-// ---------------------------------------------------------------------------
-
-async function resolveAuthHeader(
-  row: ExternalMcpServerRecord,
-): Promise<{ Authorization: string } | undefined> {
-  try {
-    const bearer = await resolveExternalMcpServerBearer(row);
-    if (bearer) return { Authorization: `Bearer ${bearer}` };
-  } catch {
-    // Nango/identity store unavailable — proceed without auth header
-  }
-  return undefined;
-}
+import type { ConnectionCall } from "@/lib/connection-use-gate";
+import { listEnabledGlobalExternalMcpServers, type ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
+import { decideExternalMcpServerUse } from "@/lib/external-mcp-server-use";
 
 // ---------------------------------------------------------------------------
 // Protocol-revision negotiation — EXPLICIT auto (cinatra#2218 L2c).
@@ -82,8 +60,8 @@ const EXTERNAL_MCP_VERSION_NEGOTIATION: VersionNegotiationOptions = { mode: "aut
 // What DID change is what the budget covers. It used to bound a single
 // `tools/list` POST and nothing else — in particular NOT the credential step
 // that ran before it. It now bounds the whole per-server operation: the
-// use-gated credential resolution, the `server/discover` probe, the legacy
-// `initialize` fallback where taken, and the `tools/list` itself. Measured
+// decision on its use, the reading of its key, the `server/discover` probe, the
+// legacy `initialize` fallback where taken, and the `tools/list` itself. Measured
 // above: 2 frames against a modern peer, 4 against a 2025-era one.
 //
 // TRAP, measured — `requestInit: { signal }` DOES NOT BOUND ANYTHING.
@@ -143,18 +121,21 @@ function budgetedFetch(deadline: AbortSignal): FetchLike {
 /**
  * Settle `work`, or give up when `deadline` fires — whichever happens first.
  *
- * Needed because the credential step is NOT an HTTP call this module makes: it
- * goes through the registry's use-gate into the identity store, which takes no
- * abort signal. Without this race the per-server budget would start only after
- * that step returned, so a stalled identity store would hold `agent_compile`
+ * Needed because the decision on the use of a server and the reading of its key
+ * are NOT HTTP calls this module makes: they go to the database and the key
+ * store and take no abort signal. Without this race the per-server budget would
+ * start only after they returned, so a stalled store would hold `agent_compile`
  * open indefinitely — the budget would bound the MCP exchange and nothing else.
- * The abandoned work keeps running to completion in the background; that is
- * safe here because `resolveAuthHeader` catches internally and never rejects.
+ * The abandoned work keeps running to completion in the background, and nobody
+ * is left to hear about its failure.
  */
 function withinDeadline<T>(work: Promise<T>, deadline: AbortSignal, what: string): Promise<T> {
   const expired = () =>
     new Error(`${what} exceeded the ${EXTERNAL_MCP_TIMEOUT_MS}ms per-server budget`);
-  if (deadline.aborted) return Promise.reject(expired());
+  if (deadline.aborted) {
+    work.catch(() => {});
+    return Promise.reject(expired());
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(expired());
     deadline.addEventListener("abort", onAbort, { once: true });
@@ -164,21 +145,24 @@ function withinDeadline<T>(work: Promise<T>, deadline: AbortSignal, what: string
 
 /**
  * Tool names exported by ONE registered server, over a negotiated MCP
- * connection. Throws on any failure — the caller below treats a per-server
- * failure as "skip this server", never as a failure of the whole walk.
+ * connection. Its use is decided for the call (cinatra#7169), and only the
+ * address and the key that were decided on are used. Throws on any failure — the
+ * caller below treats a per-server failure as "skip this server", never as a
+ * failure of the whole walk.
  */
-async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<string[]> {
+async function listToolNamesFromServer(serverId: string, call: ConnectionCall): Promise<string[]> {
   // The deadline is armed FIRST so the budget covers the whole per-server
-  // operation — credential resolution included — rather than only the part of
+  // operation — decision and key included — rather than only the part of
   // it that happens to be HTTP requests this module issues.
   const deadline = AbortSignal.timeout(EXTERNAL_MCP_TIMEOUT_MS);
-  const authHeader = await withinDeadline(
-    resolveAuthHeader(row),
+  const { server, readKey } = await withinDeadline(
+    decideExternalMcpServerUse(serverId, call),
     deadline,
-    "external MCP credential resolution",
+    "the decision on the use of the server",
   );
+  const key = await withinDeadline(readKey(), deadline, "reading the key of the server");
 
-  const transport = new StreamableHTTPClientTransport(new URL(row.serverUrl), {
+  const transport = new StreamableHTTPClientTransport(new URL(server.serverUrl), {
     fetch: budgetedFetch(deadline),
     // Headers only. The bearer is resolved ONCE per server, above, and carried
     // as a static header — deliberately NOT through the SDK's `authProvider`,
@@ -187,7 +171,7 @@ async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<st
     // peer, 4 on a legacy one, instead of 1). Content-Type and Accept are the
     // SDK's to set; the pre-migration code's hand-set `Accept: application/json`
     // is exactly what a spec-conformant peer answers `406`.
-    ...(authHeader ? { requestInit: { headers: authHeader } } : {}),
+    ...(key ? { requestInit: { headers: { Authorization: `Bearer ${key}` } } } : {}),
   });
 
   const client = new Client(
@@ -209,7 +193,8 @@ async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<st
 // ---------------------------------------------------------------------------
 // fetchExternalMcpToolNames
 //
-// Fetches tool names from all enabled global external MCP servers.
+// Fetches tool names from the enabled global external MCP servers that the
+// person and the organization of the call may use.
 // Per-server failures are caught and logged — never thrown.
 // Returns deduplicated string[]; empty array when none are registered or all fail.
 //
@@ -262,7 +247,7 @@ async function listToolNamesFromServer(row: ExternalMcpServerRecord): Promise<st
 // full deletion evidence.
 // ---------------------------------------------------------------------------
 
-export async function fetchExternalMcpToolNames(): Promise<string[]> {
+export async function fetchExternalMcpToolNames(call: ConnectionCall): Promise<string[]> {
   let servers: ExternalMcpServerRecord[];
   try {
     servers = listEnabledGlobalExternalMcpServers();
@@ -283,7 +268,7 @@ export async function fetchExternalMcpToolNames(): Promise<string[]> {
 
   for (const row of servers) {
     try {
-      allNames.push(...(await listToolNamesFromServer(row)));
+      allNames.push(...(await listToolNamesFromServer(row.id, call)));
     } catch (err) {
       console.log(
         `[external-mcp-caller] skipping ${row.label}: ${err instanceof Error ? err.message : String(err)}`,

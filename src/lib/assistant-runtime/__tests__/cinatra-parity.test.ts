@@ -233,9 +233,10 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send));
     // No widget principal ⇒ the surface is "chat" — a surface-gating toolbox
     // may emit here and ONLY here.
+    // red-first-expect: to be called with arguments
     expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", {
       surface: "chat",
-    });
+    }, expect.objectContaining({ authSource: "ui" }));
   });
 });
 

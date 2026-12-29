@@ -152,10 +152,11 @@ export async function resolveMcpToolsForDeclaredIds(params: {
     const externalMcpTools = await buildExternalMcpServerTools(provider, {
       skipRegistryFallback: skipExternalMcpRegistry === true,
       context,
+      connectionCall,
     });
     const registeredMcpTools = skipExternalMcpRegistry
       ? []
-      : await buildRegisteredExternalMcpServerTools();
+      : await buildRegisteredExternalMcpServerTools(connectionCall);
     return [
       ...(cinatraMcpTool ? [cinatraMcpTool] : []),
       // cinatra#2565 — the reserved first-party label is enforced at EVERY
@@ -268,10 +269,13 @@ export async function resolveChatExternalMcpTools(
    * toolboxes that gate on it emit nothing (unwidened-caller fail-closed).
    */
   context?: ExtensionToolboxBuildContext,
+  /** For whom the registered servers are used: the person and the organization of
+   *  the turn (cinatra#7169). Absent ⇒ those of the actor frame. */
+  connectionCall?: ConnectionCall,
 ): Promise<LlmMcpServerTool[]> {
   const [externalMcpTools, registeredMcpTools] = await Promise.all([
-    buildExternalMcpServerTools(provider, { context }),
-    buildRegisteredExternalMcpServerTools(),
+    buildExternalMcpServerTools(provider, { context, connectionCall }),
+    buildRegisteredExternalMcpServerTools(connectionCall),
   ]);
   return dedupeMcpToolsByServerLabel(
     withoutReservedFirstPartyLabelTools(

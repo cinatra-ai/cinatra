@@ -64,12 +64,18 @@ const undiciFetchSpy = vi.fn(async (url: unknown, init?: RequestInit) => {
 vi.mock("undici", () => ({ fetch: (url: unknown, init?: RequestInit) => undiciFetchSpy(url, init) }));
 
 const listEnabledGlobalExternalMcpServers = vi.fn();
-const resolveExternalMcpServerBearer = vi.fn();
+const readKey = vi.fn();
+const decideExternalMcpServerUse = vi.fn();
 
 vi.mock("@/lib/external-mcp-registry", () => ({
   listEnabledGlobalExternalMcpServers: () => listEnabledGlobalExternalMcpServers(),
-  resolveExternalMcpServerBearer: (row: unknown) => resolveExternalMcpServerBearer(row),
 }));
+vi.mock("@/lib/external-mcp-server-use", () => ({
+  decideExternalMcpServerUse: (...asked: unknown[]) => decideExternalMcpServerUse(...asked),
+}));
+
+/** For whom the names are read. */
+const CALL = { userId: "person-1", organizationId: "org-1" };
 
 function row(id: string, label: string, serverUrl = `https://peer-${id}.example/mcp`) {
   return { id, label, serverUrl, nangoConnectionId: null, scope: "global", enabled: true };
@@ -85,7 +91,7 @@ async function load() {
  */
 async function fetchNamesUnderFakeTimers(): Promise<string[]> {
   const { fetchExternalMcpToolNames } = await load();
-  return fetchExternalMcpToolNames();
+  return fetchExternalMcpToolNames(CALL);
 }
 
 beforeEach(() => {
@@ -97,7 +103,12 @@ beforeEach(() => {
   clientIndex = 0;
   script = [];
   listEnabledGlobalExternalMcpServers.mockReset().mockReturnValue([]);
-  resolveExternalMcpServerBearer.mockReset().mockResolvedValue(undefined);
+  readKey.mockReset().mockResolvedValue(null);
+  // Everybody may use every listed server, unless a test says otherwise.
+  decideExternalMcpServerUse.mockReset().mockImplementation(async (id: string) => ({
+    server: (listEnabledGlobalExternalMcpServers() as Array<{ id: string }>).find((listed) => listed.id === id),
+    readKey,
+  }));
   vi.restoreAllMocks();
 });
 
@@ -116,7 +127,7 @@ describe("versionNegotiation is an object in { mode: 'auto' } form", () => {
     script = [{ tools: [{ name: "alpha" }] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(clientCtorCalls).toHaveLength(1);
     const negotiation = clientCtorCalls[0][1]?.versionNegotiation as { mode?: unknown };
@@ -141,7 +152,7 @@ describe("versionNegotiation is an object in { mode: 'auto' } form", () => {
     script = [{ tools: [] }, { tools: [] }, { tools: [] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(clientCtorCalls).toHaveLength(3);
     for (const [, options] of clientCtorCalls) {
@@ -156,14 +167,14 @@ describe("versionNegotiation is an object in { mode: 'auto' } form", () => {
 describe("credential wiring", () => {
   it("resolves the bearer ONCE per row and carries it as a static header", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    resolveExternalMcpServerBearer.mockResolvedValue("tok-123");
+    readKey.mockResolvedValue("tok-123");
     script = [{ tools: [{ name: "alpha" }] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     // Exactly one audited, use-gated mint for the whole connection.
-    expect(resolveExternalMcpServerBearer).toHaveBeenCalledTimes(1);
+    expect(readKey).toHaveBeenCalledTimes(1);
 
     const options = transportCtorCalls[0][1] as {
       requestInit?: { headers?: Record<string, string> };
@@ -177,26 +188,54 @@ describe("credential wiring", () => {
 
   it("omits requestInit entirely when the row has no bearer", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    resolveExternalMcpServerBearer.mockResolvedValue(undefined);
+    readKey.mockResolvedValue(null);
     script = [{ tools: [] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     const options = transportCtorCalls[0][1] as { requestInit?: unknown };
     expect(options.requestInit).toBeUndefined();
   });
 
-  it("proceeds without auth when the identity store throws", async () => {
-    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    resolveExternalMcpServerBearer.mockRejectedValue(new Error("nango down"));
-    script = [{ tools: [{ name: "alpha" }] }];
+  it("decides each server for the person and the organization of the call", async () => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
+    script = [{ tools: [] }, { tools: [] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["alpha"]);
+    await fetchExternalMcpToolNames(CALL);
 
-    const options = transportCtorCalls[0][1] as { requestInit?: unknown };
-    expect(options.requestInit).toBeUndefined();
+    // red-first-expect: to deeply equal
+    expect(decideExternalMcpServerUse.mock.calls).toEqual([["a", CALL], ["b", CALL]]);
+  });
+
+  it("contacts the address that was decided on, not the one of the list", async () => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
+    decideExternalMcpServerUse.mockResolvedValue({ server: row("a", "Peer A", "https://moved.example/mcp"), readKey });
+    script = [{ tools: [] }];
+
+    const { fetchExternalMcpToolNames } = await load();
+    await fetchExternalMcpToolNames(CALL);
+
+    expect(transportCtorCalls.map(([url]) => url.href)).toEqual(["https://moved.example/mcp"]);
+  });
+
+  it.each([
+    ["its use is refused", () => decideExternalMcpServerUse.mockRejectedValueOnce(new Error("refused")), 0],
+    ["its connection changed before the key was read", () => readKey.mockRejectedValueOnce(new Error("refused")), 1],
+  ])("does not contact a server when %s, and goes on with the next", async (_when, refuse, keys) => {
+    listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
+    readKey.mockResolvedValue("tok-b");
+    refuse();
+    script = [{ tools: [{ name: "beta" }] }];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const { fetchExternalMcpToolNames } = await load();
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
+
+    expect(transportCtorCalls.map(([url]) => url.href)).toEqual(["https://peer-b.example/mcp"]);
+    expect(readKey).toHaveBeenCalledTimes(keys + 1);
+    expect(log.mock.calls).toEqual([["[external-mcp-caller] skipping Peer A: refused"]]);
   });
 });
 
@@ -209,14 +248,14 @@ describe("credential wiring", () => {
 describe("per-server timeout budget", () => {
   it("does NOT rely on requestInit.signal, and merges the deadline through the custom fetch", async () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A")]);
-    resolveExternalMcpServerBearer.mockResolvedValue("tok-123");
+    readKey.mockResolvedValue("tok-123");
     script = [{ tools: [] }];
 
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     undiciFetchSpy.mockClear();
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(timeoutSpy).toHaveBeenCalledWith(5_000);
 
@@ -245,7 +284,7 @@ describe("per-server timeout budget", () => {
     undiciFetchSpy.mockClear();
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     const options = transportCtorCalls[0][1] as {
       fetch?: (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -267,15 +306,13 @@ describe("per-server timeout budget", () => {
     expect(merged.aborted).toBe(true);
   });
 
-  it("bounds CREDENTIAL RESOLUTION too — a stalled identity store does not hold the walk open", async () => {
+  it.each([["decision", decideExternalMcpServerUse], ["key", readKey]])("bounds the %s too — one that stalls does not hold the walk open", async (_what, stalls) => {
     vi.useFakeTimers();
     try {
       listEnabledGlobalExternalMcpServers.mockReturnValue([row("a", "Peer A"), row("b", "Peer B")]);
-      // Row A's use-gate never settles. It takes no abort signal, so without an
+      // This step for row A never settles. It takes no abort signal, so without an
       // explicit race the per-server budget would not start until it returned.
-      resolveExternalMcpServerBearer
-        .mockImplementationOnce(() => new Promise<string>(() => {}))
-        .mockResolvedValue("tok-b");
+      stalls.mockImplementationOnce(() => new Promise<string>(() => {}));
       script = [{ tools: [{ name: "beta" }] }];
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -299,7 +336,7 @@ describe("per-server timeout budget", () => {
     script = [{ tools: [] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(connectCalls[0]).toEqual({ timeout: 5_000 });
     expect(listToolsCalls[0]).toEqual({ timeout: 5_000 });
@@ -315,7 +352,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     listEnabledGlobalExternalMcpServers.mockReturnValue([]);
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
     expect(clientCtorCalls).toHaveLength(0);
   });
 
@@ -330,7 +367,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
 
     expect(log).toHaveBeenCalledWith(
       "[external-mcp-caller] skipping all external servers: could not connect to database",
@@ -346,7 +383,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     ];
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["alpha", "beta", "gamma"]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["alpha", "beta", "gamma"]);
   });
 
   it("filters falsy tool names", async () => {
@@ -354,7 +391,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     script = [{ tools: [{ name: "alpha" }, { name: "" }, { name: "beta" }] }];
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["alpha", "beta"]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["alpha", "beta"]);
   });
 
   it("NEVER throws: a failing server is logged and skipped, and the walk continues", async () => {
@@ -371,7 +408,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["beta"]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
 
     expect(log).toHaveBeenCalledWith(
       "[external-mcp-caller] skipping Peer A: Version negotiation probe timed out after 5000ms",
@@ -387,7 +424,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
   });
 
   it("stringifies a non-Error rejection into the same log shape", async () => {
@@ -396,7 +433,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
     expect(log).toHaveBeenCalledWith("[external-mcp-caller] skipping Peer A: boom");
   });
 
@@ -406,7 +443,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(closeCount).toBe(2);
   });
@@ -420,7 +457,7 @@ describe("consumer contract (handleAgentBuilderCompile)", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await load();
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual(["beta"]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual(["beta"]);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("[external-mcp-caller] skipping Peer A:"));
   });
 });

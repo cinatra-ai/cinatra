@@ -503,9 +503,9 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
 
 /**
  * Resolve the upstream bearer for an external MCP server row via Nango, for the
- * LLM-side injection, which forwards it in the Authorization header when the row
- * has no catalog allowlist. The proxy route does not use this: it reads the key
- * of the server that `decideExternalMcpServerUse` decided (cinatra#7169).
+ * service for connectors. The proxy route, the tools for a model and the tool
+ * names an agent is compiled with do not use this: they read the key of the
+ * server that `decideExternalMcpServerUse` decided (cinatra#7169).
  *
  * Returns null when Nango is not configured, the row has no Nango connection,
  * or credential resolution fails. Callers must treat null as "no auth header"
@@ -1113,66 +1113,18 @@ export function deleteExternalMcpServerGuarded(
 // ---------------------------------------------------------------------------
 
 /**
- * Returns LlmMcpServerTool entries for every enabled global external MCP
- * server in the registry. API keys are retrieved from Nango when available.
- * Private URLs are skipped (LLM providers cannot reach them). Never throws —
- * returns [] on error so LLM calls continue even when the registry is unreachable.
- *
- * Scope note:
- * Only `scope='global'` rows are injected here. Org-, team-, and
- * user-scoped rows exist in the database and appear in the administration UI,
- * but require per-request actor context (not available at adapter-wrap
- * time) to inject.
+ * Build the tools of the registered servers that are open to everybody here, for
+ * a model that is offered all of them. The use of each is decided for the call,
+ * as for a server that an agent names (`buildSingleExternalMcpTool`). One that is
+ * refused, or that cannot be offered, is left out, and the others stay.
  */
-export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpServerTool[]> {
+export async function buildRegisteredExternalMcpServerTools(call?: ConnectionCall): Promise<LlmMcpServerTool[]> {
   try {
-    const rows = listEnabledGlobalExternalMcpServers();
-    const { publicBaseUrl } = getMcpPublicBaseUrl();
-    const tools: LlmMcpServerTool[] = [];
-
-    for (const row of rows) {
-      if (isPrivateUrl(row.serverUrl)) {
-        console.log(
-          `[external-mcp-registry] skipping ${row.label} (${row.serverUrl}) — private URL not reachable by LLM provider`,
-        );
-        continue;
-      }
-
-      const injectedUrl = resolveInjectedMcpServerUrl(row, publicBaseUrl);
-      if (injectedUrl === null) {
-        // Proxy URL required (catalog allowlist present) but public base URL
-        // is not configured. Fail-closed: dropping the row from the toolbox
-        // is better than leaking the upstream URL bypass-free to the LLM.
-        console.warn(
-          `[external-mcp-registry] skipping ${row.label} — Layer B catalog allowlist requires a configured public base URL`,
-        );
-        continue;
-      }
-
-      let headers: Record<string, string> | undefined;
-      // In proxy mode the bearer is resolved + attached server-side by the
-      // proxy route; the LLM-facing tool definition stays unauthenticated.
-      // Only attach the bearer to the LLM-facing tool when the LLM hits the
-      // upstream URL directly (no Layer B catalog allowlist).
-      if (!usesProxyRoute(row)) {
-        const bearer = await resolveExternalMcpServerBearer(row);
-        if (bearer) headers = { Authorization: `Bearer ${bearer}` };
-      }
-
-      tools.push({
-        type: "mcp",
-        serverLabel: `external-${row.id}`,
-        serverUrl: injectedUrl,
-        headers,
-        serverDescription: `External MCP server: ${row.label}`,
-        allowedTools: row.allowedTools,
-        approval: "auto_execute",
-        // Transport persisted on the row (llm-providers S2, #1713); legacy rows
-        // classify as "unknown". Never inferred from serverUrl.
-        transport: row.transport,
-      });
-    }
-    return tools;
+    const askedBy = call ?? (await callOfActorFrame());
+    const tools = await Promise.all(
+      listEnabledGlobalExternalMcpServers().map((row) => buildSingleExternalMcpTool(row.id, askedBy)),
+    );
+    return tools.filter((tool) => tool !== null);
   } catch (err) {
     console.warn(
       "[external-mcp-registry] buildRegisteredExternalMcpServerTools failed — returning empty list",

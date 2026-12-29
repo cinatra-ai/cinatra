@@ -19,14 +19,16 @@ import {
   upsertExternalMcpServer,
 } from "@/lib/external-mcp-registry";
 import { decideExternalMcpServerUse } from "@/lib/external-mcp-server-use";
+import { fetchExternalMcpToolNames } from "../../../packages/agents/src/external-mcp-caller";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 import { POST } from "@/app/api/external-mcp/proxy/[serverId]/route";
 
 /**
  * cinatra#7169: who may use a registered outside server through the proxy
- * route, and as the server that an agent names. Registrations, records of connections, memberships, sharing settings
- * and audit records are real rows; the session, the key store and the outside
- * server are supplied. The database is the suite's own (7169.global-setup.ts).
+ * route, as the server that an agent names, in the list that is offered to a
+ * model, and for the tool names an agent is compiled with. Registrations,
+ * records of connections, memberships, sharing settings and audit records are
+ * real rows; the session, the key store and the outside server are supplied. The database is the suite's own (7169.global-setup.ts).
  */
 const h = vi.hoisted(() => ({
   session: undefined as ActorContext | undefined,
@@ -70,6 +72,15 @@ vi.mock("@/lib/fetch-with-timeout", async (original) => ({
   fetchWithTimeout: async (url: string, init: RequestInit) => {
     h.contacts.push({ url, authorization: new Headers(init.headers).get("authorization") });
     return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+  },
+}));
+
+// What an agent is compiled with is read from the server itself. This one never lists a tool.
+vi.mock("undici", async (original) => ({
+  ...(await original<object>()),
+  fetch: async (url: string | URL, init: RequestInit) => {
+    h.contacts.push({ url: String(url), authorization: new Headers(init.headers).get("authorization") });
+    return new Response(null, { status: 404 });
   },
 }));
 
@@ -166,16 +177,37 @@ async function callThroughProxy(serverId: string) {
   return { status: response.status, body: await response.json(), contacts: [...h.contacts] };
 }
 
-/** The tool that an agent gets for a server it names, for the actor frame of `signIn` when no call is given. */
-async function nameServer(idOrLabel: string, call?: Parameters<typeof buildSingleExternalMcpTool>[1]) {
+/** Runs in the actor frame of `signIn`: the signed-in session itself does not count here. */
+async function inFrame<T>(work: () => Promise<T>): Promise<T> {
   const frame = h.session!;
-  // The signed-in session itself does not count here, only the frame.
   h.session = undefined;
   try {
-    return await withActorContext(frame, () => buildSingleExternalMcpTool(idOrLabel, call));
+    return await withActorContext(frame, work);
   } finally {
     h.session = frame;
   }
+}
+
+type Call = Parameters<typeof buildSingleExternalMcpTool>[1];
+
+/** The tool that an agent gets for a server it names, for the actor frame of `signIn` when no call is given. */
+const nameServer = (idOrLabel: string, call?: Call) => inFrame(() => buildSingleExternalMcpTool(idOrLabel, call));
+
+/** The tool for this server in the list that is offered to a model. */
+const findInList = async (id: string, call?: Call) =>
+  (await inFrame(() => buildRegisteredExternalMcpServerTools(call))).find((tool) => tool.serverLabel === `external-${id}`) ?? null;
+
+/** The ways a model gets the tool for a server. */
+type Offer = [way: string, offer: typeof nameServer];
+const OFFERS: Offer[] = [["named by an agent", nameServer], ["in the list for a model", findInList]];
+const forEachOffer = <Row extends unknown[]>(rows: Row[]) =>
+  OFFERS.flatMap((offer) => rows.map((row): [...Offer, ...Row] => [...offer, ...row]));
+
+/** The addresses and keys that were used to read the tool names an agent is compiled with. */
+async function compileFor(call: NonNullable<Call>) {
+  h.contacts.length = 0;
+  expect(await fetchExternalMcpToolNames(call)).toEqual([]);
+  return [...new Set(h.contacts.map(({ url, authorization }) => `${url} ${authorization}`))];
 }
 
 /** The tool for a server that is contacted directly, with its key. */
@@ -549,13 +581,17 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
 
   const DIRECT = { allowedCatalogTools: null };
 
-  it.each(cases)("a server that an agent names: %s", async (_name, keyed, sharing, who, refused, over, session) => {
+  // The list holds the registrations that are global and switched on, whoever asks.
+  const isListed = (over?: Partial<Registration>) => (over?.scope ?? "global") === "global" && over?.enabled !== false;
+
+  it.each(forEachOffer(cases))("a server %s: %3$s", async (_way, offer, _name, keyed, sharing, who, reason, over, session) => {
+    const refused = offer === findInList && !isListed(over) ? "not listed" : reason;
     const { server, recordId, key } = await register(keyed, sharing, { ...DIRECT, ...over });
     onTestFinished(() => deleteExternalMcpServer(server.id));
     const read = vi.spyOn(h.keys, "get");
     onTestFinished(() => read.mockRestore());
     signIn(who, session);
-    const tool = await nameServer(server.id);
+    const tool = await offer(server.id);
     if (refused === null) {
       expect(tool).toMatchObject(directly(server, key));
       expect(await records(server.id, recordId)).toEqual([{ decision: "allowed", reason: null }]);
@@ -563,13 +599,37 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     }
     expect(tool).toBeNull();
     expect(read).not.toHaveBeenCalled();
-    expect(await records(server.id, recordId)).toEqual([{ decision: "denied", reason: refused }]);
+    expect(await records(server.id, recordId)).toEqual(refused === "not listed" ? [] : [{ decision: "denied", reason: refused }]);
+  });
+
+  it("the list for a model leaves out only the server whose use is refused", async () => {
+    const made = [await register(true, "organization", DIRECT), await register(true, "owner", DIRECT), await register(true, "organization")];
+    onTestFinished(() => made.forEach(({ server }) => deleteExternalMcpServer(server.id)));
+    signIn(MEMBER);
+    const labels = (await inFrame(() => buildRegisteredExternalMcpServerTools())).map((tool) => tool.serverLabel);
+    expect(labels).toEqual([made[0], made[2]].map(({ server }) => `external-${server.id}`));
+  });
+
+  it.each([
+    ["contacted directly", null], ["reached through the proxy route", ["find"]],
+  ])("one unchanged registration gets the same decision in every place: a server %s", async (_how, allowedCatalogTools) => {
+    const { server, key } = await register(true, "organization", { allowedCatalogTools });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    for (const [who, organizationId, open] of [
+      [MEMBER, OWN, true], [OUTSIDER, OTHER, false], [FORMER, OWN, false], [MEMBER, null, false], [OWNER, OTHER, false],
+    ] as const) {
+      signIn(who, { organizationId: organizationId ?? undefined });
+      expect((await callThroughProxy(server.id)).status, "the proxy route").toBe(open ? 200 : 403);
+      for (const [way, offer] of OFFERS) expect((await offer(server.id)) !== null, way).toBe(open);
+      expect(await compileFor({ userId: who, organizationId }), "the tool names of an agent")
+        .toEqual(open ? [`${server.serverUrl} Bearer ${key}`] : []);
+    }
   });
 
   const BRIDGE = { principalType: "ExternalA2AAgent", principalId: "bridge", organizationId: undefined, orgRole: undefined, authSource: "a2a" } as const;
   const RUN = randomUUID();
   type Caller = [name: string, frame: Partial<ActorContext>, call: Parameters<typeof buildSingleExternalMcpTool>[1], refused: string | null];
-  it.each<Caller>([
+  const callers: Caller[] = [
     ["a run, for the person and the organization of the run", BRIDGE, { userId: MEMBER, organizationId: OWN, runId: RUN }, null],
     ["a run of a person of another organization", BRIDGE, { userId: OUTSIDER, organizationId: OTHER, runId: RUN }, "cross_org"],
     ["a run of a person who left", BRIDGE, { userId: FORMER, organizationId: OWN, runId: RUN }, "not_a_member"],
@@ -579,11 +639,12 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     ["a frame that names nobody", BRIDGE, undefined, "no_person_or_organization"],
     ["a job that works for a member", { principalType: "InternalWorker", principalId: "job", runAsUserId: MEMBER, authSource: "worker" }, undefined, null],
     ["a job that works for nobody", { principalType: "InternalWorker", principalId: "job", authSource: "worker" }, undefined, "no_person_or_organization"],
-  ])("decides the server that an agent names for the one who asks: %s", async (_name, frame, call, refused) => {
+  ];
+  it.each(forEachOffer(callers))("a server %s is decided for the one who asks: %3$s", async (_way, offer, _name, frame, call, refused) => {
     const { server, recordId, key } = await register(true, "organization", DIRECT);
     onTestFinished(() => deleteExternalMcpServer(server.id));
     signIn(MEMBER, frame);
-    const tool = await nameServer(server.id, call);
+    const tool = await offer(server.id, call);
     if (refused === null) expect(tool).toMatchObject(directly(server, key));
     else expect(tool).toBeNull();
     expect(await records(server.id, recordId)).toEqual([{ decision: refused ? "denied" : "allowed", reason: refused }]);
@@ -684,7 +745,7 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await nameServer(server.id)).toBeNull();
   });
 
-  it.each(["named by an agent", "in the list for a model"])("the saved key stays with the proxy route: %s", async (kind) => {
+  it.each(OFFERS)("the saved key stays with the proxy route: %s", async (_way, offer) => {
     const id = randomUUID();
     const serverUrl = `https://app.example.test/api/external-mcp/proxy/${id}`;
     await register(true, "organization", { id, serverUrl });
@@ -692,9 +753,7 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     const read = vi.spyOn(h.keys, "get");
     onTestFinished(() => read.mockRestore());
     signIn(MEMBER);
-    const tool = kind === "named by an agent"
-      ? await nameServer(id)
-      : (await buildRegisteredExternalMcpServerTools()).find((offered) => offered.serverLabel === `external-${id}`);
+    const tool = await offer(id);
     expect(tool).toMatchObject({ serverUrl, headers: undefined });
     expect(read).not.toHaveBeenCalled();
   });

@@ -35,12 +35,20 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vites
 import { z } from "zod";
 
 const listEnabledGlobalExternalMcpServers = vi.fn<() => Array<Record<string, unknown>>>();
-const resolveExternalMcpServerBearer = vi.fn<() => Promise<string | undefined>>();
+const readKey = vi.fn<() => Promise<string | null>>();
 
 vi.mock("@/lib/external-mcp-registry", () => ({
   listEnabledGlobalExternalMcpServers: () => listEnabledGlobalExternalMcpServers(),
-  resolveExternalMcpServerBearer: () => resolveExternalMcpServerBearer(),
 }));
+vi.mock("@/lib/external-mcp-server-use", () => ({
+  decideExternalMcpServerUse: async (id: string) => ({
+    server: listEnabledGlobalExternalMcpServers().find((listed) => listed.id === id),
+    readKey: () => readKey(),
+  }),
+}));
+
+/** For whom the names are read. */
+const CALL = { userId: "person-1", organizationId: "org-1" };
 
 // ---------------------------------------------------------------------------
 // Real server package, past the vitest stub alias.
@@ -294,7 +302,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   frames.length = 0;
-  resolveExternalMcpServerBearer.mockReset().mockResolvedValue("wire-proof-token");
+  readKey.mockReset().mockResolvedValue("wire-proof-token");
   listEnabledGlobalExternalMcpServers.mockReset().mockReturnValue([
     {
       id: "wire",
@@ -314,7 +322,7 @@ describe("external MCP caller — negotiated revision, observed on the wire", ()
     handleAsPeer = modernPeerHandler;
 
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const names = await fetchExternalMcpToolNames();
+    const names = await fetchExternalMcpToolNames(CALL);
 
     // A real round trip: the peer's tools came back over the negotiated era.
     expect(names).toEqual([...PEER_TOOLS]);
@@ -346,7 +354,7 @@ describe("external MCP caller — negotiated revision, observed on the wire", ()
     handleAsPeer = legacyOnlyPeerHandler;
 
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const names = await fetchExternalMcpToolNames();
+    const names = await fetchExternalMcpToolNames(CALL);
 
     expect(names).toEqual([...PEER_TOOLS]);
 
@@ -373,14 +381,14 @@ describe("external MCP caller — negotiated revision, observed on the wire", ()
     handleAsPeer = modernPeerHandler;
 
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    await fetchExternalMcpToolNames();
+    await fetchExternalMcpToolNames(CALL);
 
     expect(frames.length).toBeGreaterThan(0);
     for (const frame of frames) {
       expect(frame.requestHeaders.authorization).toBe("Bearer wire-proof-token");
     }
     // ONE use-gated mint for the whole connection, not one per HTTP request.
-    expect(resolveExternalMcpServerBearer).toHaveBeenCalledTimes(1);
+    expect(readKey).toHaveBeenCalledTimes(1);
   }, 30_000);
 });
 
@@ -466,7 +474,7 @@ describe("what the hand-rolled caller could and could not reach", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
 
     // The SDK validates the RESULT against the spec schema; a tool without
     // `inputSchema` fails it and takes the whole row with it.
@@ -482,7 +490,7 @@ describe("what the hand-rolled caller could and could not reach", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    await expect(fetchExternalMcpToolNames()).resolves.toEqual([]);
+    await expect(fetchExternalMcpToolNames(CALL)).resolves.toEqual([]);
 
     expect(log).toHaveBeenCalledWith(
       expect.stringContaining("[external-mcp-caller] skipping Wire Peer:"),
@@ -543,7 +551,7 @@ describe("per-server budget against an unresponsive peer", () => {
 
     const started = Date.now();
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const names = await fetchExternalMcpToolNames();
+    const names = await fetchExternalMcpToolNames(CALL);
     const elapsed = Date.now() - started;
 
     blackHole.close();

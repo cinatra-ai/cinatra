@@ -14,6 +14,7 @@ import {
   sanitizeExternalMcpToolboxTools,
 } from "@/lib/external-mcp-toolbox-loader.server";
 import { buildSingleExternalMcpTool } from "@/lib/external-mcp-registry";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { buildAllToolboxProviderTools } from "@/lib/llm-toolbox-providers";
 import { normalizeMcpServerName } from "./mcp-materializer";
 import { getPublicMcpServerUrl, getLlmMcpCredentials, getLocalTokenEndpointUrl, getLocalMcpServerUrl } from "@cinatra-ai/mcp-server/credentials";
@@ -723,7 +724,7 @@ export async function buildLlmMcpServerToolForAgentRun(
  * manifest loader map (resolved by slug, no package named here); extensions
  * WITHOUT a first-party builder resolve through the `external_mcp_servers`
  * registry by slug (id → label fallback; its use is decided for the person and
- * the organization of the actor frame, and without them it is refused) — unless the
+ * the organization of the call, and without them it is refused) — unless the
  * caller opted out of registry injection (`skipRegistryFallback`).
  *
  * Never throws — a failing extension degrades to "no tools from this
@@ -740,6 +741,7 @@ async function buildToolboxToolsForSlug(
   provider: LlmProvider,
   skipRegistryFallback: boolean,
   context?: ExtensionToolboxBuildContext,
+  connectionCall?: ConnectionCall,
 ): Promise<TaggedMcpServerTool[]> {
   try {
     const toolbox = await loadExternalMcpToolboxBySlug(slug);
@@ -749,7 +751,7 @@ async function buildToolboxToolsForSlug(
       );
     }
     if (skipRegistryFallback) return [];
-    const registryTool = await buildSingleExternalMcpTool(slug);
+    const registryTool = await buildSingleExternalMcpTool(slug, connectionCall);
     if (registryTool) return [{ tool: registryTool, origin: "byo" }];
     console.warn(
       `[mcp-access] external-MCP toolbox extension "${slug}" has no first-party builder and no external_mcp_servers row this call may use — injecting nothing for it`,
@@ -884,6 +886,9 @@ export type BuildExternalMcpServerToolsOptions = {
    * those providers do no per-instance site injection.
    */
   context?: ExtensionToolboxBuildContext;
+  /** For whom a registered server is used (cinatra#7169). Absent ⇒ the person and
+   *  the organization of the actor frame. */
+  connectionCall?: ConnectionCall;
 };
 
 /**
@@ -920,7 +925,7 @@ export async function buildExternalMcpServerTools(
     const [manifestToolLists, capabilityTools] = await Promise.all([
       Promise.all(
         slugs.map((slug) =>
-          buildToolboxToolsForSlug(slug, provider, options.skipRegistryFallback === true, options.context),
+          buildToolboxToolsForSlug(slug, provider, options.skipRegistryFallback === true, options.context, options.connectionCall),
         ),
       ),
       // Registration-driven: every `llm-toolbox` capability provider (apify

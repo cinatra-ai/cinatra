@@ -1,0 +1,109 @@
+/**
+ * The outside tools that `agent_compile` tells the compiler about are the ones
+ * of the servers that the caller may use (cinatra#7169).
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const authSessionMock = vi.hoisted(() => ({
+  getAuthSession: vi.fn(async (): Promise<unknown> => ({
+    user: { id: "person-1" },
+    session: { activeOrganizationId: "org-1" },
+  })),
+  isPlatformAdmin: vi.fn(() => false),
+  requireAuthSession: vi.fn(),
+}));
+vi.mock("@/lib/auth-session", () => authSessionMock);
+
+const storeMock = vi.hoisted(() => ({ readAgentRunById: vi.fn() }));
+vi.mock("../store", () => storeMock);
+
+const authzMock = vi.hoisted(() => ({
+  logAuditEvent: vi.fn(async () => undefined),
+  POLICY_VERSION: "1.0",
+  AuthzError: class extends Error {
+    statusCode: number;
+    reason: string;
+    constructor({ statusCode, reason, message }: { statusCode: number; reason: string; message: string }) {
+      super(message);
+      this.statusCode = statusCode;
+      this.reason = reason;
+    }
+  },
+}));
+vi.mock("@/lib/authz", () => authzMock);
+
+const betterAuthDbMock = vi.hoisted(() => ({
+  readTeamsForUser: vi.fn(async (): Promise<Array<{ id: string }>> => []),
+  readProjectGrantsForUser: vi.fn(async () => []),
+  readProjectsForUser: vi.fn(async () => []),
+  readUserById: vi.fn(async () => null),
+}));
+vi.mock("@/lib/better-auth-db", () => betterAuthDbMock);
+
+vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(async () => undefined) }));
+const compileWorkflow = vi.hoisted(() => vi.fn(async (..._asked: unknown[]) => ({ type: "leaf" })));
+vi.mock("../compiler", () => ({ compileWorkflow }));
+const fetchExternalMcpToolNames = vi.hoisted(() => vi.fn(async (..._asked: unknown[]) => ["outside_tool"]));
+vi.mock("../external-mcp-caller", () => ({ fetchExternalMcpToolNames }));
+vi.mock("../wayflow-url", () => ({
+  resolveWayflowUrl: vi.fn(),
+  WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
+  AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
+}));
+vi.mock("../verdaccio/client", () => ({
+  deleteAgentPackageVersion: vi.fn(),
+  deprecateAgentPackageVersion: vi.fn(),
+  publishAgentPackage: vi.fn(),
+  publishAgentPackageFromGitDir: vi.fn(),
+}));
+vi.mock("../verdaccio/publish-metadata", () => ({ derivePublishMetadataFromSnapshot: vi.fn() }));
+vi.mock("../install-from-package", () => ({ installAgentFromPackage: vi.fn() }));
+vi.mock("@cinatra-ai/registries", () => ({
+  isSafePathSegment: () => true,
+  assertSafePathSegment: () => undefined,
+  listAgentPackages: vi.fn(),
+}));
+vi.mock("@cinatra-ai/skills", () => ({ upsertSkill: vi.fn(), parseFrontmatter: vi.fn() }));
+vi.mock("../review-task-actions", () => ({ approveReviewTaskInternal: vi.fn() }));
+vi.mock("../trigger-service", () => ({
+  setRunTriggerForActor: vi.fn(),
+  getRunTriggerForActor: vi.fn(),
+  deleteRunTriggerForActor: vi.fn(),
+}));
+vi.mock("@cinatra-ai/objects", () => ({ createDeterministicObjectsClient: vi.fn(() => ({})) }));
+vi.mock("../agent-runtime-mount", () => ({ resolveAgentRuntimeMountDir: vi.fn(), resolveDevExtensionSourceRoot: vi.fn() }));
+vi.mock("../zip-helpers", () => ({ createZipBuffer: vi.fn() }));
+vi.mock("../validate-agent-json", () => ({ validateOasAgentJson: vi.fn() }));
+vi.mock("../oas-compiler", () => ({ compileOasAgentJson: vi.fn() }));
+vi.mock("@/lib/background-jobs", () => ({
+  enqueueBackgroundJob: vi.fn(async () => undefined),
+  BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "agent_builder_execution" },
+}));
+vi.mock("@/lib/primitive-handlers", () => ({ collectAllPrimitiveHandlers: vi.fn(() => ({})) }));
+
+type Handler = (request: Record<string, unknown>) => Promise<unknown>;
+let agentCompile: Handler;
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  const { createAgentBuilderPrimitiveHandlers } = await import("../mcp/handlers");
+  agentCompile = (createAgentBuilderPrimitiveHandlers() as unknown as Record<string, Handler>)["agent_compile"]!;
+  // The first import of the handlers is slow on a loaded machine.
+}, 60_000);
+
+describe("agent_compile reads the outside tools for its caller", () => {
+  it.each([
+    ["the organization that the call states", { userId: "person-1", orgId: "org-2" }, { userId: "person-1", organizationId: "org-2" }],
+    ["the organization of the caller's own session", { userId: "person-1" }, { userId: "person-1", organizationId: "org-1" }],
+    ["no organization beside the session of another person", { userId: "person-2" }, { userId: "person-2", organizationId: null }],
+    ["nobody for a call without a person", {}, { userId: null, organizationId: null }],
+  ])("for %s", async (_whom, actor, call) => {
+    // red-first-expect: to deeply equal
+    await agentCompile({
+      primitiveName: "agent_compile", input: { sourceNl: "Say hello." }, mode: "deterministic",
+      actor: { actorType: "human", source: "mcp", ...actor },
+    });
+    expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ ...call, authSource: "mcp" }]]);
+    expect(compileWorkflow.mock.calls[0]?.[1]).toContain("outside_tool");
+  });
+});

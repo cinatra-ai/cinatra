@@ -207,9 +207,9 @@ function createRequestSnapshot() {
         JSON.stringify(input.set),
         () => deliverInjectedSkillsInline(input),
       ) as ReturnType<typeof deliverInjectedSkillsInline>,
-    resolveChatExternalMcpTools: (provider, context) =>
-      memoized(externalTools, JSON.stringify([provider, context ?? null]), () =>
-        resolveChatExternalMcpTools(provider, context).catch((error: unknown) => {
+    resolveChatExternalMcpTools: (provider, context, connectionCall) =>
+      memoized(externalTools, JSON.stringify([provider, context ?? null, connectionCall ?? null]), () =>
+        resolveChatExternalMcpTools(provider, context, connectionCall).catch((error: unknown) => {
           throw new ManifestRouteError("external_tools_unavailable", error);
         }),
       ),

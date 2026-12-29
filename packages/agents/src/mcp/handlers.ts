@@ -489,7 +489,11 @@ async function handleAgentBuilderCompile(
     // Best-effort: append external MCP tool names. Failures are logged and skipped
     // inside fetchExternalMcpToolNames — they never block compilation.
     const { fetchExternalMcpToolNames } = await import("../external-mcp-caller");
-    const externalToolNames = await fetchExternalMcpToolNames();
+    const externalToolNames = await fetchExternalMcpToolNames({
+      userId: request.actor?.userId ?? null,
+      organizationId: (await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined)) ?? null,
+      authSource: "mcp",
+    });
     const toolNames = [...primitiveToolNames, ...externalToolNames];
     const result = await compileWorkflow(sourceNl, toolNames, {
       executionProvider: executionProvider ?? "wayflow",
