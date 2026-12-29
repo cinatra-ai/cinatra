@@ -1695,6 +1695,10 @@ admitted, both only while the two lock files are unchanged: the entries of a
 rule the base does not know, once, and the split of one recorded entry into the
 same crossings (`checkBaselineAgainstBase`).
 
+An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
+gets a warning that says what to write and refuses nothing
+(`manifest.sdk-abi-range-missing`, cinatra#7023).
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
