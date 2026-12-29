@@ -1,5 +1,5 @@
 // DDL parity for `artifact_review_audit.ticked_rows` (cinatra#7947): the fresh-install bootstrap leaf
-// (src/lib/artifacts/artifact-review-gate-schema.ts), the operator-upgrade migration (migrations/core/core__0154) and the
+// (src/lib/artifacts/artifact-review-gate-schema.ts), the operator-upgrade migration (migrations/core/core__0164) and the
 // Drizzle table name the same column. What is written into it is proven against Postgres in
 // packages/agents/src/__tests__/artifact-review-gate-store.integration.test.ts.
 import { readFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 
 type Pgm = { sql: (s: string) => void; noTransaction: () => void };
 type Mod = { reviewAuditTickedRowsDdlSql: string; up: (pgm: Pgm) => void; down: (pgm: Pgm) => void };
-const MIGRATION = "../../../migrations/core/core__0154_review-audit-ticked-rows.mjs";
+const MIGRATION = "../../../migrations/core/core__0164_review-audit-ticked-rows.mjs";
 const load = async () => (await import(/* @vite-ignore */ MIGRATION)) as unknown as Mod;
 const record = (fn: (pgm: Pgm) => void) => {
   const out: string[] = [];
@@ -20,7 +20,7 @@ const record = (fn: (pgm: Pgm) => void) => {
   return out;
 };
 
-describe("artifact_review_audit.ticked_rows — DDL parity (core__0154)", () => {
+describe("artifact_review_audit.ticked_rows — DDL parity (core__0164)", () => {
   it("the bootstrap adds it once, after the table, with the migration's statement and the schema name quoted", async () => {
     const texts = buildCreateStoreSchemaQueries('we"ird').map((q) => q.text);
     const table = texts.findIndex((t) => t.includes('CREATE TABLE IF NOT EXISTS "we""ird"."artifact_review_audit"'));
@@ -51,11 +51,11 @@ describe("artifact_review_audit.ticked_rows — DDL parity (core__0154)", () => 
     // red-first-expect: to match object
     expect(columns).toMatchObject({ tickedRows: { name: "ticked_rows", notNull: false } });
     const fragment = JSON.parse(
-      readFileSync(path.join(process.cwd(), "migrations/manifest.d/core__0154_review-audit-ticked-rows.json"), "utf8"),
+      readFileSync(path.join(process.cwd(), "migrations/manifest.d/core__0164_review-audit-ticked-rows.json"), "utf8"),
     );
     expect(fragment).toMatchObject({
-      seq: "0154",
-      file: "core/core__0154_review-audit-ticked-rows.mjs",
+      seq: "0164",
+      file: "core/core__0164_review-audit-ticked-rows.mjs",
       destructive: false,
       tables: ["artifact_review_audit"],
     });
