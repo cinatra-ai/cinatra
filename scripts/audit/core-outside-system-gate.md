@@ -370,8 +370,7 @@ for a direct literal or template. An unlisted finding fails. Each entry in
 `project-tooling-calls` needs a reason. Both allowed and recorded entries
 must match a finding. Duplicate and overlapping keys fail.
 
-The recorded call is `fetch(url, …)` in `scripts/vendor-anthropic-skills.mjs`
-(cinatra#5320). Its template head starts with `https://codeload.github.com/`.
+No call is recorded.
 
 ### What the script rule skips
 

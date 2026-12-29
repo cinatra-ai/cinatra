@@ -156,7 +156,7 @@ const OPEN_GATE = {
     properties: { subject: { type: "string" } },
     required: ["subject"],
   },
-  xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+  xRenderer: "@example/guest-list-agent:output",
   values: { campaignId: "c1", recipients: [] },
   reviewTaskId: "lg-run-3487",
 };
@@ -335,7 +335,7 @@ describe("the real screens draw no window of their own, and the page draws their
     const { container } = render(
       <RunPageChrome>
         <TriggerScreenClient
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           instanceId="run-3487"
           templateId="tmpl-3487"
           runId="run-3487"
@@ -358,7 +358,7 @@ describe("the real screens draw no window of their own, and the page draws their
           initialStatus="pending_approval"
           initialError={null}
           agUiEnabled={true}
-          agentPackageName="cinatra-ai/email-recipient-selection-agent"
+          agentPackageName="example/guest-list-agent"
           inputParams={{}}
           stepperSteps={[
             {
@@ -368,7 +368,7 @@ describe("the real screens draw no window of their own, and the page draws their
               xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
             },
           ]}
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           lgThreadId={null}
           templateId="tmpl-3487"
           templateName="Recipient selection"
@@ -461,7 +461,7 @@ describe("acceptance (a)–(c) — the page's window drives the screen's own roa
     render(
       <RunPageChrome>
         <TriggerScreenClient
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-list-agent"
           instanceId="run-3487"
           templateId="tmpl-3487"
           runId="run-3487"
