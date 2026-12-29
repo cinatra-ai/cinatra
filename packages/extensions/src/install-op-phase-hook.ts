@@ -15,8 +15,10 @@ import "server-only";
 // it, stranding an active-but-non-anchorable row forever.
 //
 // The AUTHORITATIVE non-finalized signal is the install-op journal phase: a live
-// (package, org) whose `extension_install_ops` row is NOT `finalized` is
-// non-finalized regardless of its integrity. That table lives in the host
+// row whose own `extension_install_ops` entry is NOT `finalized` is
+// non-finalized regardless of its integrity. Its own entry: the default row and
+// each copy installed beside it are recorded under different versions, and one
+// says nothing about the other. That table lives in the host
 // (`@/lib/extension-install-ops`), which `@cinatra-ai/extensions` cannot import
 // (it would invert the dependency direction). So the host injects a phase reader
 // via a `globalThis`-anchored slot, and the dispatcher consults it.
@@ -27,12 +29,13 @@ import "server-only";
 // so the journal read only ever TIGHTENS the decision (catches the real-integrity-
 // but-unfinalized window), never loosens it.
 
-/** Host-injected reader: the install-op journal phase for a (package, org), or
- *  `null` when there is no journal row (or the store is unreachable). May be sync
+/** Host-injected reader: the install-op journal phase for a (package, org,
+ *  journal version), or `null` when there is no journal row (or the store is unreachable). May be sync
  *  or async; the consumer awaits it. */
 export type ExtensionInstallOpPhaseReader = (
   packageName: string,
   orgId: string | null,
+  journalVersion: string,
 ) => (string | null) | Promise<string | null>;
 
 const PHASE_READER_SLOT = Symbol.for("cinatra.extensions.installOpPhaseReader.v1");
@@ -51,19 +54,20 @@ export function setExtensionInstallOpPhaseReader(
 }
 
 /**
- * Read the install-op journal phase for `(packageName, orgId)` via the injected
- * host reader. Returns `null` when no reader is wired, no journal row exists, or
+ * Read the install-op journal phase for `(packageName, orgId, journalVersion)` via
+ * the injected host reader. Returns `null` when no reader is wired, no journal row exists, or
  * the read throws (best-effort — a read failure must NOT abort a rollback / install
  * decision; the caller falls back to the integrity-based check on `null`).
  */
 export async function readExtensionInstallOpPhase(
   packageName: string,
   orgId: string | null,
+  journalVersion: string,
 ): Promise<string | null> {
   const { reader } = readerHolder();
   if (!reader) return null;
   try {
-    return await reader(packageName, orgId);
+    return await reader(packageName, orgId, journalVersion);
   } catch (err) {
     console.warn(
       `[cinatra:extensions] install-op phase reader threw for "${packageName}" ` +

@@ -249,14 +249,14 @@ describe("extension-install-ops journal store", () => {
       await beginInstallOp({ installOpId: "op2", packageName: "@cinatra-ai/foo", orgId: null }, deps);
       await failInstallOp("op2", deps);
       await advanceInstallOpPhase({ installOpId: "op2", phase: "rolled_back" }, deps);
-      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("finalized");
+      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, "0.0.0", deps)).toBe("finalized");
     });
 
     it("returns the in-flight phase when NO finalized op exists (non-finalized window → rollbackable)", async () => {
       const { deps } = makeFakeDeps();
       await beginInstallOp({ installOpId: "op1", packageName: "@cinatra-ai/foo", orgId: null }, deps);
       await advanceInstallOpPhase({ installOpId: "op1", phase: "granted" }, deps);
-      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("granted");
+      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, "0.0.0", deps)).toBe("granted");
     });
 
     it("returns the latest TERMINAL phase when the install only ever rolled back (still non-anchorable)", async () => {
@@ -264,12 +264,25 @@ describe("extension-install-ops journal store", () => {
       await beginInstallOp({ installOpId: "op1", packageName: "@cinatra-ai/foo", orgId: null }, deps);
       await failInstallOp("op1", deps);
       await advanceInstallOpPhase({ installOpId: "op1", phase: "rolled_back" }, deps);
-      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("rolled_back");
+      expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, "0.0.0", deps)).toBe("rolled_back");
     });
 
     it("returns null when no journal row exists at all", async () => {
       const { deps } = makeFakeDeps();
-      expect(await readLatestInstallOpPhase("@cinatra-ai/missing", null, deps)).toBeNull();
+      expect(await readLatestInstallOpPhase("@cinatra-ai/missing", null, "0.0.0", deps)).toBeNull();
+    });
+
+    // red-first-expect: the default's own phase
+    it("reads one version only: a finished copy never answers for an unfinished default", async () => {
+      const { deps } = makeFakeDeps();
+      const phaseAt = (version: string) =>
+        readLatestInstallOpPhase("@cinatra-ai/foo", null, version, deps).catch(() => "not readable");
+      await beginInstallOp({ installOpId: "copy", packageName: "@cinatra-ai/foo", orgId: null, version: "2.0.0" }, deps);
+      await finalizeInstallOp("copy", deps);
+      expect(await phaseAt("0.0.0"), "the default's own phase").toBeNull();
+      await beginInstallOp({ installOpId: "default", packageName: "@cinatra-ai/foo", orgId: null }, deps);
+      expect(await phaseAt("0.0.0"), "the default's own phase").toBe("materialized");
+      expect(await phaseAt("2.0.0")).toBe("finalized");
     });
   });
 

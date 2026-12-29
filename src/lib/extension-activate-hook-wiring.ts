@@ -74,10 +74,11 @@ export function wireExtensionActivateHook(): void {
   // (`superseded`/`failed`/`rolled_back`); the window reader returns `finalized`
   // whenever a finalized op exists (so the retained anchor never looks broken) and
   // otherwise the latest attempt's phase (so a mid-flight or only-ever-terminal
-  // half-install is still flagged non-finalized → rollbackable).
-  setExtensionInstallOpPhaseReader(async (packageName, orgId) => {
+  // half-install is still flagged non-finalized → rollbackable). It reads one
+  // journal version, so a copy installed beside the default never answers for it.
+  setExtensionInstallOpPhaseReader(async (packageName, orgId, journalVersion) => {
     const { readLatestInstallOpPhase } = await import("@/lib/extension-install-ops");
-    return (await readLatestInstallOpPhase(packageName, orgId)) ?? null;
+    return (await readLatestInstallOpPhase(packageName, orgId, journalVersion)) ?? null;
   });
 
   // Wire the hot-SWAP activation-generation bumper (cinatra#670). The hot-swap

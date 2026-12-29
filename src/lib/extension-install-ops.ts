@@ -565,8 +565,10 @@ export async function readInstallOpForVersion(
 }
 
 /**
- * Read the NON-FINALIZED-WINDOW signal for a (package, org), or null when there
- * is NO journal row at all (cinatra#158). This is the basis of
+ * Read the NON-FINALIZED-WINDOW signal for a (package, org, VERSION) namespace, or
+ * null when it has NO journal row at all (cinatra#158). The default row is recorded
+ * at '0.0.0' and a copy installed beside it at the copy's version, and each answers
+ * only for itself (cinatra#7404). This is the basis of
  * `isNonFinalizedLiveRowAware` (via `readExtensionInstallOpPhase`) — it answers
  * "is the live canonical row's install non-finalized / non-anchorable?". Distinct
  * from `readInstallOp` (the anchor reader): a terminalized `superseded`/`failed`/
@@ -584,18 +586,19 @@ export async function readInstallOpForVersion(
 export async function readLatestInstallOpPhase(
   packageName: string,
   orgId: string | null,
+  version: string,
   deps?: InstallOpsDeps,
 ): Promise<InstallOpPhase | null> {
   const { query, schema } = await resolveDeps(deps);
   const table = qualifiedTable(schema);
-  const { clause, value } = orgClause(orgId, 2);
-  const values: unknown[] = [packageName];
+  const { clause, value } = orgClause(orgId, 3);
+  const values: unknown[] = [packageName, version];
   if (value !== null) values.push(value);
-  // Finalized-wins, else latest attempt — identical ordering to readInstallOp so
+  // Finalized-wins, else latest attempt — identical ordering to readInstallOpForVersion so
   // "finalized exists ⇒ healthy" holds; the difference is the consumer's intent.
   const rows = await query<InstallOpRow>(
     `SELECT ${SELECT_COLUMNS} FROM ${table}
-      WHERE package_name = $1 AND ${clause}
+      WHERE package_name = $1 AND version = $2 AND ${clause}
       ORDER BY (phase = 'finalized') DESC, updated_at DESC, started_at DESC
       LIMIT 1`,
     values,

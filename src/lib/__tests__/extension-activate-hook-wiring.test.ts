@@ -27,7 +27,15 @@ vi.mock("@/lib/extension-runtime-activate", () => ({
     runHostExtensionInstallAndActivate(...(a as [])),
 }));
 
-import { fireExtensionActivate } from "@cinatra-ai/extensions";
+// The install journal: an unfinished default beside a finished copy.
+vi.mock("@/lib/extension-install-ops", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readLatestInstallOpPhase: async (name: string, org: string | null, version: string) =>
+    name === "@cinatra-ai/x" && org === "org-1" ? (JOURNAL[version] ?? null) : null,
+}));
+const JOURNAL: Record<string, string> = { "0.0.0": "granted", "2.0.0": "finalized" };
+
+import { fireExtensionActivate, readExtensionInstallOpPhase } from "@cinatra-ai/extensions";
 
 describe("Finding 3: extension activate-hook wiring", () => {
   it("baseline: with the wiring NOT yet imported, fireExtensionActivate reports the fail-closed no-host-hook signal", async () => {
@@ -48,6 +56,15 @@ describe("Finding 3: extension activate-hook wiring", () => {
     expect(runHostExtensionInstallAndActivate).toHaveBeenCalledWith("@cinatra-ai/x", "org-1");
     expect(res.finalized).toBe(true);
     expect(res.activated).toBe(true);
+  });
+
+  // red-first-expect: the phases of the default, of the copy, of no entry
+  it("wires the journal reader for one version, so a finished copy never answers for the default", async () => {
+    const { wireExtensionActivateHook } = await import("@/lib/extension-activate-hook-wiring");
+    wireExtensionActivateHook();
+    const phases: Array<string | null> = [];
+    for (const version of ["0.0.0", "2.0.0", "3.0.0"]) phases.push(await readExtensionInstallOpPhase("@cinatra-ai/x", "org-1", version));
+    expect(phases, "the phases of the default, of the copy, of no entry").toEqual(["granted", "finalized", null]);
   });
 
   it("the Server Action entry (handler-bootstrap) side-effect-imports the shared wiring module", async () => {

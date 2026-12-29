@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // The host installer OWNS the install/update sequence (NOT a per-handler
 // post-hook). These DI-unit tests pin the corrected ordering + rollback:
@@ -27,6 +27,11 @@ let rows: Row[] = [];
 const callOrder: string[] = [];
 
 const installExtensionManifest = vi.fn(async (row: Row) => {
+  // The database holds a version once per place (its unique index).
+  const taken = rows.some(
+    (r) => r.packageName === row.packageName && r.organizationId === row.organizationId && r.version && r.version === row.version,
+  );
+  if (taken) throw new Error("duplicate key");
   callOrder.push(`createRow:${row.id}`);
   rows.push({ ...row });
   return row;
@@ -44,10 +49,6 @@ const readInstalledExtensionsByPackageName = vi.fn(async (pkg: string) =>
 // override the full-manifest snapshot the restore/archive closure gates read
 // (assertCanonicalRestoreClosure → listInstalledExtensions).
 const listInstalledExtensions = vi.fn(async (): Promise<unknown[]> => []);
-
-// Placeholder integrity values = a row the install pipeline never finalized.
-// Kept in sync with DISPATCHER_PLACEHOLDER_INTEGRITY in ../non-finalized-row.
-const PLACEHOLDER_INTEGRITY = new Set(["", "dispatcher-install", "pending-resolution", "latest", "HEAD"]);
 
 // Stub the per-package install lock the dispatcher now wraps runHostInstall in.
 // It records each acquisition (in callOrder, with the package key) so a test can
@@ -75,26 +76,11 @@ vi.mock("../canonical-store", () => ({
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
   transitionExtensionLifecycle: (...a: unknown[]) => transitionExtensionLifecycle(...(a as [])),
-  // Mirror the REAL primitive's self-guard rather than delegating straight to the
-  // writer: refuse a healthy/finalized row loudly (so a dispatcher misuse that
-  // deletes a healthy row fails the test instead of being masked). A non-finalized
-  // placeholder (active|locked + placeholder integrity — no journal reader is wired
-  // here, so the real primitive's journal-aware check also reduces to this) is
-  // deleted via the canonical-store spy, keeping the rollback assertions meaningful.
+  // The REAL removal with its own guard, on the mocked store: a dispatcher misuse
+  // that deletes a healthy row fails the test instead of being masked.
   deleteNonFinalizedCanonicalRow: async (id: string) => {
-    const row = rows.find((r) => r.id === id);
-    if (!row) return; // missing → idempotent no-op
-    const integrity = typeof row.source?.integrity === "string" ? row.source.integrity : null;
-    const nonFinalized =
-      (row.status === "active" || row.status === "locked") &&
-      integrity !== null &&
-      PLACEHOLDER_INTEGRITY.has(integrity);
-    if (!nonFinalized) {
-      throw new Error(
-        `deleteNonFinalizedCanonicalRow refused — '${id}' is not a non-finalized placeholder (mock guard mirrors the real primitive)`,
-      );
-    }
-    await _internalDeleteInstalledExtension(id);
+    const actual = await vi.importActual<typeof import("../lifecycle-primitive")>("../lifecycle-primitive");
+    await actual.deleteNonFinalizedCanonicalRow(id);
   },
 }));
 // The REQUIRED-PIN GATE verdict is controllable per-test (default: pass).
@@ -115,6 +101,8 @@ vi.mock("../activate-hook", () => ({
 }));
 
 import { extensionRegistry, refuseInstallOfAnotherVersion } from "../index";
+import { setExtensionInstallOpPhaseReader } from "../install-op-phase-hook";
+import { deleteNonFinalizedCanonicalRow } from "../lifecycle-primitive";
 import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 import type { Actor } from "../index";
 
@@ -1226,11 +1214,176 @@ describe("an install request for an extension that is already installed", () => 
       row("2.0.0", { isDefault: true, source: { type: "verdaccio", integrity: "dispatcher-install", version: "2.0.0" } }),
     ];
     expect(await refusalOf("connector", "3.0.0")).toBe("no refusal");
+    expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "3.0.0"]]);
+  });
+
+  // Every state of the default row (1.0.0) with every state of a copy (2.0.0)
+  // installed beside it: the default alone decides, and only it is written to.
+  describe("the default row and a copy beside it", () => {
+    const placeholder = (version: string) => ({ source: { type: "verdaccio", integrity: "dispatcher-install", version } });
+    type State = { row?: Partial<Row>; phase?: string };
+    const DEFAULTS: Record<string, State> = {
+      "a finished default": { row: {}, phase: "finalized" },
+      "a locked default": { row: { status: "locked" }, phase: "finalized" },
+      "an archived default": { row: { status: "archived" }, phase: "finalized" },
+      "a default that never got its files": { row: placeholder("1.0.0"), phase: "materialized" },
+      "a default whose last step never ran": { row: {}, phase: "granted" },
+      "no default": {},
+    };
+    const COPIES: Record<string, State> = {
+      "no copy": {},
+      "a finished copy": { row: {}, phase: "finalized" },
+      "a copy that never got its files": { row: placeholder("2.0.0"), phase: "materialized" },
+      "a copy whose last step never ran": { row: {}, phase: "granted" },
+      "an archived copy": { row: { status: "archived" }, phase: "finalized" },
+    };
+    const CASES = Object.keys(DEFAULTS).flatMap((d) => Object.keys(COPIES).map((c) => [d, c] as const));
+    afterEach(() => setExtensionInstallOpPhaseReader(null));
+
+    // red-first-expect: which rows were written, and what the pipeline was asked for
+    it.each(CASES)("%s and %s", async (defaultName, copyName) => {
+      const [inUse, copy] = [DEFAULTS[defaultName], COPIES[copyName]];
+      // The journal keeps the default at 0.0.0 and a copy at its own version.
+      const journal: Record<string, string | undefined> = { "0.0.0": inUse.phase, "2.0.0": copy.phase };
+      setExtensionInstallOpPhaseReader((_name, _org, journalVersion) => journal[journalVersion] ?? null);
+      const both = [
+        ...(inUse.row ? [row("1.0.0", { isDefault: true, ...inUse.row })] : []),
+        ...(copy.row ? [row("2.0.0", { isDefault: false, ...copy.row })] : []),
+      ];
+      const isFinished = defaultName === "a finished default" || defaultName === "a locked default";
+      const neverFinished = defaultName.startsWith("a default ");
+      for (const kind of ["connector", "agent"]) {
+        for (const order of [both, both.toReversed()]) {
+          for (const requested of ["3.0.0", "2.0.0", "1.0.0"]) {
+            for (const finalized of [true, false]) {
+              extensionRegistry._resetForTesting();
+              vi.clearAllMocks();
+              rows = structuredClone(order);
+              extensionRegistry.register(makeHandler(kind));
+              fireExtensionActivate.mockResolvedValue({ finalized, activated: finalized });
+              const answer = await extensionRegistry.install(kind, refAt(requested), orgActor).then(
+                () => "installed",
+                (err: Error) => err.message,
+              );
+              const created = installExtensionManifest.mock.calls.map(([r]) => r);
+              const seen = {
+                asked: fireExtensionActivate.mock.calls,
+                created: created.map((r) => [r.version, r.isDefault ?? true]),
+                restored: (transitionExtensionLifecycle.mock.calls as unknown[][]).map(([id, op]) => [id, op]),
+                removed: _internalDeleteInstalledExtension.mock.calls.map(([id]) =>
+                  created.some((r) => r.id === id) ? "the new row" : id,
+                ),
+              };
+
+              const asked = [[PACKAGE, "org-1", requested]];
+              const expected = { asked, created: [] as unknown[], restored: [] as unknown[], removed: [] as string[] };
+              if (isFinished && requested !== "1.0.0") {
+                expected.asked = [];
+              } else if (isFinished) {
+                if (kind === "agent") expected.asked = [];
+              } else if (defaultName === "an archived default") {
+                expected.restored = [["iext_1.0.0", "activate"]];
+              } else if (neverFinished) {
+                if (!finalized) expected.removed = ["iext_1.0.0"];
+              } else {
+                expected.created = [[requested, true]];
+                // The copy holds that version at this place already.
+                if (copy.row && requested === "2.0.0") expected.asked = [];
+                else if (!finalized) expected.removed = ["the new row"];
+              }
+              // An archived copy comes back with a default that is installed.
+              if (copyName === "an archived copy" && inUse.row && !(isFinished && requested !== "1.0.0")) {
+                expected.restored.push(["iext_2.0.0", "activate"]);
+                if (order[0].id === "iext_2.0.0") expected.restored.reverse();
+              }
+              const at = `${kind} ${requested} first=${order[0]?.id} finalized=${finalized}`;
+              expect({ at, ...seen }, "which rows were written, and what the pipeline was asked for").toEqual({ at, ...expected });
+
+              if (isFinished && requested !== "1.0.0") expect(answer).toBe(sentence("1.0.0", requested));
+              else if (expected.created.length > 0 && expected.asked.length === 0) expect(answer).toMatch(/\(duplicate key\)/);
+              else if (finalized || expected.asked.length === 0) expect(answer).toBe("installed");
+              else expect(answer).toMatch(/did not finalize/);
+            }
+          }
+        }
+      }
+    });
+
+    // red-first-expect: what a failed update removed
+    it("an update writes onto the default, and a failed one removes the default alone, and only if it never finished", async () => {
+      const update = async (journal: Record<string, string>, requested: string) => {
+        vi.clearAllMocks();
+        extensionRegistry._resetForTesting();
+        extensionRegistry.register(makeHandler("connector"));
+        setExtensionInstallOpPhaseReader((_name, _org, journalVersion) => journal[journalVersion] ?? null);
+        rows = [row("2.0.0", { isDefault: false }), row("1.0.0", { isDefault: true })];
+        fireExtensionActivate.mockResolvedValue({ finalized: false, activated: false });
+        await expect(extensionRegistry.update("connector", refAt(requested), orgActor)).rejects.toThrow(/did not finalize/);
+        expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", requested]]);
+        return _internalDeleteInstalledExtension.mock.calls.map(([id]) => id);
+      };
+      expect(await update({ "0.0.0": "finalized", "2.0.0": "granted" }, "3.0.0"), "what a failed update removed").toEqual([]);
+      expect(await update({ "0.0.0": "granted", "2.0.0": "finalized" }, "3.0.0"), "what a failed update removed").toEqual(["iext_1.0.0"]);
+    });
+
+    // red-first-expect: the versions the pipeline was asked for
+    it.each(["active", "archived"])("a failed update goes back to the version of the default, not of the %s copy beside it", async (status) => {
+      setExtensionInstallOpPhaseReader(() => "finalized");
+      rows = [row("2.0.0", { isDefault: false, status }), row("1.0.0", { isDefault: true })];
+      const handler = makeHandler("agent");
+      (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("handler refused"));
+      extensionRegistry.register(handler);
+      fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+      await expect(extensionRegistry.update("agent", refAt("3.0.0"), orgActor)).rejects.toThrow(/handler refused/);
+      expect(fireExtensionActivate.mock.calls.map((c) => c[2]), "the versions the pipeline was asked for").toEqual(["3.0.0", "1.0.0"]);
+    });
+
+    // red-first-expect: the default row an update made
+    it("an update of a package with only a copy makes a new default row", async () => {
+      rows = [row("2.0.0", { isDefault: false })];
+      extensionRegistry.register(makeHandler("connector"));
+      fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+      await extensionRegistry.update("connector", refAt("3.0.0"), orgActor);
+      expect(rows.map((r) => [r.version, r.isDefault ?? true]), "the default row an update made").toEqual([["2.0.0", false], ["3.0.0", true]]);
+    });
+
+    // red-first-expect: what was removed
+    it("the removal of a row asks for the row's own journal entry, in both directions", async () => {
+      const removed = async (target: Row, journal: Record<string, string>) => {
+        setExtensionInstallOpPhaseReader((_name, _org, journalVersion) => journal[journalVersion] ?? null);
+        rows = [target];
+        const refusal = await deleteNonFinalizedCanonicalRow(target.id).then(() => null, (err: { code?: string }) => err.code);
+        return { refusal, left: rows.map((r) => r.id) };
+      };
+      const [inUse, copy] = [row("1.0.0", { isDefault: true }), row("2.0.0", { isDefault: false })];
+      const gone = { refusal: null, left: [] };
+      const kept = (id: string) => ({ refusal: "ILLEGAL_TRANSITION", left: [id] });
+      const copyFinished = { "0.0.0": "granted", "2.0.0": "finalized" };
+      expect(await removed(inUse, copyFinished), "what was removed").toEqual(gone);
+      expect(await removed(copy, copyFinished), "what was removed").toEqual(kept("iext_2.0.0"));
+      const defaultFinished = { "0.0.0": "finalized", "2.0.0": "granted" };
+      expect(await removed(inUse, defaultFinished), "what was removed").toEqual(kept("iext_1.0.0"));
+      expect(await removed(copy, defaultFinished), "what was removed").toEqual(gone);
+    });
+  });
+
+  // An update from the registry writes the new version into the source only.
+  // red-first-expect: expected 'no refusal' to be
+  it("compares with the version the source names after an update, not with the older one of the column", async () => {
+    const updated = () => row("1.0.0", { source: { type: "verdaccio", integrity: "sha512-real", version: "2.0.0" } });
+    rows = [updated()];
+    expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");
+    expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "2.0.0"]]);
+    vi.clearAllMocks();
+    rows = [updated()];
+    expect(await refusalOf("connector", "1.0.0")).toBe(sentence("2.0.0", "1.0.0"));
   });
 
   // red-first-expect: expected 'no refusal' to be
-  it("reads the version from the source when the row has none, and refuses nothing when neither names one", async () => {
+  it("reads the version from the one place that names it, and refuses nothing when neither does", async () => {
     rows = [row("1.0.0", { version: "0.0.0" })];
+    expect(await refusalOf("connector", "2.0.0")).toBe(sentence("1.0.0", "2.0.0"));
+    rows = [row("1.0.0", { source: { type: "local", integrity: "sha512-real" } })];
     expect(await refusalOf("connector", "2.0.0")).toBe(sentence("1.0.0", "2.0.0"));
     rows = [row("0.0.0", { source: { type: "local", integrity: "sha512-real" } })];
     expect(await refusalOf("connector", "2.0.0")).toBe("no refusal");

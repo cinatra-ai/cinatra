@@ -100,6 +100,8 @@ export async function isNonFinalizedLiveRowAware(row: {
   source: unknown;
   packageName: string;
   organizationId?: string | null;
+  version?: string;
+  isDefault?: boolean;
 }): Promise<boolean> {
   if (row.status !== "active" && row.status !== "locked") return false;
   // Integrity signal (the legacy + fallback path), plus the supplied road's own
@@ -112,7 +114,11 @@ export async function isNonFinalizedLiveRowAware(row: {
   const src = row.source as { integrity?: unknown } | null;
   if (typeof src?.integrity !== "string" && !isSuppliedDigestSource(row.source)) return false;
   const { readExtensionInstallOpPhase } = await import("./install-op-phase-hook");
-  const phase = await readExtensionInstallOpPhase(row.packageName, row.organizationId ?? null);
+  // The row's OWN journal entry, the one its install anchor reads: the default row
+  // is recorded at '0.0.0', a copy installed beside it at the copy's version. Read
+  // over all versions, a finished copy made an unfinished default look finished.
+  const journalVersion = row.isDefault === false ? (row.version ?? "0.0.0") : "0.0.0";
+  const phase = await readExtensionInstallOpPhase(row.packageName, row.organizationId ?? null, journalVersion);
   // null = no journal row / no reader wired → trust the (already-false) integrity
   // check. A known phase that is NOT `finalized` ⇒ non-finalized.
   return phase !== null && phase !== "finalized";

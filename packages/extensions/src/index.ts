@@ -38,6 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { applyInstallRowPrecedence } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -902,10 +903,29 @@ function rowsAtAnchor<R extends { organizationId?: string | null; ownerLevel?: s
   });
 }
 
-/** The version a row records; null when nothing names it (`0.0.0` is the store's floor for that). */
+/**
+ * The version a row records; null when nothing names it (`0.0.0` is the store's
+ * floor for that). The source first: an update from the registry writes the new
+ * version there and leaves the column as it was. A supplied source names none.
+ */
 function recordedVersionOf(row: Pick<InstalledExtension, "version" | "source">): string | null {
-  if (row.version && row.version !== "0.0.0") return row.version;
-  return (row.source as { version?: string } | null)?.version ?? null;
+  const named = [(row.source as { version?: string } | null)?.version, row.version];
+  return named.find((version) => version && version !== "0.0.0") ?? null;
+}
+
+/**
+ * The live DEFAULT row at one install's place and whether its own install
+ * finished; null when there is none. The pipeline writes onto exactly this row,
+ * so it is picked by the pipeline's rule (`pickExactOrgActiveRow`): source
+ * precedence, then exactly one default. A copy installed beside it is never it.
+ */
+async function liveDefaultAmong(
+  atAnchor: InstalledExtension[],
+): Promise<{ row: InstalledExtension; finished: boolean } | null> {
+  const live = atAnchor.filter((r) => r.status === "active" || r.status === "locked");
+  const defaults = applyInstallRowPrecedence(live).filter((r) => r.isDefault !== false);
+  if (defaults.length !== 1) return null;
+  return { row: defaults[0], finished: !(await isNonFinalizedLiveRowAware(defaults[0])) };
 }
 
 /**
@@ -914,13 +934,12 @@ function recordedVersionOf(row: Pick<InstalledExtension, "version" | "source">):
  * installed version, when the version in use at this anchor is finished and is
  * not the requested one. Writes nothing.
  *
- * The version in use is the DEFAULT row: the pipeline writes the requested
- * version onto that row. A copy installed beside it neither allows an install
- * nor stands in for it.
+ * The version in use is the live default row's (`liveDefaultAmong`). A copy
+ * installed beside it neither allows an install nor stands in for it.
  *
  * It lets pass: an install at the version in use (a connector is loaded
  * again), an earlier attempt that never finished (the install retries it), a
- * package that is only archived, and a row that records no version.
+ * package whose default is archived or missing, and a row that records no version.
  */
 async function assertInstallKeepsVersion(
   packageName: string,
@@ -929,13 +948,10 @@ async function assertInstallKeepsVersion(
   rowAnchor: InstallRowOwnership,
 ): Promise<void> {
   if (!version) return;
-  const live = rowsAtAnchor(all, rowAnchor).filter((r) => r.status === "active" || r.status === "locked");
-  // At most one row per place is the default (a unique index); without one, any live row counts.
-  const inUse = live.find((r) => r.isDefault !== false) ?? live[0];
-  if (!inUse) return;
-  const installed = recordedVersionOf(inUse);
+  const inUse = await liveDefaultAmong(rowsAtAnchor(all, rowAnchor));
+  if (!inUse?.finished) return;
+  const installed = recordedVersionOf(inUse.row);
   if (installed === null || installed === version) return;
-  if (await isNonFinalizedLiveRowAware(inUse)) return;
   throw new Error(
     `${packageName} ${installed} is installed. An install does not change the version; ` +
       `use Update to change it to ${version}.`,
@@ -971,7 +987,7 @@ export async function refuseInstallOfAnotherVersion(input: {
 // actor-derived anchor. Cases:
 //   - archived row(s) only → restore (re-activate the exact archived row); NO
 //     pipeline (a restore never re-materializes). needsPipeline:false.
-//   - a live row with PLACEHOLDER integrity (a fresh row from a prior call, or a
+//   - a live default row with PLACEHOLDER integrity (a fresh row from a prior call, or a
 //     broken/never-finalized prior attempt) → RE-RUN the pipeline against it.
 //     needsPipeline:true, ownsRollback:true.
 //   - op:"update" + a live FINALIZED row → re-run the pipeline to materialize the
@@ -981,7 +997,7 @@ export async function refuseInstallOfAnotherVersion(input: {
 //     written (cinatra#7404, `assertInstallKeepsVersion`).
 //   - op:"install" + a live FINALIZED row at this version → already installed. A
 //     connector runs the pipeline again, so that it is loaded; other kinds do not.
-//   - no row → create the placeholder row AT THE RESOLVED ANCHOR (org-scoped,
+//   - no default row, live or archived → create the placeholder row AT THE RESOLVED ANCHOR (org-scoped,
 //     else platform, else — when the install-access target says so — the
 //     workspace anchor) + RUN the pipeline. needsPipeline:true, ownsRollback:true.
 async function syncCanonicalManifestInstall(
@@ -1078,7 +1094,10 @@ async function syncCanonicalManifestInstall(
       }
       return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
     }
-    if (existing.length > 0) {
+    // Copies alone are no installation the pipeline could write onto: without a
+    // default row, live or archived, the package is installed anew below.
+    if (existing.some((r) => r.isDefault !== false)) {
+      const inUse = await liveDefaultAmong(existing);
       // Re-activate any archived rows (locked rows are left as-is; transition
       // refuses them). Track the re-activated row: archive tore down the package's
       // in-memory register(ctx) registrations, so a RESTORE must RE-REGISTER the
@@ -1095,7 +1114,9 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
-          if (suppliedSource) {
+          // A copy comes back as it is; the install writes onto the default alone.
+          const isDefault = row.isDefault !== false;
+          if (suppliedSource && isDefault) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1109,10 +1130,10 @@ async function syncCanonicalManifestInstall(
               actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
               reason: "dispatcher re-install",
             });
-            reactivatedArchivedRow = { id: row.id, source: row.source };
+            if (isDefault) reactivatedArchivedRow = { id: row.id, source: row.source };
           } catch {
             /* locked / race — ignore */
-            await takeBack?.();
+            if (isDefault) await takeBack?.();
           }
         }
       }
@@ -1122,15 +1143,10 @@ async function syncCanonicalManifestInstall(
       // integrity but also the provenance-before-finalize window (real integrity
       // recorded, journal NOT finalized) — otherwise such a row reads as healthy
       // and the re-install wrongly short-circuits it (leaving it non-anchorable).
-      let broken: (typeof existing)[number] | undefined;
-      for (const r of existing) {
-        if (await isNonFinalizedLiveRowAware(r)) {
-          broken = r;
-          break;
-        }
-      }
-      if (broken) {
-        return { needsPipeline: true, rowId: broken.id, ownsRollback: true };
+      // Only the default row is asked: the pipeline never runs against a copy, and
+      // a failed run must not drop one.
+      if (inUse && !inUse.finished) {
+        return { needsPipeline: true, rowId: inUse.row.id, ownsRollback: true };
       }
       // A restored archived row needs the activate hook to RE-REGISTER in-process
       // (Finding 5 — archive torn down its registrations). ownsRollback:FALSE: a
@@ -1150,7 +1166,7 @@ async function syncCanonicalManifestInstall(
       // superseded digest). ownsRollback:false — a failed update must NEVER delete
       // the previously-working install; the hot-update path leaves the old digest
       // intact on a non-finalizing new digest.
-      const live = existing.find((r) => r.status === "active" || r.status === "locked");
+      const live = inUse?.row ?? existing.find((r) => r.status === "active" || r.status === "locked");
       if (op === "update" && live) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }
@@ -1293,6 +1309,8 @@ async function rollbackNonFinalizedCanonicalRow(
       source: row.source,
       packageName: row.packageName,
       organizationId: row.organizationId,
+      version: row.version,
+      isDefault: row.isDefault,
     });
     if (!nonFinalized) return;
     await deleteNonFinalizedCanonicalRow(rowId);
