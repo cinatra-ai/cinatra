@@ -2553,7 +2553,9 @@ may only shrink.
     placeholder and nothing else;
   - the extract step that gives this `artifactId`. Its text is a template that
     writes a JSON object, and in it the review's answer as its own field `answer`:
-    `{{ name | tojson }}`, with or without filters behind it. The query of the
+    `{{ name | tojson }}`, with or without a chain of filters behind it, and
+    nothing else. A field whose name holds a placeholder is taken for another
+    field. The query of the
     output is one of the whole queries in
     `scripts/audit/card-content-row-gate.queries.json`, character for character:
     those of the pinned agents that read one approved item. No query is parsed. An

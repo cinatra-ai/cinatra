@@ -18,8 +18,9 @@
  *     `{{ name }}` and nothing else.
  *   - THE ADDRESS: the input `name` of that read comes from an output of an extract step.
  *     The text of the extract step is a template that writes a JSON object, and in it the
- *     review's answer as its own field `answer`: `{{ name | tojson }}`, with or without
- *     filters behind it. The query of the output is one of the whole queries in
+ *     review's answer as its own field `answer`: `{{ name | tojson }}`, with or without a
+ *     chain of filters behind it, and nothing else. A field whose name holds a placeholder
+ *     is taken for another field. The query of the output is one of the whole queries in
  *     `scripts/audit/card-content-row-gate.queries.json`, character for character. They are
  *     the queries of the pinned agents that read one approved item; no query is parsed.
  *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
@@ -100,8 +101,10 @@ function placeholderEnd(template, from) {
 /**
  * The input that a template writes as its field `answer`. The template is read as the JSON
  * object it writes, with a mark in place of each placeholder: so only its own field counts,
- * and the last one when it is written twice, as for the reader of the JSON. The placeholder
- * is `name | tojson`, with or without filters behind it, and chooses nothing with `if`.
+ * and the last one when it is written twice, as for the reader of the JSON. A mark is NUL
+ * and the number of the placeholder, or NUL and a line when the placeholder stands in a
+ * text; a NUL that the template writes itself is no mark. The placeholder is
+ * `name | tojson` with or without a chain of filters behind it, and nothing else.
  */
 function answerInput({ template }) {
   if (typeof template !== "string") return undefined;
@@ -112,14 +115,14 @@ function answerInput({ template }) {
     if (template.startsWith("{{", at)) {
       const end = placeholderEnd(template, at);
       if (end === -1) return undefined;
-      const mark = `\\u0000${placeholders.push(template.slice(at + 2, end - 2)) - 1}`;
-      json += inText ? "" : `"${mark}"`;
+      json += inText ? "\\u0000-" : `"\\u0000${placeholders.push(template.slice(at + 2, end - 2)) - 1}"`;
       at = end;
       continue;
     }
-    const length = inText && template[at] === "\\" ? 2 : 1;
+    const ownNul = inText && template.startsWith("\\u0000", at);
+    const length = ownNul ? 6 : inText && template[at] === "\\" ? 2 : 1;
     if (template[at] === '"') inText = !inText;
-    json += template.slice(at, at + length);
+    json += ownNul ? "\\ufffd" : template.slice(at, at + length);
     at += length;
   }
   let written;
@@ -128,9 +131,15 @@ function answerInput({ template }) {
   } catch {
     return undefined;
   }
-  const expression = typeof written === "string" && written.startsWith("\0") ? placeholders[Number(written.slice(1))] : "";
-  const code = expression.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, '""');
-  return /\bif\b/.test(code) ? undefined : /^-?\s*(\w+)\s*\|\s*tojson\s*(?:\||-?$)/.exec(code)?.[1];
+  const mark = typeof written === "string" ? /^\0(\d+)$/.exec(written) : null;
+  if (!mark) return undefined;
+  // Each text becomes `""`, each pair of round brackets `@` and any other pair `#`, from the inside out.
+  let code = placeholders[Number(mark[1])].replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs, '""');
+  for (let before; before !== code; ) {
+    before = code;
+    code = code.replace(/\([^()[\]{}]*\)|\[[^()[\]{}]*\]|\{[^()[\]{}]*\}/g, (pair) => (pair[0] === "(" ? "@" : "#"));
+  }
+  return /^-?\s*(\w+)\s*\|\s*tojson\s*@?\s*(?:\|\s*[A-Za-z_]\w*\s*@?\s*)*-?$/.exec(code)?.[1];
 }
 
 /** Whether a step reads the content of items, in any form of its `data`. */

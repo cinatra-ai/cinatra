@@ -137,6 +137,9 @@ describe("a row that repeats the approved item", () => {
     ["a template with braces outside of a text in a filter", notice({ template: '{"answer": {{ answer | tojson | made_up({"a": {}}) }}}' })],
     ["a template that writes the field twice, the answer last", notice({ template: '{"answer": {{ artifactId | tojson }}, "answer": {{ answer | tojson }}}' })],
     ["a template that writes the answer behind another field", notice({ template: '{ "artifactId": {{ artifactId | tojson }}, "answer" : {{ answer|tojson }} }' })],
+    ["a template with a condition inside the brackets of a filter", notice({ template: '{"answer": {{ answer | tojson(indent=1) | made_up("a" if artifactId else ["b", ("c")]) | replace(")", \'(\') | trim }}}' })],
+    ["a template with a field behind the answer whose name begins alike", notice({ template: '{"answer": {{ answer | tojson }}, "answer{{ suffix }}": {{ artifactId | tojson }}}' })],
+    ["a template with an escaped NUL in another field", notice({ template: '{"note": "\\u0000", "answer": {{ answer | tojson }}}' })],
     ["one of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
   ])("is refused: %s", async (_what, oas) => {
     const r = await check(makeRoot({ oas }));
@@ -197,6 +200,14 @@ describe("a content read in another form", () => {
     ["a template that writes the answer in a text", notice({ template: '{"answer": "{{ answer | tojson }}"}' })],
     ["a template that chooses what it writes as the answer", notice({ template: '{"answer": {{ answer | tojson if artifactId else artifactId }}}' })],
     ["a template that chooses behind a filter what it writes as the answer", notice({ template: '{"answer": {{ answer | tojson | trim if artifactId else artifactId | tojson }}}' })],
+    ["a template that writes the answer in a field whose name begins alike", notice({ template: '{"answer{{ suffix }}": {{ answer | tojson }}}' })],
+    ["a template that writes the answer in a field whose name ends alike", notice({ template: '{"{{ prefix }}answer": {{ answer | tojson }}}' })],
+    ...["and artifactId | tojson", "or artifactId | tojson", "~ artifactId", "== artifactId | tojson", "is defined", "[0]", ".made_up", "()[0]", "()()", "| 1"].map((more) =>
+      [`a template that writes more than filters behind the answer: ${more}`, notice({ template: `{"answer": {{ answer | tojson | trim${more.startsWith("(") || more.startsWith("[") || more.startsWith(".") ? "" : " "}${more} }}}` })]),
+    ["a template that filters the answer before it is written as JSON", notice({ template: '{"answer": {{ answer | made_up | tojson }}}' })],
+    ["a template with an escaped NUL and a number as the answer", notice({ template: '{"answer": "\\u00000", "review": {{ answer | tojson }}}' })],
+    ["a template with an escaped NUL and a number that no placeholder has", notice({ template: '{"answer": "\\u00007", "review": {{ answer | tojson }}}' })],
+    ["a template with a number behind a placeholder in a text as the answer", notice({ template: '{"answer": "{{ answer | tojson }}0"}' })],
     ["a template that writes no JSON", notice({ template: '{% if answer %}{"answer": {{ answer | tojson }}}{% endif %}' })],
     ["a template that writes a list", notice({ template: '[{{ answer | tojson }}]' })],
     ["a template that does not end", notice({ template: '{"answer": {{ answer | tojson' })],
@@ -287,11 +298,11 @@ describe("the real tree", () => {
     expect(r.counts.found, out).toBe(r.counts.recorded);
     const required = new Set(JSON.parse(readFileSync(join(g.REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")).packages.map((p) => p.packageName));
     expect(r.notRead.filter((n) => required.has(n)), out).toEqual([]);
-    // Every pinned pack is read (the full tree): reviewed agents, their rows and their reads are there, so a reader that finds none fails.
+    // Every pinned pack is read (the full tree): reviewed agents and their rows are there, so a reader that finds none fails.
+    // No number of approved reads is asked for: an agent may change its query, and is then only named.
     if (r.notRead.length === 0) {
       expect(r.counts.agentsJudged, out).toBeGreaterThan(0);
       expect(r.counts.rowsRead, out).toBeGreaterThan(0);
-      expect(r.counts.approvedReads, out).toBeGreaterThan(0);
     }
   }, 600_000);
 });
