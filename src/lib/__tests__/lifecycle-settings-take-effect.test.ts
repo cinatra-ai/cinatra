@@ -32,7 +32,9 @@
  *     the model bridge applies to that step today, read by its own reader
  *     `readTrustedOptionalModelStep` (packages/agents/src/agent-run-serde.ts,
  *     cinatra#6459) from the flow. Optional model steps get Cinatra's
- *     marked reads and all built-in kinds. Other steps get the default offer.
+ *     marked reads and the web search; the skill readers pass every policy, and
+ *     without the provider container a skill arrives as instruction text. Other
+ *     steps get the default offer.
  *     No flow list decides an offer. An unreadable source is a finding.
  *     The assigned skills come from rows at all five scopes, selected by the
  *     run's chain (`resolveEffectiveAssignedSkills`), ranked into the injected
@@ -548,13 +550,12 @@ async function modelPolicy(source: string, stepId: string, served: Served) {
   const { readTrustedOptionalModelStep } = await import("../../../packages/agents/src/agent-run-serde");
   if (!readTrustedOptionalModelStep(source, stepId)) return { kind: "undeclared" } as const;
   const { isMarkedReadOnly } = await import("../../../packages/mcp-server/src/delegated-chat-tool-policy");
-  const { withoutBuiltinToolNames } = await import("../../../packages/llm/src/index");
+  const { READ_ONLY_STEP_BUILTIN_TOOLS, withoutBuiltinToolNames } = await import("../../../packages/llm/src/index");
   const reads = Object.entries(registrations)
     .filter(([name, config]) => served(name) && isMarkedReadOnly(config))
     .map(([name]) => name);
   const tools = withoutBuiltinToolNames(reads);
-  const builtinTools = ["shell", "container_skills", "web_search", "sandbox_execution"] as const;
-  return { kind: "declared", tools, builtinTools, ownServer: (server: LlmMcpServerTool) => server === own } as const;
+  return { kind: "declared", tools, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS, ownServer: (server: LlmMcpServerTool) => server === own } as const;
 }
 
 type SkillReader = { execute: (action: { commands: string[] }) => Promise<Array<{ stdout: string }>> };
@@ -774,9 +775,12 @@ async function skillFindings(
         expect(tools.filter((t) => t.type === "mcp")).toEqual(provider === "gemini" ? [] : servers);
         const kinds = tools.map((t) => t.type);
         expect(kinds).toContain("web_search");
-        expect(kinds).toContain("sandbox_execution");
+        // What runs code or touches files stays out of an optional step, and the step is not told that it has it.
+        const optional = policy.kind === "declared";
+        expect(kinds.includes("sandbox_execution")).toBe(!optional);
+        expect((call.system ?? "").includes("sandbox_execute")).toBe(!optional);
         if (provider === "openai") expect(kinds).toContain("shell");
-        if (provider === "anthropic") expect(kinds).toContain("container_skills");
+        expect(kinds.includes("container_skills")).toBe(!optional && way === "provider container");
       }
       const lost: string[] = [];
       for (const id of setting.expected) {

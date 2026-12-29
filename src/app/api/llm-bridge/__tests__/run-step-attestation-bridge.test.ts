@@ -146,6 +146,7 @@ vi.mock("@cinatra-ai/llm", () => ({
   buildLlmMcpServerToolForAgentRun: buildLlmMcpServerToolForAgentRunMock,
   buildLlmMcpServerTool: buildLlmMcpServerToolMock,
   createLocalSkillShellTool: vi.fn(() => null),
+  READ_ONLY_STEP_BUILTIN_TOOLS: ["web_search"],
   openAiModelSupportsShell: (modelId: string) =>
     modelId !== "gpt-5" && modelId !== "gpt-5-mini",
   PreferredProviderUnavailableError: class extends Error {},
@@ -840,9 +841,9 @@ describe("the model bridge uses optional step membership for tool offers (cinatr
     expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
   });
 
-  const builtinTools = ["shell", "container_skills", "web_search", "sandbox_execution"];
+  const builtinTools = ["web_search"];
   // red-first-expect: expected 403 to be 200
-  it("an optional model step gets the served reads once for both the policy and the server, plus all built-ins", async () => {
+  it("an optional model step gets the served reads once for both the policy and the server, plus the web search", async () => {
     const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
     readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
     readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: modelStepSource(true) });

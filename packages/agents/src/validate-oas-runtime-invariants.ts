@@ -725,7 +725,7 @@ function scanForToolboxIdsInSource(
 // validated with the flow. Names are checked for their form only; which names
 // the application serves is decided where the tools are served. Since
 // cinatra#6459 the run ignores this list for offers and call preparation.
-// Optional model steps get only marked reads and built-ins. The publish
+// Optional model steps get only marked reads and the web search. The publish
 // decision still reads the list to bind an action to its step.
 // ---------------------------------------------------------------------------
 

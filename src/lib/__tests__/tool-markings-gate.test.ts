@@ -39,7 +39,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 
-import { BUILTIN_TOOL_MODEL_FACING_NAMES, restrictStepToolOffers, withoutBuiltinToolNames } from "../../../packages/llm/src/index";
+import { BUILTIN_TOOL_MODEL_FACING_NAMES, READ_ONLY_STEP_BUILTIN_TOOLS, restrictStepToolOffers, withoutBuiltinToolNames } from "../../../packages/llm/src/index";
 import { CONDITIONS } from "./helpers/served-connector-tool-statements";
 
 // The boot loader's two lifecycle reads answer "every bundled record is live", as in the
@@ -318,13 +318,13 @@ describe("every MCP tool registration declares the five markings (cinatra#6423)"
         expect([...recorded.keys()], left).toContain(left);
         expect(offered).not.toContain(left);
       }
-      // With this offer every built-in reaches the step beside Cinatra's own server, the container of the skills included.
+      // With this offer the skill reader and the web search stay beside Cinatra's own server; what runs code or touches files goes.
       const own = { type: "mcp", serverLabel: "cinatra", serverUrl: "https://cinatra.example.invalid/api/mcp", allowedTools: [...recorded.keys()] };
       const builtins = (["shell", "container_skills", "web_search", "sandbox_execution"] as const).map((type) => ({ type, skills: [] }));
       const kept = restrictStepToolOffers([...builtins, own] as never, {
-        kind: "declared", tools: offered, builtinTools: builtins.map(({ type }) => type), ownServer: (server) => server === (own as never),
+        kind: "declared", tools: offered, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS, ownServer: (server) => server === (own as never),
       });
-      expect(kept).toEqual([...builtins, { ...own, allowedTools: own.allowedTools.filter((name) => offered.includes(name)) }]);
+      expect(kept).toEqual([builtins[0], builtins[2], { ...own, allowedTools: own.allowedTools.filter((name) => offered.includes(name)) }]);
     } finally {
       removeExtensionMcpToolsForPackage(pack);
     }

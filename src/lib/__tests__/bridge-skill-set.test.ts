@@ -185,6 +185,7 @@ vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   resolveConfiguredLlmRuntime: async () => ({ provider: "openai" }),
   resolveProviderAdapter: async () => { throw new Error("no provider here"); },
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
+  READ_ONLY_STEP_BUILTIN_TOOLS: (await vi.importActual<typeof import("../../../packages/llm/src/index")>("../../../packages/llm/src/index")).READ_ONLY_STEP_BUILTIN_TOOLS,
 }));
 
 import { injectedSkillMembers, type ResolvedInjectedSkillSet } from "@cinatra-ai/skills/injection";

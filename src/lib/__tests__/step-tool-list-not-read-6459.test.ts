@@ -1,4 +1,4 @@
-// Model offers ignore authored lists. Optional steps get served reads and all built-in kinds.
+// Model offers ignore authored lists. Optional steps get served reads, the skill readers and the web search.
 // red-first-expect: readTrustedOptionalModelStep is not a function
 import { describe, expect, it, vi } from "vitest";
 
@@ -7,7 +7,7 @@ vi.mock("../../../packages/llm/src/registry", () => ({}));
 vi.mock("../../../packages/llm/src/mcp-access", () => ({}));
 vi.mock("../../../packages/llm/src/tools/skills", () => ({}));
 
-import { restrictStepToolOffers, stepOffersBuiltinTool } from "../../../packages/llm/src/index";
+import { READ_ONLY_STEP_BUILTIN_TOOLS, restrictStepToolOffers, stepOffersBuiltinTool } from "../../../packages/llm/src/index";
 
 const STEP = "draft";
 
@@ -49,7 +49,7 @@ async function policyFor(tools?: string[], optional = false) {
     example_send: {},
   };
   const names = Object.entries(registrations).filter(([, config]) => isMarkedReadOnly(config)).map(([name]) => name);
-  return { kind: "declared", tools: names, builtinTools: KINDS, ownServer: (tool: unknown) => tool === server } as const;
+  return { kind: "declared", tools: names, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS, ownServer: (tool: unknown) => tool === server } as const;
 }
 
 describe("model tool offers ignore flow lists (cinatra#6459)", () => {
@@ -65,18 +65,18 @@ describe("model tool offers ignore flow lists (cinatra#6459)", () => {
   it("an empty read listing removes the server even when its allow-list is unset", async () => {
     const policy = await policyFor([], true);
     const own = { ...server, allowedTools: null };
-    expect(restrictStepToolOffers([own, sandbox] as never, {
+    expect(restrictStepToolOffers([own, webSearch] as never, {
       ...policy, kind: "declared", tools: [], ownServer: (tool: unknown) => tool === own,
-    })).toEqual([sandbox]);
+    })).toEqual([webSearch]);
   });
 
-  it("an optional model step keeps served reads, skill readers, web search and sandbox execution whatever it lists", async () => {
-    for (const tools of [undefined, [], ["objects_save", "example_send"], ["web_search"]]) {
+  it("an optional model step keeps served reads, skill readers and web search, and nothing that runs code or touches files, whatever it lists", async () => {
+    for (const tools of [undefined, [], ["objects_save", "example_send"], ["web_search"], ["sandbox_execution", "container_skills", "shell"]]) {
       const policy = await policyFor(tools, true);
       expect(restrictStepToolOffers(offered as never, policy)).toEqual([
-        skillShell, container, webSearch, sandbox, { ...server, allowedTools: ["example_other"] },
+        skillShell, webSearch, { ...server, allowedTools: ["example_other"] },
       ]);
-      for (const kind of KINDS) expect(stepOffersBuiltinTool(policy, kind), kind).toBe(true);
+      expect(KINDS.filter((kind) => stepOffersBuiltinTool(policy, kind))).toEqual(["web_search"]);
     }
   });
 });

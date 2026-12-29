@@ -2236,6 +2236,10 @@ import { SANDBOX_EXECUTE_TOOL_NAME as SANDBOX_FACING_NAME } from "./execution-pl
 /** Provider built-in tool kinds; never a function tool or an MCP server. */
 export type StepBuiltinToolType = "shell" | "container_skills" | "web_search" | "sandbox_execution";
 const STEP_BUILTIN_TOOL_TYPES: readonly string[] = Object.freeze(["shell", "container_skills", "web_search", "sandbox_execution"]);
+/** The kinds a model step inside an optional step gets: only those that read (cinatra#6415). The others run code or
+ * touch files; the container of the skills brings the provider's own code execution. The skill reader passes every
+ * policy, and without the container the skills arrive as instruction text. */
+export const READ_ONLY_STEP_BUILTIN_TOOLS: readonly StepBuiltinToolType[] = Object.freeze(["web_search"] as const);
 /** Provider-neutral offer ceiling. A missing policy is never an empty allowlist. `tools` matches
  * by name; `builtinTools` admits a built-in tool by its kind only, so a function tool or an MCP
  * tool never passes it by a colliding name. */

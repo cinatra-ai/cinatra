@@ -2,7 +2,8 @@
  * cinatra#6956: a person switches execution off for an agent on the agent's settings page, and the
  * page says the agent never gets a sandbox. A run of that agent is then offered none, on each road
  * the bridge takes to a model step that can be offered one: the configured provider and the
- * provider a step pins. An agent that is switched on, or that has no setting, is offered it.
+ * provider a step pins. An agent that is switched on, or that has no setting, is offered it, except
+ * in a model step inside an optional step, which only reads.
  *
  * Real: the page's save action, the agent store's write and read of the row, the bridge route, the
  * sandbox session, the model orchestration and its injection. Doubles: the database handle under
@@ -40,7 +41,7 @@ function optionalFlow() {
 type Row = Record<string, unknown>;
 const { rows, offers, runFor } = vi.hoisted(() => ({
   rows: [] as Row[],
-  offers: [] as { provider: string; tools: { type?: string }[] }[],
+  offers: [] as { provider: string; tools: { type?: string }[]; system: string }[],
   runFor: { templateId: "", source: "" },
 }));
 
@@ -129,8 +130,8 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
     createAdapter: async () => ({
       provider: providerId,
       defaultModel: "m",
-      generate: async (input: { tools?: { type?: string }[] }) => {
-        offers.push({ provider: providerId, tools: input.tools ?? [] });
+      generate: async (input: { tools?: { type?: string }[]; system?: string }) => {
+        offers.push({ provider: providerId, tools: input.tools ?? [], system: input.system ?? "" });
         return { text: "ok", artifacts: [] };
       },
       stream: vi.fn(),
@@ -197,7 +198,10 @@ async function modelStep(road: Record<string, unknown>): Promise<{ provider: str
   }));
   expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { output: "ok" } });
   expect(offers).toHaveLength(1);
-  return { provider: offers[0]!.provider, sandbox: offers[0]!.tools.some((t) => t.type === "sandbox_execution") };
+  const sandbox = offers[0]!.tools.some((t) => t.type === "sandbox_execution");
+  // The step is told that it has the sandbox exactly when it is offered it.
+  expect(offers[0]!.system.includes("sandbox_execute")).toBe(sandbox);
+  return { provider: offers[0]!.provider, sandbox };
 }
 
 /** Each road to a model step that can be offered the sandbox, and whether the step was offered it. */
@@ -210,12 +214,10 @@ async function offeredOnEachRoad(): Promise<Record<string, boolean>> {
 
 describe("execution switched off on the agent's settings page (cinatra#6956)", () => {
   // red-first-expect: No "readTrustedOptionalModelStep" export is defined
-  it("an optional model step gets the sandbox on each road until execution is switched off", async () => {
+  it("an optional model step is offered no sandbox and is not told that it has one, on each road, also with execution switched on", async () => {
     runFor.source = optionalFlow();
     expect(readTrustedOptionalModelStep(runFor.source, STEP)).toBe(true);
     expect(await save(AGENT.packageName, "on")).toEqual({ ok: true });
-    expect(await offeredOnEachRoad()).toEqual({ "the configured provider": true, "the provider the step pins": true });
-    expect(await save(AGENT.packageName, "off")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": false, "the provider the step pins": false });
   });
 

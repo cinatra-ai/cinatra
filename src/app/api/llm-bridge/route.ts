@@ -15,6 +15,7 @@ import {
   resolveConfiguredLlmRuntime,
   resolveImplicitGlobalProviderOrder,
   resolveProviderAdapter,
+  READ_ONLY_STEP_BUILTIN_TOOLS,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
   readPinnedSkillRevision,
@@ -1287,7 +1288,7 @@ function toPersonalDelta(
  * verified executing source is still current: a run re-dispatched since the
  * entry check is refused, and any failure of that read (a refusal, a store
  * error) answers the entry check's fixed 403 `run_source_mismatch`, never its
- * text. Optional model steps get Cinatra's marked reads and built-ins.
+ * text. Optional model steps get Cinatra's marked reads and the web search.
  * Media calls only verify the source. A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
  * not restricted here.
@@ -1320,7 +1321,7 @@ async function readRunPolicyBeforeProvider(
       .catch(() => []);
     // Only the delegated server uses the run's registration plan.
     stepToolPolicy = {
-      kind: "declared", tools, builtinTools: ["shell", "container_skills", "web_search", "sandbox_execution"],
+      kind: "declared", tools, builtinTools: READ_ONLY_STEP_BUILTIN_TOOLS,
       ownServer: (server) => ownServers.has(server),
     };
   }
@@ -2323,7 +2324,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // just before the provider is reached (readRunPolicyBeforeProvider; the
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
-    // inside an optional step, which gets built-ins and Cinatra's marked reads.
+    // inside an optional step, which gets Cinatra's marked reads and the web search.
     const ownServers = new WeakSet<LlmMcpServerTool>();
     const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation, ownServers);
     if (policyRead.refused) return policyRead.refused;
