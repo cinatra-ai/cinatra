@@ -15,7 +15,10 @@ executing node ids and the #907 re-anchor grammar must not drift.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -34,7 +37,10 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 def _hand_authored() -> Dict[str, Any]:
     with open(FIXTURES / "hand_authored_context_subflow.json") as fh:
-        return json.load(fh)
+        hand = json.load(fh)
+    # The mark of a made-up flow (cinatra#4853) is the file's, not the template's.
+    assert hand["subflow"].pop("metadata") == {"madeUpFlow": True}
+    return hand
 
 
 def _cref(value: Any) -> Any:
@@ -1023,45 +1029,69 @@ def test_composed_slim_doc_deserializes_with_real_pyagentspec() -> None:
 #
 # /api/context-finalize refuses with 422 allocation_token_required: "finalize
 # requires the allocationToken /api/context-resolve returned for this gate".
-# The pinned first-party packs carry author-placed context subflows (a marker
-# FlowNode plus its hand-copied subflow) written before the token existed, so
-# their resolve step declares no allocationToken output and their finalize
-# bodies send none. The loader fills exactly that plumbing from the template
-# at load time; a definition that already carries the token is untouched.
-# The fixture is a verbatim copy of blog-draft-writer-agent's own subflow and
-# marker at its pinned lock sha.
+# Installed packs may carry author-placed context subflows (a marker FlowNode
+# plus its hand-copied subflow) written before the token existed, so their
+# resolve step declares no allocationToken output and their finalize bodies
+# send none. The loader fills exactly that plumbing from the template at load
+# time; a definition that already carries the token is untouched.
+# That older shape is made here from the hand-authored fixture: another slot
+# name, no token plumbing, and `selectedRefs` where the autonomous finalize
+# now takes `plannedRefs`.
 # ---------------------------------------------------------------------------
 
 _TOKEN = "allocationToken"
-_PINNED_SLOT = "draftContext"
-_PINNED_SUBFLOW = "context-draftContext-subflow"
-_RESOLVE = "ctx-draftContext-resolve_context"
-_FINALIZE_INTERACTIVE = "ctx-draftContext-finalize_interactive"
-_FINALIZE_AUTONOMOUS = "ctx-draftContext-finalize_autonomous"
+_LEGACY_SLOT = "notesContext"
+_LEGACY_SUBFLOW = "context-notesContext-subflow"
+_RESOLVE = "ctx-notesContext-resolve_context"
+_FINALIZE_INTERACTIVE = "ctx-notesContext-finalize_interactive"
+_FINALIZE_AUTONOMOUS = "ctx-notesContext-finalize_autonomous"
 
 
-def _pinned() -> Dict[str, Any]:
-    with open(FIXTURES / "pinned_blog_draft_writer_context_subflow.json") as fh:
-        return json.load(fh)
-
-
-def _pinned_leaf_doc() -> Dict[str, Any]:
-    """The pinned blog-draft-writer shape: a root declaring draftContext and
-    carrying the author-placed marker plus its token-less subflow."""
-    pinned = _pinned()
-    doc = _slim_spec(
-        [_slot(_PINNED_SLOT)], package_name="@cinatra-ai/blog-draft-writer-agent"
+def _legacy() -> Dict[str, Any]:
+    """The marker and subflow as an author copied them before the token."""
+    legacy = json.loads(
+        json.dumps(_hand_authored()).replace("ideaContext", _LEGACY_SLOT)
     )
+    subflow = legacy["subflow"]
+    _strip_token_plumbing(subflow)
+    rc = subflow["$referenced_components"]
+    rc[_RESOLVE]["outputs"] = [
+        o for o in rc[_RESOLVE]["outputs"] if o["title"] != "plannedRefs"
+    ]
+    autonomous = rc[_FINALIZE_AUTONOMOUS]
+    autonomous["data"]["userResponse"] = autonomous["data"]["userResponse"].replace(
+        "plannedRefs", "selectedRefs"
+    )
+    for port in autonomous["inputs"]:
+        if port["title"] == "plannedRefs":
+            port["title"] = "selectedRefs"
+    for edge in subflow["data_flow_connections"]:
+        if edge["source_output"] == "plannedRefs":
+            edge["source_output"] = (
+                "candidates"
+                if edge["destination_input"] == "candidates"
+                else "selectedRefs"
+            )
+        if edge["destination_input"] == "plannedRefs":
+            edge["destination_input"] = "selectedRefs"
+    return legacy
+
+
+def _legacy_leaf_doc() -> Dict[str, Any]:
+    """The leaf shape: a root declaring the slot and carrying the
+    author-placed marker plus its token-less subflow."""
+    legacy = _legacy()
+    doc = _slim_spec([_slot(_LEGACY_SLOT)])
     refs = doc["$referenced_components"]
-    refs[_PINNED_SUBFLOW] = copy.deepcopy(pinned["subflow"])
-    refs["context_draftContext"] = copy.deepcopy(pinned["marker"])
-    doc["nodes"].append({"$component_ref": "context_draftContext"})
+    refs[_LEGACY_SUBFLOW] = copy.deepcopy(legacy["subflow"])
+    refs["context_notesContext"] = copy.deepcopy(legacy["marker"])
+    doc["nodes"].append({"$component_ref": "context_notesContext"})
     return doc
 
 
 def _template_token_parts() -> Dict[str, Any]:
-    """The template's own token plumbing, rendered for the pinned slot."""
-    tmpl = build_context_subflow(_PINNED_SLOT)
+    """The template's own token plumbing, rendered for the legacy slot."""
+    tmpl = build_context_subflow(_LEGACY_SLOT)
     rc = tmpl["$referenced_components"]
     return {
         "output": next(o for o in rc[_RESOLVE]["outputs"] if o["title"] == _TOKEN),
@@ -1129,27 +1159,28 @@ def _assert_token_plumbing(
         ]
 
 
-def test_3685_pinned_fixture_is_the_token_less_legacy_shape() -> None:
-    pinned = _pinned()
-    assert pinned["marker"]["metadata"]["cinatra"]["purpose"] == (
-        "author-placed-context-resolution-for-draftContext"
+def test_3685_legacy_fixture_is_the_token_less_shape() -> None:
+    legacy = _legacy()
+    assert legacy["marker"]["metadata"]["cinatra"]["purpose"] == (
+        "author-placed-context-resolution-for-notesContext"
     )
-    assert pinned["marker"]["subflow"] == {"$component_ref": _PINNED_SUBFLOW}
-    assert _TOKEN not in json.dumps(pinned)
+    assert legacy["marker"]["subflow"] == {"$component_ref": _LEGACY_SUBFLOW}
+    assert _TOKEN not in json.dumps(legacy)
+    assert "plannedRefs" not in json.dumps(legacy)
 
 
-def test_3685_pinned_leaf_subflow_gets_the_allocation_token_filled() -> None:
-    doc = _pinned_leaf_doc()
+def test_3685_legacy_leaf_subflow_gets_the_allocation_token_filled() -> None:
+    doc = _legacy_leaf_doc()
     before = copy.deepcopy(doc)
     out, report = inject_context_subflows(doc, "t")
 
     assert out is not doc
     assert doc == before  # the input is never mutated
-    subflow = out["$referenced_components"][_PINNED_SUBFLOW]
+    subflow = out["$referenced_components"][_LEGACY_SUBFLOW]
     _assert_token_plumbing(subflow)
     assert report == [
         {
-            "slot": _PINNED_SLOT,
+            "slot": _LEGACY_SLOT,
             "definition": "slim-agent-flow",
             "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
             "filled": [_TOKEN],
@@ -1162,59 +1193,59 @@ def test_3685_pinned_leaf_subflow_gets_the_allocation_token_filled() -> None:
     assert out["nodes"] == before["nodes"]
     # Nothing else of the author-placed subflow moves.
     stripped = copy.deepcopy(out)
-    _strip_token_plumbing(stripped["$referenced_components"][_PINNED_SUBFLOW])
+    _strip_token_plumbing(stripped["$referenced_components"][_LEGACY_SUBFLOW])
     assert stripped == before
 
 
 def test_3685_compiled_orchestrator_nested_subflow_gets_the_token_filled() -> None:
-    """blog-pipeline shape: the root declares no contextSlots; the marker and
+    """The orchestrator shape: the root declares no contextSlots; the marker and
     its prefixed subflow sit in a nested definition that declares none."""
-    pinned = _pinned()
-    prefix = "blog-draft-writer-agent__"
-    nested_subflow = copy.deepcopy(pinned["subflow"])
-    nested_subflow["id"] = prefix + _PINNED_SUBFLOW
-    marker = copy.deepcopy(pinned["marker"])
-    marker["id"] = prefix + "context_draftContext"
-    marker["subflow"] = {"$component_ref": prefix + _PINNED_SUBFLOW}
+    legacy = _legacy()
+    prefix = "text-maker-agent__"
+    nested_subflow = copy.deepcopy(legacy["subflow"])
+    nested_subflow["id"] = prefix + _LEGACY_SUBFLOW
+    marker = copy.deepcopy(legacy["marker"])
+    marker["id"] = prefix + "context_notesContext"
+    marker["subflow"] = {"$component_ref": prefix + _LEGACY_SUBFLOW}
     nested = {
         "agentspec_version": "26.1.0",
         "component_type": "Flow",
-        "id": "blog-draft-writer-agent-subflow",
-        "name": "Blog draft writer",
-        "start_node": {"$component_ref": prefix + "context_draftContext"},
-        "nodes": [{"$component_ref": prefix + "context_draftContext"}],
+        "id": "text-maker-agent-subflow",
+        "name": "Text maker",
+        "start_node": {"$component_ref": prefix + "context_notesContext"},
+        "nodes": [{"$component_ref": prefix + "context_notesContext"}],
         "control_flow_connections": [],
         "data_flow_connections": [],
         "$referenced_components": {
-            prefix + _PINNED_SUBFLOW: nested_subflow,
-            prefix + "context_draftContext": marker,
+            prefix + _LEGACY_SUBFLOW: nested_subflow,
+            prefix + "context_notesContext": marker,
         },
     }
-    root = _slim_spec([], consumer_inputs=[], package_name="@cinatra-ai/blog-pipeline-agent")
+    root = _slim_spec([], consumer_inputs=[], package_name="@cinatra-ai/slim-orchestrator")
     root["metadata"]["cinatra"].pop("contextSlots")
-    root["$referenced_components"]["blog-draft-writer-agent-subflow"] = nested
+    root["$referenced_components"]["text-maker-agent-subflow"] = nested
     before = copy.deepcopy(root)
 
     out, report = inject_context_subflows(root, "t")
 
     assert out is not root and root == before
-    filled = out["$referenced_components"]["blog-draft-writer-agent-subflow"][
+    filled = out["$referenced_components"]["text-maker-agent-subflow"][
         "$referenced_components"
-    ][prefix + _PINNED_SUBFLOW]
+    ][prefix + _LEGACY_SUBFLOW]
     _assert_token_plumbing(filled)
     assert report == [
         {
-            "slot": _PINNED_SLOT,
-            "definition": "blog-draft-writer-agent-subflow",
+            "slot": _LEGACY_SLOT,
+            "definition": "text-maker-agent-subflow",
             "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
             "filled": [_TOKEN],
         }
     ]
     stripped = copy.deepcopy(out)
     _strip_token_plumbing(
-        stripped["$referenced_components"]["blog-draft-writer-agent-subflow"][
+        stripped["$referenced_components"]["text-maker-agent-subflow"][
             "$referenced_components"
-        ][prefix + _PINNED_SUBFLOW]
+        ][prefix + _LEGACY_SUBFLOW]
     )
     assert stripped == before
 
@@ -1222,28 +1253,28 @@ def test_3685_compiled_orchestrator_nested_subflow_gets_the_token_filled() -> No
 def test_3685_mount_sends_the_filled_token_to_load_json(
     monkeypatch, tmp_path: Path
 ) -> None:
-    doc = _pinned_leaf_doc()
+    doc = _legacy_leaf_doc()
     raw, fake_loader, mounted = _mount(monkeypatch, tmp_path, doc)
 
     assert len(fake_loader.loaded) == 1
     loaded = json.loads(fake_loader.loaded[0])
-    rc = loaded["$referenced_components"][_PINNED_SUBFLOW]["$referenced_components"]
+    rc = loaded["$referenced_components"][_LEGACY_SUBFLOW]["$referenced_components"]
     assert _TOKEN in [o["title"] for o in rc[_RESOLVE]["outputs"]]
     for finalize in (_FINALIZE_INTERACTIVE, _FINALIZE_AUTONOMOUS):
         assert rc[finalize]["data"][_TOKEN] == "{{ allocationToken }}"
         assert "{{CINATRA_BASE_URL}}" not in rc[finalize]["url"]
     assert mounted.composed_oas is not None
-    assert [r["slot"] for r in mounted.context_injection] == [_PINNED_SLOT]
+    assert [r["slot"] for r in mounted.context_injection] == [_LEGACY_SLOT]
     assert getattr(mounted.server.agent, "_cinatra_context_injection", None) == {
         "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
-        "slots": [_PINNED_SLOT],
+        "slots": [_LEGACY_SLOT],
     }
 
 
 def test_3685_partial_plumbing_only_the_missing_pieces_are_added() -> None:
     parts = _template_token_parts()
-    doc = _pinned_leaf_doc()
-    subflow = doc["$referenced_components"][_PINNED_SUBFLOW]
+    doc = _legacy_leaf_doc()
+    subflow = doc["$referenced_components"][_LEGACY_SUBFLOW]
     rc = subflow["$referenced_components"]
     rc[_RESOLVE]["outputs"].append(copy.deepcopy(parts["output"]))
     rc[_FINALIZE_INTERACTIVE]["data"][_TOKEN] = parts["value"]
@@ -1256,15 +1287,15 @@ def test_3685_partial_plumbing_only_the_missing_pieces_are_added() -> None:
     out, report = inject_context_subflows(doc, "t")
 
     assert out is not doc and doc == before
-    out_subflow = out["$referenced_components"][_PINNED_SUBFLOW]
+    out_subflow = out["$referenced_components"][_LEGACY_SUBFLOW]
     _assert_token_plumbing(out_subflow, filled=(_FINALIZE_AUTONOMOUS,))
     out_rc = out_subflow["$referenced_components"]
-    before_rc = before["$referenced_components"][_PINNED_SUBFLOW][
+    before_rc = before["$referenced_components"][_LEGACY_SUBFLOW][
         "$referenced_components"
     ]
     assert out_rc[_RESOLVE] == before_rc[_RESOLVE]
     assert out_rc[_FINALIZE_INTERACTIVE] == before_rc[_FINALIZE_INTERACTIVE]
-    before_edges = before["$referenced_components"][_PINNED_SUBFLOW][
+    before_edges = before["$referenced_components"][_LEGACY_SUBFLOW][
         "data_flow_connections"
     ]
     out_edges = out_subflow["data_flow_connections"]
@@ -1279,7 +1310,7 @@ def test_3685_partial_plumbing_only_the_missing_pieces_are_added() -> None:
     assert added_name.endswith(f"_to_{_FINALIZE_AUTONOMOUS}")
     added = {k: v for k, v in out_edges[-1].items() if k != "name"}
     assert added == {k: v for k, v in parts["edges"][1].items() if k != "name"}
-    assert [r["slot"] for r in report] == [_PINNED_SLOT]
+    assert [r["slot"] for r in report] == [_LEGACY_SLOT]
 
 
 def test_3685_definition_already_carrying_the_token_is_untouched() -> None:
@@ -1298,7 +1329,7 @@ def test_3685_definition_already_carrying_the_token_is_untouched() -> None:
 
 
 def test_3685_second_pass_over_a_filled_document_is_a_noop() -> None:
-    once, report = inject_context_subflows(_pinned_leaf_doc(), "t")
+    once, report = inject_context_subflows(_legacy_leaf_doc(), "t")
     assert report
     twice, report2 = inject_context_subflows(once, "t")
     assert twice is once
@@ -1306,25 +1337,25 @@ def test_3685_second_pass_over_a_filled_document_is_a_noop() -> None:
 
 
 def test_3685_marker_less_declaration_still_gets_the_full_template() -> None:
-    doc = _slim_spec([_slot(_PINNED_SLOT)])
+    doc = _slim_spec([_slot(_LEGACY_SLOT)])
     composed, report = inject_context_subflows(doc, "t")
     assert report == [
         {
-            "slot": _PINNED_SLOT,
+            "slot": _LEGACY_SLOT,
             "definition": "slim-agent-flow",
             "packageName": "@cinatra-ai/slim-agent",
             "templateVersion": CONTEXT_SUBFLOW_TEMPLATE_VERSION,
         }
     ]
-    assert composed["$referenced_components"][_PINNED_SUBFLOW] == (
-        build_context_subflow(_PINNED_SLOT)
+    assert composed["$referenced_components"][_LEGACY_SUBFLOW] == (
+        build_context_subflow(_LEGACY_SLOT)
     )
 
 
 def test_3685_context_api_nodes_without_a_marker_are_untouched() -> None:
     """The context-selection-agent shape (trimmed): its own resolve and
     finalize ApiNodes, no marker, an empty declaration."""
-    doc = copy.deepcopy(_pinned()["subflow"])
+    doc = copy.deepcopy(_legacy()["subflow"])
     doc["id"] = "context-agent-flow"
     doc["metadata"] = {
         "cinatra": {
@@ -1336,3 +1367,167 @@ def test_3685_context_api_nodes_without_a_marker_are_untouched() -> None:
     out, report = inject_context_subflows(doc, "t")
     assert out is doc and report == []
     assert json.dumps(out) == text
+
+
+# ---------------------------------------------------------------------------
+# cinatra#6457 - a person's choice arrives through a step the author placed.
+#
+# The marker keeps the loader from adding a step of its own, so the placed step
+# must do the whole work: the run stops at its gate, and what the person picks
+# there reaches the step behind it. The real loader mounts the flow and the real
+# runtime runs it against a small HTTP server that stands for the application.
+# ---------------------------------------------------------------------------
+
+_PLACED_SLOT = "ideaContext"
+_PLACED_STEP = f"context_{_PLACED_SLOT}"
+_PLACED_GATE = f"ctx-{_PLACED_SLOT}-context_select_gate"
+_PICKED = {"artifactId": "picked-artifact", "representationRevisionId": "r1", "digest": "d1"}
+_OTHER = {"artifactId": "other-artifact", "representationRevisionId": "r2", "digest": "d2"}
+
+
+def _ref(cid: str) -> Dict[str, str]:
+    return {"$component_ref": cid}
+
+
+def _control(a: str, b: str) -> Dict[str, Any]:
+    return {"component_type": "ControlFlowEdge", "name": f"{a}_to_{b}", "from_node": _ref(a), "to_node": _ref(b)}
+
+
+def _data(a: str, out: str, b: str, into: str) -> Dict[str, Any]:
+    return {"component_type": "DataFlowEdge", "name": f"{a}_{out}_to_{b}_{into}", "source_node": _ref(a),
+            "source_output": out, "destination_node": _ref(b), "destination_input": into}
+
+
+def _placed_flow() -> Dict[str, Any]:
+    """start -> prepare -> the placed context step -> work -> end."""
+    doc = _slim_spec([_slot(_PLACED_SLOT)])
+    hand = _hand_authored()
+    refs = doc["$referenced_components"]
+    subflow = hand["subflow"]
+    refs[subflow["id"]] = subflow
+    refs[_PLACED_STEP] = {**hand["marker"], "inputs": subflow["inputs"], "outputs": subflow["outputs"]}
+    refs["prepare"] = {
+        "component_type": "ApiNode", "id": "prepare", "name": "Prepare",
+        "url": "{{CINATRA_BASE_URL}}/api/llm-bridge", "http_method": "POST",
+        "data": {"user": "prepare: {{ brief }}"},
+        "inputs": [{"title": "brief", "type": "string"}],
+        "outputs": [{"title": "prepared", "type": "string"}],
+    }
+    given = [{"title": t, "type": "string"} for t in ("brief", "parentRunId", "parentPackageName", "slotId")]
+    refs["start"]["inputs"] = given
+    doc["inputs"] = given
+    doc["nodes"] += [_ref("prepare"), _ref(_PLACED_STEP)]
+    doc["control_flow_connections"] = [
+        _control("start", "prepare"), _control("prepare", _PLACED_STEP), _control(_PLACED_STEP, "work"), _control("work", "end"),
+    ]
+    doc["data_flow_connections"] += [
+        _data("start", "brief", "prepare", "brief"),
+        *[_data("start", t, _PLACED_STEP, t) for t in ("parentRunId", "parentPackageName", "slotId")],
+        _data(_PLACED_STEP, "contextSlotBindings", "work", "contextSlotBindings"),
+    ]
+    return doc
+
+
+def _answer(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """What the application answers. The binding is made from the body the flow sent, as the real route does."""
+    if path == "/api/context-resolve":
+        return {"candidates": [_PICKED, _OTHER], "selectedRefs": [], "plannedRefs": [_PICKED, _OTHER], "slotMeta": _slot(_PLACED_SLOT),
+                "selectionMode": "interactive", "resolutionMode": "accumulate", "allocationToken": "token-1"}
+    if path == "/api/context-finalize":
+        answer = json.loads(body["userResponse"])
+        return {"contextSlotBindings": [{"slotId": body["slotId"], "refs": answer["selectedRefs"]}]}
+    return {"prepared": "ready", "result": "done"}
+
+
+@pytest.fixture
+def application(monkeypatch):
+    calls: List[Any] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 - the name http.server calls
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body))
+            raw = json.dumps(_answer(self.path, body)).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("localhost", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base_url = f"http://localhost:{server.server_port}"
+    monkeypatch.setenv("CINATRA_BASE_URL", base_url)
+    yield base_url, calls
+    server.shutdown()
+    server.server_close()
+
+
+# red-first-pin: test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it
+def test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_it(
+    application, monkeypatch, tmp_path
+):
+    pytest.importorskip("wayflowcore")
+    import agent_loader as al
+    from wayflowcore.agentserver.server import A2AServer  # type: ignore
+    from wayflowcore.agentspec import AgentSpecLoader  # type: ignore
+    from wayflowcore.executors.executionstatus import (  # type: ignore
+        FinishedStatus,
+        UserMessageRequestStatus,
+    )
+
+    # The loader's own start-up patch, undone after the test: a flow whose only pause is inside a step mounts.
+    monkeypatch.setattr(
+        A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
+    )
+    al._patch_serve_agent_flow_validation()
+    base_url, calls = application
+    raw = json.dumps(_placed_flow()).encode("utf-8")
+    oas = tmp_path / "oas.json"
+    oas.write_bytes(raw)
+    mounted = al._mount_one_sync(
+        AgentSpecLoader(), "vendor", "placed", oas, hashlib.sha256(raw).hexdigest(), base_url
+    )
+    conversation = mounted.server.agent.start_conversation(inputs={
+        "brief": "b", "parentRunId": "run-1", "parentPackageName": "@example/made-up-agent", "slotId": _PLACED_SLOT,
+    })
+
+    # The run gets past the first step, looks up the context once, and stops at the placed step's gate.
+    status = conversation.execute()
+    assert isinstance(status, UserMessageRequestStatus)
+    assert al._find_yielding_step_id(status, conversation) == _PLACED_GATE
+    assert [path for path, _ in calls] == ["/api/llm-bridge", "/api/context-resolve"]
+    assert calls[1][1]["parentRunId"] == "run-1"
+    assert calls[1][1]["slotId"] == _PLACED_SLOT
+    offered = [m.content for m in conversation.get_messages() if "candidates" in (m.content or "")]
+    assert len(offered) == 1
+    assert json.loads(offered[0])["candidates"] == [_PICKED, _OTHER]
+
+    # The person picks one of the two.
+    pick = json.dumps({"slotId": _PLACED_SLOT, "resolutionMode": "accumulate", "selectedRefs": [_PICKED]})
+    conversation.append_user_message(pick)
+    assert isinstance(conversation.execute(), FinishedStatus)
+    assert [path for path, _ in calls[2:]] == ["/api/context-finalize", "/api/llm-bridge"]
+    finalized, worked = (body for _, body in calls[2:])
+    assert finalized["userResponse"] == pick
+    assert finalized["allocationToken"] == "token-1"
+    assert finalized["selectionMode"] == "interactive"
+    assert _PICKED["artifactId"] in worked["user"]
+    assert _OTHER["artifactId"] not in worked["user"]
+
+
+def test_stored_context_flow_matches_mount() -> None:
+    """The flow the host's route test reads is what the loader mounts, apart from
+    the screen of the select step: the fixture names a made-up one."""
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "context_run_flow.json").read_text()
+    )
+    mounted, _ = inject_context_subflows(fixture["installed"], "composite")
+    step = mounted["$referenced_components"]["left"]["$referenced_components"][
+        "context-detail-subflow"
+    ]["$referenced_components"]["ctx-detail-context_select_gate"]
+    step["metadata"]["cinatra"]["renderer"] = "@example/picker:context-selector"
+    assert mounted == fixture["stored"]

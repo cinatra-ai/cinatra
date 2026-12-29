@@ -320,6 +320,7 @@ export type ConnectorReadinessRow = {
   slug: string;
   /** The connector's OWN readiness-probe result. */
   connected: boolean;
+  unknown?: true;
   /** Deep-link to the connector's setup surface, or null when unresolved. */
   settingsHref: string | null;
   /**
@@ -332,6 +333,7 @@ export type ConnectorReadinessRow = {
 
 /** A single unconfigured required connector the affected agent needs. */
 export type ConfigurationNeed = {
+  unknown?: true;
   packageName: string;
   /** Human-readable manifest displayName — the primary rendered label. */
   displayName: string;
@@ -408,6 +410,7 @@ export function summarizeConfigurationNeeds(input: {
       displayName: r.displayName,
       slug: r.slug,
       settingsHref: r.settingsHref,
+      ...(r.unknown && { unknown: r.unknown }),
     }))
     .sort((a, b) => a.packageName.localeCompare(b.packageName));
 

@@ -11,7 +11,7 @@ describe("requireExtensionAction — host-injected, fail-closed guard", () => {
   });
 
   it("fails CLOSED (throws) when the host has not wired a guard", async () => {
-    await expect(requireExtensionAction("@cinatra-ai/apify-connector", "manage")).rejects.toThrow(
+    await expect(requireExtensionAction("@example/page-crawler-connector", "manage")).rejects.toThrow(
       /wired the action guard/,
     );
   });
@@ -21,11 +21,11 @@ describe("requireExtensionAction — host-injected, fail-closed guard", () => {
     setExtensionActionGuard(async (packageId, mode) => {
       calls.push({ packageId, mode });
     });
-    await requireExtensionAction("@cinatra-ai/tailscale-connector", "manage");
-    await requireExtensionAction("@cinatra-ai/twenty-connector", "read");
+    await requireExtensionAction("@example/private-net-connector", "manage");
+    await requireExtensionAction("@example/contact-desk-connector", "read");
     expect(calls).toEqual([
-      { packageId: "@cinatra-ai/tailscale-connector", mode: "manage" },
-      { packageId: "@cinatra-ai/twenty-connector", mode: "read" },
+      { packageId: "@example/private-net-connector", mode: "manage" },
+      { packageId: "@example/contact-desk-connector", mode: "read" },
     ]);
   });
 
@@ -34,7 +34,7 @@ describe("requireExtensionAction — host-injected, fail-closed guard", () => {
     setExtensionActionGuard(async (_pkg, mode) => {
       modes.push(mode);
     });
-    await requireExtensionAction("@cinatra-ai/apify-connector");
+    await requireExtensionAction("@example/page-crawler-connector");
     expect(modes).toEqual(["manage"]);
   });
 
@@ -42,6 +42,6 @@ describe("requireExtensionAction — host-injected, fail-closed guard", () => {
     setExtensionActionGuard(async () => {
       throw new Error("DENIED");
     });
-    await expect(requireExtensionAction("@cinatra-ai/apify-connector", "manage")).rejects.toThrow("DENIED");
+    await expect(requireExtensionAction("@example/page-crawler-connector", "manage")).rejects.toThrow("DENIED");
   });
 });

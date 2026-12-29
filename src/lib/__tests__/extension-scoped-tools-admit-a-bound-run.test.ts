@@ -414,6 +414,7 @@ describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
     getObjectById.mockResolvedValue({
       id: "obj-1",
       type: TYPE,
+      version: 7,
       data: { items: [{ id: "i-1" }] },
       runId: RUN.id,
       orgId: RUN.orgId,
@@ -431,27 +432,27 @@ describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
     });
   }
 
-  it("answers an object of the run's own lineage with its id, type and data", async () => {
+  it("answers an object of the run's own lineage with its id, type, version and data", async () => {
     const outcome = await read({ objectId: "obj-1", objectType: TYPE });
     expect(outcome).toEqual({
       ok: true,
-      result: { objectId: "obj-1", type: TYPE, data: { items: [{ id: "i-1" }] } },
+      result: { objectId: "obj-1", type: TYPE, version: 7, data: { items: [{ id: "i-1" }] } },
     });
     // Read in the run's own organisation, under the run's actor; no request field names either.
     expect(getObjectById).toHaveBeenCalledWith("obj-1", { orgId: RUN.orgId }, ACTOR);
   });
 
   it("answers an object of an ancestor run", async () => {
-    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: "run-0", orgId: RUN.orgId });
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, version: 7, data: {}, runId: "run-0", orgId: RUN.orgId });
     readAgentRunById.mockImplementation(async (id: string) =>
       id === RUN.id ? { orgId: RUN.orgId, parentRunId: "run-0" } : { orgId: RUN.orgId, parentRunId: null },
     );
     const outcome = await read({ objectId: "obj-1" });
-    expect(outcome).toEqual({ ok: true, result: { objectId: "obj-1", type: TYPE, data: {} } });
+    expect(outcome).toEqual({ ok: true, result: { objectId: "obj-1", type: TYPE, version: 7, data: {} } });
   });
 
   it("refuses an object outside the run's lineage with the port's sentence", async () => {
-    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: "run-other", orgId: RUN.orgId });
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, version: 7, data: {}, runId: "run-other", orgId: RUN.orgId });
     const outcome = await read({ objectId: "obj-1" });
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
@@ -460,7 +461,7 @@ describe("dispatchExtensionScopedTool — objects_read (cinatra#5107)", () => {
   });
 
   it("refuses an object of another organisation, and a missing one, in the same sentence", async () => {
-    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, data: {}, runId: RUN.id, orgId: "org-2" });
+    getObjectById.mockResolvedValue({ id: "obj-1", type: TYPE, version: 7, data: {}, runId: RUN.id, orgId: "org-2" });
     const other = await read({ objectId: "obj-1" });
     getObjectById.mockResolvedValue(null);
     const missing = await read({ objectId: "obj-1" });

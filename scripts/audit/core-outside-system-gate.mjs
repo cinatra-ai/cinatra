@@ -1,8 +1,15 @@
 #!/usr/bin/env node
 // CI gate: CORE TALKS TO NO OUTSIDE SYSTEM ITSELF (cinatra#5059, part of cinatra#5056).
-// Two rules: core depends on no vendor SDK (the dependency rule), and core writes no
+// Product rules: core depends on no vendor SDK (the dependency rule), and core writes no
 // fixed outside URL into a network call (the host rule, `fixed-outside-host-in-call`,
-// stage 3).
+// stage 3). Connected systems' paths belong to their connectors.
+//
+// The connected-address-path rule (stage 4) checks untagged templates, + chains and
+// new URL expressions for paths on instanceUrl, serverUrl or siteUrl. It follows
+// selected helpers, the left side of ?? and ||, and local constants. It also reads
+// origin and pathname on any such address, with dots or brackets containing text, and
+// the paths in the object of a const.
+// See “Connected system addresses” in core-outside-system-gate.md.
 //
 // THE DEPENDENCY RULE. Talking to an outside system is connector work. Core may depend
 // only on the packages its committed allow list holds; everything else fails. The check
@@ -11,9 +18,8 @@
 // are recorded once, each with its manifest and the issue that removes it, and that
 // record only shrinks.
 //
-// THE HOST RULE. A network call in core takes no fixed outside URL. The check names no
-// host: an absolute http(s) URL whose host has a dot and is neither loopback nor a
-// literal private IPv4 address is outside. The product's own service endpoints (the
+// THE HOST RULE. A network call in core takes no fixed outside URL.
+// outsideHostOf defines outside hosts. The product's own service endpoints (the
 // instance's marketplace and registry) are exempt BY FILE: a URL held by a const declared
 // in a file of the allow list's `first-party-endpoint-files` is not a finding.
 //
@@ -22,8 +28,9 @@
 //                                           category); every category is named in `categories`;
 //                                           `first-party-endpoint-files` (file -> reason)
 //   core-outside-system-gate.recorded.json  what is on main today and goes away: `dependencies`
-//                                           ({ name, manifest, issue }) and
+//                                           ({ name, manifest, issue })
 //                                           `fixed-outside-host-in-call` ({ file, name, issue })
+//                                           `connected-address-path` ({ file, name, path, issue })
 //
 // WHAT THE DEPENDENCY RULE READS (the stated scope):
 //   - Files: the root `package.json` and every `packages/<name>/package.json`.
@@ -37,7 +44,7 @@
 // WHAT THE HOST RULE READS (the stated scope, parsed with the TypeScript parser):
 //   - Files: `.ts/.tsx/.mts/.js/.mjs` under `src/**` and `packages/*/src/**`, minus test
 //     files, test/mock/fixture/stub folders, declarations, `src/lib/generated/**` and files
-//     whose first statement is the `"use client"` directive (browser code).
+//     whose leading sequence of string-literal expression statements includes `"use client"`.
 //   - Call positions: the first argument of `fetch` or `globalThis.fetch` (or of a same-file
 //     alias: `const x = fetch` / `const x = a ?? fetch`, the same with `globalThis.fetch`,
 //     and, since stage 2, a parameter or destructured field whose default is the global
@@ -56,7 +63,19 @@
 //     fails (remove it). The recorded list names the stage of the host rule
 //     (`fixed-outside-host-in-call-stage`); it must equal HOST_RULE_STAGE in this script.
 //
-// BOTH RECORDED LISTS only shrink against the base branch: a new recorded entry fails
+// SCRIPT RULE (`fixed-outside-host-in-script`). Under scripts/, read direct fetch
+// calls only in files without a fetch binding. Check a literal, a template head,
+// or one uniquely declared plain const with such an initializer. The key is
+// file and name in project-tooling-calls or the recorded script list.
+//
+// SHELL RULE (`fixed-outside-host-in-shell-script`). Read fixed outside HTTP(S)
+// hosts in scripts/**/*.sh except on comment lines. The key is file and host.
+// Both script rules share project-tooling-calls and record { file, name, issue }.
+//
+// INSTALL RULE (`install-script-text`). Compare selected manifest scripts with
+// install-scripts by exact text. See core-outside-system-gate.md for examples.
+//
+// ALL RECORDED LISTS only shrink against the base branch: a new recorded entry fails
 //   (scripts/audit/lib/floor-base-guard.mjs, the same base guard the other floors use:
 //   CORE_OUTSIDE_SYSTEM_BASE, else a merge group's base commit or the pull request's base
 //   branch, fetched one commit deep when the checkout lacks it; no base on a push or a local
@@ -65,13 +84,17 @@
 //   check: nothing is compared. A base that holds the script but not the list fails closed.
 //   A base list without the `fixed-outside-host-in-call` key is the change that introduces
 //   the host rule: its entries are not compared on that run (the key is required on the
-//   head, so it cannot be dropped later). A base list that names a lower host rule stage
+//   head, so it cannot be dropped later). The same applies to each script rule.
+//   A base list that names a lower host rule stage
 //   (no stage key reads as stage 1) is the change that introduces the head's stage: its
-//   host entries are not compared on that run either. The allow list is not guarded against the base:
+//   host entries are not compared on that run either. The path rule skips its own
+//   comparison when absent from the base or at a lower base stage (default 1).
+//   The head must include the path array even when empty and name PATH_RULE_STAGE.
+//   The allow list is not guarded against the base:
 //   adding a dependency of core's own, or an endpoint file, is a reviewed change in the pull
 //   request that needs it.
 //
-// WHAT THE CHECK DOES NOT READ (stated limits, not gaps; the host rule's are its next stage):
+// WHAT THE PRODUCT RULES DO NOT READ (stated limits, not gaps; the host rule's are its next stage):
 //   - `devDependencies`, `peerDependencies`, `optionalDependencies` and every other field.
 //     No core manifest lists a vendor SDK there today; reading them is a next stage;
 //   - an alias (`"name": "npm:other@1"`, or a `git:`, `file:` or URL value): the check
@@ -94,17 +117,31 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
+import { coreRoutes, readPaths } from "./lib/connected-address-paths.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const ts = tsDefault;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
 const TAG = "[core-outside-system]";
+const PATH_RULE = "connected-address-path";
+export const PATH_RULE_STAGE = 4;
+export const PATH_STAGE_KEY = "connected-address-path-stage";
+const pathKey = ({ name, file, path }) => `${name} @ ${file} ${path}`;
 
 export const ALLOW_REL = "scripts/audit/core-outside-system-gate.allow.json";
 export const RECORDED_REL = "scripts/audit/core-outside-system-gate.recorded.json";
 export const BASE_VAR = "CORE_OUTSIDE_SYSTEM_BASE";
 export const GATE_REL = "scripts/audit/core-outside-system-gate.mjs";
+const SCRIPT_RULE = "fixed-outside-host-in-script";
+const SHELL_RULE = "fixed-outside-host-in-shell-script";
+const SCRIPT_RULES = [SCRIPT_RULE, SHELL_RULE];
+const INSTALL_RULE = "install-script-text";
+const INSTALL_SCRIPTS = "install-scripts";
+const hooks = ["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"];
+const installNames = manifest => manifest === "package.json" ? ["pnpm:devPreinstall", ...hooks] : hooks;
+const TOOLING = "project-tooling-calls";
+const scriptKey = ({ name, file }) => hostKey(name, file);
 
 /** The core manifests the dependency rule reads (repo-relative). */
 export function listCoreManifests(repoRoot) {
@@ -134,7 +171,7 @@ export function scanDependencies(repoRoot) {
 export const depKey = (name, manifest) => `${name} @ ${manifest}`;
 
 /**
- * The recorded list as maps: `{ dependencies: { "name @ manifest": 1 }, hosts: { "name @ file": 1 } }`.
+ * Each recorded key counts once.
  * `hasHosts` is false when the list has no host rule key (a base from before the host rule).
  */
 export function recordedCounts(recorded) {
@@ -143,7 +180,14 @@ export function recordedCounts(recorded) {
   const hosts = {};
   for (const r of Array.isArray(recorded?.[HOST_RULE]) ? recorded[HOST_RULE] : []) hosts[hostKey(r.name, r.file)] = 1;
   const stage = recorded?.[HOST_STAGE_KEY];
-  return { dependencies, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]), hostStage: Number.isInteger(stage) ? stage : 1 };
+  const paths = {};
+  for (const r of Array.isArray(recorded?.[PATH_RULE]) ? recorded[PATH_RULE] : []) paths[pathKey(r)] = 1;
+  const pathStage = recorded?.[PATH_STAGE_KEY];
+  return {
+    dependencies, paths, hosts, hasHosts: Array.isArray(recorded?.[HOST_RULE]),
+    hostStage: Number.isInteger(stage) ? stage : 1,
+    pathStage: Number.isInteger(pathStage) ? pathStage : 1,
+  };
 }
 
 /** Problems in the shape of the two data files (one line each). */
@@ -185,6 +229,58 @@ export function dataProblems(allow, recorded) {
     if (seenHosts.has(k)) problems.push(`${RECORDED_REL}: ${HOST_RULE} entry "${k}" is recorded twice`);
     seenHosts.add(k);
   }
+  const seenPaths = new Set();
+  if (recorded?.[PATH_STAGE_KEY] !== PATH_RULE_STAGE) {
+    problems.push(`${RECORDED_REL}: "${PATH_STAGE_KEY}" must be ${PATH_RULE_STAGE}, the stage of the path rule this script reads`);
+  }
+  if (!Array.isArray(recorded?.[PATH_RULE])) problems.push(`${RECORDED_REL}: "${PATH_RULE}" must be an array`);
+  else for (const r of recorded[PATH_RULE]) {
+    if (!["file", "name", "path", "issue"].every((key) => typeof r?.[key] === "string" && r[key].trim())) {
+      problems.push(`${RECORDED_REL}: ${PATH_RULE} entry needs file, name, path and issue`);
+      continue;
+    }
+    const key = pathKey(r);
+    if (seenPaths.has(key)) problems.push(`${RECORDED_REL}: ${PATH_RULE} entry "${key}" is recorded twice`);
+    seenPaths.add(key);
+  }
+  const tooling = new Set();
+  function validate(path, rule, entries, fields, key, seenKeys) {
+    if (!Array.isArray(entries)) {
+      problems.push(`${path}: "${rule}" must be an array`);
+      return;
+    }
+    for (const entry of entries) {
+      if (!isObj(entry) || fields.some(f => typeof entry[f] !== "string" || !entry[f].trim())) {
+        problems.push(`${path}: ${rule} entry ${JSON.stringify(entry)} needs valid ${fields.join(", ")}`);
+        continue;
+      }
+      const k = key(entry);
+      if (seenKeys.has(k)) problems.push(`${path}: ${rule} entry "${k}" appears twice`);
+      seenKeys.add(k);
+      if (SCRIPT_RULES.includes(rule) && tooling.has(k)) problems.push(`${path}: ${rule} entry "${k}" is recorded and also on the allow list`);
+    }
+  }
+  validate(ALLOW_REL, TOOLING, allow?.[TOOLING], ["file", "name", "reason"], scriptKey, tooling);
+  for (const rule of SCRIPT_RULES) {
+    validate(RECORDED_REL, rule, recorded?.[rule], ["file", "name", "issue"], scriptKey, new Set());
+  }
+  const entries = allow?.[INSTALL_SCRIPTS];
+  if (!Array.isArray(entries)) problems.push(`${ALLOW_REL}: "${INSTALL_SCRIPTS}" must be an array`);
+  else {
+    const seenScripts = new Set();
+    for (const entry of entries) {
+      const { manifest, script, text, starts, reason } = entry ?? {};
+      if (!isObj(entry) || typeof manifest !== "string" || !manifest.trim() || !installNames(manifest).includes(script) ||
+          typeof text !== "string" || !Array.isArray(starts) || !starts.every(file => typeof file === "string") ||
+          typeof reason !== "string" || !reason.trim() || /[\r\n]/.test(reason)) {
+        problems.push(`${ALLOW_REL}: invalid ${INSTALL_SCRIPTS} entry ${JSON.stringify(entry)}`);
+        continue;
+      }
+      const key = depKey(script, manifest);
+      if (seenScripts.has(key)) problems.push(`${ALLOW_REL}: ${INSTALL_SCRIPTS} entry "${key}" appears twice`);
+      seenScripts.add(key);
+    }
+  }
   return problems;
 }
 
@@ -192,7 +288,7 @@ export function dataProblems(allow, recorded) {
  * Judge a scan against the two lists. Returns
  * `{ newDeps, goneDeps, unusedDepAllow, counts }` (string lines and counts).
  */
-export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exempted: 0 }, allow, recorded }) {
+export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exempted: 0 }, paths = [], allow, recorded }) {
   const allowDeps = allow?.dependencies ?? {};
   const rec = recordedCounts(recorded);
 
@@ -237,13 +333,20 @@ export function judge({ dependencies, hosts = { findings: [], filesRead: 0, exem
     .filter((k) => !liveHosts.has(k))
     .sort();
 
+  const livePaths = new Set(paths.map(pathKey));
+  const newPaths = paths.filter((f) => !Object.hasOwn(rec.paths, pathKey(f)));
   return {
+    newPaths: newPaths.map((f) => `${f.file}:${f.line} ${f.name} ${f.path}`),
+    gonePaths: Object.keys(rec.paths).filter((k) => !livePaths.has(k)).sort(),
     newDeps,
     goneDeps,
     unusedDepAllow,
     newHosts,
     goneHosts,
     counts: {
+      pathFindings: paths.length,
+      pathRecorded: paths.length - newPaths.length,
+      pathRecordedEntries: Object.keys(rec.paths).length,
       dependenciesRead: dependencies.length,
       dependenciesAllowed: allowedDeps,
       dependenciesRecorded: recordedDeps,
@@ -275,11 +378,24 @@ export function recordedGrowth(base, head) {
       if (!Object.hasOwn(b.hosts, k)) out.push(`${HOST_RULE} ${k} (new)`);
     }
   }
+  if (Object.hasOwn(base, PATH_RULE) && b.pathStage >= h.pathStage) {
+    for (const k of Object.keys(h.paths)) {
+      if (!Object.hasOwn(b.paths, k)) out.push(`${PATH_RULE} ${k} (new)`);
+    }
+  }
+  for (const rule of SCRIPT_RULES) {
+    if (!Object.hasOwn(base, rule)) continue;
+    if (!Array.isArray(base[rule])) out.push(`${rule} must be an array on the base`);
+    else {
+      const previous = new Set(base[rule].map(scriptKey));
+      for (const k of (head[rule] ?? []).map(scriptKey)) if (!previous.has(k)) out.push(`${rule} ${k} (new)`);
+    }
+  }
   return out.sort();
 }
 
 // ---------------------------------------------------------------------------
-// THE HOST RULE (`fixed-outside-host-in-call`, stage 1): core writes no fixed
+// THE HOST RULE (`fixed-outside-host-in-call`, stage 3): core writes no fixed
 // outside URL into a network call. See the header and the documentation for what
 // it reads and does not read.
 
@@ -330,9 +446,18 @@ function walkFiles(dir, acc, rel, entriesOnly = false) {
 
 /** The files the host rule reads: git's view when `repoRoot` is a checkout, else the file system. */
 export function listHostScanFiles(repoRoot) {
+  return listScanFiles(repoRoot, ["src", "packages"], isHostScanFile);
+}
+
+function isScriptFile(rel) {
+  return rel.startsWith("scripts/") && /\.(?:[mc]?js|m?ts|sh)$/.test(rel) && !/\.d\.[mc]?ts$/.test(rel) &&
+    !/\.(?:test|spec)\.sh$/.test(rel) && !HOST_TEST_PATH_RE.test(rel) && !/\/stubs?\//.test(rel);
+}
+
+function listScanFiles(repoRoot, roots, include) {
   let files;
   if (existsSync(join(repoRoot, ".git"))) {
-    files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src/", "packages/"], {
+    files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...roots.map(r => r + "/")], {
       cwd: repoRoot,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
@@ -341,23 +466,26 @@ export function listHostScanFiles(repoRoot) {
       .filter(Boolean);
   } else {
     files = [];
-    for (const top of ["src", "packages"]) {
+    for (const top of roots) {
       for (const abs of walkFiles(join(repoRoot, top), [], top)) files.push(relative(repoRoot, abs).split("\\").join("/"));
     }
   }
-  return files.filter(isHostScanFile).filter((rel) => existsSync(join(repoRoot, rel))).sort();
+  return files.filter(include).filter((rel) => existsSync(join(repoRoot, rel))).sort();
 }
 
 function scriptKind(rel) {
   if (rel.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (rel.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (/\.m?js$/.test(rel)) return ts.ScriptKind.JS;
+  if (/\.[mc]?js$/.test(rel)) return ts.ScriptKind.JS;
   return ts.ScriptKind.TS;
 }
 
 function isUseClient(sf) {
-  const first = sf.statements[0];
-  return Boolean(first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use client");
+  for (const statement of sf.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;
+    if (statement.expression.text === "use client") return true;
+  }
+  return false;
 }
 
 function unwrap(e) {
@@ -661,17 +789,27 @@ function isPrivateOrLoopbackIpv4(host) {
 
 /**
  * The outside host a resolved URL text names, or null. An absolute http(s) URL
- * whose host has a dot and is neither loopback nor a private IPv4 address. A
- * template head counts only when the host ends inside it.
+ * whose host has a dot and is neither loopback nor a private IPv4 address.
+ * Names ending in .localhost, .invalid or .internal are reserved.
+ * A complete string can end at the host. A template head must end the host
+ * with a slash, backslash, question mark, hash, or port colon before substitution.
  */
 export function outsideHostOf(text, hostComplete = true) {
-  const m = /^https?:\/\/([^/?#]*)/i.exec(text);
-  if (!m) return null;
-  const authority = m[1].slice(m[1].lastIndexOf("@") + 1);
-  if (!hostComplete && text.length === m[0].length && !authority.includes(":")) return null;
-  const host = (authority.startsWith("[") ? authority.slice(0, authority.indexOf("]") + 1) : authority.split(":")[0]).toLowerCase();
-  if (!host.includes(".") || host.endsWith(".")) return null;
-  if (host === "localhost" || isPrivateOrLoopbackIpv4(host)) return null;
+  let host;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!hostComplete) {
+      const rest = text.slice(text.indexOf(":") + 1).replace(/^[\\/\t\r\n]*/, "");
+      const hostAndPort = rest.slice(rest.lastIndexOf("@") + 1);
+      if (!/[\\/?#]/.test(rest) && !hostAndPort.includes(":")) return null;
+    }
+    host = url.hostname.replace(/\.$/, "");
+  } catch {
+    return null;
+  }
+  if (!host.includes(".")) return null;
+  if (/\.(localhost|invalid|internal)$/.test(host) || isPrivateOrLoopbackIpv4(host)) return null;
   return host;
 }
 
@@ -680,8 +818,7 @@ export function outsideHostOf(text, hostComplete = true) {
  * `findings` are `{ file, name, host, line }`, one per call; `exempted` counts
  * the calls whose URL is a const of a first-party endpoint file.
  */
-export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
-  const read = makeReader(repoRoot);
+export function scanHosts(repoRoot, { endpointFiles = {}, files, read = makeReader(repoRoot) } = {}) {
   const scan = files ?? listHostScanFiles(repoRoot);
   const ctx = { repoRoot, read };
   const texts = new Map();
@@ -748,12 +885,124 @@ export function scanHosts(repoRoot, { endpointFiles = {}, files } = {}) {
 
 export const hostKey = (name, file) => `${name} @ ${file}`;
 
+function scanCode(repoRoot, endpointFiles) {
+  const files = listHostScanFiles(repoRoot);
+  const read = makeReader(repoRoot);
+  const hosts = scanHosts(repoRoot, { endpointFiles, files, read });
+  const sources = files.map(read).filter((sf) => sf && !isUseClient(sf));
+  const serves = coreRoutes(files);
+  const paths = sources.flatMap((sf) => Object.hasOwn(endpointFiles, sf.fileName)
+    ? [] : readPaths(sf, serves, unwrap, enclosingName));
+  return { hosts, paths };
+}
+
+function scanScripts(repoRoot, files) {
+  const read = makeReader(repoRoot);
+  // AwaitUsing combines the Const and Using bits.
+  const declarationKind = ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using;
+  const findings = [];
+  let filesRead = 0;
+  for (const file of files) {
+    const sf = read(file);
+    if (!sf) continue;
+    filesRead++;
+    // Every binding reserves its name across the file. Only a unique plain const keeps its initializer.
+    const bindings = new Map();
+    const calls = [];
+    function visit(n) {
+      if (ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isParameter(n) ||
+          ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassDeclaration(n) ||
+          ts.isClassExpression(n) || ts.isImportClause(n) || ts.isImportSpecifier(n) ||
+          ts.isNamespaceImport(n) || ts.isImportEqualsDeclaration(n) || ts.isEnumDeclaration(n) ||
+          ts.isModuleDeclaration(n)) {
+        if (n.name && ts.isIdentifier(n.name)) {
+          const name = n.name.text;
+          const uniqueConst = !bindings.has(name) && ts.isVariableDeclaration(n) &&
+            ts.isVariableDeclarationList(n.parent) && (n.parent.flags & declarationKind) === ts.NodeFlags.Const;
+          bindings.set(name, uniqueConst ? n.initializer : undefined);
+        }
+      }
+      if (ts.isCallExpression(n)) {
+        const callee = unwrap(n.expression);
+        if (ts.isIdentifier(callee) && callee.text === "fetch") calls.push(n);
+      }
+      ts.forEachChild(n, visit);
+    }
+    visit(sf);
+    if (bindings.has("fetch")) continue;
+    for (const call of calls) {
+      const arg = unwrap(call.arguments[0]);
+      if (!arg) continue;
+      const value = ts.isIdentifier(arg) ? unwrap(bindings.get(arg.text)) : arg;
+      if (!value) continue;
+      let host;
+      if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) host = outsideHostOf(value.text);
+      else if (ts.isTemplateExpression(value) && value.head.text) host = outsideHostOf(value.head.text, false);
+      if (host) findings.push({
+        file, name: ts.isIdentifier(arg) ? arg.text : enclosingName(call), host,
+        line: sf.getLineAndCharacterOfPosition(call.getStart(sf)).line + 1,
+      });
+    }
+  }
+  return { findings, filesRead };
+}
+
+function scanShell(repoRoot, files) {
+  const findings = [];
+  for (const file of files) {
+    const lines = readFileSync(join(repoRoot, file), "utf8").split("\n");
+    for (const [i, line] of lines.entries()) {
+      if (/^[ \t]*#/.test(line)) continue;
+      for (const [, run] of line.matchAll(/https?:\/\/(?=([a-z0-9][a-z0-9.-]*))/gi)) {
+        const host = outsideHostOf(`https://${run}`);
+        if (host) findings.push({ file, name: host, host, line: i + 1 });
+      }
+    }
+  }
+  return { findings, filesRead: files.length };
+}
+
+function scriptScans(repoRoot) {
+  const files = listScanFiles(repoRoot, ["scripts"], isScriptFile);
+  return {
+    files,
+    [SCRIPT_RULE]: scanScripts(repoRoot, files.filter(f => !f.endsWith(".sh"))),
+    [SHELL_RULE]: scanShell(repoRoot, files.filter(f => f.endsWith(".sh"))),
+  };
+}
+
+function readInstallScripts(repoRoot) {
+  const out = [];
+  for (const manifest of listCoreManifests(repoRoot)) {
+    const scripts = readJson(join(repoRoot, manifest))?.scripts ?? {};
+    for (const script of installNames(manifest)) {
+      if (Object.hasOwn(scripts, script)) out.push({ manifest, script, text: scripts[script] });
+    }
+  }
+  return out;
+}
+
+const scriptLine = f => `${f.file}:${f.line} ${f.name} (host ${f.host})`;
+
+function judgeScripts(findings, entries, allowed) {
+  const recorded = new Set(entries.map(scriptKey));
+  const live = new Set(findings.map(scriptKey));
+  const unused = keys => [...keys].filter(k => !live.has(k)).sort();
+  const added = [];
+  let allowedCalls = 0;
+  for (const f of findings) {
+    if (allowed.has(scriptKey(f))) allowedCalls++;
+    else if (!recorded.has(scriptKey(f))) added.push(scriptLine(f));
+  }
+  return { added, gone: unused(recorded), allowedCalls };
+}
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
 /**
- * Run the whole check on one tree. Returns `{ ok, lines, counts }`; `lines` are
+ * Run the whole check on one tree. Returns `{ ok, lines, counts, shellFindings }` on a scan. `lines` are
  * the printed lines (failures start with `FAIL`).
  */
 export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
@@ -822,12 +1071,28 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
     );
   }
 
+  const basePathStage = guard.baseFloor && recordedCounts(guard.baseFloor).pathStage;
+  if (guard.baseFloor && basePathStage < PATH_RULE_STAGE) {
+    lines.push(
+      `${TAG} floor base guard: the base has path rule stage ${basePathStage}, the head stage ${PATH_RULE_STAGE}. ` +
+        `The "${PATH_RULE}" entries are not compared on this run.`,
+    );
+  }
+
+  for (const rule of SCRIPT_RULES) {
+    if (!guard.baseFloor || Object.hasOwn(guard.baseFloor, rule)) continue;
+    lines.push(`${TAG} floor base guard: the base's ${RECORDED_REL} has no "${rule}" key ` +
+      "(the change that introduces this rule); its entries are not compared on this run.");
+  }
+
   const endpointFiles = allow[ENDPOINT_FILES_KEY];
   const missingEndpointFiles = Object.keys(endpointFiles)
     .filter((f) => !existsSync(join(repoRoot, f)))
     .sort();
-  const hosts = scanHosts(repoRoot, { endpointFiles });
-  const verdict = judge({ dependencies: scanDependencies(repoRoot), hosts, allow, recorded });
+  const { hosts, paths } = scanCode(repoRoot, endpointFiles);
+  const verdict = judge({ dependencies: scanDependencies(repoRoot), hosts, paths, allow, recorded });
+  fail(`${PATH_RULE}: a connected system's path belongs to its connector`, verdict.newPaths, "+");
+  fail(`${PATH_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, verdict.gonePaths, "-");
   fail(
     "a core package depends on a package that is not on the allow list (a vendor SDK belongs to its connector; " +
       `a dependency of core's own goes on ${ALLOW_REL} with its category)`,
@@ -845,15 +1110,54 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   fail(`${HOST_RULE}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, verdict.goneHosts, "-");
   fail(`an endpoint file on the allow list does not exist (remove it from ${ALLOW_REL} "${ENDPOINT_FILES_KEY}")`, missingEndpointFiles, "-");
 
-  const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
+  const scans = scriptScans(repoRoot);
+  const tooling = new Set(allow[TOOLING].map(scriptKey));
+  const unused = new Set(tooling);
   const c = verdict.counts;
+  const summaries = [];
+  for (const rule of SCRIPT_RULES) {
+    const { findings, filesRead } = scans[rule];
+    const result = judgeScripts(findings, recorded[rule], tooling);
+    for (const f of findings) unused.delete(scriptKey(f));
+    fail(`${rule}: a script contains a fixed outside URL (take the address from the caller)`, result.added, "+");
+    fail(`${rule}: a recorded finding is gone (remove its entry from ${RECORDED_REL})`, result.gone, "-");
+    const prefix = rule === SCRIPT_RULE ? "script" : "shell";
+    c[prefix + "FilesRead"] = filesRead;
+    c[prefix + "Findings"] = findings.length;
+    c[prefix + "AllowedCalls"] = result.allowedCalls;
+    c[prefix + "RecordedEntries"] = recorded[rule].length;
+    summaries.push(`${rule}: files read ${filesRead}, findings ${findings.length}, ` +
+      `allowed calls ${result.allowedCalls}, recorded entries ${recorded[rule].length}; `);
+  }
+  fail(`${TOOLING}: an allowed call is gone (remove its entry from ${ALLOW_REL})`, [...unused].sort(), "-");
+
+  const installs = readInstallScripts(repoRoot);
+  const entries = allow[INSTALL_SCRIPTS];
+  const matches = a => b => a.manifest === b.manifest && a.script === b.script && a.text === b.text;
+  const added = installs.filter(s => !entries.some(matches(s)));
+  const stale = entries.filter(e => !installs.some(matches(e)));
+  const missing = entries.flatMap(e => e.starts.filter(file => !scans.files.includes(file)).map(file => JSON.stringify(file)));
+  fail(`${INSTALL_RULE}: a reviewer checks each command and lists every file it starts under scripts/ in "starts" ` +
+    `(add to "${INSTALL_SCRIPTS}" in ${ALLOW_REL} with a reason)`,
+    added.map(s => JSON.stringify({ ...s, starts: [], reason: "" })), "+");
+  fail(`${INSTALL_RULE}: script gone or text changed (remove or change its entry in ${ALLOW_REL})`,
+    stale.map(e => depKey(e.script, e.manifest)), "-");
+  fail(`${INSTALL_RULE}: starts must name existing files read by ${SCRIPT_RULES.join(" or ")}`, missing, "!");
+
+  const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
+  c.installScriptsRead = installs.length;
+  c.installScriptsRecorded = entries.length;
   lines.push(
     `${TAG} ${ok ? "OK" : "FAILED"} — dependencies read ${c.dependenciesRead}, allowed ${c.dependenciesAllowed}, ` +
       `recorded ${c.dependenciesRecorded}; ${HOST_RULE}: files read ${c.hostFilesRead}, findings ${c.hostFindings} ` +
       `(recorded calls ${c.hostRecordedCalls} under ${c.hostRecordedEntries} entries), endpoint-file exemptions ` +
-      `${c.hostEndpointExempted}. See scripts/audit/core-outside-system-gate.md (cinatra#5059).`,
+      `${c.hostEndpointExempted}; ${PATH_RULE}: findings ${c.pathFindings} (recorded ${c.pathRecorded} under ` +
+      `${c.pathRecordedEntries} entries); ` +
+      summaries.join("") +
+      `${INSTALL_RULE}: read ${c.installScriptsRead}, recorded ${c.installScriptsRecorded}. ` +
+      "See scripts/audit/core-outside-system-gate.md (cinatra#5059).",
   );
-  return { ok, lines, counts: c };
+  return { ok, lines, counts: c, shellFindings: scans[SHELL_RULE].findings };
 }
 
 function main() {
@@ -861,9 +1165,19 @@ function main() {
   if (args.includes("--census")) {
     for (const d of scanDependencies(REPO_ROOT)) console.log(depKey(d.name, d.manifest));
     const allow = readJson(join(REPO_ROOT, ALLOW_REL));
-    for (const f of scanHosts(REPO_ROOT, { endpointFiles: allow[ENDPOINT_FILES_KEY] ?? {} }).findings) {
+    const { hosts, paths } = scanCode(REPO_ROOT, allow[ENDPOINT_FILES_KEY] ?? {});
+    for (const f of paths) console.log(`${PATH_RULE} ${pathKey(f)} line ${f.line}`);
+    for (const f of hosts.findings) {
       console.log(`${HOST_RULE} ${hostKey(f.name, f.file)} line ${f.line} host ${f.host}`);
     }
+    const tooling = new Set(allow[TOOLING].map(scriptKey));
+    const scans = scriptScans(REPO_ROOT);
+    for (const rule of SCRIPT_RULES) {
+      for (const f of scans[rule].findings) {
+        console.log(`${rule} ${scriptLine(f)}${tooling.has(scriptKey(f)) ? " (allowed)" : ""}`);
+      }
+    }
+    for (const f of readInstallScripts(REPO_ROOT)) console.log(`${INSTALL_RULE} ${JSON.stringify(f)}`);
     return;
   }
   const at = args.indexOf("--root");

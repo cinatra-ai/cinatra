@@ -89,7 +89,7 @@ beforeEach(() => {
 async function confirm(confirmedSkillIds: string[]) {
   return confirmRunSkillSelection({
     runId: RUN_ID,
-    agentId: "@cinatra-ai/blog-draft-writer-agent",
+    agentId: "@example/draft-writer-agent",
     intent: { promptText: "{}" },
     confirmedSkillIds,
     holdId: "hold-1",

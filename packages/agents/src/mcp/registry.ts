@@ -26,8 +26,10 @@ function buildActorFromMcpContext(): Record<string, unknown> {
   // actor envelope so admin-gated handlers (e.g. agent_source_publish) can
   // authorise without re-reading cookies. Stamped only when the transport
   // resolved a session (cookie-authenticated MCP traffic); A2A and
-  // bearer-only paths leave it undefined.
-  const platformRole = requestCtx?.platformRole;
+  // bearer-only paths leave it undefined, and the handlers then look up the
+  // caller's own user id. A caller recorded under another user's id is a member.
+  const platformRole =
+    requestCtx?.platformRole ?? (requestCtx?.userId && requestCtx.userIsCaller === false ? "member" : undefined);
   // Forward the transport-resolved orgId so the non-A2A
   // (model) actor carries it for delegated/cookieless MCP. Without this a
   // hosted-MCP `agent_run` relayed by OpenAI under the delegated chat-user
@@ -68,8 +70,9 @@ function buildActorFromMcpContext(): Record<string, unknown> {
       ...(platformRole ? { platformRole } : {}),
       // Forward the agent-run OBO scope-ceiling chain (W1 stamps it onto the
       // request frame for agent-run-OBO delegations only). `enforceRunAccess`
-      // and `authorizeAgentTemplateRead` consult `actor.oboCeiling` to confine
-      // the delegated run to its anchored scope (W2/#1051). Undefined for
+      // and the reads of an agent (`agent_get`, `agent_version_*`) consult
+      // `actor.oboCeiling` to confine the delegated run to its anchored scope
+      // (W2/#1051). Undefined for
       // ordinary external-A2A calls — a no-op spread.
       ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),
       // Host-minted org-write authority (cinatra#1939) forwarded OPAQUELY from
@@ -95,7 +98,7 @@ function buildActorFromMcpContext(): Record<string, unknown> {
     // Forward the agent-run OBO scope-ceiling chain from the request frame.
     // This MODEL branch is the agent-run-OBO carrier path: `enforceRunAccess`
     // (runs), `enforceResourceAccess` (agent-owned objects/projects the agent
-    // touches) and `authorizeAgentTemplateRead` (agent_get/agent_list) consult
+    // touches) and the reads of an agent (agent_get/agent_list) consult
     // `actor.oboCeiling` to confine the delegated run (W2/#1051). Undefined for
     // non-OBO model calls — a no-op spread.
     ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),
@@ -108,6 +111,16 @@ function buildActorFromMcpContext(): Record<string, unknown> {
       ? { orgWriteAuthority: requestCtx.orgWriteAuthority }
       : {}),
   };
+}
+
+/** The abort signal of one tool call (cinatra#6984). On the stateless 2025-era
+ *  transport only the HTTP request's fires when the caller goes away. */
+function callerAbortSignal(context: unknown): AbortSignal | undefined {
+  const call = context as { mcpReq?: { signal?: AbortSignal }; http?: { req?: { signal?: AbortSignal } } } | undefined;
+  const signals = [call?.mcpReq?.signal, call?.http?.req?.signal].filter(
+    (signal): signal is AbortSignal => signal instanceof AbortSignal,
+  );
+  return signals.length > 0 ? AbortSignal.any(signals) : undefined;
 }
 
 export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServer): Promise<void> {
@@ -139,7 +152,7 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         ...(meta.outward === undefined ? {} : { outward: meta.outward }),
         ...(meta.annotations ? { annotations: meta.annotations } : {}),
       },
-      (async (input: unknown) => {
+      (async (input: unknown, context?: unknown) => {
         // Bridge A2A actor context for authenticated actor threading.
         // Trust boundary: a2aActorContext is ONLY written by src/app/api/a2a/route.ts
         // after verifyA2AAccessToken succeeds (see auth-policy.ts:15). When present,
@@ -150,12 +163,14 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
         // in enforceRunAccess fires on subsequent agent_run_get calls.
         // Mirrors the pattern in packages/objects/src/mcp/registry.ts:66-86.
         const actorBase = buildActorFromMcpContext();
+        const signal = callerAbortSignal(context);
 
         const result = await handler({
           primitiveName: name,
           input,
           actor: actorBase as any,
           mode: "agentic",
+          ...(signal ? { signal } : {}),
         });
 
         const baseContent = [{ type: "text" as const, text: JSON.stringify(result) }];

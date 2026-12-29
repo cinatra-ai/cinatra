@@ -63,7 +63,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/email-outreach-agent/run-3221",
+  usePathname: () => "/agents/example/outreach-agent/run-3221",
 }));
 vi.mock("@cinatra-ai/sdk-ui", () => ({
   LoadingSpinner: () => null,
@@ -138,12 +138,12 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 type RailEntry = import("../run-step-rail").RunStepRailEntry;
 
-const REVIEW_HREF_BASE = "/agents/cinatra-ai%2Femail-outreach-agent/run-3221/review";
+const REVIEW_HREF_BASE = "/agents/example%2Foutreach-agent/run-3221/review";
 
 /** Two spine steps: the setup gate and one renderer gate. */
 const SPINE: PanelProps["stepperSteps"] = [
   { index: 1, stepNumber: 0, label: "Campaign setup", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID },
-  { index: 2, stepNumber: 1, label: "Review recipients", xRenderer: "@cinatra-ai/email-recipient-selection-agent:output" },
+  { index: 2, stepNumber: 1, label: "Review recipients", xRenderer: "@example/guest-selection-agent:output" },
 ];
 
 const resolvedGate = (): RailEntry => ({
@@ -190,10 +190,10 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "pending_approval",
     initialError: null,
     agUiEnabled: true,
-    agentPackageName: "@cinatra-ai/email-outreach-agent",
+    agentPackageName: "@example/outreach-agent",
     inputParams: {},
     stepperSteps: SPINE,
-    agentId: "cinatra-ai/email-outreach-agent",
+    agentId: "example/outreach-agent",
     lgThreadId: null,
     templateId: "tmpl-3221",
     templateName: "Email Outreach Agent",
@@ -337,7 +337,7 @@ describe("a run parked on a gate elects exactly one highlighted rail entry (item
 
   it("highlights the parked gate that arrives ON the spine", async () => {
     stream.interruptContext = {
-      xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+      xRenderer: "@example/guest-selection-agent:output",
       schema: { type: "object", properties: { subject: { type: "string" } }, required: ["subject"] },
       values: { stepNumber: 1, recipients: [] },
       reviewTaskId: "lg-run-3221",

@@ -23,14 +23,13 @@
 //   root-integration
 //             `pnpm <script>` at the repository root for each root integration
 //             tier its list names (`test:<name>`, each a plain `vitest run
-//             --config vitest/integration/<n>.config.ts`), one after the other,
-//             against the database and Redis of its own job ("Presence-degraded
-//             root integration suites").
+//             --config vitest/integration/<n>.config.ts`). Each of two shards
+//             runs its tiers in sequence with its own database and Redis.
 //   root-integration-files
 //             `vitest run <file>` at the repository root for each root test
 //             file its list names under `tests` (the files "Extension-anchor
 //             lifecycle DB tests" runs one by one, each in a step of its own),
-//             one after the other, in the job of the root integration tiers
+//             in two parts after each shard's root integration tiers
 //             (cinatra#5528). Each file runs with the variables its list's
 //             `env` names for it (`{ file: { NAME: "literal" } }`, the ones its
 //             full-tree step sets), over the job's own environment. --check
@@ -61,9 +60,26 @@
 //   - a file added against the base branch fails (lib/floor-base-guard.mjs, base
 //     from REQUIRED_ONLY_LIST_BASE, else the pull request's base branch);
 //   - a listed file that is not on disk fails;
+//   - a renamed file keeps its entry (see A RENAMED FILE);
 //   - a listed file that PASSES with only the required extensions fails: the
 //     listed files run in a second pass, which may fail per file, and every
 //     file that passes there must leave the list.
+//
+// A RENAMED FILE (cinatra#8167). An entry of `files`, a file listed under a
+// member of a group list, a member of the root integration files list, and a
+// file of `returnsEarlyHere` are each one test file. Such a file may be renamed
+// or moved together with its entry: the old and the new name count as one entry
+// when git pairs the two files as a rename between the base and the checkout
+// (`git diff -M`, its default similarity of 50%; a new file that git does not
+// track yet is not seen), and everything the list says about the old name stands
+// unchanged, at the same place, under the new one. A dropped entry, a new file,
+// and a new file that is not like the old one are judged as before, with one
+// addition: a file of `returnsEarlyHere` that is renamed keeps all its recorded
+// tests. A rename that also takes some or all of them off the list fails; they
+// leave the list in a change of their own. Limit, stated: only the list is
+// compared, not the cases inside the file, so a rename that cuts cases passes
+// here while git still pairs the files, as cutting them without a rename does.
+// Not followed (next stage, cinatra#8221): a renamed package folder or script.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -236,7 +252,8 @@
 // fails the run. From the next change on every list's `files` only shrinks
 // again (a member that joins may still bring its files, as before).
 //
-// SHARDS. `--run --shard <i>/<n>` runs pass 1 as vitest's own `--shard=<i>/<n>`:
+// SHARDS. For a suite that is not a group, `--run --shard <i>/<n>` runs
+// pass 1 as vitest's own `--shard=<i>/<n>`:
 // every shard has the same command, config and list, so each test file of the
 // suite runs in exactly one shard, and every shard leaves out the listed files
 // and those skipped in both trees. Pass 2 (both kinds, each with its verdict) is
@@ -245,6 +262,10 @@
 // so a file of either kind is proven in shard 1, whichever shard pass 1 would
 // have given it. The list check runs at the start of every shard (it is a read
 // of the same files; both shards give the same verdict).
+//
+// The two root integration groups each sort their own list. Member k
+// (0-based) runs both passes in part (k mod n) + 1, with n fixed in SUITES.
+// Every part checks the whole list. Other groups refuse --shard.
 //
 // THE SIGNAL (cinatra#5618). Every pass of a folder (1, 2 and 3) runs vitest
 // with READERS_VAR set to one report file (suiteEnv); that variable is the
@@ -429,12 +450,14 @@
 //
 // Modes (each takes `--suite <name>`, default `root`; `--run` also `--shard <i>/<n>`):
 //   --check   the list: readable, every file on disk and in the suite's folder,
-//             no growth against the base.
-//   --run     pass 1: the suite without the listed files and those skipped
-//             in both trees (must pass; one shard of it with --shard); pass 2:
+//             no growth against the base, each member in exactly one part
+//             for groups with parts.
+//   --run     all members unless --shard selects a part (see SHARDS).
+//             Pass 1: the suite without the listed files and those skipped
+//             in both trees (must pass); pass 2:
 //             both kinds alone (each listed file must still fail, each file
-//             skipped in both trees must still be fully skipped; with --shard, in
-//             shard 1 only); pass 1 runs with --expect.requireAssertions
+//             skipped in both trees must still be fully skipped).
+//             Pass 1 runs with --expect.requireAssertions
 //             (every test that asserts nothing is recorded by name in a unit
 //             suite, and fails the run in an integration suite).
 //             Each failure prints the exact file list to add or remove.
@@ -451,7 +474,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { compareFloorWithBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
+import { compareFloorWithBase, introducesList, isNotOnBase, newKeys, readFileAtBase } from "../audit/lib/floor-base-guard.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const SCRIPT_REL = "scripts/ci/required-only-root-suite.mjs";
@@ -466,11 +489,11 @@ export const SUITES = {
   packages: { list: "scripts/ci/required-only-packages-suite.list.json", group: true, key: "packages", script: "test" },
   // A group of root package scripts: each member is a script of the root
   // package.json, run at the repository root (parseGroupList, key "scripts").
-  "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts" },
+  "root-integration": { list: "scripts/ci/required-only-root-integration-suite.list.json", group: true, key: "scripts", parts: 2 },
   // A group of single root test files: each member is a test file, run at the
   // repository root as `vitest run <file>` with the variables the list's `env`
   // names for it (parseGroupList, key "tests"; parseEnvs).
-  "root-integration-files": { list: "scripts/ci/required-only-root-integration-files.list.json", group: true, key: "tests" },
+  "root-integration-files": { list: "scripts/ci/required-only-root-integration-files.list.json", group: true, key: "tests", parts: 2 },
   // The arguments of the step "Agents integration tests — gated set
   // (packages/agents)" after its script's own `vitest run --config ...`: the
   // files it excludes are that job's known-red carve-out (not files that need an
@@ -486,13 +509,10 @@ export const SUITES = {
       "--no-file-parallelism",
       ...[
         "extension-handler",
-        "lifecycle-repair-dispatch",
-        "lifecycle-repair-successor-batch",
         "store-auth-policy",
         "trigger-gate",
         "trigger-gate-integration",
         "trigger-handlers",
-        "trigger-schedule",
       ].flatMap((name) => ["--exclude", `**/${name}.integration.test.ts`]),
     ],
   },
@@ -806,6 +826,58 @@ export function newRows(base, head, group) {
   return [...new Set(out)].sort();
 }
 
+/** `value` with the name `from` written as `to`, as a key and as a text, at any depth. */
+function withName(value, from, to) {
+  if (Array.isArray(value)) return value.map((v) => withName(v, from, to));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k === from ? to : k, withName(v, from, to)]));
+  return value === from ? to : value;
+}
+
+/** Everything a list says about `name`, as sorted lines: each place it stands at, with what stands there. */
+function saidAbout(doc, name) {
+  const out = [];
+  const sorted = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  const walk = (value, path) => {
+    if (Array.isArray(value)) return void (value.includes(name) && out.push(JSON.stringify([...path, name])));
+    if (!value || typeof value !== "object") return;
+    for (const [k, v] of Object.entries(value)) {
+      if (k === name) out.push(JSON.stringify([...path, k, sorted(v)]));
+      else walk(v, [...path, k]);
+    }
+  };
+  walk(doc, []);
+  return out.sort();
+}
+
+/** The renames git reads from `ref` to the checkout, as `[old, new]`; throws when git cannot tell, so the comparison fails. */
+function gitRenames(root, ref) {
+  const r = spawnSync("git", ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", ref, "--"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git cannot read the renames against ${ref}: ${(r.stderr || r.error?.message || "").trim()}`);
+  const parts = r.stdout.split("\0");
+  const out = [];
+  for (let i = 0; i + 2 < parts.length; i += 3) out.push([parts[i + 1], parts[i + 2]]);
+  return out;
+}
+
+/** Those of `entries`, names in the base's list `base`, that stand renamed in `head` (see A RENAMED FILE), as `[old, new]`. */
+function renamedEntries({ root, ref, entries, base, head }) {
+  const same = (from, to) => JSON.stringify(saidAbout(withName(base, from, to), to)) === JSON.stringify(saidAbout(head, to));
+  return gitRenames(root, ref).filter(([from, to]) => entries.includes(from) && same(from, to));
+}
+
+/** The text of the base's list with each of `entries` that this change renames under its new name, and those renames. */
+function withRenames(text, { root, ref, list, entries }) {
+  const base = JSON.parse(text);
+  const renamed = renamedEntries({ root, ref, entries, base, head: JSON.parse(readFileSync(join(root, list), "utf8")) });
+  return { renamed, text: JSON.stringify(renamed.reduce((doc, [from, to]) => withName(doc, from, to), base)) };
+}
+
+/** The lines on renames below a comparison: each one that passed, and the rule when the list grew. */
+const renameLines = (suite, renamed, grew) => [
+  ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
+  ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`] : []),
+];
+
 /** Growth of the packages list. */
 export const packagesGrowth = (base, head) => groupGrowth(base, head, "package");
 
@@ -817,25 +889,36 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
  * (see A FILE SKIPPED IN BOTH TREES).
  */
 export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
-  const result = compareFloorWithBase({
+  const parse = suite.group ? (text) => parseGroupList(text, suite.key) : parseList;
+  let renamed = [];
+  /** The base's list, with each entry that this change renames under its new name. */
+  const parseBase = (text, { ref }) => {
+    const floor = parse(text); // a base that is no list fails here
+    const entries = suite.group ? Object.entries(floor).flatMap(([member, rows]) => [member, ...Object.keys(rows)]) : Object.keys(floor);
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
+    renamed = carried.renamed;
+    return parse(carried.text);
+  };
+  const compared = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite`,
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: files,
-    parse: suite.group ? (text) => parseGroupList(text, suite.key) : parseList,
+    parse: parseBase,
     grown: suite.group ? (base, head) => groupGrowth(base, head, GROUP_KINDS[suite.key].noun) : (base, head) => newKeys(Object.keys(base), Object.keys(head)),
     repoRoot: root,
     env,
   });
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, suite.list).ok) {
-    const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
-    const introducing = scriptAtBase.ok ? !scriptAtBase.text.includes(suite.list) : /is not on the base/.test(scriptAtBase.reason);
-    if (introducing) {
-      return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
-    }
+  const result = {
+    ...compared,
+    lines: [...compared.lines, ...renameLines(suite, renamed, compared.status === "grew")],
+  };
+  if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: suite.list, script: SCRIPT_REL, unnamed: true })) {
+    return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
   }
   if ((result.status === "grew" || result.status === "held") && result.ref && result.baseFloor && Object.hasOwn(SUITES, suite.name.split(" ")[0])) {
     const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+    if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ...result, ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
     if (scriptAtBase.ok && !scriptAtBase.text.includes(SKIP_RULE)) {
       // Against a base without the rule, every row new against it needs proof,
       // whatever its shape (newRows); a group member that left still fails.
@@ -867,28 +950,46 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
 
 /**
  * The base guard of `returnsEarlyHere` (see A TEST THAT ASSERTS NOTHING HERE):
- * a test added against the base, by file and name, fails, except against a
+ * a test added against the base, by file and name, fails, and so does the
+ * rename of a file whose tests leave the list with it (a renamed file keeps its
+ * tests, see A RENAMED FILE), except against a
  * base whose copy of this script does not hold TEST_RECORD_RULE (the
  * introducing change). Nothing to compare when the list's own guard found no
  * list on the base to compare with (`guard.introducing`, or no base named).
  */
 export function checkTestRecordsBase({ root, env, suite, tests, guard }) {
-  const head = testsOf(tests.returnsEarlyHere).map(testKey);
-  if (!head.length || guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const rows = tests.returnsEarlyHere;
+  const head = testsOf(rows).map(testKey);
+  if (guard.introducing || guard.status === "no-base") return { ok: true, lines: [] };
+  const recorded = (text) => parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere;
+  let renamed = [];
+  let left = [];
+  /** The tests the base records, those of a file that this change renames under its new name. */
+  const parseBase = (text, { ref }) => {
+    const entries = Object.keys(recorded(text));
+    const carried = withRenames(text, { root, ref, list: suite.list, entries });
+    renamed = carried.renamed;
+    // A renamed file with no test left under either name: nothing is new, so the growth does not show it.
+    left = gitRenames(root, ref)
+      .filter(([from, to]) => entries.includes(from) && !Object.hasOwn(rows, from) && !Object.hasOwn(rows, to))
+      .map(([from, to]) => `${from} (its tests left the list with its rename to ${to}; take them off in a change of their own)`);
+    return testsOf(recorded(carried.text)).map(testKey);
+  };
   const result = compareFloorWithBase({
     gate: `required-only-${suite.name}-suite returnsEarlyHere`,
     envVar: BASE_VAR,
     floorPath: suite.list,
     headFloor: head,
-    parse: (text) => testsOf(parseTestRecords(text, { suiteName: suite.name }).returnsEarlyHere).map(testKey),
-    grown: (base, now) => newKeys(base, now),
+    parse: parseBase,
+    grown: (base, now) => [...newKeys(base, now), ...left],
     repoRoot: root,
     env,
   });
-  if (result.status !== "grew") return { ok: result.ok, lines: result.ok ? [] : result.lines };
+  if (result.status !== "grew") return { ok: result.ok, lines: [...(result.ok ? [] : result.lines), ...renameLines(suite, renamed, false)] };
   const scriptAtBase = readFileAtBase(root, result.ref, SCRIPT_REL);
+  if (!scriptAtBase.ok && !isNotOnBase(scriptAtBase)) return { ok: false, lines: [...result.lines, `${suite.tag} FAIL — ${scriptAtBase.reason}.`] };
   if (scriptAtBase.ok && scriptAtBase.text.includes(TEST_RECORD_RULE)) {
-    return { ok: false, lines: [...result.lines, `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
+    return { ok: false, lines: [...result.lines, ...renameLines(suite, renamed, true), `${suite.tag} \`returnsEarlyHere\` only shrinks: a test that returns early because an optional extension is absent is not added; move its proof into the extension, or fix the test.`] };
   }
   return { ok: true, lines: [`${suite.tag} the base "${result.ref}" does not record tests by name: this change brings in \`returnsEarlyHere\`, and the test proof proves each row:`, ...result.growth.map((g) => `  + ${g}`)] };
 }
@@ -925,6 +1026,23 @@ export function packageSuite(group, member, env = {}) {
         ? { dir: ".", script: member }
         : { dir: member, script: group.script };
   return { name: `${group.name} ${member}`, tag: `[required-only-${group.name}-suite ${member}]`, list: group.list, ...where };
+}
+
+/** Take one part of the sorted members, starting at index - 1 and stepping by count. */
+export function shareOf(members, { index, count }) {
+  return [...members].sort().filter((_, k) => k % count + 1 === index);
+}
+
+/** Check that the parts contain each member exactly once and no unknown members. */
+export function judgeShares(members, shares) {
+  const counts = new Map(members.map((name) => [name, 0]));
+  const errors = [];
+  for (const name of shares.flat()) {
+    if (!counts.has(name)) errors.push(`unknown member: ${name}`);
+    else counts.set(name, counts.get(name) + 1);
+  }
+  for (const [name, count] of counts) if (count !== 1) errors.push(`${name} occurs ${count} times`);
+  return { ok: !errors.length, errors };
 }
 
 /** --check of a group: `{ ok, lines, members, files }` (and `packages` for the packages group). */
@@ -977,6 +1095,13 @@ function checkGroup({ root, env, suite }) {
   if (gone.length) {
     ok = false;
     lines.push(`${tag} FAIL — ${gone.length} listed file(s) are not on disk; REMOVE them from ${list}:`, ...gone.map((f) => `  - ${f}`));
+  }
+  if (suite.parts) {
+    const members = Object.keys(packages);
+    const shares = Array.from({ length: suite.parts }, (_, i) => shareOf(members, { index: i + 1, count: suite.parts }));
+    const verdict = judgeShares(members, shares);
+    if (!verdict.ok) ok = false;
+    lines.push(verdict.ok ? `${tag} OK — each member stands in exactly one of the ${suite.parts} parts.` : `${tag} FAIL — ${verdict.errors.join(", ")}`);
   }
   const count = Object.values(packages).reduce((n, f) => n + Object.keys(f).length, 0);
   if (ok) lines.push(`${tag} OK — ${Object.keys(packages).length} ${noun}(s), ${count} listed file(s) and ${Object.keys(everywhere).length} skipped in both trees, all on disk, ${guard.grewByRule ? "the list grew only by the rule's introducing change" : "the list does not grow"}.`);
@@ -1362,10 +1487,13 @@ export function parseShard(value) {
   return { index: Number(m[1]), count: Number(m[2]) };
 }
 
-/** --run: both passes (one shard of pass 1 when `shard` is given; pass 2 then runs in shard 1 only); a group runs each member in turn. */
+/** --run: plain suites shard pass 1, groups shard whole members. */
 export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "root", shard = null } = {}) {
   const suite = suiteOf(name);
-  if (suite.group && shard) throw new Error(`--shard is not taken by the suite "${name}"`);
+  if (suite.group && shard) {
+    if (!suite.parts) throw new Error(`--shard is not taken by the suite "${name}"`);
+    if (shard.count !== suite.parts) throw new Error(`${name} requires --shard <i>/${suite.parts}, got ${shard.index}/${shard.count}`);
+  }
   const check = runCheck({ root, env, suite: name });
   if (!check.ok) return check;
   // Pass 1 enforces assertions in every suite; only the unit suites' lists take records (see A TEST THAT ASSERTS NOTHING HERE).
@@ -1377,7 +1505,10 @@ export function runSuite({ root = REPO_ROOT, env = process.env, suite: name = "r
   }
   let ok = true;
   const lines = [];
-  for (const member of Object.keys(check.members).sort()) {
+  const members = Object.keys(check.members);
+  const selected = shard ? shareOf(members, shard) : members.sort();
+  if (shard) console.log(`${suite.tag} shard ${shard.index}/${shard.count} takes ${selected.length} of ${members.length}: ${selected.join(", ")}`);
+  for (const member of selected) {
     const one = packageSuite(suite, member, check.envs?.[member]);
     const r = runPasses({ root, suite: one, files: check.members[member], shard: null, proven: check.proven, everywhere: rowsOfMember(check.everywhere, one), tests: testsOfMember(tests, one), recordable });
     ok = ok && r.ok;

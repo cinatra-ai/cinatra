@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -461,11 +461,12 @@ describe("the list against the base", () => {
   const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
   /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
-  async function compare({ base, headList, ref = "origin/main" }) {
+  async function compare({ base, headList, ref = "origin/main", unreadable = [] }) {
     const m = await gate();
     expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
     const repo = makeFloorRepo({ base, head: { [LIST_REL]: headList } });
     temps.push(repo.root);
+    for (const path of unreadable) dropContentAtBase(repo.root, path);
     const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: ref };
     return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(JSON.stringify(headList)) });
   }
@@ -553,6 +554,15 @@ describe("the list against the base", () => {
     },
     TIMEOUT,
   );
+
+  it.each([
+    ["without a script", {}],
+    ["with a script that does not name it", { [SCRIPT_REL]: "// the check, naming no list\n" }],
+  ])("a list that cannot be read on the base fails closed: %s", async (_label, script) => {
+    const r = await compare({ base: { [LIST_REL]: ONE, ...script }, headList: TWO, unreadable: [LIST_REL] });
+    expect(r.ok, r.lines.join("\n")).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${LIST_REL} cannot be read on the base`);
+  });
 
   it("CI runs the comparison in the Border floors step of gates.yml with that step's base", () => {
     const text = readFileSync(GATES, "utf8");

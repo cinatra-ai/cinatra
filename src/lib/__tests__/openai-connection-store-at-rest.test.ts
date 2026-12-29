@@ -434,6 +434,44 @@ describe("openai-connection-store — request/response body logging", () => {
 });
 
 // =============================================================================
+// Default model — core stores only what the operator chose (cinatra#5115)
+// =============================================================================
+
+describe("openai-connection-store — default model", () => {
+  it("a save without a model stores none and reads back none", async () => {
+    const { updateOpenAIConnection, readOpenAIConnection } = await store();
+
+    await updateOpenAIConnection({ apiKey: FAKE_API_KEY });
+
+    // Core keeps no default model id: the connector applies the default it
+    // declares when it serves a call.
+    expect(storedRow().defaultModel).toBeUndefined();
+    expect(readOpenAIConnection()?.defaultModel).toBeUndefined();
+  });
+
+  it("a factory reset stores no model", async () => {
+    const { updateOpenAIConnection, writeOpenAIConnection } = await store();
+    await updateOpenAIConnection({ apiKey: FAKE_API_KEY, defaultModel: "made-up-chosen-model" });
+
+    writeOpenAIConnection(null);
+
+    expect(storedRow().defaultModel).toBeUndefined();
+  });
+
+  it("an explicitly chosen model is persisted and survives unrelated saves", async () => {
+    const { updateOpenAIConnection, updateOpenAIPromptCaching, clearOpenAIConnection, readOpenAIConnection } =
+      await store();
+
+    await updateOpenAIConnection({ apiKey: FAKE_API_KEY, defaultModel: "made-up-chosen-model" });
+    await updateOpenAIPromptCaching(true);
+    await clearOpenAIConnection();
+
+    expect(storedRow().defaultModel).toBe("made-up-chosen-model");
+    expect(readOpenAIConnection()?.defaultModel).toBe("made-up-chosen-model");
+  });
+});
+
+// =============================================================================
 // No key material anywhere in the default-configuration log stream
 // =============================================================================
 
