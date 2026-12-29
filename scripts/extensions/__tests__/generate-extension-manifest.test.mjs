@@ -1867,14 +1867,14 @@ describe("artifactKindLabelEntries — carried, never derived", () => {
 });
 
 
-describe("the artifact-dashboard-twin role's type is generated, not spelled by core (cinatra#4849)", () => {
-  it("emits the type the role's claimant owns, from the pinned pack declarations", async () => {
+describe("the type of a core record is generated from its declaration (cinatra#8061)", () => {
+  it("emits the type that names the dashboard record, from the pinned pack declarations", async () => {
     const generated = await import("../../../src/lib/generated/agent-bindings.ts");
     const manifest = await buildManifest();
-    expect(generated.GENERATED_ROLE_ARTIFACT_TYPES?.["artifact-dashboard-twin"]).toBe(
+    expect(generated.GENERATED_CORE_RECORD_TYPES?.dashboard).toBe(
       "@cinatra-ai/dashboard-artifact:dashboard",
     );
-    expect(manifest.roleArtifactTypes).toEqual(generated.GENERATED_ROLE_ARTIFACT_TYPES);
+    expect(manifest.coreRecordTypes).toEqual(generated.GENERATED_CORE_RECORD_TYPES);
   });
 });
 
