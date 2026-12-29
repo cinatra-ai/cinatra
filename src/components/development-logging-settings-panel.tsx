@@ -4,14 +4,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { loggingFieldName, SHOWN_LOGS_FIELD } from "@/lib/development-logging-field";
 
+/** One row of the form. `id` is the name its checkbox posts under (`<id>LoggingEnabled`). */
+export type DevelopmentLoggingRow = {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  directory: string;
+};
+
 type DevelopmentLoggingSettingsPanelProps = {
-  providers: Array<{
-    id: string;
-    label: string;
-    description: string;
-    enabled: boolean;
-    directory: string;
-  }>;
+  providers: DevelopmentLoggingRow[];
   action: (formData: FormData) => void | Promise<void>;
   clearAction: (formData: FormData) => void | Promise<void>;
 };

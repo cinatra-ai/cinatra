@@ -60,8 +60,8 @@ const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_REAL_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const TEST_SCHEMA = "cinatra_test_pack_readers_1785_a4";
 const ORG = "org-a4";
-const PACK_TYPE = "@cinatra-ai/pdf-artifact:document";
-const PACK_EXT = "@cinatra-ai/pdf-artifact";
+const PACK_TYPE = "@example/paged-file-artifact:document";
+const PACK_EXT = "@example/paged-file-artifact";
 const UNREG_TYPE = "@cinatra-ai/not-installed:thing";
 
 let uniq = 0;

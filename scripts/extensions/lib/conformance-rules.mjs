@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync }
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, relative, resolve, sep } from "node:path";
+import { join, parse, relative, resolve, sep } from "node:path";
 import {
   candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
@@ -16,6 +16,7 @@ import {
   checkManifest as checkManifestOfTree,
   setTypeScriptParserLoader,
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { plainPath } from "../../../packages/extensions/check/src/package-files.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
@@ -319,21 +320,12 @@ export function loadLiveRules(sdkRepoRoot) {
   // one-line regex hand-mirrored in the gate (like `isUiEntryContained`); only
   // the version literal is derived here.
   const chatViewsAbiVersion = extractNumberConst(chatViewsContractSrc, "CHAT_VIEWS_ABI_VERSION");
-  // cinatra.llmProvider (cinatra#1712, epic #1711 S1 AC1): the LLM-provider
-  // declaration surface's OWN ABI version + closed vocabularies, DERIVED from
-  // the live leaf source (llm-provider-contract.ts) — never a re-listed copy
-  // (#979 addendum principle). The leaf is the EXACT public mirror of the host
-  // `llm-provider-policy.ts` declaration model; the gate's `checkLlmProvider`
-  // hand-mirrors the object grammar / cross-field rules as JS (bare `node`, no
-  // TS toolchain), but every DATA literal (the abi version + the four
-  // vocabularies) is derived here so the gate can never drift LOOSER than the
-  // leaf schema. Drift here can only produce a false CI signal, never a
-  // security gap; the leaf schema stays the runtime authority.
+  // Read the ABI version, provider id pattern and vocabularies from the SDK contract.
   const llmProviderAbiVersion = extractNumberConst(
     llmProviderContractSrc,
     "LLM_PROVIDER_ABI_VERSION",
   );
-  const llmProviders = extractStringArrayConst(llmProviderContractSrc, "LLM_PROVIDERS");
+  const llmProviderIdPattern = extractStringConst(llmProviderContractSrc, "LLM_PROVIDER_ID_PATTERN");
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
@@ -390,8 +382,8 @@ export function loadLiveRules(sdkRepoRoot) {
   if (llmProviderAbiVersion === null) {
     return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ABI_VERSION" };
   }
-  if (!llmProviders || llmProviders.length === 0) {
-    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDERS" };
+  if (!llmProviderIdPattern) {
+    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ID_PATTERN" };
   }
   if (!llmCapabilities || llmCapabilities.length === 0) {
     return { ok: false, missing: [], derivationFailed: "LLM_CAPABILITIES" };
@@ -435,7 +427,7 @@ export function loadLiveRules(sdkRepoRoot) {
     hostDashboardCompositionModule,
     chatViewsAbiVersion,
     llmProviderAbiVersion,
-    llmProviders: new Set(llmProviders),
+    llmProviderIdPattern,
     llmCapabilities,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),
@@ -569,20 +561,31 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
   return result;
 }
 
+/**
+ * Where `raw` lies for the folder `pkgDir`: the same answer as the `resolve` of `system` gives.
+ * `system` holds the path functions of a system, of this one unless a caller names another.
+ */
+export function placeInFolder(pkgDir, raw, system = { parse, relative, resolve, sep }) {
+  const written = String(raw);
+  const root = system.resolve(pkgDir);
+  // Windows separates folders with a backslash too, and a path there can start with a drive or a share.
+  const start = system.parse(written).root;
+  const rest = plainPath(`./${written.slice(start.length)}`, system.sep === "/" ? "/" : /[\\/]/);
+  const abs = system.resolve(root, start, `./${rest}`);
+  // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
+  // nested path on Windows.
+  return { inside: abs === root || abs.startsWith(root + system.sep), rel: system.relative(root, abs).split(system.sep).join("/") };
+}
+
 /** The package folder `pkgDir`, as the rules read a package. */
 export function folderTree(pkgDir) {
   return {
     shippedBy: "`npm pack --dry-run`",
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
+    size: (rel) => statSync(join(pkgDir, rel)).size,
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
-    locate(raw) {
-      const root = resolve(pkgDir);
-      const abs = resolve(root, raw);
-      // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
-      // nested path on Windows.
-      return { inside: abs === root || abs.startsWith(root + sep), rel: relative(root, abs).split(sep).join("/") };
-    },
+    locate: (raw) => placeInFolder(pkgDir, raw),
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
     packedFiles: () => resolvePacklist(pkgDir),
   };
