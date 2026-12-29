@@ -67,6 +67,7 @@ import {
   carriesMaterializedKey,
   composeChildEnv,
   composeVariableName,
+  composeOverrideText,
   parseArgs,
   parseDotenv,
   serializeDotenv,
@@ -379,7 +380,12 @@ describe("the child environment handed to compose", () => {
     );
     const { env } = buildGraphitiEnv(null);
     const child = composeChildEnv(env, { ...inherited, PATH: "/x" });
-    expect(settingsIn(child)).toEqual(env);
+    // Every name is set, so none is left for the project's `.env` file.
+    expect(settingsIn(child)).toEqual({
+      ...env,
+      OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+      [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+    });
     expect(child.PATH).toBe("/x");
   });
 });
@@ -449,8 +455,8 @@ describe("the materialization seam", () => {
 
     expect(result).toMatchObject({ state: "absent", embedder: "local", ran: true });
     // No credential reached the container: the bare OPENAI_API_KEY that
-    // graphiti_core reads is absent, and the LLM slot holds the named sentinel.
-    expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
+    // graphiti_core reads and the LLM slot both hold the named sentinel.
+    expect(lastEnv().OPENAI_API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
     expect(lastEnv().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
 
     const warning = warns.join("\n");
@@ -556,7 +562,7 @@ describe("the materialization seam", () => {
     });
 
     expect(result).toMatchObject({ state: "absent", ran: true });
-    expect(lastEnv().OPENAI_API_KEY).toBeUndefined();
+    expect(lastEnv().OPENAI_API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
     expect(lastEnv().LLM__PROVIDERS__OPENAI__API_KEY).toBe(GRAPHITI_NO_LLM_SENTINEL);
   });
 
@@ -710,6 +716,8 @@ describe("the key is never handed to a child that would print it", () => {
     expect(composeSubcommand(["docker", "compose", "-f", "config", "up"])).toBe("up");
     expect(composeSubcommand(["docker", "compose", "--profile", "config", "up", "-d"])).toBe("up");
     expect(composeSubcommand(["docker-compose", "config"])).toBe("config");
+    // A flag without a value does not take the subcommand with it.
+    expect(composeSubcommand(["docker", "compose", "--compatibility", "config"])).toBe("config");
     expect(composeSubcommand(["printenv", "OPENAI_API_KEY"])).toBe(null);
     expect(() => assertRunnableCommand(["printenv", "config"])).not.toThrow();
     expect(() => assertRunnableCommand(["docker", "compose", "convert"])).toThrow(/REFUSED to run/);
@@ -828,13 +836,54 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   // agreement is asserted here instead of being trusted.
   const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
 
-  /** The graphiti service's provider settings as compose fills them from a set of
-   *  variables: `NAME: ${VARIABLE:-default}`. Read by line rather than with a YAML
-   *  parser so this suite stays free of a dependency the gate half cannot use. */
-  function containerSettings(variables = {}) {
-    const entries = graphitiServiceBlock().matchAll(/^ {6}(?!DATABASE__)([A-Z0-9_]+): \$\{([A-Z0-9_]+):-([^}]+)\}$/gm);
+  /** The entries of the graphiti service that no arm of the generator touches. */
+  const STATIC_NAMES = [
+    "DATABASE__PROVIDER",
+    "DATABASE__PROVIDERS__NEO4J__URI",
+    "DATABASE__PROVIDERS__NEO4J__USERNAME",
+    "DATABASE__PROVIDERS__NEO4J__PASSWORD",
+    "SEMAPHORE_LIMIT",
+  ];
+
+  /** The file the generator writes to compose's standard input. */
+  const GENERATOR_FILE = "-";
+
+  /** Every provider entry of the graphiti service's `environment:` block in one
+   *  compose file, by name, with its text as written ("" without a value). Every
+   *  entry counts, and a line of any other shape fails instead of being passed
+   *  over. Read by line rather than with a YAML parser so this suite stays free
+   *  of a dependency the gate half cannot use. */
+  function providerSettings(file) {
+    const lines = graphitiServiceBlock(file).split("\n");
+    const start = lines.indexOf("    environment:");
+    expect(start, `${file}: the environment block`).toBeGreaterThan(-1);
+    const entries = [];
+    for (const line of lines.slice(start + 1)) {
+      if (/^\s*(#.*)?$/.test(line)) continue;
+      if (!/^ {6}/.test(line)) break;
+      const match = line.match(/^ {6}([^\s:#]+):(?:\s+(.*?))?\s*$/);
+      expect(match, `${file}: ${line}`).not.toBeNull();
+      // A number is quoted in the file, as YAML would otherwise type it.
+      if (!STATIC_NAMES.includes(match[1])) {
+        entries.push([match[1], (match[2] ?? "").replace(/^"(.*)"$/, "$1")]);
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+
+  /** What the container gets from these files when compose holds `variables`.
+   *  A later file wins, and `:?` refuses a variable that is not set. */
+  function containerSettings(files, variables = {}) {
+    const written = Object.assign({}, ...files.map(providerSettings));
     return Object.fromEntries(
-      [...entries].map(([, name, variable, byDefault]) => [name, variables[variable] || byDefault]),
+      Object.entries(written).map(([name, text]) => [
+        name,
+        text.replace(/\$\{([A-Z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
+          if (variables[variable]) return variables[variable];
+          if (operator === "?") throw new Error(`compose refuses: ${variable} is not set`);
+          return rest ?? "";
+        }),
+      ]),
     );
   }
 
@@ -846,25 +895,84 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     ...buildGraphitiEnv(null).env,
   };
 
-  it("declares every generated name with its keyless value, and no others", () => {
+  /** A value for every name a shell or a `.env` file could hold. */
+  const STRAY = Object.fromEntries(
+    GRAPHITI_GENERATED_NAMES.flatMap((name) => [
+      [name, "stray"],
+      [composeVariableName(name), "stray"],
+    ]),
+  );
+
+  it("writes every generated name with its keyless value, and no others", () => {
     expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
-    expect(containerSettings()).toEqual(KEYLESS);
+    expect(providerSettings("docker-compose.yml")).toEqual(KEYLESS);
   });
 
-  it("takes no provider setting from the providers' usual names", () => {
-    // Compose fills the file from the invoking shell and from the project's
-    // `.env` file. Neither gives the indexer a key the app did not resolve.
-    const stray = Object.fromEntries(GRAPHITI_GENERATED_NAMES.map((name) => [name, "stray"]));
-    expect(containerSettings(stray)).toEqual(KEYLESS);
-    expect(containerSettings(composeChildEnv(buildGraphitiEnv(null).env, stray))).toEqual(KEYLESS);
+  it("takes no provider setting from a shell or a `.env` file on an ordinary start", () => {
+    // `CINATRA_KG_…` included: a value kept in `.env` gives the indexer nothing.
+    expect(containerSettings(["docker-compose.yml"], STRAY)).toEqual(KEYLESS);
+  });
+
+  it("reads the generator's names, all of them and no others, in the generator's file", () => {
+    expect(providerSettings(GENERATOR_FILE)).toEqual(
+      Object.fromEntries(
+        GRAPHITI_GENERATED_NAMES.map((name) => [
+          name,
+          `\${${composeVariableName(name)}:?set by npm run kg:up}`,
+        ]),
+      ),
+    );
   });
 
   it.each([
-    ["openai", FAKE_KEY],
-    ["anthropic", FAKE_ANTHROPIC_KEY],
-  ])("gives the container what the generator set for %s", (provider, key) => {
+    ["no key", null, undefined],
+    ["openai", FAKE_KEY, "openai"],
+    ["anthropic", FAKE_ANTHROPIC_KEY, "anthropic"],
+  ])("gives the container what the generator set, over `.env` (%s)", (_, key, provider) => {
     const { env } = buildGraphitiEnv(key, provider);
-    expect(containerSettings(composeChildEnv(env, {}))).toEqual({ ...KEYLESS, ...env });
+    // Compose takes its process environment before the `.env` file.
+    const variables = { ...STRAY, ...composeChildEnv(env, {}) };
+    expect(containerSettings(["docker-compose.yml", GENERATOR_FILE], variables)).toEqual({
+      ...KEYLESS,
+      ...env,
+    });
+  });
+
+  it.each(["kg:up", "kg:up:prod"])("takes the generator's file in `%s`", (script) => {
+    const { scripts } = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    expect(scripts[script]).toMatch(
+      /-f docker-compose\.yml .*-f - up -d graphiti$/,
+    );
+  });
+
+  it("writes that file to the standard input of the compose command, without a value", async () => {
+    // A stand-in `docker` that keeps what it reads.
+    const docker = path.join(sweepDir, "docker");
+    const seen = path.join(sweepDir, "stdin.txt");
+    // It gives up after a while, so a run that hands it no input fails here.
+    writeFileSync(
+      docker,
+      [
+        `#!${process.execPath}`,
+        'const fs = require("node:fs");',
+        'let text = "";',
+        "setTimeout(() => process.exit(3), 3000);",
+        'process.stdin.on("data", (part) => (text += part));',
+        `process.stdin.on("end", () => { fs.writeFileSync(${JSON.stringify(seen)}, text); process.exit(0); });`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const result = await generateGraphitiEnv({
+      resolveKey: async () => ({ key: FAKE_KEY, source: "stored", provider: "openai" }),
+      command: [docker, "compose", "-f", "docker-compose.yml", "-f", "-", "up", "-d", "graphiti"],
+      baseEnv: { PATH: process.env.PATH },
+      sweepDir,
+      ...sink,
+    });
+    expect(result).toMatchObject({ ran: true, status: 0 });
+    expect(readFileSync(seen, "utf8")).toBe(composeOverrideText());
+    expect(composeOverrideText()).not.toContain(FAKE_KEY);
   });
 
   it("names the mounted configuration with the argument the server reads", () => {
@@ -876,8 +984,11 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   });
 
   /** The graphiti service block, from its own key to the next service's. */
-  function graphitiServiceBlock() {
-    const lines = readFileSync(path.join(REPO_ROOT, "docker-compose.yml"), "utf8").split("\n");
+  function graphitiServiceBlock(file = "docker-compose.yml") {
+    const lines = (file === "-"
+      ? composeOverrideText()
+      : readFileSync(path.join(REPO_ROOT, file), "utf8")
+    ).split("\n");
     const start = lines.findIndex((line) => line === "  graphiti:");
     expect(start, "the graphiti service").toBeGreaterThan(-1);
     const rest = lines.slice(start + 1);

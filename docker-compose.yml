@@ -594,17 +594,17 @@ services:
     #
     #     npm run kg:refresh      (or `npm run services`, which ends with it)
     #
-    # EACH PROVIDER SETTING IS READ FROM A NAME OF OUR OWN (`CINATRA_KG_…`) that
-    # only the generator sets, and has the keyless value as its default. Compose
-    # fills `${…}` from its process environment AND from the project's `.env`
-    # file, so reading the providers' usual names here would let an
-    # `OPENAI_API_KEY` in either place reach the indexer without the app's
-    # resolver: one of a provider that is not selected, or one the operator
-    # disconnected in the app.
+    # THIS FILE HOLDS THE KEYLESS VALUE OF EVERY PROVIDER SETTING, written out.
+    # Compose fills `${…}` from its process environment AND from the project's
+    # `.env` file, so a variable here, whatever its name, would let a key kept in
+    # either place reach the indexer without the app's resolver: one of a provider
+    # that is not selected, or one the operator disconnected in the app. The
+    # variables are read only in the file the generator writes to the standard
+    # input of its compose command (`npm run kg:up` and `kg:up:prod`, `-f -`).
     #
     # EVERY START BUT THE GENERATOR'S IS THEREFORE KEYLESS, and that is the
     # designed behaviour: extraction is off, nothing reaches a vendor, and the app
-    # reports the state. The defaults are the keyless arm of `buildGraphitiEnv`,
+    # reports the state. The values are the keyless arm of `buildGraphitiEnv`,
     # and a suite asserts that they stay equal to it.
     environment:
       # The upstream server is YAML-first: `--config` below selects the file, and env
@@ -621,16 +621,16 @@ services:
       # `GRAPHITI_GENERATED_NAMES` in that script, and a suite asserts the two
       # agree — a variable declared in one place and not the other is a
       # setting the container silently never receives.
-      LLM__PROVIDER: ${CINATRA_KG_LLM__PROVIDER:-openai}
-      LLM__PROVIDERS__OPENAI__API_KEY: ${CINATRA_KG_LLM__PROVIDERS__OPENAI__API_KEY:-cinatra-no-extraction-provider-configured}
-      LLM__PROVIDERS__OPENAI__API_URL: ${CINATRA_KG_LLM__PROVIDERS__OPENAI__API_URL:-http://kg-embedder:8080/v1}
-      LLM__PROVIDERS__ANTHROPIC__API_KEY: ${CINATRA_KG_LLM__PROVIDERS__ANTHROPIC__API_KEY:-cinatra-no-extraction-provider-configured}
-      EMBEDDER__PROVIDER: ${CINATRA_KG_EMBEDDER__PROVIDER:-openai}
-      EMBEDDER__MODEL: ${CINATRA_KG_EMBEDDER__MODEL:-bge-small-en-v1.5}
-      EMBEDDER__DIMENSIONS: ${CINATRA_KG_EMBEDDER__DIMENSIONS:-384}
-      EMBEDDER__PROVIDERS__OPENAI__API_URL: ${CINATRA_KG_EMBEDDER__PROVIDERS__OPENAI__API_URL:-http://kg-embedder:8080/v1}
-      EMBEDDER__PROVIDERS__OPENAI__API_KEY: ${CINATRA_KG_EMBEDDER__PROVIDERS__OPENAI__API_KEY:-cinatra-local-embedder}
-      OPENAI_API_KEY: ${CINATRA_KG_OPENAI_API_KEY:-cinatra-no-extraction-provider-configured}
+      LLM__PROVIDER: openai
+      LLM__PROVIDERS__OPENAI__API_KEY: cinatra-no-extraction-provider-configured
+      LLM__PROVIDERS__OPENAI__API_URL: http://kg-embedder:8080/v1
+      LLM__PROVIDERS__ANTHROPIC__API_KEY: cinatra-no-extraction-provider-configured
+      EMBEDDER__PROVIDER: openai
+      EMBEDDER__MODEL: bge-small-en-v1.5
+      EMBEDDER__DIMENSIONS: "384"
+      EMBEDDER__PROVIDERS__OPENAI__API_URL: http://kg-embedder:8080/v1
+      EMBEDDER__PROVIDERS__OPENAI__API_KEY: cinatra-local-embedder
+      OPENAI_API_KEY: cinatra-no-extraction-provider-configured
     volumes:
       - ./docker/graphiti/config.yaml:/app/mcp/config/cinatra.yaml:ro
     # The server takes the path of its configuration from this argument only. It

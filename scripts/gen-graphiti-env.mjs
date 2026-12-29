@@ -30,13 +30,15 @@
 //   the script resolves the key IN MEMORY and EXECS the compose command itself,
 //   with the provider variables set in that child process's environment.
 //
-//     node scripts/gen-graphiti-env.mjs -- docker compose … up -d graphiti
+//     node scripts/gen-graphiti-env.mjs -- docker compose -f … -f - up -d graphiti
 //
-// `docker-compose.yml` reads each provider setting from a name of our own,
-// `CINATRA_KG_<NAME>` (`composeVariableName`), and names the keyless value as its
-// default. Only this script sets those names. So an `OPENAI_API_KEY` in the
-// invoking shell or in the project's `.env` file, which compose reads as well,
-// does not reach the container, and a bare `docker compose up` is keyless.
+// `docker-compose.yml` writes out the keyless value of each provider setting.
+// The `kg:up` commands end their file list with `-f -`, and this script writes
+// that file to compose's standard input (`composeOverrideText`). It reads each
+// setting from a name of our own, `CINATRA_KG_<NAME>` (`composeVariableName`),
+// holds no value, and this script sets every one of the names. So nothing kept in the project's `.env` file,
+// which compose reads as well, reaches the container, and a bare
+// `docker compose up` is keyless.
 //
 // The `secrets:` road was considered and not taken: compose secrets are
 // delivered as FILES under /run/secrets, and this image reads its configuration
@@ -131,7 +133,7 @@
 // child that would PRINT it: `docker compose config` renders every resolved
 // value to stdout, so that subcommand is refused through this seam
 // (`assertRunnableCommand`) — inspect the rendered configuration by running
-// compose directly, where these variables hold the keyless defaults.
+// compose on the committed files alone, which hold the keyless values.
 //
 // USAGE
 //   node scripts/gen-graphiti-env.mjs
@@ -405,6 +407,26 @@ export const GRAPHITI_GENERATED_NAMES = [
  *  our own, so that no shell and no `.env` file supplies it by accident. */
 export const composeVariableName = (name) => `CINATRA_KG_${name}`;
 
+/** The compose file the generator writes to the command's standard input. It
+ *  holds references only, never a value. */
+export const composeOverrideText = () =>
+  [
+    "services:",
+    "  graphiti:",
+    "    environment:",
+    ...GRAPHITI_GENERATED_NAMES.map(
+      (name) => `      ${name}: \${${composeVariableName(name)}:?set by npm run kg:up}`,
+    ),
+    "",
+  ].join("\n");
+
+/** Whether a compose command takes one of its files from standard input. */
+const readsFileFromStdin = (command) =>
+  composeSubcommand(command) !== null &&
+  command.some(
+    (arg, i) => arg === "--file=-" || ((arg === "-f" || arg === "--file") && command[i + 1] === "-"),
+  );
+
 /** The subtree no generated file may ever land in. */
 export const FORBIDDEN_WRITE_DIR = path.join(repoRoot, "docker");
 
@@ -638,9 +660,9 @@ export function sweepLegacyEnvFiles({
 
 /**
  * The environment the compose child runs with: this process's environment, with
- * every generated setting REMOVED, then exactly what this arm produced set on
- * top, under the names compose reads. A setting the arm does not emit falls to
- * the keyless default in `docker-compose.yml`.
+ * every generated setting set anew under the names compose reads: what this arm
+ * produced, and the keyless value where it emits none. All of them are set, so
+ * the project's `.env` file supplies none.
  * Pure, and injectable, so a test can assert the whole shape without spawning.
  *
  * @param {Record<string, string>} env  what `buildGraphitiEnv` produced
@@ -649,8 +671,13 @@ export function sweepLegacyEnvFiles({
  */
 export function composeChildEnv(env, baseEnv = process.env) {
   const child = { ...baseEnv };
-  for (const name of GRAPHITI_GENERATED_NAMES) delete child[composeVariableName(name)];
-  for (const [name, value] of Object.entries(env)) child[composeVariableName(name)] = value;
+  const settings = {
+    OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+    [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+    ...buildGraphitiEnv(null).env,
+    ...env,
+  };
+  for (const [name, value] of Object.entries(settings)) child[composeVariableName(name)] = value;
   return child;
 }
 
@@ -692,7 +719,6 @@ const COMPOSE_VALUE_FLAGS = new Set([
   "--parallel",
   "--progress",
   "--ansi",
-  "--compatibility",
 ]);
 
 /** Compose subcommands that RENDER the resolved configuration to stdout — the
@@ -750,18 +776,22 @@ export function assertRunnableCommand(command) {
     `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\` with the provider ` +
       "key in its environment: that subcommand PRINTS the resolved environment, credential " +
       "included, to stdout — a terminal, a CI log, a captured diagnostic. Run it without " +
-      "this script to inspect the rendered configuration (the provider variables hold " +
-      "their keyless defaults there), and use this script only for a command that " +
+      "this script and without `-f -` to inspect the rendered configuration " +
+      "(the provider settings hold their keyless values there), and use this script only for a command that " +
       "USES the key, such as `docker compose up -d graphiti`.",
   );
 }
 
 /** Default child runner. Injectable so a test drives the decision without
  *  spawning a process. `stdio: inherit` so compose's own output is the
- *  operator's output. */
-function runCommand(command, args, env) {
-  const result = spawnSync(command, args, { stdio: "inherit", env });
-  if (result.error) throw result.error;
+ *  operator's output; `input`, when given, is the child's standard input. */
+function runCommand(command, args, env, input) {
+  const stdio = input === undefined ? "inherit" : ["pipe", "inherit", "inherit"];
+  const result = spawnSync(command, args, { stdio, env, input });
+  // A child that ends without reading its input still has its own status.
+  if (result.error && !(result.error.code === "EPIPE" && typeof result.status === "number")) {
+    throw result.error;
+  }
   // A signalled child has a null status; report it as a failure, not a success.
   return typeof result.status === "number" ? result.status : 1;
 }
@@ -773,7 +803,7 @@ function runCommand(command, args, env) {
  * @param {{
  *   resolveKey?: () => Promise<object>,
  *   command?: string[] | null,
- *   run?: (command: string, args: string[], env: Record<string,string>) => number,
+ *   run?: (command: string, args: string[], env: Record<string,string>, input?: string) => number,
  *   baseEnv?: NodeJS.ProcessEnv,
  *   writeEnvPath?: string | null,
  *   sweepDir?: string,
@@ -892,7 +922,12 @@ export async function generateGraphitiEnv({
       }
       assertRunnableCommand(command);
       const [bin, ...args] = command;
-      status = run(bin, args, composeChildEnv(env, baseEnv));
+      status = run(
+        bin,
+        args,
+        composeChildEnv(env, baseEnv),
+        readsFileFromStdin(command) ? composeOverrideText() : undefined,
+      );
       ran = true;
     }
   }

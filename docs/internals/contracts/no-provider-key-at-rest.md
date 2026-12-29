@@ -47,11 +47,14 @@ npm run kg:refresh   # the same, with this checkout's compose scoping resolved f
 npm run services     # brings the whole stack up, then ends with `kg:up`
 ```
 
-`docker-compose.yml` reads each provider setting of the graphiti service from a
-name of our own, `CINATRA_KG_<NAME>`, with the keyless value as its default:
-`OPENAI_API_KEY: ${CINATRA_KG_OPENAI_API_KEY:-…}`. Only the generator sets those
-names. Compose fills `${…}` from the invoking shell and from the project's `.env`
-file, so an `OPENAI_API_KEY` in either of them does not reach the container.
+`docker-compose.yml` writes out the keyless value of each provider setting of
+the graphiti service and reads none from a variable. `kg:up` and `kg:up:prod` end
+their file list with `-f -`, and the generator writes that file to compose's
+standard input. It reads each setting from a name of our own,
+`OPENAI_API_KEY: ${CINATRA_KG_OPENAI_API_KEY:?…}`, and holds no value. The
+generator sets every one of those names, the keyless value included, and compose takes its process
+environment before the project's `.env` file. So neither an `OPENAI_API_KEY` nor
+a `CINATRA_KG_…` value kept in `.env` reaches the container.
 
 Consequences worth knowing before you are surprised by them:
 

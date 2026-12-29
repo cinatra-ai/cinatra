@@ -28,7 +28,7 @@
 # at startup. `CrossEncoderFactory` builds an `OpenAIRerankerClient` from the LLM
 # provider block whether or not a key exists, and `AsyncOpenAI(api_key=None)`
 # raises `Missing credentials`. `docker-compose.yml` hands over the same keyless
-# values as its defaults, and a start of the image without any provider variable
+# values, written out, and a start of the image without any provider variable
 # boots on the ones here.
 #
 # The server reads this file because compose starts it with `--config`. That
