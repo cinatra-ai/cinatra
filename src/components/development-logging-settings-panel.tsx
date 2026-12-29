@@ -2,7 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { loggingFieldName, SHOWN_LOGS_FIELD } from "@/lib/development-logging-field";
+import { loggingFieldName, shownLogsField } from "@/lib/development-logging-field";
 
 /** One row of the form. `id` is the name its checkbox posts under (`<id>LoggingEnabled`). */
 export type DevelopmentLoggingRow = {
@@ -38,8 +38,10 @@ export function DevelopmentLoggingSettingsPanel({
       <form action={action} className="mt-6 flex flex-col gap-4">
         {providers.map((provider) => (
           <Label key={provider.id} className="flex items-start gap-3 rounded-control border border-line bg-surface-strong px-4 py-4">
-            <Input type="hidden" name={SHOWN_LOGS_FIELD} value={provider.id} />
+            <Input type="hidden" name={shownLogsField(provider.enabled)} value={provider.id} />
+            {/* The key: after a save that failed for one log, the boxes of the others take their new stored setting. */}
             <Checkbox
+              key={String(provider.enabled)}
               name={loggingFieldName(provider.id)}
               defaultChecked={provider.enabled}
               className="mt-1"

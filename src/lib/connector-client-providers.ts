@@ -220,8 +220,6 @@ export type LinkedInConnectionClient = HostLinkedInConnectionService & {
   /** The telemetry-page logging read (`enabled` + the host-owned #981 capture
    * directory as a read-only display value). */
   getLoggingSettings(): { enabled: boolean; directory: string };
-  /** The save of that setting. Optional until the pinned connector offers it. */
-  saveLoggingSettings?(enabled: boolean): Promise<void>;
 };
 
 /** The connector-registered `@cinatra-ai/host:github-connection` provider:

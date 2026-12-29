@@ -3,6 +3,8 @@ export function loggingFieldName(logId: string): string {
   return `${logId}LoggingEnabled`;
 }
 
-/** The hidden form field that names each log whose box the form showed. An empty box sends nothing, so without it a save
- *  could not tell an empty box from a log that had no box when the page was drawn. */
-export const SHOWN_LOGS_FIELD = "shownLogs";
+/** The hidden form field that names a log whose box the form showed, by how it was drawn. An empty box sends nothing, so
+ *  without it a save could not tell which boxes were there, nor which of them were changed. */
+export function shownLogsField(drawnTicked: boolean): string {
+  return drawnTicked ? "logsShownTicked" : "logsShownEmpty";
+}

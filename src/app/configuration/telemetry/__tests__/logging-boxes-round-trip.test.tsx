@@ -8,10 +8,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   stored: {} as Record<string, boolean>,
   absent: new Set<string>(),
+  readOnly: new Set<string>(),
+  saves: [] as string[],
+  mcpWrites: [] as unknown[],
+  revalidated: [] as string[],
   config: {} as Record<string, unknown>,
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/cache", () => ({ revalidatePath: (path: string) => h.revalidated.push(path), revalidateTag: vi.fn(), unstable_noStore: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn(), usePathname: () => "/configuration/telemetry" }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => ({ user: { id: "admin" } })),
@@ -24,13 +29,19 @@ vi.mock("@/context/notification-context", () => ({ useNotify: () => ({ addNotifi
 vi.mock("@/components/settings-tab-nav", () => ({ SettingsTabNav: () => null }));
 vi.mock("@/components/search-param-toast", () => ({ SearchParamToast: () => null }));
 
+/** The two connectors that do not offer the save that all others offer in the same way. */
+const NO_SAVE = ["linkedin", "wordpress"];
+
 const reader = (id: string) => () => ({ enabled: h.stored[id] === true, directory: `/logs/${id}` });
 const writer = (id: string) => async (enabled: boolean) => {
+  h.saves.push(id);
   h.stored[id] = enabled;
 };
-// Only the connectors that exist: a wrong id finds nothing, as in the product.
-const CONNECTORS = ["apollo", "gemini", "openai", "anthropic", "linkedin"];
-const surface = (id: string) => (h.absent.has(id) || !CONNECTORS.includes(id) ? null : { providerId: id, getLoggingSettings: reader(id), saveLoggingSettings: writer(id) });
+const surface = (id: string) => {
+  if (h.absent.has(id) || NO_SAVE.includes(id)) return null;
+  const readable = { providerId: id, getLoggingSettings: reader(id) };
+  return h.readOnly.has(id) ? readable : { ...readable, saveLoggingSettings: writer(id) };
+};
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => surface(id),
@@ -38,24 +49,21 @@ vi.mock("@/lib/llm-provider-surfaces", () => ({
   listLlmProviderSurfaces: () => [],
 }));
 vi.mock("@/lib/connector-client-providers", () => ({
-  resolveLinkedInConnectionClient: () => surface("linkedin"),
-  resolveWordPressInstanceAdmin: () =>
-    h.absent.has("wordpress") ? null : { getWordPressLoggingSettings: reader("wordpress"), saveWordPressLoggingSettings: writer("wordpress") },
+  resolveLinkedInConnectionClient: () => (h.absent.has("linkedin") ? null : { getLoggingSettings: reader("linkedin") }),
+  resolveWordPressInstanceAdmin: () => (h.absent.has("wordpress") ? null : { getWordPressLoggingSettings: reader("wordpress") }),
   requireWordPressInstanceAdmin: vi.fn(),
 }));
-// The suite's config puts a stand-in in place of this module.
-vi.mock("@/lib/logging", async () => await vi.importActual("../../../../lib/logging"));
-// The host's own settings (MCP, and the value the Anthropic log writer reads) live in the connector config store.
+// The settings of the two MCP logs live in the connector config store.
 vi.mock("@/lib/database", async (original) => ({
   ...(await original<typeof import("@/lib/database")>()),
-  ANTHROPIC_LOGGING_CONFIG_KEY: "anthropic-logging",
   readConnectorConfigFromDatabase: (key: string, fallback: unknown) => h.config[key] ?? fallback,
   writeConnectorConfigToDatabase: (key: string, value: unknown) => {
     h.config[key] = value;
-    if (key === "anthropic-logging") h.stored.anthropic = (value as { enabled: boolean }).enabled;
+    h.mcpWrites.push(value);
   },
 }));
 
+import { requireAdminSession } from "@/lib/auth-session";
 import SettingsTelemetryPage from "@/app/configuration/telemetry/page";
 import { saveDevelopmentLoggingAction } from "@/app/campaigns/actions";
 
@@ -70,11 +78,16 @@ async function boxes(): Promise<Map<string, boolean>> {
   return new Map(inputs.map((tag): [string, boolean] => [/name="([^"]+)"/.exec(tag)![1], /\schecked=/.test(tag)]));
 }
 
+const names = async () => [...(await boxes()).keys()];
+const ticked = async () => [...(await boxes())].filter(([, on]) => on).map(([name]) => name);
+/** The boxes whose setting the page can save. */
+const savable = async () => (await names()).filter((name) => !NO_SAVE.some((id) => name === `${id}LoggingEnabled`));
+
 /** Posts the form as a browser does: a ticked box sends its name with "on", an empty box sends nothing. */
-async function post(ticked: string[]) {
+async function post(boxesTicked: string[]) {
   const form = new FormData();
   for (const [name, value] of drawnHidden) form.append(name, value);
-  for (const name of ticked) form.set(name, "on");
+  for (const name of boxesTicked) form.set(name, "on");
   await saveDevelopmentLoggingAction(form);
 }
 
@@ -82,45 +95,134 @@ beforeEach(() => {
   h.stored = {};
   h.config = {};
   h.absent.clear();
+  h.readOnly.clear();
+  h.saves = [];
+  h.mcpWrites = [];
+  h.revalidated = [];
 });
 
 describe("the logging boxes of Configuration > Telemetry", () => {
-  it("draws a box for each of the eight logs", async () => {
-    expect([...(await boxes()).keys()]).toEqual([
-      ...["apolloLoggingEnabled", "geminiLoggingEnabled", "linkedinLoggingEnabled", "mcpServerLoggingEnabled"],
-      ...["mcpClientLoggingEnabled", "openaiLoggingEnabled", "anthropicLoggingEnabled", "wordpressLoggingEnabled"],
-    ]);
+  it("draws eight boxes when every connector is active", async () => {
+    expect(await boxes()).toHaveProperty("size", 8);
   });
 
   it("keeps every box ticked that was saved ticked", async () => {
-    const names = [...(await boxes()).keys()];
+    const names = await savable();
     await post(names);
-    expect(await boxes()).toEqual(new Map(names.map((name) => [name, true])));
+    expect(await ticked()).toEqual(names);
   });
 
   it("saves each box alone, without a change to the others", async () => {
-    const names = [...(await boxes()).keys()];
-    for (const one of names) {
+    for (const one of await savable()) {
+      await boxes();
       await post([one]);
-      expect(await boxes(), one).toEqual(new Map(names.map((name) => [name, name === one])));
+      expect(await ticked()).toEqual([one]);
     }
   });
 
   it("keeps the setting of a connector that became active after the page was drawn", async () => {
-    h.stored = { wordpress: true, openai: true };
-    h.absent.add("wordpress").add("openai");
-    const names = [...(await boxes()).keys()];
+    h.stored = { openai: true };
+    h.absent.add("openai");
+    const names = await savable();
     h.absent.clear();
     await post(names);
-    expect(h.stored).toMatchObject({ wordpress: true, openai: true });
-    expect([...(await boxes()).values()]).toEqual(Array(8).fill(true));
+    expect(await ticked()).toEqual(await savable());
   });
 
   it("saves the other boxes when a connector is absent", async () => {
     h.absent.add("wordpress").add("openai");
-    const names = [...(await boxes()).keys()];
-    expect(names).toHaveLength(6);
+    const names = await savable();
+    expect(names).toHaveLength(5);
     await post(names);
-    expect(await boxes()).toEqual(new Map(names.map((name) => [name, true])));
+    expect(await ticked()).toEqual(names);
+  });
+
+  it("reports the changed box of a connector that went away after the page was drawn, and saves the others", async () => {
+    const names = await savable();
+    h.absent.add("openai");
+    await expect(post(names)).rejects.toThrow('No active connector saves the log "openai".');
+    h.absent.clear();
+    expect(await ticked()).toEqual(names.filter((name) => name !== "openaiLoggingEnabled"));
+  });
+
+  it("changes from the MCP client log to the MCP server log in one write", async () => {
+    await boxes();
+    await post(["mcpClientLoggingEnabled"]);
+    await boxes();
+    await post(["mcpServerLoggingEnabled"]);
+    expect(h.mcpWrites).toEqual([
+      { serverLoggingEnabled: false, clientLoggingEnabled: true },
+      { serverLoggingEnabled: true, clientLoggingEnabled: false },
+    ]);
+  });
+
+  it.each([["mcpServerLoggingEnabled", "mcpClientLoggingEnabled"], ["mcpClientLoggingEnabled", "mcpServerLoggingEnabled"]])("keeps %s on when only %s is changed", async (kept, changed) => {
+    await boxes();
+    await post([kept]);
+    await boxes();
+    await post([kept, changed]);
+    expect((await ticked()).sort()).toEqual([kept, changed].sort());
+  });
+
+  it("reports a changed box when its connector offers no save, and saves the others", async () => {
+    h.readOnly.add("gemini");
+    const names = await savable();
+    await expect(post(names)).rejects.toThrow('No active connector saves the log "gemini".');
+    expect(await ticked()).toEqual(names.filter((name) => name !== "geminiLoggingEnabled"));
+  });
+
+  it.each(NO_SAVE.flatMap((id) => [{ id, drawn: true }, { id, drawn: false }]))("reports the $id box when it was drawn ticked: $drawn and then changed, and saves the others", async ({ id, drawn }) => {
+    h.stored = { [id]: drawn };
+    await boxes();
+    const others = ["openaiLoggingEnabled"];
+    await expect(post(drawn ? others : [...others, `${id}LoggingEnabled`])).rejects.toThrow(`No active connector saves the log "${id}".`);
+    // The page then shows what is stored: this log as before, the other one as saved.
+    expect(await ticked()).toEqual(expect.arrayContaining(others));
+    expect((await boxes()).get(`${id}LoggingEnabled`)).toBe(drawn);
+  });
+
+  it.each(NO_SAVE.flatMap((id) => [{ id, drawn: true }, { id, drawn: false }]))("reports nothing for the $id box that stays as it was drawn (ticked: $drawn)", async ({ id, drawn }) => {
+    h.stored = { [id]: drawn };
+    await boxes();
+    const wanted = ["openaiLoggingEnabled", ...(drawn ? [`${id}LoggingEnabled`] : [])];
+    await post(wanted);
+    expect(await ticked()).toEqual((await names()).filter((name) => wanted.includes(name)));
+    expect(h.saves).toEqual(["openai"]);
+  });
+
+  it("has the browser drop its stored copy of the page, so Back shows what was saved", async () => {
+    await boxes();
+    await post([]);
+    expect(h.revalidated).toContain("/configuration/telemetry");
+  });
+
+  it("has the page drawn again after a save that failed", async () => {
+    await boxes();
+    await expect(post(["linkedinLoggingEnabled"])).rejects.toThrow();
+    expect(h.revalidated).toContain("/configuration/telemetry");
+  });
+
+  it("refuses an id that no log of an active connector has, and passes it to no connector", async () => {
+    h.absent.add("made-up").add("constructor");
+    drawnHidden = [["logsShownEmpty", "made-up"], ["logsShownTicked", "constructor"]];
+    await expect(post(["made-upLoggingEnabled"])).rejects.toThrow("No active connector saves the log");
+    expect(h.saves).toEqual([]);
+    expect(h.mcpWrites).toEqual([]);
+  });
+
+  it("passes a ticked box to no connector when the form did not show it", async () => {
+    const all = await names();
+    drawnHidden = [];
+    await post(all);
+    expect(h.saves).toEqual([]);
+    expect(h.mcpWrites).toEqual([]);
+  });
+
+  it("saves nothing for a person who is not an administrator", async () => {
+    const names = await savable();
+    vi.mocked(requireAdminSession).mockRejectedValueOnce(new Error("not an administrator"));
+    await expect(post(names)).rejects.toThrow("not an administrator");
+    expect(h.saves).toEqual([]);
+    expect(h.mcpWrites).toEqual([]);
   });
 });

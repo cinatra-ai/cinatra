@@ -10,6 +10,7 @@
 // impls resolved from the openai `llm-provider-surface` capability at
 // invocation time so existing callers keep working.
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 // Every LLM-connector reader/writer/action below resolves through the
@@ -53,7 +54,7 @@ import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
 import { clearAllProviderLogEntries } from "@/lib/logging";
-import { loggingFieldName, SHOWN_LOGS_FIELD } from "@/lib/development-logging-field";
+import { loggingFieldName, shownLogsField } from "@/lib/development-logging-field";
 import { saveDevelopmentLogs } from "@/lib/development-logs";
 import { createNotification } from "@/lib/notifications";
 import {
@@ -629,12 +630,18 @@ export async function saveDevelopmentLoggingAction(formData: FormData) {
   // `/configuration` surface, and server actions never pass through the
   // segment layout — so the gate is stated here, before any effect.
   await requireAdminSession();
-  const shown = formData.getAll(SHOWN_LOGS_FIELD);
-  await saveDevelopmentLogs((logId) => {
-    if (!shown.includes(logId)) return null;
-    const posted = formData.get(loggingFieldName(logId));
-    return posted === "on" || posted === "true";
-  });
+  // "Back" after the save, and the page after a failed save, show what is stored now.
+  revalidatePath("/configuration/telemetry");
+  // Only the boxes that were changed. The form did not show a connector that became active after the page was drawn, and
+  // a connector without the common save is reported when its box was changed, not on every save.
+  const changes = new Map<string, boolean>();
+  for (const drawnTicked of [true, false]) {
+    for (const logId of formData.getAll(shownLogsField(drawnTicked)).map(String)) {
+      const ticked = formData.get(loggingFieldName(logId)) === "on";
+      if (ticked !== drawnTicked) changes.set(logId, ticked);
+    }
+  }
+  await saveDevelopmentLogs(changes);
   redirect("/configuration/development");
 }
 
