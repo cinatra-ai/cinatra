@@ -86,7 +86,6 @@ describe("buildUpsertRevisionWrite — content blob passthrough (cinatra#1362)",
   it("carries the content blob when content + digest are present", () => {
     const w = buildUpsertRevisionWrite(
       { id: "s1", content, source: { revision: { value: digest } } },
-      true,
       "u1",
     );
     expect(w.content).toBe(content);
@@ -97,7 +96,7 @@ describe("buildUpsertRevisionWrite — content blob passthrough (cinatra#1362)",
   });
 
   it("omits the blob when there is no digest (never a mismatched pair)", () => {
-    const w = buildUpsertRevisionWrite({ id: "s1", content, source: null }, false);
+    const w = buildUpsertRevisionWrite({ id: "s1", content, source: null });
     expect(w.contentDigest).toBeNull();
     expect(w.content).toBeNull();
   });

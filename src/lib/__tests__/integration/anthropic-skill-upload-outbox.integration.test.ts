@@ -22,10 +22,11 @@
  * container); locally: point SUPABASE_DB_URL at a dev Postgres and run with
  * CINATRA_DB_INTEGRATION_TESTS=1.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { Client } from "pg";
 
 import {
@@ -884,6 +885,19 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
+const skillOwner = vi.hoisted(() => "draft-owner");
+vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: async () => ({ user: { id: skillOwner } }),
+  getActorContext: async () => ({ principalType: "HumanUser", principalId: skillOwner, platformRole: "member" }),
+}));
+vi.mock("@/lib/agents-store", () => ({
+  readAgentsForSkillMatching: async () => [],
+  readAgentSkillMatches: async () => ({ matches: [] }),
+}));
+vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: async () => undefined, BACKGROUND_JOB_NAMES: {} }));
+vi.mock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-context"));
+vi.mock("../../../../packages/skills/src/llm-matching", () => ({}));
+
 describe.skipIf(!hasDb)("guarded chat saves", () => {
   let storePath: string;
   let db: Database;
@@ -971,6 +985,211 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     setLevel("personal");
     expect((await save("Use metric units.", "three"))?.id).toBe(first.id);
     expect(distill).toHaveBeenCalledTimes(2);
+  }, 120_000);
+
+  const agentId = "draft-agent";
+  const content = "Use numbered headings.";
+  const shared = { error: "This skill can be read by other people, so it was not changed." };
+  const fromPackage = { error: "This skill comes from a package, so it was not changed." };
+  const changed = { error: "The skill was changed or shared while it was being written, so it was not changed." };
+  const grants = ["team:group", "project:notes", "org:group", "workspace"] as const;
+  const policy = (grant: string) => ({
+    runListVisibility: [grant], runDataVisibility: [grant], runExecuteVisibility: [grant], allowRunSharing: false,
+  });
+  const runContext: McpRequestContext = { runId: "draft-run" };
+
+  function stored(id: string) {
+    const row = db.readSkillCatalogFromDatabase().skills.find((skill) => skill.id === id);
+    if (!row) throw new Error("Missing skill");
+    return row;
+  }
+
+  /** The person the newest revision of the skill names as its author. */
+  async function author(id: string) {
+    const revisionId = db.readSkillActiveRevisionFromDatabase(id)?.activeRevisionId;
+    const { rows } = await cleanup.query(`SELECT author_user_id FROM "${chatSchema}"."skill_revisions" WHERE id = $1`, [revisionId]);
+    expect(rows).toHaveLength(1);
+    return rows[0].author_user_id;
+  }
+
+  /** Another writer's change of one skill (or its deletion), saved in the way every catalog write is. */
+  function replaceSkill(id: string, patch: Record<string, unknown> | null) {
+    const catalog = db.readSkillCatalogFromDatabase();
+    db.replaceSkillCatalogInDatabase({
+      skillPackages: catalog.skillPackages as Array<{ id: string }>,
+      skills: (catalog.skills as Array<{ id: string }>).flatMap((row) => (row.id !== id ? [row] : patch ? [{ ...row, ...patch, id }] : [])),
+    });
+  }
+
+  async function draft(name: string, grant?: string) {
+    const { upsertSkill, writeSkillAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const skill = await upsertSkill({
+      type: "personal", ownerUserId: skillOwner, agentId, name, packageName: "Drafts",
+      content: "Use short headings.", ownerOnly: true,
+    });
+    if (grant) {
+      expect(await writeSkillAccessPolicy(skill.id, policy(grant) as Parameters<typeof writeSkillAccessPolicy>[1])).toEqual({ ok: true });
+      expect(stored(skill.id).accessPolicy).toMatchObject({ runListVisibility: [grant] });
+    }
+    return skill;
+  }
+
+  async function callSkillTool(
+    primitiveName: "skills_installed_upsert" | "skills_personal_upsert",
+    input: { skillId: string; name?: string; agentId?: string },
+    { context = {} as McpRequestContext, userId = skillOwner, admin = false, actorCeiling = false } = {},
+  ) {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
+    const actor = {
+      actorType: "model", source: "agent", userId, principalId: userId,
+      platformRole: admin ? "platform_admin" : "member", ...(actorCeiling ? { oboCeiling: [] } : {}),
+    } as const;
+    return mcpRequestContextStorage.run(context, () =>
+      createSkillsPrimitiveHandlers()[primitiveName]({ primitiveName, actor, mode: "deterministic", input: { ...input, content } }),
+    );
+  }
+
+  it.each([["in a run", runContext], ["outside a run", {}]] as [string, McpRequestContext][])(
+    "an edit %s keeps the owner and the agent, and names the person who edits as the author", async (word, context) => {
+      const { id } = await draft("Private draft " + word);
+      const kept = { content, ownerUserId: skillOwner, agentId, level: "personal", isCustomSkill: true };
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context })).toMatchObject({ content });
+      expect(stored(id)).toMatchObject(kept);
+      expect(await author(id)).toBe(skillOwner);
+
+      replaceSkill(id, { content: "Use lists." });
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context, userId: "draft-admin", admin: true }))
+        .toMatchObject({ content });
+      expect(stored(id)).toMatchObject(kept);
+      expect(await author(id), "the author must be the administrator who edits, never the owner").toBe("draft-admin");
+    }, 120_000);
+
+  it("a save in the app, a new personal skill and a chat instruction name the person who saves as the author", async () => {
+    const { personalSkillSaveAction } = await import("../../../../packages/skills/src/actions");
+    const { id, name } = await draft("App draft", "project:notes");
+    const before = stored(id);
+    await personalSkillSaveAction({ skillId: id, agentId, name, content });
+    expect(stored(id)).toMatchObject({ content, ownerUserId: skillOwner, accessPolicy: before.accessPolicy });
+    expect(await author(id)).toBe(skillOwner);
+    const created = await callSkillTool("skills_personal_upsert", { skillId: "", name: "New draft", agentId });
+    if (!("id" in created)) throw new Error("Not created");
+    expect(await author(created.id)).toBe(skillOwner);
+    const { first } = await createChatSkill("chat-author");
+    expect(await author(first.id)).toBe("chat-author");
+  }, 120_000);
+
+  it("a revision names no author when the user id of the request is not the caller's own", async () => {
+    const { id } = await draft("Service draft");
+    const context: McpRequestContext = { userId: skillOwner, userIsCaller: false };
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ ownerUserId: skillOwner, agentId });
+    expect(await author(id), "the author must not be somebody who did not edit").toBeNull();
+    const created = await callSkillTool("skills_personal_upsert", { skillId: "", name: "New service draft", agentId }, { context });
+    if (!("id" in created)) throw new Error("Not created");
+    expect(stored(created.id)).toMatchObject({ ownerUserId: skillOwner });
+    expect(await author(created.id), "the author must not be somebody who did not edit").toBeNull();
+  }, 120_000);
+
+  it.each(grants)("a run does not change a skill shared with %s, also for an administrator", async (grant) => {
+    const { id } = await draft("Shared draft " + grant, grant);
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context: runContext }), "a run must refuse the shared skill").toEqual(shared);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context: runContext, userId: "draft-admin", admin: true })).toEqual(shared);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it.each([
+    ["the run's id", { runId: "run" }, false],
+    ["the attempt of a run", { runAttempt: { runId: "run", resetGeneration: 1 } }, false],
+    ["a ceiling on the request", { oboCeiling: [{ tier: "team", id: "group" }] }, false],
+    ["a ceiling on the actor", {}, true],
+    ["a delegated run", { delegatedActor: {
+      delegation: "agent_run", userId: "draft-owner", orgId: "group", runId: "run", platformRole: "member", oboCeiling: [],
+    } }, false],
+  ] as [string, McpRequestContext, boolean][])("a call with only %s is a run's call", async (word, context, actorCeiling) => {
+    const { id } = await draft("Signal draft " + word, "team:group");
+    const before = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context, actorCeiling }), "a run must refuse the shared skill").toEqual(shared);
+    expect(stored(id)).toEqual(before);
+  }, 120_000);
+
+  it("a run does not change a skill that comes from a package", async () => {
+    const { registerExtensionSkill, registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+    const source = async (slug: string) => {
+      const dir = join(await mkdtemp(join(storePath, "source-")), "extensions", "vendor", slug, "skills", "outline");
+      await mkdir(dir, { recursive: true });
+      const skillMdPath = join(dir, "SKILL.md");
+      await writeFile(skillMdPath, "---\nname: outline\ndescription: Write outlines\n---\nUse short headings.\n");
+      return { skillId: `@vendor/${slug}:outline`, packageName: `@vendor/${slug}`, skillMdPath };
+    };
+    const agentSource = await source("outline-agent");
+    for (const { id, sourcePath } of [
+      await registerPackageAgentSkill({ ...agentSource, agentId: agentSource.packageName }),
+      await registerExtensionSkill(await source("outlines")),
+    ]) {
+      const before = stored(id);
+      const file = await readFile(String(sourcePath));
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context: runContext, userId: "draft-admin", admin: true }), "a run must not change a package's skill")
+        .toEqual(fromPackage);
+      expect(stored(id)).toEqual(before);
+      expect(await readFile(String(sourcePath))).toEqual(file);
+    }
+  }, 120_000);
+
+  it.each([
+    ["shared", { accessPolicy: policy("workspace") }, shared],
+    ["edited", { content: "Use lists." }, changed],
+    ["given to another person", { ownerUserId: "other-owner", scope: "other-owner" }, changed],
+    ["deleted", null, changed],
+  ])("a run leaves a skill alone that was %s between the check and the write", async (word, patch, answer) => {
+    const { id, sourcePath } = await draft("Concurrent draft " + word);
+    const next = patch && { ...stored(id), ...patch };
+    const file = await readFile(String(sourcePath));
+    beforeNextReplace = () => replaceSkill(id, patch);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context: runContext }), "a run must refuse the shared skill").toEqual(answer);
+    expect(db.readSkillCatalogFromDatabase().skills.find((row) => row.id === id) ?? null).toEqual(next);
+    expect(await readFile(String(sourcePath))).toEqual(file);
+  }, 120_000);
+
+  it("outside a run the owner changes a shared skill, which keeps its owner, its agent and its access", async () => {
+    const { id } = await draft("Owner draft", "team:group");
+    const { accessPolicy, level } = stored(id);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, ownerUserId: skillOwner, agentId, accessPolicy, level });
+    expect(await author(id)).toBe(skillOwner);
+  }, 120_000);
+
+  it.each([
+    ["another person's", { ownerUserId: "other-owner", scope: "other-owner" }],
+    ["another agent's", { agentId: "other-agent" }],
+    ["gone", null],
+  ])("outside a run a save leaves a skill alone that is %s by the time of the write", async (word, patch) => {
+    const { id } = await draft("Replaced draft " + word);
+    const next = patch && { ...stored(id), ...patch };
+    beforeNextReplace = () => replaceSkill(id, patch);
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(changed);
+    expect(db.readSkillCatalogFromDatabase().skills.find((row) => row.id === id) ?? null).toEqual(next);
+  }, 120_000);
+
+  it.each([["in a run", runContext], ["outside a run", {}]] as [string, McpRequestContext][])(
+    "a save %s goes through when another skill was saved at the same time", async (word, context) => {
+      const { id } = await draft("Parallel draft " + word);
+      const other = await draft("Other draft " + word);
+      beforeNextReplace = () => replaceSkill(other.id, { content: "Edited." });
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { context })).toMatchObject({ content });
+      expect(stored(id)).toMatchObject({ content, ownerUserId: skillOwner, agentId });
+      expect(stored(other.id).content).toBe("Edited.");
+    }, 120_000);
+
+  it("a run's personal save makes a new skill, also with the id and the name of a shared one", async () => {
+    const { id, name } = await draft("Matching draft", "workspace");
+    const before = stored(id);
+    const created = await callSkillTool("skills_personal_upsert", { skillId: id, name, agentId }, { context: runContext });
+    if (!("id" in created)) throw new Error("Not created");
+    expect(created.id).not.toBe(id);
+    expect(stored(created.id)).toMatchObject({ name, agentId, content, ownerUserId: skillOwner, level: "personal" });
+    expect(stored(id)).toEqual(before);
   }, 120_000);
 
   afterAll(async () => {

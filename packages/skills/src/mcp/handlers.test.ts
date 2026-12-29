@@ -359,6 +359,19 @@ describe("skills_personal_skill_create_or_update — owner userId forwarding (#1
     expect(arg.agentId).toBe("@cinatra-ai/asset-blog");
   });
 
+  it("names no author when the user id of the request is not the caller's own", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { createOrUpdateCustomSkillForAgent } = await import("../personal-skills");
+    vi.mocked(createOrUpdateCustomSkillForAgent).mockResolvedValue({ ok: true } as never);
+    const call = () => createSkillsPrimitiveHandlers()["skills_personal_skill_create_or_update"]({
+      primitiveName: "skills_personal_skill_create_or_update", input: baseInput, actor: { userId: "user-9", source: "agent" },
+    } as never);
+    await call();
+    await mcpRequestContextStorage.run({ userId: "user-9", userIsCaller: false }, call);
+    expect(vi.mocked(createOrUpdateCustomSkillForAgent).mock.calls.map(([args]) => [args.userId, args.authorUserId]))
+      .toEqual([["user-9", "user-9"], ["user-9", null]]);
+  });
+
   it("fail-closed: an actor with NO userId ⇒ forwards userId=undefined and the resolver rejects an anonymous owner", async () => {
     const { actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
     vi.mocked(actorContextFromMcpRequest).mockResolvedValue(
