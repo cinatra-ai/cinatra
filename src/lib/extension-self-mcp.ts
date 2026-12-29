@@ -284,6 +284,9 @@ export async function callHostPrimitive(
     let chatTarget: PlannedPrimitive["dispatchTarget"] =
       captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
+    // cinatra#6324: set for a confirmed call once the boundary released it; it
+    // throws `overtaken` when what was confirmed is no longer what would run.
+    let atInvocation: ((stillRegistered: boolean) => void) | undefined;
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -353,7 +356,7 @@ export async function callHostPrimitive(
           "@/lib/extension-authorized-dispatch"
         );
         handler = (pinnedInput: unknown) =>
-          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, atInvocation);
       }
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
@@ -453,16 +456,29 @@ export async function callHostPrimitive(
     // handler would see a missing request context.
     const runHandler = () => handler(input, makeMinimalExtra());
     // cinatra#6324: a confirmed call was checked against the generation read
-    // above, before the admission and boundary checks were awaited. The live one
-    // is read again here, with nothing awaited between this reading and the
-    // dispatch below.
-    if (decision.releasedPendingCallId !== undefined && getActivationGeneration() !== registrationGeneration) {
+    // above; the admission and boundary checks are awaited after it, and so is
+    // the edge reading of the pinned dispatch of an extension's tool. The live
+    // generation is read again at the invocation itself: here for a handler
+    // called directly, and by the pinned dispatch after its own awaits.
+    const overtaken = new Error("not executed");
+    const releasedId = decision.releasedPendingCallId;
+    if (releasedId !== undefined) {
+      atInvocation = (stillRegistered) => {
+        if (!stillRegistered || getActivationGeneration() !== registrationGeneration) throw overtaken;
+      };
+    }
+    let answered: unknown;
+    try {
+      atInvocation?.(true);
+      answered = await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler());
+    } catch (err) {
+      if (err !== overtaken || releasedId === undefined) throw err;
       const { refuseOvertakenRelease } = await import("@/lib/authz/mcp-boundary");
       const refused = await refuseOvertakenRelease(
-        { primitiveName, ctx, delegatedRestricted: !!ctx?.delegatedRestricted }, decision.releasedPendingCallId);
+        { primitiveName, ctx, delegatedRestricted: !!ctx?.delegatedRestricted }, releasedId);
       throw new Error(refused.allowed ? "not executed" : (refused.message ?? refused.reason));
     }
-    const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
+    const result = answered as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     if (result?.isError === true) {

@@ -47,6 +47,7 @@ import {
   wasOutwardHoldReleaseRefused,
   type ConnectorInstancePendingCallRecord,
   type PendingCallStoreQuery,
+  type PendingCallTransaction,
 } from "@/lib/connector-instance-pending-call-store";
 import { decidePendingCall, readToolAnswer, REFUSAL_TEXT_MAX_BYTES, type PendingCallExecutorDeps } from "@/lib/connector-instance-pending-call-executor";
 
@@ -231,14 +232,40 @@ describe("the mark of an unverified load's registry entry", () => {
       const parked = await parkPendingToolCall(
         { toolName: call.toolName ?? "mail_send", args: call.args ?? ARGS, owner: { ...OWNER, registration: entry, ...call.owner } as never,
           declaredOutward: OUTWARD, surface: "chat", userId: call.userId ?? "u1", orgId: "org1" },
-        { query, audit: vi.fn() },
+        transaction ? { query, transaction, audit: vi.fn() } : { query, audit: vi.fn() },
       );
       if (parked.outcome !== "parked") throw new Error(parked.outcome);
       return parked;
     };
     const entry = {};
     const statusOf = (id: string) => rows.find((row) => row.id === id)?.status;
-    return { rows, park, statusOf };
+    // Transactions that run beside each other: every statement yields first, and an advisory lock is one owner per
+    // key until its transaction ends, as the database grants it.
+    const locks = new Map<string, Promise<void>>();
+    let transaction: PendingCallTransaction | undefined;
+    const concurrent = () => {
+      transaction = async (fn) => {
+        const releases: Array<() => void> = [];
+        const tx = (async (text: string, values: readonly unknown[] = []) => {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (!text.includes("pg_advisory_xact_lock")) return query(text, values);
+          const key = `${text}${JSON.stringify(values)}`;
+          const before = locks.get(key) ?? Promise.resolve();
+          let release!: () => void;
+          locks.set(key, before.then(() => new Promise<void>((resolve) => { release = resolve; })));
+          await before;
+          await Promise.resolve();
+          releases.push(() => release());
+          return [];
+        }) as PendingCallStoreQuery;
+        try {
+          return await fn(tx);
+        } finally {
+          for (const release of releases.reverse()) release();
+        }
+      };
+    };
+    return { rows, park, statusOf, concurrent };
   }
 
   it.each([
@@ -252,6 +279,31 @@ describe("the mark of an unverified load's registry entry", () => {
     expect(renewed).toMatchObject({ reused: false });
     expect(statusOf(old.id)).toBe("expired");
     expect(statusOf(renewed.id)).toBe("pending");
+  });
+
+  // cinatra#6324: the same call made at the same moment against two registrations. The one that comes second has to
+  // see the first one's card, whatever owner or version each of them names.
+  it.each([
+    ["two versions", { version: "9.0.0" }],
+    ["two packages", { packageName: "@acme/other" }],
+  ])("leaves one pending card when the same call is parked against %s at once", async (_label, owner) => {
+    const { rows, park, concurrent } = cardTable();
+    concurrent();
+    const [first, second] = await Promise.all([park(), park({ owner })]);
+    expect(first.id).not.toBe(second.id);
+    expect(rows.filter((row) => row.status === "pending")).toHaveLength(1);
+  });
+
+  it("parks different calls beside each other without one waiting for the other for good", async () => {
+    const { rows, park, concurrent } = cardTable();
+    concurrent();
+    await Promise.all([
+      park(),
+      park({ args: { to: "c@example.com", body: "hi" } }),
+      park({ owner: { version: "9.0.0" } }),
+      park({ args: { to: "c@example.com", body: "hi" }, owner: { version: "9.0.0" } }),
+    ]);
+    expect(rows.filter((row) => row.status === "pending")).toHaveLength(2);
   });
 
   it("leaves every other card pending", async () => {

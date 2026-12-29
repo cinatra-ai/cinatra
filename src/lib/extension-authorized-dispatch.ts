@@ -41,6 +41,9 @@ import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/
 export async function dispatchAuthorizedExtensionPrimitive(
   target: PrimitiveDispatchTarget,
   input: unknown,
+  /** cinatra#6324: given for a confirmed call. Run right before the handler,
+   * with whether the authorized registration is still the served one. */
+  beforeInvoke?: (stillRegistered: boolean) => void,
 ): Promise<unknown> {
   // cinatra#3745: WHAT IS AUTHORIZED IS WHAT RUNS. The target carries the
   // registration object whose declaration was planned (and, for an extension,
@@ -71,6 +74,9 @@ export async function dispatchAuthorizedExtensionPrimitive(
         registration: registration as RetainedVersionKeyedMcpTool,
       },
       input,
+      {},
+      // The serving reads the retained entry again and refuses another one, with nothing awaited after that.
+      beforeInvoke && (() => beforeInvoke(true)),
     );
     return wrapExtensionToolResult(raw);
   }
@@ -99,7 +105,13 @@ export async function dispatchAuthorizedExtensionPrimitive(
         "across versions",
     );
   }
-  const raw = await dispatchPlannedExtensionMcpTool({ expected: "default", tool }, input);
+  const raw = await dispatchPlannedExtensionMcpTool(
+    { expected: "default", tool },
+    input,
+    {},
+    // The registry is asked again: the edge reading is awaited since the check above.
+    beforeInvoke && (() => beforeInvoke(listExtensionMcpTools().includes(tool))),
+  );
   return wrapExtensionToolResult(raw);
 }
 

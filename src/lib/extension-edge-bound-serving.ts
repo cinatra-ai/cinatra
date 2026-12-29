@@ -671,6 +671,9 @@ export async function dispatchPlannedExtensionMcpTool(
       },
   input: unknown,
   deps: ResolveEdgeBoundExtensionDeps = {},
+  /** cinatra#6324: run after the last await, right before the handler; it
+   * throws when what a confirmation covered is no longer what would run. */
+  beforeInvoke?: () => void,
 ): Promise<unknown> {
   const packageName = planned.expected === "default" ? planned.tool.packageName : planned.packageName;
   const name = planned.expected === "default" ? planned.tool.name : planned.name;
@@ -692,6 +695,7 @@ export async function dispatchPlannedExtensionMcpTool(
           `versions (retry re-plans against the current edges)`,
       );
     }
+    beforeInvoke?.();
     return globalHandler!(input);
   }
   if (decision.kind !== "versioned" || decision.version !== planned.version) {
@@ -719,6 +723,7 @@ export async function dispatchPlannedExtensionMcpTool(
     );
   }
   const versionedHandler = served.value.handler;
+  beforeInvoke?.();
   return versionedHandler(input);
 }
 

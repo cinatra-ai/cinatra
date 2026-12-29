@@ -912,6 +912,17 @@ async function parkPreparedRow(
   ] as const;
 
   const result = await transaction(async (tx) => {
+    // cinatra#6324: a tool call's replacement below reaches the rows of every
+    // owner and version of this call, which the cap key does not cover. Parks of
+    // one call are serialized by what they share. Only a tool park takes this
+    // lock, and always before the cap key, so no two parks wait for each other.
+    if (input.callKind === "tool") {
+      await tx(
+        `SELECT pg_advisory_xact_lock(hashtextextended('tool-call:' || $1 || ':' || $2 || ':' || $3 || ':' || $4 || ':' || $5, 0))`,
+        [input.orgId, input.userId, input.surface, input.toolName, argsHash],
+      );
+    }
+
     // (1) Serialize the whole park section per (org, user, connector, instance,
     // tool) — the cap key. hashtextextended over the concatenated key.
     await tx(

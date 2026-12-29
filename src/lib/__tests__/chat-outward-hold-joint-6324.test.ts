@@ -12,7 +12,11 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 // Replaced here: the host's primitive map (one counting handler per tool), the
 // delegated-chat admission reading (a switch), the park write, the store reads
 // the executor makes (from the parked input), the audit sink and the
-// classification of the invented nesting tool. The tool name is the real
+// classification of the invented nesting tool. In the cases of an installed
+// extension's tool, the registration is a real entry of the extension registry
+// and the confirmed call takes the real version-pinned dispatch; only the
+// dependent identity the edge reading starts from is watched, so a case can
+// change the registry while that reading is awaited. The tool name is the real
 // `agent_creation_request_edit`, with its real classification and chat
 // carve-out; its declaration is `outward: {}`.
 //
@@ -35,6 +39,11 @@ const hoisted = vi.hoisted(() => ({
   install: null as null | { installId: string; digest: string },
   // Run once, at the next admission reading (null: nothing).
   duringAdmission: null as null | (() => void),
+  // The registry entry of the outward tool when an installed extension owns it (null: a tool of the host).
+  extension: null as null | { packageName: string; loadedIdentity?: unknown },
+  // Run once, at the first edge reading of the version-pinned dispatch (null: nothing).
+  duringEdgeReading: null as null | (() => void),
+  dispatching: false,
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -56,12 +65,32 @@ vi.mock("@/lib/mcp-server", () => {
     identityFailure: null,
     reserved: false,
   });
+  const extensionPlanned = (name: string) => {
+    const registration = hoisted.extension!;
+    const base = planned(name, { subject: null });
+    return {
+      ...base,
+      ownerPackage: registration.packageName,
+      dispatchTarget: {
+        kind: "extension-default", packageName: registration.packageName, version: hoisted.version, name,
+        registration, loadedIdentity: registration.loadedIdentity,
+      },
+    };
+  };
   return {
     buildHostSelfPrimitiveHandlers: async () =>
       new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown }>([
         [
           "agent_creation_request_edit",
-          hoisted.replacement
+          hoisted.extension
+            ? {
+                // The captured wrapper. A confirmed call of an extension's tool never takes it.
+                handler: () => {
+                  throw new Error("the captured wrapper ran");
+                },
+                planned: extensionPlanned("agent_creation_request_edit"),
+              }
+            : hoisted.replacement
             ? {
                 handler: (input: unknown) => {
                   hoisted.replacementRuns += 1;
@@ -106,6 +135,17 @@ vi.mock("@/lib/delegated-chat-admission-store", () => ({
     hoisted.duringAdmission = null;
     then?.();
     return {};
+  },
+}));
+vi.mock("@/lib/extension-ctx-dependent-identity", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getExtensionCtxIdentity: () => {
+    if (hoisted.dispatching) {
+      const then = hoisted.duringEdgeReading;
+      hoisted.duringEdgeReading = null;
+      then?.();
+    }
+    return undefined;
   },
 }));
 vi.mock("@/lib/connector-instance-pending-call-store", async (importOriginal) => ({
@@ -234,6 +274,10 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.answer = null;
     hoisted.install = null;
     hoisted.duringAdmission = null;
+    hoisted.extension = null;
+    hoisted.duringEdgeReading = null;
+    hoisted.dispatching = false;
+    extensionRegistryModule._resetExtensionMcpForTests();
     __resetHostSelfPrimitiveHandlers();
     vi.restoreAllMocks();
     const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -405,5 +449,70 @@ describe("a held chat call, end to end in one process", () => {
     expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_changed" });
     expect(hoisted.runs).toBe(0);
     expect(hoisted.replacementRuns).toBe(0);
+  });
+
+  // The version-pinned dispatch of an extension's tool reads the caller's edges
+  // again, and awaits that reading, before it calls the registered handler.
+  const EXTENSION = "@acme/example-tool";
+  function registerExtensionTool(): void {
+    extensionRegistryModule.registerExtensionMcpTool(
+      EXTENSION,
+      {
+        name: "agent_creation_request_edit",
+        outward: {},
+        handler: async (input: unknown) => {
+          hoisted.runs += 1;
+          return { ok: true, input };
+        },
+      } as never,
+      { resolvedVersion: hoisted.version, loadedIdentity: { installId: "install-1", digest: "sha-1" } as never },
+    );
+    hoisted.extension = extensionRegistryModule.listExtensionMcpTools()[0]!;
+    // The dispatch asks the registry for the live entry right before it reads the edges.
+    const list = extensionRegistryModule.listExtensionMcpTools;
+    vi.spyOn(extensionRegistryModule, "listExtensionMcpTools").mockImplementation(() => {
+      hoisted.dispatching = true;
+      return extensionRegistryModule.extensionMcpRegistry.listAll();
+    });
+    expect(list()).toHaveLength(1);
+  }
+
+  it("runs an extension's confirmed tool once through the version-pinned dispatch", async () => {
+    registerExtensionTool();
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_9" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
+    expect(hoisted.runs).toBe(1);
+  });
+
+  it.each([
+    ["is torn down", () => {
+      extensionRegistryModule.removeExtensionMcpToolsForPackage(EXTENSION);
+      bumpActivationGeneration("teardown", EXTENSION);
+    }],
+    ["has left the registry and the generation has not moved yet", () => {
+      extensionRegistryModule.removeExtensionMcpToolsForPackage(EXTENSION);
+    }],
+    ["stays, and another activation happens", () => {
+      bumpActivationGeneration("activate", "@acme/another");
+    }],
+  ])("runs nothing when, during the edge reading of the confirmed call, the registration %s", async (_label, change) => {
+    registerExtensionTool();
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_10" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    let changes = 0;
+    const result = await confirm({
+      afterIdentityRead: () => {
+        hoisted.duringEdgeReading = () => {
+          changes += 1;
+          change();
+        };
+      },
+    });
+    expect(changes).toBe(1);
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "tool_changed" });
+    expect(hoisted.runs).toBe(0);
   });
 });
