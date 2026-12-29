@@ -43,7 +43,7 @@ import { posix } from "node:path";
 import { isUint8Array } from "node:util/types";
 import { lintSource } from "@secretlint/core";
 import { recommendedRules } from "@secretlint/core/builtin";
-import { ScannerError, SUBMISSION_RULES, TEST_CODE_FILE_RE, TESTS_FOLDER_RE } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, isTestFile, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { isPlainPath } from "./list-limits.mjs";
 
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
@@ -113,7 +113,7 @@ function isExample({ kind, value }) {
   const logins = loginsOf(value);
   return (logins.length ? logins.map(({ password }) => password) : [value]).every((text) => /example|dummy|fake|sample|placeholder|xxxx/i.test(text) || /(.)\1{7}/u.test(text));
 }
-const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || TEST_CODE_FILE_RE.test(path) || TESTS_FOLDER_RE.test(path);
+const canHoldExamples = (path) => /^readme(?:\.|$)/i.test(posix.basename(path)) || (isTestFile(path) && CODE_FILE_RE.test(path)) || /(^|\/)__tests__(\/|$)/.test(path);
 
 const PART = 6;
 const PLACES = 2 ** 27;

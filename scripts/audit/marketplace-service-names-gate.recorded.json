@@ -1,5 +1,5 @@
 {
-  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink.",
+  "note": "The names and the input fields through which core talks to the marketplace (cinatra#7998; scripts/audit/marketplace-service-names-gate.md). stays: each with the reason core needs it. leaving: what belongs on the marketplace, each with the issue that removes it; this list can only shrink. uses: the files of core that use a function from leaving, how often, each with the issue that removes it; this list can only shrink.",
   "stays": [
     {
       "name": "extensionGet",
@@ -195,6 +195,101 @@
       "service": "vendor_application_complete_recovery",
       "issue": "cinatra#7706",
       "fields": 1
+    }
+  ],
+  "uses": [
+    {
+      "file": "packages/marketplace-application-reconcile/src/reconcile-worker.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationCompleteRecovery": 2
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/marketplace-publish-actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorProfileVisibilitySet": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/environment/vendor-application-actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationApply": 1,
+        "vendorApplicationCancel": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionApprove": 1,
+        "extensionSubmissionPromotionRetry": 1,
+        "extensionSubmissionReject": 1,
+        "extensionSubmissionWithdraw": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/submissions/admin/page.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/actions.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationApprove": 1,
+        "vendorApplicationReject": 1
+      }
+    },
+    {
+      "file": "src/app/configuration/marketplace/vendor-applications/page.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/marketplace-decision-helpers.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionApprove": 1,
+        "extensionSubmissionReject": 1,
+        "extensionSubmissionWithdraw": 1,
+        "vendorApplicationApprove": 1,
+        "vendorApplicationReject": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.contract.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-submission-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "extensionSubmissionListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.contract.ts",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
+    },
+    {
+      "file": "src/lib/approvals/sources/marketplace-vendor-app-moderation.tsx",
+      "issue": "cinatra#7706",
+      "functions": {
+        "vendorApplicationListAdmin": 1
+      }
     }
   ]
 }
