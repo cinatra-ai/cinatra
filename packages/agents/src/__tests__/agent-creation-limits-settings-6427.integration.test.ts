@@ -12,11 +12,8 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
 // The refusal under test comes before the review; a call that gets past it ends here.
-vi.mock("../mcp/agent-creation-review", () => ({
-  handleAgentCreationReview: vi.fn(async () => {
-    throw new Error("the review was reached");
-  }),
-}));
+const review = vi.hoisted(() => ({ handleAgentCreationReview: vi.fn(async () => ({ ok: true, findings: [] })) }));
+vi.mock("../agent-creation-review", () => review);
 
 import { changeConnectorConfigWithRecord } from "@/lib/connector-config-change";
 import { readConnectorConfigFromDatabase } from "@/lib/database";
@@ -130,6 +127,38 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     expect(await pg(`DELETE FROM cinatra.metadata WHERE key = $1 RETURNING value`, [recordKey])).toEqual([{ value: "1" }]);
   });
 
+  it("the first save, with no setting stored yet, records the defaults as the values before", async () => {
+    expect(await save()).toEqual({ ok: true, limits: SAVED });
+    expect(JSON.parse((await stored())!)).toEqual(SAVED);
+    const [record] = (await records()) as Array<{ metadata: unknown }>;
+    expect(record?.metadata).toEqual({ before: readAgentCreationLimitsOverview(org).defaults, after: SAVED });
+  });
+
+  it("a setting that others change at every try is given up after eight, with nothing saved", async () => {
+    await storeSetting(JSON.stringify({ turn: 0 }));
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    let tries = 0;
+    expect(() =>
+      changeConnectorConfigWithRecord("agent_creation", (value) => {
+        tries += 1;
+        runPostgresQueriesSync({
+          connectionString: DB_URL,
+          queries: [{ text: `UPDATE cinatra.metadata SET value = $2 WHERE key = $1`, values: [KEY, JSON.stringify({ turn: tries })] }],
+        });
+        return {
+          value: { ...(value as object), maxOpenProposalsPerAuthor: 7 },
+          record: (when) => ({
+            text: `INSERT INTO cinatra.metadata (key, value) SELECT $1::text, '1' WHERE EXISTS (SELECT 1 FROM ${when})`,
+            values: [`uat6427:${org}`],
+          }),
+        };
+      }),
+    ).toThrow(/changed by others at the same time; nothing was saved/);
+    expect(tries).toBe(8);
+    expect(JSON.parse((await stored())!)).toEqual({ turn: 8 });
+    expect(await pg(`SELECT value FROM cinatra.metadata WHERE key = $1`, [`uat6427:${org}`])).toEqual([]);
+  });
+
   it("limits whose record cannot be written are not saved", async () => {
     const before = JSON.stringify({ allowSelfApproval: true });
     await storeSetting(before);
@@ -190,6 +219,7 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
       mode: "deterministic",
     } as never)) as { limit?: string };
     expect(answer.limit).toBe("maxReviewsPerAuthorPerWindow");
+    expect(review.handleAgentCreationReview).not.toHaveBeenCalled();
   });
 
   it("shows the organization's own use: open proposals, and an author whose every filing was refused", async () => {
