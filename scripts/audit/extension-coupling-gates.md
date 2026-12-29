@@ -1305,7 +1305,8 @@ as `@cinatra-ai/host:objects-integration`.
 - *What passes.* `registerObjectType` and `registerSyncAdapter`; a `saveObject`
   on `this` or `super`; and a call whose request is an object literal, in place
   or a `const` of the same file that gets none later, without `typeHint` (the connector's own client
-  has a method of that name).
+  has a method of that name). Later means: an assignment, a destructuring or the head of a `for` loop
+  over values writes `x.typeHint` or `x["typeHint"]`, or `Object.assign(x, ...)` is called; a read is none.
 - *What is recorded.* `CONNECTOR_OBJECT_WRITE_FLOOR` holds the number of writes
   per file and only shrinks. Its one entry is the CRM connector's pointer write:
   the type, external id and name of an outside system's record, not authored

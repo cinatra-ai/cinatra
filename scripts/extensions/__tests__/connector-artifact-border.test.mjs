@@ -537,6 +537,9 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a constant beside a same name that gets a typeHint in another function", "export function a(other: any) { const row = other; row.typeHint = \"t\"; return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
     ["a constant beside a same name that Object.assign completes elsewhere", "export function a(extra: any) { const row = {}; Object.assign(row, extra); return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
     ["a constant whose typeHint is compared", "export function b(client: any) { const row = { id: 1 }; if (row.typeHint === \"t\") return; return client.saveObject(row); }\n"],
+    ["a constant written under a variable named typeHint", "const typeHint = \"label\";\nexport function b(client: any) { const row: any = { id: 1 }; row[typeHint] = \"t\"; return client.saveObject(row); }\n"],
+    ["a constant whose typeHint is read into another literal", "export function b(client: any) { const row = { id: 1 }; log({ kind: row.typeHint }, [row.typeHint]); return client.saveObject(row); }\n"],
+    ["a constant whose typeHint is a default elsewhere", "export function b(client: any, list: any) { const row = { id: 1 }; const [kind = row.typeHint] = list; log(kind); return client.saveObject(row); }\n"],
   ])("U-o: a method of the same name is no object write with %s", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
     expect(r.infra).toBe(false);
@@ -547,6 +550,14 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["by element access", "request[\"typeHint\"] = \"t\";"],
     ["by an assignment that fills a gap", "request.typeHint ??= \"t\";"],
     ["by Object.assign", "Object.assign(request, rawData);"],
+    ["by an assignment with parentheses around it", "(request.typeHint) = \"t\";"],
+    ["by an assignment with a type around it", "(request.typeHint as any) = \"t\";"],
+    ["by a destructuring into a list", "[request.typeHint] = [\"t\"];"],
+    ["by a destructuring into a member", "({ kind: request.typeHint } = rawData);"],
+    ["by a destructuring with a default", "[request.typeHint = \"t\"] = rawData;"],
+    ["by a loop over values", "for (request.typeHint of rawData) log(request);"],
+    ["by Object.assign written with a space", "Object .assign(request, rawData);"],
+    ["by Object.assign with its name in brackets", "Object[\"assign\"](request, rawData);"],
   ])("U-o: a request that gets its typeHint later %s is read as a write", (_label, statement) => {
     const source = `export const w = (p: any, rawData: any) => {\n  const request = { rawData };\n  ${statement}\n  return p.saveObject(request);\n};\n`;
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));

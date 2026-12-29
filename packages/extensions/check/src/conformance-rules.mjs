@@ -1288,6 +1288,14 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+/** The scope of a declaration list: its block (one for all cases of a switch) or its loop; for `var`, the function or the file. */
+function scopeOfList(ts, list) {
+  let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
+  if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
+  if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
+  return scope;
+}
+
 // Collect declarations before reading uses, so a parameter or a later local
 // declaration hides an outer constant throughout its scope.
 function localBindings(ts) {
@@ -1296,14 +1304,7 @@ function localBindings(ts) {
     if (!declared.has(scope)) declared.set(scope, new Map());
     declared.get(scope).set(name, value);
   };
-  const scopeOf = (node) => {
-    if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
-    const list = node.parent;
-    let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
-    if (ts.isCaseOrDefaultClause(scope)) scope = scope.parent;
-    if ((list.flags & ts.NodeFlags.BlockScoped) === 0) while (!ts.isSourceFile(scope) && !ts.isFunctionLike(scope)) scope = scope.parent;
-    return scope;
-  };
+  const scopeOf = (node) => ts.isParameter(node) || ts.isCatchClause(node.parent) ? node.parent : scopeOfList(ts, node.parent);
   const collect = (node) => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const scope = scopeOf(node);
@@ -1336,7 +1337,9 @@ function localBindings(ts) {
  * Two uses are the connector's own method of that name, not the provider's: one
  * on `this` or `super`, and a call whose request is an object literal (in place,
  * or a `const` of the same file that gets no `typeHint` later) without
- * `typeHint`, which the provider's request always carries.
+ * `typeHint`, which the provider's request always carries. Later means: an
+ * assignment, a destructuring or the head of a `for` loop over values writes
+ * `x.typeHint` or `x["typeHint"]`, or `Object.assign(x, ...)` is called.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.
@@ -1356,15 +1359,33 @@ export function objectWriteLines(rel, text, label = rel) {
   const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
   const completing = [];
-  const isAssigned = ({ parent: p }, node) =>
-    ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  // The name a member access names: written after the dot, or a literal in brackets. A variable in brackets is no name.
+  const memberName = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    const key = ts.isElementAccessExpression(node) ? unwrap(node.argumentExpression) : undefined;
+    return key && ts.isStringLiteralLike(key) ? key.text : undefined;
+  };
+  const isObjectAssign = (callee) => {
+    if (memberName(callee) !== "assign") return false;
+    const owner = unwrap(callee.expression);
+    return ts.isIdentifier(owner) && owner.text === "Object";
+  };
+  // Written: the target of an assignment of any kind, or of a destructuring, also with parentheses or a type around it.
+  const isWritten = (node) => {
+    let target = node;
+    while (unwrap(target.parent) !== target.parent) target = target.parent;
+    const p = target.parent;
+    if (ts.isBinaryExpression(p) && p.left === target) {
+      return p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+    }
+    return isAssignmentTarget(target);
+  };
   const collect = (node) => {
     bindings.collect(node);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
+    if (memberName(node) === "typeHint") {
       const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint" && isAssigned(node, node)) completing.push(target);
-    } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
+      if (ts.isIdentifier(target) && isWritten(node)) completing.push(target);
+    } else if (ts.isCallExpression(node) && node.arguments.length > 1 && isObjectAssign(unwrap(node.expression))) {
       const target = unwrap(node.arguments[0]);
       if (ts.isIdentifier(target)) completing.push(target);
     }
@@ -2290,9 +2311,10 @@ function textBehind(ts, sf, use) {
   }
   const list = declaration.parent;
   if (!ts.isVariableDeclaration(declaration) || !(list.flags & ts.NodeFlags.Const) || !declaration.initializer) return undefined;
-  // The call stands in the block that declares the name.
+  // The call stands in the scope of the declaration.
+  const scope = scopeOfList(ts, list);
   let around = use;
-  while (around && around !== list.parent.parent) around = around.parent;
+  while (around && around !== scope) around = around.parent;
   const held = declaration.initializer;
   const value = around && (ts.isAsExpression(held) ? held.expression : held);
   return value && ts.isStringLiteralLike(value) ? value.text : undefined;
