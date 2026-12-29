@@ -16,8 +16,10 @@ const LICENSE_FILE = /^(?:license(?:\.md|\.txt)?|copying)$/i;
 const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 
 // "Any variation of quotations (single, double, curly, etc.) should be considered equivalent":
-// SPDX specification 3.0.1, annex C, license list matching guidelines. An apostrophe is one of these signs.
-const QUOTATION_MARKS = /['"`\u2018-\u201f]+/g;
+// SPDX specification 3.0.1, annex C, license list matching guidelines. The marks are those of the
+// Unicode property, the apostrophe among them, and five signs that people type as one: the
+// backtick, the acute accent, the modifier letter apostrophe and the two primes.
+const QUOTATION_MARKS = /[\p{Quotation_Mark}`\u00b4\u02bc\u2032\u2033]+/gu;
 
 /** The text with every run of white space as one space, and with one kind of quotation mark. */
 const oneSpaced = (text) => text.replace(QUOTATION_MARKS, '"').split(/\s+/).filter(Boolean).join(" ");

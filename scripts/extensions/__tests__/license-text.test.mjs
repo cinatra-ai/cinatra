@@ -132,11 +132,13 @@ const OPEN = APACHE.replace(/^ *Copyright \d.*$/m, "   Copyright [yyyy] [name of
 const LINE_ENDS = ["\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 const withEnds = (text) => LINE_ENDS.map((end) => text.replaceAll("\n", end));
 const SENTENCE = "The software may not be sold.";
-/** `text` with other quotation marks around the same words. */
+// Each character that Unicode lists as a quotation mark, but the straight double one of the standard texts, and five more that people type as one.
+const MARKS = "'\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a\u2e42\u300c\u300d\u300e\u300f\u301d\u301e\u301f\ufe41\ufe42\ufe43\ufe44\uff02\uff07\uff62\uff63" + "`\u00b4\u02bc\u2032\u2033";
+/** `text` with other quotation marks around the same words: common pairs, and each character on both sides. */
 const quoted = (text) => {
   expect(text).toContain('"');
-  return [["'", "'"], ["\u201c", "\u201d"], ["\u2018", "\u2019"], ["\u201e", "\u201c"], ["\u201a", "\u2018"], ["`", "'"], ["''", "''"]].map(([open, close]) =>
-    text.replace(/"([^"]*)"/g, (_, words) => open + words + close));
+  const pairs = ["\u201c\u201d", "\u2018\u2019", "\u201e\u201c", "\u201a\u2018", "\u00ab\u00bb", "\u00bb\u00ab", "\u2039\u203a", "\u300c\u300d", "`'", "`\u00b4", ...[...MARKS].map((mark) => mark + mark)].map((pair) => [...pair]);
+  return [...pairs, ["''", "''"], ["``", "''"]].map(([open, close]) => text.replace(/"([^"]*)"/g, (_, words) => open + words + close));
 };
 const ONE_LINE = (text) => text.replace(/\s+/g, " ");
 
@@ -227,6 +229,7 @@ const NOT_STANDARD = [
   ["MIT with a word split by a page break", changed(MIT, "hereby", "here\fby")],
   ["MIT without its quotation marks", MIT.replaceAll('"', "")],
   ["MIT with quotation marks around another word", changed(MIT, "hereby", '"hereby"'), changed(MIT, "hereby", "'hereby'")],
+  ["MIT with spaces inside its quotation marks", MIT.replaceAll('"Software"', "\u00ab\u00a0Software\u00a0\u00bb")],
   ["MIT with one quotation mark left out", changed(MIT, '"AS IS"', '"AS IS')],
   ["MIT with one other word and other quotation marks", ...quoted(changed(MIT, "free of charge", "for a fee"))],
   ["MIT with a tag", changed(MIT, "hereby", "<b>hereby</b>")],
