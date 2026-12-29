@@ -220,6 +220,8 @@ cmp -s "${WORK}/pending.before.json" "${WORK}/pending.json" \
 
 # ── 2. failure injection (pre-commit): intact source + source ledger ─────────
 wa_info "failure injection: UPGRADE_INJECT_FAILURE=post-verify must roll back"
+[ "$(ledger_field "$LEDGER1" 'l.services["platform-redis"].image')" = "redis:${REDIS_FROM_TAG}" ] \
+  || fail "the fixture's ledger does not carry the SOURCE image it was seeded with."
 PRE_ENTRY="$(ledger_field "$LEDGER1" 'JSON.stringify(l.services)')"
 rc=0; run_path "$VOL1" "$LEDGER1" UPGRADE_INJECT_FAILURE=post-verify 2>"${WORK}/post-verify.err" || rc=$?
 expect_refusal "$rc" 5 "${WORK}/post-verify.err" "INJECTED FAILURE at 'post-verify'" "the pre-commit abort"
@@ -248,6 +250,8 @@ wa_info "upgrade verified: data + AOF survived onto ${REDIS_TO_TAG}; ledger comm
 # ── 4. interrupted (post-commit): pending journal retained, fail-closed ──────
 wa_info "interrupted: UPGRADE_INJECT_FAILURE=cutover-verify must retain the pending journal"
 seed_fixture "$VOL2" "$LEDGER2"
+[ "$(ledger_field "$LEDGER2" 'l.services["platform-redis"].image')" = "redis:${REDIS_FROM_TAG}" ] \
+  || fail "the fixture's ledger does not carry the SOURCE image it was seeded with."
 PRE_ENTRY="$(ledger_field "$LEDGER2" 'JSON.stringify(l.services)')"
 rc=0; run_path "$VOL2" "$LEDGER2" UPGRADE_INJECT_FAILURE=cutover-verify 2>"${WORK}/cutover-verify.err" || rc=$?
 expect_refusal "$rc" 4 "${WORK}/cutover-verify.err" "INJECTED FAILURE at 'cutover-verify'" "the post-commit interruption"
