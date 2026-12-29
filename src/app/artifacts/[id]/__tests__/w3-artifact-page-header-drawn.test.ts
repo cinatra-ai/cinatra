@@ -275,7 +275,7 @@ describe("the page draws the model, and nothing of the old header survives", () 
     expect(source).not.toContain('title="Dashboard"');
     for (const objectType of [
       "@example/picture-artifact:image",
-      "@cinatra-ai/dashboard-artifact:dashboard",
+      "@example/chart-board-artifact:dashboard",
       "@fixture/notes:note",
     ]) {
       const extension = objectType.slice(0, objectType.indexOf(":"));

@@ -55,8 +55,8 @@ import { ConnectionSharingSection } from "@/components/extensions/connection-sha
 import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
-const catalog = { packageId: "@cinatra-ai/openai-connector", vendor: "cinatra-ai", slug: "openai-connector", displayName: "OpenAI", setupSubroute: "setup" };
-const runtime = { packageName: "@cinatra-ai/google-appointment-schedules-connector", vendor: "cinatra-ai", slug: "google-appointment-schedules-connector", displayName: "Google Appointment Schedules" };
+const catalog = { packageId: "@example/mailbox-connector", vendor: "example", slug: "mailbox-connector", displayName: "Mailbox", setupSubroute: "setup" };
+const runtime = { packageName: "@example/booking-slots-connector", vendor: "example", slug: "booking-slots-connector", displayName: "Booking Slots" };
 const paramsFor = (entry = catalog, overrides: Partial<{ vendor: string; slug: string; subroute: string }> = {}) => ({ vendor: entry.vendor, slug: entry.slug, subroute: "setup", ...overrides });
 const rootLayout = readFileSync(join(process.cwd(), "src/app/layout.tsx"), "utf8");
 const rootTemplate = rootLayout.match(/template:\s*"([^"]+)"/)![1];
@@ -84,7 +84,7 @@ beforeEach(() => {
 
 describe("connector metadata and page share an authorized identity", () => {
   it("uses the root template once for a catalog connector", async () => {
-    expect(await titleFor(paramsFor())).toBe("OpenAI | Cinatra");
+    expect(await titleFor(paramsFor())).toBe("Mailbox | Cinatra");
     expect(ports.policy).toHaveBeenCalledWith(catalog.packageId, actor, "read");
     expect(ports.card).not.toHaveBeenCalled();
   });
@@ -92,7 +92,7 @@ describe("connector metadata and page share an authorized identity", () => {
     ports.catalog.mockReturnValue(undefined);
     ports.card.mockResolvedValue(runtime);
     const params = { vendor: runtime.vendor, slug: runtime.slug, subroute: "setup" };
-    expect(await titleFor(params)).toBe("Google Appointment Schedules | Cinatra");
+    expect(await titleFor(params)).toBe("Booking Slots | Cinatra");
     const page = await Page({ params: Promise.resolve(params) });
     expect(publishedEntries(page)).toContainEqual({ prefix: `/connectors/${params.vendor}/${params.slug}/setup`, label: runtime.displayName });
     expect(ports.card).toHaveBeenCalledWith(runtime.packageName, actor);
@@ -100,8 +100,8 @@ describe("connector metadata and page share an authorized identity", () => {
   });
   it("publishes the catalog name for the connector and its own four-segment route", async () => {
     const page = await Page({ params: Promise.resolve(paramsFor()) });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector", label: "OpenAI" });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/cinatra-ai/openai-connector/setup", label: "OpenAI" });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector", label: "Mailbox" });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector/setup", label: "Mailbox" });
   });
   it.each([
     ["wrong vendor", { vendor: "someone-else" }],

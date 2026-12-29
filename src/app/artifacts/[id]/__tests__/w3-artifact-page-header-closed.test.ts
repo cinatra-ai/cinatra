@@ -44,7 +44,7 @@ function row(over: Partial<ArtifactSummary> = {}): ArtifactSummary {
   return {
     artifactId: "9c0dfce6-b2cb-4dab-8a01-661ca3288b9a",
     latestRepresentationRevisionId: "d2e62529a1b34c5d",
-    objectType: "@cinatra-ai/image-artifact:image",
+    objectType: "@example/image-artifact:image",
     artifactType: "file",
     title: "pipeline-chart.png",
     mime: "image/png",
@@ -58,9 +58,9 @@ function row(over: Partial<ArtifactSummary> = {}): ArtifactSummary {
     organizationId: "org_1",
     projectId: null,
     eligibleExtensions: [],
-    primaryExtension: "@cinatra-ai/image-artifact",
-    effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/image-artifact" },
-    presentationIdentity: { kind: "extension", extension: "@cinatra-ai/image-artifact" },
+    primaryExtension: "@example/image-artifact",
+    effectiveIdentity: { kind: "extension", extension: "@example/image-artifact" },
+    presentationIdentity: { kind: "extension", extension: "@example/image-artifact" },
     presentationSuggestions: [],
     sourceUrl: null,
     ...over,
@@ -77,7 +77,7 @@ describe("the mono meta line closes where the drawing closes it", () => {
 
   it("carries the six facts the drawing names, and no seventh", () => {
     expect(model.metaCells).toEqual([
-      "@cinatra-ai/image-artifact:image",
+      "@example/image-artifact:image",
       "revision rev_d2e6…",
       "Team",
       "Private",
@@ -127,39 +127,39 @@ describe("the revision reads in the drawn mono form", () => {
 
 describe("the label beside the title is the kind name the drawing draws", () => {
   it("draws the kind names the drawing itself writes", () => {
-    expect(extensionDisplayName("@cinatra-ai/screenshot-artifact:screenshot")).toBe("Screenshot");
-    expect(extensionDisplayName("@cinatra-ai/slide-deck-artifact:artifact")).toBe("Slide deck");
-    expect(extensionDisplayName("@cinatra-ai/brand-voice-artifact:artifact")).toBe("Brand voice");
-    expect(extensionDisplayName("@cinatra-ai/email-artifacts:body")).toBe("Email");
+    expect(extensionDisplayName("@example/screenshot-artifact:screenshot")).toBe("Screenshot");
+    expect(extensionDisplayName("@example/slide-deck-artifact:artifact")).toBe("Slide deck");
+    expect(extensionDisplayName("@example/brand-voice-artifact:artifact")).toBe("Brand voice");
+    expect(extensionDisplayName("@example/email-artifacts:body")).toBe("Email");
     expect(extensionDisplayName("@acme/sales:pricing-sheet")).toBe("Sales");
   });
 
   it("leaves no title-cased package name on the page", () => {
     for (const pkg of [
-      "@cinatra-ai/image-artifact",
-      "@cinatra-ai/pdf-artifact",
-      "@cinatra-ai/json-artifact",
-      "@cinatra-ai/text-artifact",
-      "@cinatra-ai/zip-artifact",
-      "@cinatra-ai/document-artifact",
-      "@cinatra-ai/markdown-artifact",
-      "@cinatra-ai/video-artifact",
-      "@cinatra-ai/audio-artifact",
+      "@example/image-artifact",
+      "@example/pdf-artifact",
+      "@example/json-artifact",
+      "@example/text-artifact",
+      "@example/zip-artifact",
+      "@example/document-artifact",
+      "@example/markdown-artifact",
+      "@example/video-artifact",
+      "@example/audio-artifact",
     ]) {
       expect(extensionDisplayName(pkg)).not.toMatch(/Artifacts?\b/);
     }
   });
 
   it("keeps an initialism an initialism rather than a word", () => {
-    expect(extensionDisplayName("@cinatra-ai/pdf-artifact:document")).toBe("PDF");
-    expect(extensionDisplayName("@cinatra-ai/json-artifact:artifact")).toBe("JSON");
+    expect(extensionDisplayName("@example/pdf-artifact:document")).toBe("PDF");
+    expect(extensionDisplayName("@example/json-artifact:artifact")).toBe("JSON");
   });
 
   it("reads the kind from the row's presentation identity, so the chip and the display agree", () => {
     expect(
       artifactKindLabel({
         kind: "extension",
-        extension: "@cinatra-ai/screenshot-artifact",
+        extension: "@example/screenshot-artifact",
       } as ArtifactSummary["presentationIdentity"]),
     ).toBe("Screenshot");
   });

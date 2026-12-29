@@ -13,6 +13,11 @@
       "packages/skills/src/graded-skill-packages-declare-their-vendor.test.ts",
       "src/__tests__/llm-usage-ledger-chokepoint.test.ts",
       "src/app/artifacts/[id]/__tests__/markdown-display-tabs-at-the-pin.test.tsx",
+      "src/app/artifacts/[id]/__tests__/review-target-display-parity-3033.test.ts",
+      "src/app/artifacts/[id]/__tests__/w4-shared-display-primitive.test.ts",
+      "src/app/artifacts/[id]/boundary/__tests__/g2-system-base-cutover.test.ts",
+      "src/app/artifacts/__tests__/library-owner-name-integration.test.tsx",
+      "src/app/configuration/development/__tests__/tunnel-tab.test.tsx",
       "src/app/lifecycle/review-island/__tests__/json-value-tree-scroll.test.tsx",
       "src/lib/__tests__/connection-identity-seam.test.ts",
       "src/lib/__tests__/connector-client-providers.test.ts",
@@ -57,6 +62,7 @@
       "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts",
       "src/app/artifacts/[id]/__tests__/w3-kind-typed-row-display.integration.test.ts",
       "src/app/artifacts/[id]/__tests__/w4-dispatch-matrix.test.ts",
+      "src/app/artifacts/[id]/__tests__/w4-edit-capability-repo-wide.test.ts",
       "src/app/artifacts/[id]/__tests__/w4-shared-display-revision-legs.test.ts",
       "src/app/campaigns/__tests__/github-actions-extension-gate.test.ts",
       "src/app/campaigns/__tests__/gmail-gcal-actions-extension-gate.test.ts",
@@ -462,24 +468,6 @@
       "@cinatra-ai/screenshot-artifact": 4,
       "@cinatra-ai/website-artifacts": 4
     },
-    "src/app/artifacts/[id]/__tests__/w3-artifact-page-header-closed.test.ts": {
-      "@cinatra-ai/audio-artifact": 1,
-      "@cinatra-ai/brand-voice-artifact": 1,
-      "@cinatra-ai/document-artifact": 1,
-      "@cinatra-ai/email-artifacts": 1,
-      "@cinatra-ai/image-artifact": 6,
-      "@cinatra-ai/json-artifact": 2,
-      "@cinatra-ai/markdown-artifact": 1,
-      "@cinatra-ai/pdf-artifact": 2,
-      "@cinatra-ai/screenshot-artifact": 2,
-      "@cinatra-ai/slide-deck-artifact": 1,
-      "@cinatra-ai/text-artifact": 1,
-      "@cinatra-ai/video-artifact": 1,
-      "@cinatra-ai/zip-artifact": 1
-    },
-    "src/app/artifacts/[id]/__tests__/w3-artifact-page-header-drawn.test.ts": {
-      "@cinatra-ai/dashboard-artifact": 1
-    },
     "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": {
       "@cinatra-ai/audio-artifact": 1,
       "@cinatra-ai/cms-snapshot-artifact": 2,
@@ -551,13 +539,6 @@
     },
     "src/app/configuration/development/__tests__/tunnel-tab.test.tsx": {
       "@cinatra-ai/tailscale-connector": 2
-    },
-    "src/app/configuration/extensions/__tests__/installed-list-artifact-row.test.tsx": {
-      "@cinatra-ai/json-artifact": 1
-    },
-    "src/app/connectors/[vendor]/[slug]/[subroute]/__tests__/connector-route-metadata.test.tsx": {
-      "@cinatra-ai/google-appointment-schedules-connector": 1,
-      "@cinatra-ai/openai-connector": 1
     },
     "src/app/lifecycle/review-island/__tests__/island-dark-palette-3150.test.tsx": {
       "@cinatra-ai/json-artifact": 3

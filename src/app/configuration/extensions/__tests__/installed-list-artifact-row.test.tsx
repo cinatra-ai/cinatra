@@ -42,7 +42,7 @@ import {
 import { deriveExtensionAccent } from "@/lib/extension-accent";
 import { resolveVendorPresentation } from "@/lib/vendor-presentation";
 
-const ARTIFACT_PACKAGE = "@cinatra-ai/json-artifact";
+const ARTIFACT_PACKAGE = "@example/structured-note-artifact";
 const AGENT_PACKAGE = "@cinatra-ai/research-agent";
 const CONNECTOR_PACKAGE = "@cinatra-ai/knowledge-base-connector";
 
