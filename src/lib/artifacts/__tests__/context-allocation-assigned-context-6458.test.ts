@@ -181,6 +181,23 @@ describe("an assigned context reaches the runs of that agent in that scope", () 
     expect(allocated(gate)).toEqual([["org-voice", "assigned"]]);
   });
 
+  it("an earlier override slot finds a broader artifact when its narrowest one is assigned to a later slot", async () => {
+    world = [
+      { id: "user-voice", sourceScope: "user", projectId: null },
+      { id: "org-voice", sourceScope: "organization", projectId: null },
+    ];
+    stored = [row("user-voice", "organization", "org-1", 1)];
+    readAgentContextSlotsFromOas.mockReturnValue([slot({ slotId: "earlier" }), slot()]);
+    const gate = await planAllocationForGate({
+      ...gateFor("run-none", "project-p"),
+      projectId: undefined,
+    });
+    expect(gate.allocation.slots.map((s) => [s.slotId, s.refs.map((r) => r.artifactId)])).toEqual([
+      ["earlier", ["org-voice"]],
+      [SLOT_ID, ["user-voice"]],
+    ]);
+  });
+
   it("ambient discovery for a project run is unchanged: unbound artifacts stay out", async () => {
     stored = [];
     const gate = await planAllocationForGate(gateFor("run-p", "project-p"));

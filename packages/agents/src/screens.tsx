@@ -292,7 +292,7 @@ export async function AgentApprovalDetailScreen({
         ) : (
           // Non-admin author (read-only) sees no decide affordances — only an
           // honest status line. Admins fall here only for a terminal status.
-          <div className="soft-panel rounded-card px-6 py-4 text-sm text-muted-foreground">
+          <div className="soft-panel rounded-2xl px-6 py-4 text-sm text-muted-foreground">
             {isPending ? (
               "This request is awaiting an administrator's decision."
             ) : (

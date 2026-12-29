@@ -252,6 +252,23 @@ describe("GET /api/agents/runs/[runId]", () => {
     expect(readRunReviewSlot).toHaveBeenCalledWith("run-1");
   });
 
+  // cinatra#7954: after "Allow" the end of the run is drawn, so the seed hands out no ref of the review before it.
+  it("names no review to draw once the run ended after Allow", async () => {
+    requireAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readAgentRunById.mockResolvedValue({ id: "run-1", templateId: "tpl-1", status: "completed" });
+    readAgentRunMessages.mockResolvedValue([]);
+    readRunReviewSlot.mockResolvedValueOnce({
+      reviewTaskId: "review-task-1",
+      endedAfterAllow: true,
+      awaiting: false,
+      parkedOnProducedReview: false,
+    } as Awaited<ReturnType<typeof readRunReviewSlot>>);
+    const body = await (await GET(new Request("https://app.test/x"), ctx("run-1"))).json();
+    // red-first-expect: The seed names no review after Allow
+    expect(body.reviewGate.ref, "The seed names no review after Allow").toBeNull();
+    expect(body.reviewGate.awaiting).toBe(false);
+  });
+
   // cinatra#3044 — THE MOMENT'S CARD TRAVELS ON THE SAME SEED, for the same
   // reason the review slot does and one step further: the conversation that
   // STARTED the run streamed its turn, so that turn can never carry a part the

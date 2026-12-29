@@ -123,11 +123,11 @@ describe("objectTypeRegistry — package provenance + removeByPackage", () => {
     // Host defines the type WITHOUT provenance (register-types.ts model).
     objectTypeRegistry.register(def("@cinatra-ai/email:body"));
     expect(() =>
-      objectTypeRegistry.register(def("@cinatra-ai/email:body"), "@cinatra-ai/email-artifacts"),
+      objectTypeRegistry.register(def("@cinatra-ai/email:body"), "@example/letter-artifacts"),
     ).toThrow(ObjectTypeDefinitionConflictError);
     // The host definition stays; no package now owns it.
     expect(objectTypeRegistry.resolve("@cinatra-ai/email:body")).not.toBeNull();
-    expect(objectTypeRegistry.getTypesForPackage("@cinatra-ai/email-artifacts")).toEqual([]);
+    expect(objectTypeRegistry.getTypesForPackage("@example/letter-artifacts")).toEqual([]);
   });
 
   it("SAME-definer re-registration is idempotent — no conflict (reboot / re-install / dev-watcher rescan)", () => {

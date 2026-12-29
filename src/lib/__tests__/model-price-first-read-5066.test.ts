@@ -1,7 +1,5 @@
 // cinatra#5066: an instance without a stored price list reads it once soon after
-// boot instead of after a week. The read is the weekly job itself, first due
-// after a minute, so its one job id keeps it one read and a failed read leaves
-// the weekly schedule in place.
+// boot. The same job retries hourly until a list is stored.
 //
 // The boot phase, the job handler, the sync, the upsert, the capability registry
 // and the record of a stored list are the real ones. Stand-ins: the queue, the
@@ -22,6 +20,7 @@ type Row = {
 const h = vi.hoisted(() => ({
   table: [] as Array<Record<string, string | null>>,
   insertFails: false,
+  beforeTransaction: [] as Array<Record<string, string | null>>,
   values: new Map<string, unknown>(),
   readValue: vi.fn(),
   writeValue: vi.fn(),
@@ -40,6 +39,9 @@ vi.mock("../../../packages/metric-cost-api/src/db", async () => {
   // updated only where the clause allows it, and only a written row is returned.
   const query = async (config: { text: string }, params: unknown[]) => {
     const text = config.text.replace(/\s+/g, " ").trim();
+    if (text === "begin") h.beforeTransaction = structuredClone(h.table);
+    if (text === "rollback") h.table = h.beforeTransaction;
+    if (["begin", "commit", "rollback"].includes(text)) return { rows: [] };
     const table = h.table as Row[];
     if (text.startsWith("SELECT provider, model_name FROM")) {
       return { rows: table.map(({ provider, model_name }) => ({ provider, model_name })) };
@@ -104,52 +106,34 @@ import { runLiteLlmSync } from "../../../packages/metric-cost-api/src/litellm-sy
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const NOW = Date.parse("2027-03-01T00:00:00.000Z");
 const KEY = "model_price_list_stored";
 const RECORD: Array<[string, unknown]> = [[KEY, { storedAt: "2027-03-01T00:00:00.000Z" }]];
-const PRICE_LIST_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
-/** The row boot inserts, and the same model priced by a person. */
-const seedRow = (): Row => ({
-  id: "seed-openai-gpt4o",
-  provider: "openai",
-  model_name: "gpt-4o",
+const storedRow = (): Row => ({
+  id: "listed",
+  provider: "acme",
+  model_name: "acme-large",
   input: "2.50000000",
   output: "10.00000000",
   cache: "1.25000000",
   source: "litellm",
 });
-const manualRow = (): Row => ({ ...seedRow(), id: "by-hand", input: "7.00000000", source: "manual" });
+const manualRow = (): Row => ({ ...storedRow(), id: "by-hand", input: "7.00000000", source: "manual" });
 
-const download = vi.fn<typeof fetch>();
 const readPriceList = vi.fn<() => Promise<unknown>>();
-const downloads = (body: unknown, status = 200) => download.mockImplementation(async () => Response.json(body, { status }));
-const listed = { litellm_provider: "openai", input_cost_per_token: 2e-6, output_cost_per_token: 8e-6 };
-const provided = { provider: "openai", model: "gpt-4o", inputPerMillion: 2, outputPerMillion: 8 };
+const provided = { provider: "acme", model: "acme-large", inputPerMillion: 2, outputPerMillion: 8 };
 const installProvider = () =>
   registerCapabilityProvider("model-price-list", { packageName: "@fixture-org/prices", impl: { readPriceList } });
-
-/** The two roads a list takes, each offering the one model of `seedRow`. */
-const roads = [
-  {
-    road: "the download of core",
-    use: () => {},
-    reads: () => expect(download).toHaveBeenCalledExactlyOnceWith(PRICE_LIST_URL, { signal: expect.any(AbortSignal) }),
-    cacheAfter: null,
-  },
-  {
-    road: "an installed provider",
-    use: installProvider,
-    reads: () => expect(readPriceList).toHaveBeenCalledExactlyOnceWith(),
-    cacheAfter: "1.25000000",
-  },
-];
 
 /** One boot: run the real seed phase and answer the job it enqueued, whole. */
 async function boot() {
   h.enqueue.mockClear();
   const phase = systemLoopPhases().find((p) => p.name === "seed-litellm-pricing-sync");
+  const reads = readPriceList.mock.calls.length;
   await phase!.run();
+  expect(readPriceList).toHaveBeenCalledTimes(reads);
   expect(h.enqueue.mock.calls).toHaveLength(1);
   const [name, data, options] = h.enqueue.mock.calls[0]!;
   expect([name, data]).toEqual([BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC, {}]);
@@ -164,14 +148,13 @@ const jobDue = (delay: number) => ({
   inheritActorContext: false,
 });
 
-/** Run the job when it is due: the real handler, which re-delays it by a week. */
-async function runDueJob() {
+async function runDueJob(delay: number) {
   const moveToDelayed = vi.fn<(timestamp: number, token?: string) => Promise<void>>(async () => {});
   const job = { id: LITELLM_PRICING_SYNC_LOOP_JOB_ID, name: BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC, data: {}, token: "token-1", moveToDelayed };
   await expect(
     BACKGROUND_JOB_REGISTRY[BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC].handle(job as never, job.id),
   ).rejects.toThrow(expect.objectContaining({ name: "DelayedError" }));
-  expect(moveToDelayed).toHaveBeenCalledExactlyOnceWith(NOW + WEEK, "token-1");
+  expect(moveToDelayed).toHaveBeenCalledExactlyOnceWith(NOW + delay, "token-1");
 }
 
 beforeEach(() => {
@@ -184,9 +167,7 @@ beforeEach(() => {
   h.readValue.mockReset().mockImplementation((key: string, fallback: unknown) => h.values.get(key) ?? fallback);
   h.writeValue.mockReset().mockImplementation((key: string, value: unknown) => void h.values.set(key, value));
   h.enqueue.mockReset().mockResolvedValue("job");
-  download.mockReset();
-  downloads({ "gpt-4o": listed });
-  vi.stubGlobal("fetch", download);
+  vi.stubGlobal("fetch", vi.fn());
   readPriceList.mockReset().mockResolvedValue([provided]);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -200,79 +181,89 @@ afterEach(() => {
 
 describe("the first read of the price list on a new instance", () => {
   it("is due after a minute when no price list was ever stored, as the one weekly job", async () => {
-    h.table = [seedRow()];
+    installProvider();
     expect(await boot()).toEqual(jobDue(MINUTE));
+    await runDueJob(WEEK);
+    expect(readPriceList).toHaveBeenCalledExactlyOnceWith();
+    expect(h.table).toEqual([{ ...storedRow(), id: expect.any(String), input: "2.00000000", output: "8.00000000", cache: null }]);
+    expect([...h.values]).toEqual(RECORD);
+    expect(await boot()).toEqual(jobDue(WEEK));
   });
 
-  it.each(roads)(
-    "a list stored through $road is not read early again, also when it only updated a row boot inserts",
-    async ({ use, reads, cacheAfter }) => {
-      use();
-      h.table = [seedRow()];
-      expect(await boot()).toEqual(jobDue(MINUTE));
-      await runDueJob();
-      reads();
-      expect(h.table).toEqual([{ ...seedRow(), input: "2.00000000", output: "8.00000000", cache: cacheAfter }]);
-      expect([...h.values]).toEqual(RECORD);
-      // The queue lost the job: the next boot plans it anew.
-      expect(await boot()).toEqual(jobDue(WEEK));
-    },
-  );
+  it("records a list that only updated an existing price", async () => {
+    installProvider();
+    h.table = [storedRow()];
+    expect(await boot()).toEqual(jobDue(MINUTE));
+    await runDueJob(WEEK);
+    expect(h.table).toEqual([{ ...storedRow(), input: "2.00000000", output: "8.00000000" }]);
+    expect([...h.values]).toEqual(RECORD);
+    expect(await boot()).toEqual(jobDue(WEEK));
+  });
 
-  it.each(roads)(
-    "a list from $road whose every price a person entered writes nothing and no record",
-    async ({ use, reads }) => {
-      use();
-      h.table = [manualRow()];
-      expect(await boot()).toEqual(jobDue(MINUTE));
-      await runDueJob();
-      reads();
-      expect(h.table).toEqual([manualRow()]);
-      expect([...h.values]).toEqual([]);
-      expect(await runLiteLlmSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
-      expect(await boot()).toEqual(jobDue(MINUTE));
-    },
-  );
+  it("does not record a list when every price was entered by hand", async () => {
+    installProvider();
+    h.table = [manualRow()];
+    expect(await boot()).toEqual(jobDue(MINUTE));
+    await runDueJob(HOUR);
+    expect(readPriceList).toHaveBeenCalledExactlyOnceWith();
+    expect(h.table).toEqual([manualRow()]);
+    expect([...h.values]).toEqual([]);
+    expect(await runLiteLlmSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
+    expect(await boot()).toEqual(jobDue(MINUTE));
+  });
 
   it("a list that would only set stored prices to zero writes nothing and no record", async () => {
     installProvider();
     readPriceList.mockResolvedValue([{ ...provided, inputPerMillion: 0, outputPerMillion: 0 }]);
-    h.table = [seedRow()];
+    h.table = [storedRow()];
     expect(await runLiteLlmSync()).toEqual({ inserted: 0, updated: 0, skipped: 0, errors: 0 });
-    expect(h.table).toEqual([seedRow()]);
+    expect(h.table).toEqual([storedRow()]);
     expect([...h.values]).toEqual([]);
     expect(await boot()).toEqual(jobDue(MINUTE));
   });
 
   it("a list with one new price beside one entered by hand counts the new one and is recorded", async () => {
     installProvider();
-    readPriceList.mockResolvedValue([provided, { ...provided, model: "gpt-new" }]);
+    readPriceList.mockResolvedValue([provided, { ...provided, model: "acme-new" }]);
     h.table = [manualRow()];
     expect(await runLiteLlmSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
     expect(h.table).toEqual([
       manualRow(),
-      { id: expect.any(String), provider: "openai", model_name: "gpt-new", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
+      { id: expect.any(String), provider: "acme", model_name: "acme-new", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
     ]);
     expect([...h.values]).toEqual(RECORD);
     expect(await boot()).toEqual(jobDue(WEEK));
   });
 
-  const downloaded = roads[0]!.reads;
-  const asked = roads[1]!.reads;
-  it.each([
-    ["the download fails", () => void downloads({}, 500), downloaded],
-    ["the download has no price", () => void downloads({}), downloaded],
-    ["an installed provider fails", () => (installProvider(), void readPriceList.mockRejectedValue(new Error("unreachable"))), asked],
-    ["an installed provider answers no row", () => (installProvider(), void readPriceList.mockResolvedValue([])), asked],
-    ["the prices cannot be stored", () => void (h.insertFails = true), downloaded],
-  ])("an early read leaves the weekly job and no record when %s", async (_failure, breakIt, reads) => {
-    breakIt();
-    expect(await boot()).toEqual(jobDue(MINUTE));
-    await runDueJob();
-    reads();
-    expect(h.table).toEqual([]);
-    expect([...h.values]).toEqual([]);
-    expect(await boot()).toEqual(jobDue(MINUTE));
+  describe.each(["failed read", "empty list", "no provider", "failed write"])("%s", (failure) => {
+    beforeEach(() => {
+      if (failure !== "no provider") installProvider();
+      if (failure === "failed read") readPriceList.mockRejectedValue(new Error("unreachable"));
+      if (failure === "empty list") readPriceList.mockResolvedValue([]);
+      if (failure === "failed write") h.insertFails = true;
+    });
+
+    it("retries in an hour before the first stored list", async () => {
+      expect(await boot()).toEqual(jobDue(MINUTE));
+      await runDueJob(HOUR);
+      expect(readPriceList).toHaveBeenCalledTimes(failure === "no provider" ? 0 : 1);
+      expect(h.table).toEqual([]);
+      expect([...h.values]).toEqual([]);
+      expect(h.writeValue).not.toHaveBeenCalled();
+      expect(await boot()).toEqual(jobDue(MINUTE));
+    });
+
+    it("keeps all prices and the weekly schedule after a stored list", async () => {
+      h.table = [storedRow(), { ...manualRow(), model_name: "acme-small" }];
+      const before = structuredClone(h.table);
+      h.values.set(KEY, RECORD[0]![1]);
+      expect(await boot()).toEqual(jobDue(WEEK));
+      await runDueJob(WEEK);
+      expect(readPriceList).toHaveBeenCalledTimes(failure === "no provider" ? 0 : 1);
+      expect(h.table).toEqual(before);
+      expect([...h.values]).toEqual(RECORD);
+      expect(h.writeValue).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps the weekly schedule when the record cannot be read", async () => {
@@ -286,16 +277,22 @@ describe("the first read of the price list on a new instance", () => {
       "[metric-cost-api] could not read the stored price list; keeping the weekly schedule:",
       down,
     );
+    h.readValue.mockClear();
+    installProvider();
+    readPriceList.mockResolvedValue([]);
+    await runDueJob(WEEK);
+    expect(h.readValue).toHaveBeenCalledWith(KEY, null);
   });
 
   it("stores the prices even when the record cannot be written", async () => {
     const down = new Error("database is down");
+    installProvider();
     h.writeValue.mockImplementation(() => {
       throw down;
     });
     expect(await runLiteLlmSync()).toEqual({ inserted: 1, updated: 0, skipped: 0, errors: 0 });
     expect(h.table).toEqual([
-      { id: expect.any(String), provider: "openai", model_name: "gpt-4o", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
+      { id: expect.any(String), provider: "acme", model_name: "acme-large", input: "2.00000000", output: "8.00000000", cache: null, source: "litellm" },
     ]);
     expect(h.writeValue).toHaveBeenCalledExactlyOnceWith(KEY, RECORD[0]![1]);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith(

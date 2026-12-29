@@ -5,8 +5,8 @@
 // each connector's `serverEntry` (`register(ctx)`). The bespoke host deps the
 // transports need (legacy connector-config KV, google-oauth runtime, the
 // secrets codec, the external-MCP registry, MCP self-client headers, instance
-// identity, MCP pagination, content-editor A2A dispatch, the drupal/wordpress
-// MCP instance surfaces, runtime mode, notifications, the skills catalog, and
+// identity, MCP pagination, the drupal/wordpress MCP instance surfaces,
+// runtime mode, notifications, the skills catalog, and
 // the provider-named openai/anthropic connection stores) are delivered as
 // PER-CONCERN capability provider impls the HOST registers into the generic
 // capability registry at boot; a connector's `register(ctx)` resolves only the
@@ -69,7 +69,6 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   // connector-authored `nango-system` surface directly, and the legacy id
   // resolves to nothing.
   mcpPagination: "@cinatra-ai/host:mcp-pagination",
-  contentEditorDispatch: "@cinatra-ai/host:content-editor-dispatch",
   drupalMcp: "@cinatra-ai/host:drupal-mcp",
   // --- hostInternal pinned-empty sweep (cinatra#172 Stage H2) --------------
   // Per-concern widget-auth config surface for the drupal assistant widget
@@ -82,7 +81,7 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   // admin and content CRUD never evolve under one id.
   wordpressContent: "@cinatra-ai/host:wordpress-content",
   // --- per-user / per-connector-instance WRITE authority (cinatra#409) ------
-  // The host-owned authority the WordPress / Drupal content-editor MCP
+  // The host-owned authority the WordPress / Drupal MCP
   // connectors call before EVERY write primitive. The host resolves the
   // TRUSTED user actor (mcpRequestContextStorage / llm / cookie frame — NEVER
   // connector input), DENIES fail-closed when no userId+orgId resolve, and
@@ -146,86 +145,6 @@ export type HostMcpPaginationService = {
     offset: number,
     limit: number,
   ): { items: T[]; total: number; nextCursor?: string };
-};
-
-/**
- * The delegated-widget OBO override the content-editor dispatch carries on the
- * `public_site_widget` path (S5-W1 §5 G1/G4). Field-for-field the shape the host
- * dispatch seam (`host-content-editor-dispatch.ts`, cinatra#408) accepts, so the
- * host threads it straight through with no re-mapping. Server-derived ONLY —
- * `instanceId` is the verified-origin re-pin, never a model-forgeable value;
- * `runBy` is the authenticated END USER, never the install identity.
- */
-export type WidgetActorOverride = {
-  runBy: string;
-  orgId: string;
-  instanceId: string;
-  sourceType: "public_site_widget";
-};
-
-/**
- * Trusted delegated-widget actor context for the ACTIVE MCP request frame
- * (S5-W1). Host-derived from the SAME trusted frame the write-authority gate
- * reads (the verified `public_site_widget` delegated actor stamped at the MCP
- * transport boundary) — NEVER from connector tool input. `null` on the normal
- * (non-widget) turn.
- */
-export type WidgetActorContext = {
-  /** Fixed discriminator — a non-null context is ALWAYS a widget-delegated call. */
-  delegation: "public_site_widget";
-  /** Authenticated END-USER id (the carrier run's `runBy`). */
-  runBy: string;
-  /** Org scope (the `cwu_` claim; never session-derived). */
-  orgId: string;
-  /** SERVER-PINNED canonical instance (verified-origin re-pin). */
-  instanceId: string;
-};
-
-/**
- * Host-owned A2A blocking dispatch to a content-editor agent (shared by the
- * drupal/wordpress MCP connectors). The host helper mints the A2A bearer,
- * opens the external A2A client, sends one text-mode task and returns the
- * agent's reply TEXT — the `@cinatra-ai/llm` + `@cinatra-ai/a2a` runtime
- * edges stay host-side.
- */
-export type HostContentEditorDispatchService = {
-  dispatch(input: {
-    agentUrl: string;
-    payload: unknown;
-    timeoutMs: number;
-    /** npm package of the content-editor agent (cinatra#246 OBO-carrier run). */
-    packageName?: string;
-    /**
-     * S5-W1 §5 G1/G4 — the delegated-widget OBO override. Present ONLY when the
-     * active turn is a trusted `public_site_widget` delegation; the host binding
-     * forwards it VERBATIM into `dispatchContentEditorViaA2A` so the carrier
-     * `agent_run` is created AS THE END USER against the SERVER-PINNED instance,
-     * with `sourceType:"public_site_widget"`. That source type is a RECORD of
-     * the carrier class, not a reduction: cinatra#2674 removed the downstream
-     * platform-admin suppression, so the carrier resolves the person's real
-     * standing. ABSENT on the normal agent path → byte-identical dispatch.
-     */
-    actorOverride?: WidgetActorOverride;
-    /**
-     * S5-W1 §5 G11 — point-of-use grant re-assert invoked immediately before the
-     * OBO-carrier `agent_run` insert (revocation linearization). `false`/throw
-     * refuses the dispatch with NO run created (fail closed).
-     */
-    preCreateAuthorize?: () => Promise<boolean>;
-  }): Promise<string>;
-  /**
-   * S5-W1 §5 — resolve the trusted `public_site_widget` delegated actor for the
-   * ACTIVE MCP request frame, or `null` on the normal (non-widget) turn. The
-   * host reads it from the SAME verified delegated actor stamped at the MCP
-   * transport boundary (`mcpRequestContextStorage`) — NEVER connector tool
-   * input or the SDK `request.actor` field. The connector binds this to its
-   * `deps.resolveWidgetActor` seam so `*_content_editor_run` can reconstruct the
-   * pinned `actorOverride` from a server-verified source. OPTIONAL for skew: a
-   * pre-S5 host leaves it absent → the connector's non-widget path (the host
-   * dispatch's own atomicity guard still fails a widget turn loud, never silent
-   * install identity).
-   */
-  resolveWidgetActor?(): WidgetActorContext | null;
 };
 
 /** Drupal external-MCP toolbox + instance-admin surfaces (instance settings +
@@ -474,8 +393,8 @@ export type HostWordPressMcpService = {
   // the host provider (`register-host-connector-services.ts`, typed with
   // `satisfies HostWordPressMcpService`) implements them only once the hook is
   // wired, and the hook probes each with `?.` / a `typeof … === "function"`
-  // guard and soft-skips when absent (older host). Dev-only; never a
-  // production affordance.
+  // guard and soft-skips when absent (older host). Only the writers below
+  // are development-only.
   /** WRITER (dev) — network-validated instance persist + best-effort Nango
    * import (the dev mint/rotate path). Returns the persisted id + the Nango
    * connection id. */
@@ -493,7 +412,8 @@ export type HostWordPressMcpService = {
     username: string;
     applicationPassword: string;
   }): Promise<{ id: string; connectionId?: string }>;
-  /** Evict the URL-keyed MCP probe cache after a credential rotate. */
+  /** Evict site probe verdicts and matching instance catalogs after a credential rotation.
+   * The connector calls this after every shared save in every mode, as well as during development reconcile. */
   devInvalidateProbeCache?(siteUrl: string): void;
 };
 
@@ -605,7 +525,7 @@ export type HostWordPressContentService = {
 
 /**
  * Per-user / per-connector-instance WRITE authority for the CMS content path
- * (cinatra#409). The WordPress / Drupal content-editor MCP connectors resolve
+ * (cinatra#409). The WordPress / Drupal MCP connectors resolve
  * this host service and call `requireWrite` at the TOP of every write primitive
  * (after schema-parse + instance resolve), BEFORE any host content writer.
  *
@@ -1259,12 +1179,10 @@ export type NangoConnectionSavedHook = {
  * A BLOCKING materializer for the Nango connection-save flow — distinct from
  * the best-effort `nango-connection-saved` hooks above. The nango gateway's
  * save path awaits every registered materializer for the saved `connectorKey`
- * and FOLDS FAILURES INTO ITS RESULT (a materializer failure fails the save —
- * the inline semantics of the wordpress/linkedin account materialization that
- * historically ran inside the save body). The host registers one provider
- * whose `materialize` dispatches by `connectorKey` and reports `handled`; the
- * save path FAILS LOUD when a connector key that requires materialization
- * finds no handler (never a silent skip).
+ * and fails the save if a materializer fails. Each connector that requires
+ * materialization registers its own provider and reports `handled` for its
+ * own `connectorKey`. Core registers none. The save fails if no provider
+ * handles a key that requires materialization.
  */
 export const NANGO_CONNECTION_MATERIALIZER_CAPABILITY = "nango-connection-materializer";
 export type NangoConnectionMaterializerInput = {
@@ -1359,10 +1277,14 @@ export type ObjectTypeRegistrarProvider = {
   registerObjectTypes(): void;
 };
 
-/** Payload of a durable CRM pointer write (the twenty-pointer-repair job). */
+/** Payload of a durable CRM pointer write (the crm-pointer-repair job). */
 export type CrmPointerWritePayload = {
   type: "account" | "contact";
   externalId: string;
+  /** The CRM that accepted the record: the package name of its provider. */
+  providerId: string;
+  /** That CRM's own id of the workspace, or null when the provider names none. */
+  workspaceId: string | null;
   name: string;
   orgId?: string | null;
   userId?: string | null;
