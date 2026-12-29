@@ -41,6 +41,8 @@ const world = vi.hoisted(() => ({
   // The gate records the park writes and the node claims it remembers, read back by the answer (cinatra#5290).
   gates: {} as Record<string, { inputSchema?: Record<string, unknown>; values?: Record<string, unknown> }>,
   claims: {} as Record<string, unknown>,
+  // Why each read of the list was refused: the action answers every error alike.
+  refusals: [] as string[],
 }));
 const publish = (name: "message" | "a2ui", payload: unknown) => {
   const event = { name, data: JSON.stringify(payload) };
@@ -165,7 +167,8 @@ vi.mock("../actions", () => ({
   },
   readListAgain: async (id: string) => {
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    await approveReviewTaskInternal(id, "user-1", undefined, undefined, undefined, undefined, undefined, { readListAgain: true });
+    await approveReviewTaskInternal(id, "user-1", undefined, undefined, undefined, undefined, undefined, { readListAgain: true })
+      .catch((error: Error) => { world.refusals.push(error.message); throw error; });
   },
   rejectReviewTask: vi.fn(async () => undefined),
 }));
@@ -361,7 +364,7 @@ class EventSourceStub {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(world, { latestTask: null, claimed: false, stream: [], deliver: null, sent: [], answer: null, gates: {}, claims: {} });
+  Object.assign(world, { latestTask: null, claimed: false, stream: [], deliver: null, sent: [], answer: null, gates: {}, claims: {}, refusals: [] });
   world.run = {
     id: RUN, templateId: "tmpl-1", versionId: null, runBy: "user-1", status: "running", orgId: "org-1", inputParams: {},
     a2aTaskId: null, a2aContextId: CTX, pauseGeneration: 1, sourceType: "agent_builder", createdAt: new Date("2026-01-01"),
@@ -464,7 +467,7 @@ describe("cinatra#6050: a run whose list read fails", () => {
     expect(world.sent).toEqual([]);
     expect(steps.reads).toBe(1);
     expect(world.run.status).toBe("stopped");
-    expect(region()?.textContent ?? "").not.toBe("");
+    expect(region()?.textContent ?? "").toContain("This review is no longer open");
   });
 
   it("a declaration without a retry value draws the failed read as before", async () => {
@@ -517,6 +520,17 @@ describe("cinatra#7457: reading an empty list again", () => {
     setRunWaitNotifier(null);
   });
 
+  /** The read is refused, once and for this reason. */
+  async function expectRefused(why: string | RegExp, id = task) {
+    world.refusals = [];
+    expect(await readListAgain(id)).toEqual({ ok: false });
+    expect(world.refusals).toEqual([typeof why === "string" ? why : expect.stringMatching(why)]);
+  }
+  const NO_LIST = "No list to read";
+
+  /** The run waits at its n-th pause. The pause is drawn a moment earlier, and an answer in that moment is refused. */
+  const waitsAt = (n: number) => waitFor(() => expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: `task-${n}` }));
+
   async function pause(pauses: Case["pauses"], declared = true, opts: PauseOptions = {}) {
     await startRun("empty", { ...opts, pauses, declared, mount: false });
     Object.assign(world.gates[task]!, { materializedAt: new Date().toISOString() });
@@ -560,12 +574,14 @@ describe("cinatra#7457: reading an empty list again", () => {
       open();
       await waitFor(() => expect(region()?.textContent).toContain(drawn));
       if (expected === "unread") expect(button("Try again")).toBeDefined();
+      expect(world.sent).toEqual([]);
       return;
     }
     age();
     const retry = expected === "empty";
     if (reader === "direct") {
-      expect(await readListAgain(task)).toEqual({ ok: retry });
+      if (retry) expect(await readListAgain(task)).toEqual({ ok: true });
+      else await expectRefused(NO_LIST);
     } else {
       open();
       await waitFor(() => expect(region()?.textContent).toContain(retry ? "Swan" : drawn));
@@ -581,7 +597,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     await waitFor(() => expect(alertText()).toContain("This list could not be read."));
     expect(button("Try again")).toBeDefined();
     age();
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
     // No row was offered, so a pick sent past the screen is refused.
     world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
@@ -599,7 +615,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     });
     expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     age();
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
   });
 
@@ -610,7 +626,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.claims["task-1"]).toBeDefined();
     expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     age();
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
   });
 
@@ -637,7 +653,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     expect(world.gates[task]?.inputSchema).toMatchObject({ type: "object" });
     expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
     age();
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
   });
 
@@ -662,6 +678,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     await waitFor(() => expect(card(), "the list leaves the screen while the run works").toBeNull());
     await act(async () => deliver());
     await waitFor(() => expect(card()?.textContent ?? "").toContain("Swan"));
+    expect(world.sent).toEqual([RETRY]);
   });
 
   const approvePick = (selected: { id: string; title: string }[]) =>
@@ -691,6 +708,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     // The fake claim stays held until a status transition.
     world.claimed = false;
     expect(await approvePick([{ id: "q-2", title: "Swan" }])).toEqual({ ok: true });
+    expect(world.sent).toEqual([JSON.stringify({ selected: [{ id: "q-2", title: "Swan" }] })]);
   });
 
   it.each(["unknown", "q-2"])("checks pick %s against the rows named output", async (id) => {
@@ -744,6 +762,7 @@ describe("cinatra#7457: reading an empty list again", () => {
       const next = branch(text) as { id: string };
       return next.id === "task-done" ? { ...next, status: { state: "completed" } } : next;
     };
+    await waitsAt(2);
     fireEvent.click(region()!.querySelectorAll('[role="radio"]')[1]!);
     await waitFor(() => expect(button("Continue")?.disabled).toBe(false));
     fireEvent.click(button("Continue")!);
@@ -797,9 +816,31 @@ describe("cinatra#7457: reading an empty list again", () => {
   it("two tabs sharing a pause get one read and a quiet refusal", async () => {
     await pause([empty, rows]);
     age();
-    const results = await Promise.all([readListAgain(task), readListAgain(task)]);
+    const gate = () => {
+      let open!: () => void;
+      return { passed: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
+    };
+    // The first tab is held twice: when it has claimed the pause, and when its request is on its way.
+    const claimed = gate();
+    const onItsWay = gate();
+    const move = vi.mocked((await import("../store")).transitionRunStatus);
+    const moveNow = move.getMockImplementation()!;
+    move.mockImplementationOnce(async (...args) => { await claimed.passed; return moveNow(...args); });
+    const answer = world.answer!;
+    world.answer = async (text) => { await onItsWay.passed; return answer(text); };
+    const first = readListAgain(task);
+    await vi.waitFor(() => expect(world.claimed).toBe(true));
+    await expectRefused(`WayFlow approval rejected: gate task-1 on run ${RUN} is being answered by another request`);
+    expect(world.sent).toEqual([]);
+    claimed.open();
+    await vi.waitFor(() => expect(world.sent).toEqual([RETRY]));
+    await expectRefused(`WayFlow approval rejected: run ${RUN} is not pending_approval (status: running)`);
+    onItsWay.open();
+    expect(await first).toEqual({ ok: true });
     expect(world.sent).toEqual([RETRY]);
-    expect(results).toContainEqual({ ok: false });
+    // Only the second tab was refused.
+    expect(world.refusals).toHaveLength(1);
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
@@ -814,6 +855,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     await waitFor(() => expect(access.mock.calls.map((call) => call[2])).toEqual(["execute", "approveHitl"]));
     await settle();
     expect(region()?.textContent).toContain("No quill yet.");
+    expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1" });
+    expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
     expect(world.sent).toEqual([]);
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
@@ -827,7 +870,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     fireEvent.focus(window);
     await settle();
     expect(world.sent).toEqual([]);
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST);
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
   });
 
@@ -837,6 +880,7 @@ describe("cinatra#7457: reading an empty list again", () => {
     open();
     await waitFor(() => expect(alertText()).toContain("This list could not be read."));
     expect(world.sent).toEqual([RETRY]);
+    await waitsAt(2);
     await pressTryAgain();
     await waitFor(() => expect(region()?.textContent).toContain("Swan"));
     expect(world.sent).toEqual([RETRY, RETRY]);
@@ -845,13 +889,19 @@ describe("cinatra#7457: reading an empty list again", () => {
   it.each(["setup", "fresh", "unverified"])("refuses a %s gate before claiming it", async (kind) => {
     await pause([empty, rows]);
     if (kind !== "fresh") age();
+    const node = world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
     if (kind === "unverified") delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
-    expect(await readListAgain(kind === "setup" ? `setup-${RUN}` : task)).toEqual({ ok: false });
+    await expectRefused(NO_LIST, kind === "setup" ? `setup-${RUN}` : task);
     expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
     expect((await import("../resume-run-from-setup-approval")).resumeRunFromSetupApproval).not.toHaveBeenCalled();
     expect((await import("@/lib/background-jobs")).enqueueBackgroundJob).not.toHaveBeenCalled();
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
     expect(world.sent).toEqual([]);
+    // Nothing else stood in the way: with this one thing put right, the list is read.
+    if (kind === "fresh") age();
+    if (kind === "unverified") world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE] = node;
+    expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.sent).toEqual([RETRY]);
   });
 
   it("keeps both form fields on a normal answer", async () => {
@@ -909,6 +959,7 @@ describe("cinatra#7457: reading an empty list again", () => {
       }],
     });
     expect(await readListAgain(task)).toEqual({ ok: true });
+    expect(world.sent).toEqual([RETRY]);
     expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-2" });
     expect(calls).toEqual(["leave", "enter"]);
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
@@ -919,7 +970,9 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     const calls = watchWait();
     vi.mocked((await import("../store")).transitionRunStatus).mockRejectedValueOnce(new Error("sender died"));
-    expect(await readListAgain(task)).toEqual({ ok: false });
+    await expectRefused("sender died");
+    // The claim is given back, so the pause can be answered again.
+    expect((await import("../run-pause-claim")).releasePauseClaim).toHaveBeenCalledTimes(1);
     expect(world.run).toMatchObject({ status: "pending_approval", a2aTaskId: "task-1" });
     expect(calls).toEqual([]);
     expect(world.sent).toEqual([]);
@@ -939,8 +992,14 @@ describe("cinatra#7457: reading an empty list again", () => {
         return { id: "task-done", contextId: CTX, status: { state: result, message: { parts: [] } }, history: [] };
       };
       vi.clearAllMocks();
-      const outcome = await (manual ? approveReviewTask(task, choiceRetryPayload(RETRY)).catch(() => ({ ok: false })) : readListAgain(task));
+      Object.assign(world, { sent: [], refusals: [] });
+      const outcome = await (manual
+        ? approveReviewTask(task, choiceRetryPayload(RETRY)).catch((error: Error) => { world.refusals.push(error.message); return { ok: false }; })
+        : readListAgain(task));
       expect(outcome.ok).toBe(result !== "send failed");
+      expect(world.refusals).toEqual(result === "send failed" ? ["reply lost"] : []);
+      expect(world.sent).toEqual([RETRY]);
+      expect(calls).toEqual(["leave"]);
       expect(world.run.status).toBe(result === "send failed" ? "running" : result);
       expect(settlePauseSend).toHaveBeenCalledTimes(1);
       expect(captureHitlPromptForContinue).toHaveBeenCalledTimes(manual ? 1 : 0);
