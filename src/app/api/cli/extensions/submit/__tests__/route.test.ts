@@ -127,7 +127,8 @@ describe("POST /api/cli/extensions/submit", () => {
   });
 
   describe("the size limit", () => {
-    // A declared length is judged before the body is read.
+    // A stated Content-Length over the limit is refused before the body is read.
+    // The body sent here is the small SUBMISSION, whatever length is stated.
     const declaring = (length: number) =>
       new Request("https://inst.example.test/api/cli/extensions/submit", {
         method: "POST",
@@ -140,14 +141,14 @@ describe("POST /api/cli/extensions/submit", () => {
       vi.resetModules();
     });
 
-    it("names the package limit one byte above the body limit", async () => {
+    it("names the package limit for a stated length one byte above the body limit", async () => {
       const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES + 1));
       expect(res.status).toBe(413);
       expect(await res.json()).toEqual({ error: "The package is larger than the 50 MB limit." });
       expect(stub.calls).toEqual([]);
     });
 
-    it("does not refuse a body exactly at the limit for its size", async () => {
+    it("does not refuse a stated length of exactly the body limit for its size", async () => {
       const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES));
       expect(res.status).toBe(200);
     });
@@ -219,7 +220,6 @@ describe("POST /api/cli/extensions/submit", () => {
   });
 
   const fallback = "The marketplace refused the submission (HTTP 502).";
-  // red-first-expect: local refusal sentence
   it.each([
     ["cinatra.license_missing", "The package.json of this extension names no license. Add one and submit again."],
     ["cinatra.target_already_promoted", "This version exists already. Raise the version and submit again."],
