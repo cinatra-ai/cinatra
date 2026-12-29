@@ -78,9 +78,8 @@ generator** — vendoring is, and stays, **manual**. A widget change is:
 
 ### The drift / parity gate
 
-Each plugin/module repo ships a **`tools/widget-parity-check.mjs`** CI check
-(modeled on cinatra's `vendor:skills --check`) that asserts, on its OWN vendored
-copy, the **security-critical invariants** that must never drift:
+Each plugin/module repo runs **`tools/widget-parity-check.mjs`** in CI to verify
+these **security-critical invariants** in its own vendored copy:
 
 1. **No long-lived `apiKey` in the browser** — the widget must not read an
    apiKey from its CMS config.

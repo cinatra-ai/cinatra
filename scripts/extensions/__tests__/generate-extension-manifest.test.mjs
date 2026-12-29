@@ -1535,20 +1535,24 @@ describe("the generator scopes the on-disk tree to the DECLARED extension univer
   // manifest generation (and therefore `cinatra install`, which regenerates the
   // maps) naming the kind VOCABULARY instead of the stale checkout.
 
-  it("collects the union of devExtensions, extensions (range-stripped), systemExtensions and vendored bundles", () => {
+  it("a root vendored skill list declares no extension universe", () => {
+    const root = { cinatra: { vendoredSkillBundles: [{ packageName: "@scope/sample-skill" }] } };
+    expect(readDeclaredExtensionUniverse(root).size).toBe(0);
+    expect(() => assertDeclarationShapes(root)).toThrow(/declares no extension universe/);
+  });
+
+  it("collects the union of devExtensions, extensions (range-stripped) and systemExtensions", () => {
     const universe = readDeclaredExtensionUniverse({
       cinatra: {
         devExtensions: { "@scope/dev-only": "https://example.invalid/d.git" },
         extensions: ["@scope/acquired@^0.1.0", "@scope/dev-only@^2.0.0-rc.1"],
         systemExtensions: ["@scope/locked"],
-        vendoredSkillBundles: [{ packageName: "@vendor/bundle" }, { notAPackage: true }, null],
       },
     });
     expect([...universe].sort()).toEqual([
       "@scope/acquired",
       "@scope/dev-only",
       "@scope/locked",
-      "@vendor/bundle",
     ]);
   });
 
@@ -1586,9 +1590,6 @@ describe("the generator scopes the on-disk tree to the DECLARED extension univer
     );
     expect(() => assertDeclarationShapes({ cinatra: { ...ok.cinatra, systemExtensions: "@scope/a" } })).toThrow(
       /cinatra\.systemExtensions must be an array/,
-    );
-    expect(() => assertDeclarationShapes({ cinatra: { ...ok.cinatra, vendoredSkillBundles: [{}] } })).toThrow(
-      /vendoredSkillBundles\[0\]/,
     );
     // An empty universe would silently drop EVERY on-disk package.
     expect(() => assertDeclarationShapes({ cinatra: {} })).toThrow(/declares no extension universe/);

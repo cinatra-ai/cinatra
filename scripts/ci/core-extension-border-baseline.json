@@ -1494,11 +1494,6 @@
       "reason": "A test of the wayflow image (docker/wayflow/tests, which the image's Dockerfile copies in) names a real agent pack as its fixture. It stood in core when this reading landed (cinatra#5360, stage 4). cinatra#4853 removes it, giving the fixture a made-up name."
     },
     {
-      "rule": "pack-slug-in-core-root-json",
-      "key": "package.json::author-agent (@cinatra-ai/author-agent) at /cinatra/vendoredSkillBundles/0/skills/skill-creator/matchWhen/agent_id",
-      "reason": "The vendored skill-creator bundle is bound to one agent pack by its package name (matchWhen.agent_id), so core names the pack that may use a vendored skill. It stood in core when this rule landed. cinatra#5320 removes it."
-    },
-    {
       "rule": "pack-type-id-in-core",
       "key": "packages/objects/src/integration/register-types.ts::@cinatra-ai/email:body",
       "reason": "standing debt: the host objects registry restates a type id the pack declares, so a pack that is not installed still has its representation known here. cinatra#4523 removes it."
