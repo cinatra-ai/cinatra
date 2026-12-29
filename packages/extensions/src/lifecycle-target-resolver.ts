@@ -1249,19 +1249,23 @@ export function lifecycleRowAnchor(row: InstalledExtension): {
 }
 
 /** The place an update or a reinstall works at, or null when no row this actor may
- *  address names one. The default row names it. Where no default is left, the copies
- *  still tell the place, so that the run is refused there and does not make a new
- *  row in the actor's own scope (cinatra#8353). Several copies at one place name one. */
+ *  address names one. The scope comes first, from all rows, as for an uninstall: a
+ *  default in another scope never takes the run away from the actor's own. Inside the
+ *  scope the default row names the place. Where no default is left, the copies still
+ *  tell it, so that the run is refused there and does not make a new row in the
+ *  actor's own scope (cinatra#8353). Several copies at one place name one. */
 export function resolveInstallPlace(
   rows: readonly InstalledExtension[],
   actor: Actor,
   selector?: LifecycleRowSelector | null,
 ): ReturnType<typeof lifecycleRowAnchor> | null {
-  const byDefault = resolveLifecycleScope(defaultInstallRows(rows), actor, selector);
-  if (byDefault.ok) return lifecycleRowAnchor(byDefault.row);
-  if (byDefault.code !== "no_addressable_row") return null;
+  const addressable = addressableLifecycleRows(rows, actor);
+  if (!selector && strandedOrgSiblingWayBackRow(addressable) !== null) return null;
+  const inScope = rowsInScope(addressable, selector);
+  const defaults = narrowByInstallSourcePrecedence(defaultInstallRows(inScope));
+  if (defaults.length > 1) return null;
   const places = new Map(
-    rowsInScope(addressableLifecycleRows(rows, actor), selector).map((row) => {
+    (defaults.length === 1 ? defaults : inScope).map((row) => {
       const place = lifecycleRowAnchor(row);
       return [JSON.stringify(place), place] as const;
     }),

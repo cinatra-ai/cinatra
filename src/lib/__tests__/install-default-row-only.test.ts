@@ -98,7 +98,7 @@ vi.mock("../../../packages/extensions/src/utils", async (original) => ({
 import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatra-ai/extensions";
 import { reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
 import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
-import { resolveInstallPlace } from "@cinatra-ai/extensions/lifecycle-target-resolver";
+import { lifecycleRowAnchor, resolveInstallPlace, resolveLifecycleScope } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 
@@ -265,6 +265,56 @@ describe("an install and an update work on the default row only (cinatra#8353)",
     for (const step of [handler.archive, handler.uninstall, handler.install, teardown, pipeline]) expect(step).not.toHaveBeenCalled();
   });
 
+  // The scope of the person holds only a copy, and the default stands in another one.
+  const elsewhere = [
+    { where: "at the platform", copy: ORGANIZATION, def: PLATFORM },
+    { where: "in the organization, below a live copy for the workspace", copy: WORKSPACE, def: ORGANIZATION },
+  ];
+  it.each(elsewhere)("the default stands $where: a used agent is not reinstalled or updated, and nothing changes", async ({ copy, def }) => {
+    const before = [row("copy", "0.9.0", "agent", "live", copy), row("default", "1.0.0", "agent", "live", def)];
+    store.rows = structuredClone(before);
+    registerKind("agent");
+    agent.runs = 1;
+    expect(await reinstallLatestExtensionPackage(PACKAGE, platformAdmin)).toEqual({ success: false, error: refusal("install", 1) });
+    const error = await extensionRegistry.update("agent", ref("3.0.0"), platformAdmin).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(refusal("update", 1));
+    expect(store.rows).toEqual(before);
+    for (const step of [handler.archive, handler.uninstall, handler.install, handler.update, teardown, pipeline]) expect(step).not.toHaveBeenCalled();
+  });
+
+  it("the uninstall of a reinstall archives nothing when the install goes to another place", async () => {
+    const before = [row("default", "1.0.0", "agent", "live"), row("other", "1.0.0", "agent", "live", PLATFORM)];
+    store.rows = structuredClone(before);
+    registerKind("agent");
+    agent.runs = 1;
+    for (const by of [actor, platformAdmin]) {
+      await expect(extensionRegistry.uninstall("agent", ref("3.0.0"), by, { thenInstall: { rowOwnership: PLATFORM as never } })).rejects.toThrow(/was changed meanwhile/);
+    }
+    expect(store.rows).toEqual(before);
+    expect(handler.archive).not.toHaveBeenCalled();
+  });
+
+  it("whenever an uninstall finds its row, an install or an update goes to the place of that row", () => {
+    const kinds = [ORGANIZATION, WORKSPACE, PLATFORM].flatMap((place) =>
+      (["live", "archived"] as const).flatMap((state) => [
+        { ...row("default", "1.0.0", "agent", state, place) },
+        { ...row("copy", "0.9.0", "agent", state, place) },
+        ...(place === PLATFORM ? [{ ...row("default", "0.0.0", "agent", state, place), source: { type: "bundled", version: "0.0.0" } }] : []),
+      ]),
+    );
+    const sets = [...kinds.map((a) => [a]), ...kinds.flatMap((a) => kinds.map((b) => [a, b])), ...kinds.flatMap((a) => kinds.flatMap((b) => kinds.map((c) => [a, b, c])))];
+    let found = 0;
+    for (const rows of sets) {
+      for (const by of [actor, platformAdmin, { ...platformAdmin, orgId: null }]) {
+        const target = resolveLifecycleScope(rows as never, by as Actor);
+        if (!target.ok) continue;
+        found += 1;
+        expect([rows, by, resolveInstallPlace(rows as never, by as Actor)]).toEqual([rows, by, lifecycleRowAnchor(target.row)]);
+      }
+    }
+    expect(found).toBeGreaterThan(1_000);
+  });
+
   it("reinstall of an agent nobody used, only a copy: the uninstall removes the copy, and the install goes through", async () => {
     given("agent", "missing", "live");
     expect(await reinstallLatestExtensionPackage(PACKAGE, platformAdmin)).toEqual({ success: true });
@@ -281,6 +331,23 @@ describe("an install and an update work on the default row only (cinatra#8353)",
     expect(await reinstallLatestExtensionPackage(PACKAGE, by)).toEqual({ success: true });
     expect(handler.archive).toHaveBeenCalledTimes(1);
     expect(store.rows).toMatchObject([{ id: "default", status: "active", source: { version: "3.0.0" } }]);
+  });
+
+  it.each([
+    { def: "live" as const, copy: "archived" as const },
+    { def: "archived" as const, copy: "live" as const },
+    { def: "archived" as const, copy: "archived" as const },
+  ])("a $def default beside an $copy copy: a reinstall is refused as ambiguous and changes nothing, and the default names the place of an install or an update", async ({ def, copy }) => {
+    const before = [row("default", "1.0.0", "agent", def), row("copy", "0.9.0", "agent", copy)];
+    registerKind("agent");
+    agent.runs = 1;
+    for (const by of [actor, platformAdmin]) {
+      store.rows = structuredClone(before);
+      expect(await reinstallLatestExtensionPackage(PACKAGE, by)).toEqual({ success: false, error: expect.stringMatching(/ambiguous/i) });
+      expect(store.rows).toEqual(before);
+      for (const step of [handler.archive, handler.uninstall, handler.install, teardown, pipeline]) expect(step).not.toHaveBeenCalled();
+      expect(resolveInstallPlace(before as never, by)).toEqual(lifecycleRowAnchor(before[0] as never));
+    }
   });
 
   it("an uninstall without an install behind it still archives a copy", async () => {
@@ -312,6 +379,18 @@ describe("an install and an update work on the default row only (cinatra#8353)",
     const error = await extensionRegistry.update("agent", ref("3.0.0"), admin).then(() => null, (e: Error) => e);
     expect(error?.message).toBe(refusal("update", before.length === 1 ? 1 : 2));
     expect(store.rows).toEqual(before);
+  });
+
+  it("an archived install of the organization beside an archived one for the workspace names no place, as before", () => {
+    const rows = [
+      row("default", "1.0.0", "agent", "archived"),
+      row("default", "1.0.0", "agent", "archived", WORKSPACE),
+      { ...row("default", "0.0.0", "agent", "live", PLATFORM), source: { type: "bundled", version: "0.0.0" } },
+    ] as never;
+    expect(resolveLifecycleScope(rows, platformAdmin)).toMatchObject({ ok: false, code: "ambiguous_target" });
+    expect(resolveInstallPlace(rows, platformAdmin)).toBeNull();
+    expect(resolveInstallPlace(rows, platformAdmin, { ownerLevel: "workspace" })).toEqual(WORKSPACE);
+    expect(resolveInstallPlace(rows, actor)).toEqual(ORGANIZATION);
   });
 
   it("copies at different places name none of them", () => {

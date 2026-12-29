@@ -905,16 +905,21 @@ function assertDefaultRowAtPlace(packageName: string, atPlace: InstalledExtensio
 }
 
 /** The second step of a reinstall is an install. Where the first step only archives,
- *  this asks beforehand whether that install would be refused for want of a default
- *  row: otherwise a working copy is archived for nothing (cinatra#8353). */
+ *  this asks beforehand whether that install goes to the place of the row that is
+ *  archived, and whether it would be refused there for want of a default row:
+ *  otherwise a working row is archived for nothing (cinatra#8353). */
 async function assertInstallCanFollow(
   packageName: string,
+  row: InstalledExtension,
   actor: Actor,
   thenInstall: { rowOwnership?: InstallRowOwnership } | undefined,
 ): Promise<void> {
   if (!thenInstall) return;
   const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
   const rowAnchor = resolveInstallRowAnchor(actor.orgId ?? null, thenInstall.rowOwnership);
+  if (rowsAtInstallPlace([row], rowAnchor).length === 0) {
+    throw new Error(`The installation of ${packageName} was changed meanwhile; nothing was reinstalled. Try again.`);
+  }
   assertDefaultRowAtPlace(
     packageName,
     rowsAtInstallPlace(await readInstalledExtensionsByPackageName(packageName), rowAnchor),
@@ -955,7 +960,8 @@ async function syncCanonicalManifestInstall(
   // The anchor's org is the scope EVERY row read/write below operates at — the
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
   // the two must agree. For every caller that threads no tuple this is exactly
-  // `actor.orgId ?? null`, unchanged.
+  // `actor.orgId ?? null`, unchanged. `rowsAtInstallPlace` reads it.
+  //
   // Carve-out: a HANDLER-OWNED install (a ref declaring no provenance whose name
   // does not look registry-backed — the GitHub/local skill ref this carve-out was
   // written for) is NOT pipeline-driven; the handler resolves + persists it. Do
@@ -2277,7 +2283,7 @@ class ExtensionRegistryImpl {
     // package by NAME) + fireExtensionDataTeardown are package-global, so an org
     // admin never reaches them — their uninstall archives their org's row.
     if (!isPlatformAdminActor(actor)) {
-      await assertInstallCanFollow(ref.packageName, actor, options?.thenInstall);
+      await assertInstallCanFollow(ref.packageName, row, actor, options?.thenInstall);
       await handler.archive(ref, actor);
       // cinatra#1454: FAIL-CLOSED artifact claim archival BEFORE the durable row
       // transition — an archive that cannot retire the extension's type claims /
@@ -2321,7 +2327,7 @@ class ExtensionRegistryImpl {
     const cascade = await checkDependents(ref); // throws ActiveDependentError if active dep
     const used = await extensionHasBeenUsed(ref);
     if (used || cascade.archivedDependentExists) {
-      await assertInstallCanFollow(ref.packageName, actor, options?.thenInstall);
+      await assertInstallCanFollow(ref.packageName, row, actor, options?.thenInstall);
       await handler.archive(ref, actor);
       // cinatra#1454: FAIL-CLOSED artifact claim archival before the durable row
       // transition (see the org-admin branch above). A no-op for non-artifact kinds.

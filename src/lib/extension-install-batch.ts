@@ -1134,9 +1134,10 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       return readInstallOpForVersion(pkg, oid, version);
     },
     updateFindsRow: async (packageName, actor) => {
-      // Mirrors `readRowsAndAnchorForUpdate` in the dispatcher: a resolved row
-      // is updated in place; no row (or a failed read, where the dispatcher
-      // falls back to the actor's scope) means a fresh install.
+      // A default row that the actor reaches is updated in place; no row (or a
+      // failed read, where the dispatcher falls back to the actor's scope) means a
+      // fresh install. The dispatcher chooses the place itself, and refuses where
+      // the scope it finds holds only copies.
       try {
         const { readInstalledExtensionsByPackageName } = await import(
           "@cinatra-ai/extensions/canonical-store"

@@ -586,9 +586,10 @@ export async function uninstallExtensionPackage(
 // Reads through the SAME addressing rule the dispatcher enforces with — the
 // effective row, superseded organization rows already removed — so the anchor
 // the action plans and the row the dispatcher targets can never be two different
-// rows. TOTAL — an unresolvable
-// or ambiguous target yields null and the caller keeps its pre-#2698
-// actor-derived default; the dispatcher's own fail-closed refusal is still the
+// rows. The one difference: a default beside
+// a copy, or several copies at one place, name their place here, also where the
+// uninstall finds them ambiguous and refuses. TOTAL — a target that names no place yields null and the caller
+// keeps its pre-#2698 actor-derived default; the dispatcher's own fail-closed refusal is still the
 // enforcement boundary. Not exported: a "use server" module exports only its
 // actions.
 // ---------------------------------------------------------------------------
