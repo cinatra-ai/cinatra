@@ -62,7 +62,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify(record), ...files })) {
+  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -438,12 +438,74 @@ describe("the input fields of the functions", () => {
   });
 });
 
+describe("where core uses a function that has to leave", () => {
+  const PAGE = "src/app/configuration/approvals/page.tsx";
+  const page = (line) => `import { create } from "@/lib/marketplace";\nexport default async function Page() {\n  const client = create();\n  ${line}\n  return <p>Submissions</p>;\n}\n`;
+  const CALL = 'await client.approve({ id: "1" });';
+  const uses = (n, file = PAGE) => ({ ...RECORD, uses: [{ file, issue: "cinatra#1", functions: { approve: n } }] });
+
+  it.each([
+    ["a call", CALL],
+    ["an optional call", 'await client?.approve?.({ id: "1" });'],
+    ["a call by its name in quotes", 'await client["approve"]({ id: "1" });'],
+    ["the function taken out of the client", "const { approve } = client;"],
+    ["the function under another name", "const { approve: decide } = client;"],
+    ["the function handed on", "return <Form action={client.approve} />;"],
+    ["a part of the type of the client", 'const part: Pick<MarketplaceMcpClient, "approve"> = client;'],
+  ])("a new page fails with %s", async (_, line) => {
+    const r = await run({ files: { [PAGE]: page(line) } });
+    expect(r).toMatchObject({ ok: false, findings: [`+ approve in ${PAGE}, line 4 (0 recorded)`] });
+    expect(r.text).toContain("Prices, products and the approval of an extension belong on the marketplace");
+  });
+
+  it.each([
+    ["a function that stays", 'await client.submit({ packageName: "p" });'],
+    ["a longer name", "await runs.approveAll();"],
+    ["the name in a comment", "// approve"],
+    ["the name in a longer text", 'console.log("approve a run");'],
+  ])("a page passes with %s", async (_, line) => {
+    expect(await run({ files: { [PAGE]: page(line) } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a recorded use passes, one more in the same file fails", async () => {
+    expect(await run({ files: { [PAGE]: page(CALL) }, record: uses(1) })).toMatchObject({ ok: true, findings: [] });
+    const r = await run({ files: { [PAGE]: page(`${CALL}\n  ${CALL}`) }, record: uses(1) });
+    expect(r).toMatchObject({ ok: false, findings: [`+ approve in ${PAGE}, lines 4, 5 (1 recorded)`] });
+  });
+
+  it("a recorded use that is gone fails until its entry goes", async () => {
+    expect(await run({ record: uses(1) })).toMatchObject({ ok: false, findings: [`- approve in ${PAGE} (1 recorded, 0 written)`] });
+    expect(await run()).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each([
+    ["a file under packages/", "packages/reconcile/src/worker.ts", false],
+    ["a script under src/", "src/lib/worker.mjs", false],
+    ["the client package itself", "packages/marketplace-mcp-client/src/mock.ts", true],
+    ["a test", "src/lib/__tests__/worker.test.ts", true],
+  ])("%s: whether it is left out", async (_, file, ok) => {
+    expect((await run({ files: { [file]: "export const run = (client) => client.approve({});\n" } })).ok).toBe(ok);
+  });
+
+  it.each([
+    ["no list", { uses: undefined }],
+    ["no issue", { uses: [{ file: PAGE, functions: { approve: 1 } }] }],
+    ["no number", { uses: [{ file: PAGE, issue: "cinatra#1", functions: { approve: 0 } }] }],
+    ["no function", { uses: [{ file: PAGE, issue: "cinatra#1", functions: {} }] }],
+    ["the same file twice", { uses: [...uses(1).uses, ...uses(1).uses] }],
+  ])("a record with %s is not well formed", async (_, part) => {
+    const r = await run({ files: { [PAGE]: page(CALL) }, record: { ...RECORD, ...part } });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("is not well formed");
+  });
+});
+
 describe("against the base branch what has to leave only shrinks", () => {
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
       base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: baseRecord }), ...base },
-      head: { [RECORDED]: headRecord, ...head },
+      head: { [RECORDED]: { uses: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
     const r = runCheck({ repoRoot: repo.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
@@ -522,6 +584,20 @@ describe("against the base branch what has to leave only shrinks", () => {
     const hidden = await against(base, { ...RECORD, leaving: [{ ...approve, fields: undefined }, reject] }, { base: own, head: shared });
     expect(hidden.ok).toBe(false);
     expect(hidden.text).toContain("how many input fields it has");
+  });
+
+  it("the recorded uses only shrink, and only the change that brings them has none to compare with", async () => {
+    const FILE = "src/lib/decide.ts";
+    const code = (n) => ({ [FILE]: `export const decide = async (client) => {\n${"  await client.approve({});\n".repeat(n)}};\n` });
+    const uses = (n, file = FILE) => ({ ...RECORD, uses: [{ file, issue: "cinatra#1", functions: { approve: n } }] });
+    expect((await against(uses(2), uses(1), { base: code(2), head: code(1) })).ok).toBe(true);
+    expect((await against(RECORD, uses(1), { head: code(1) })).ok).toBe(true);
+    const first = await against({ ...RECORD, uses: [] }, uses(1), { head: code(1) });
+    expect(first.ok).toBe(false);
+    expect(first.text).toContain(`use of approve in ${FILE} (0 before, 1 now)`);
+    const more = await against(uses(1), uses(2), { base: code(1), head: code(2) });
+    expect(more.ok).toBe(false);
+    expect(more.text).toContain(`use of approve in ${FILE} (1 before, 2 now)`);
   });
 
   it("a base record that holds no fields yet is compared by its other names", async () => {
