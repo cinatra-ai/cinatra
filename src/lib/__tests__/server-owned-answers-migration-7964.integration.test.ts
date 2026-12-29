@@ -262,6 +262,43 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     expect((await db.query(`SELECT title FROM ${threads()} WHERE id = 't-old'`)).rows).toEqual([{ title: "Saved" }]);
   });
 
+  it.each([
+    ["on an old table", []],
+    // Each statement ends by itself, so a run that gave up at a later one leaves the first ones done.
+    ["after a run before it that gave up between two statements", ["message_id text", "answer_slot text"]],
+  ])("gives up in time behind a long transaction, changes nothing, and goes through when it runs again: %s", async (_name, done) => {
+    for (const column of done) await db.query(`ALTER TABLE ${turns()} ADD COLUMN ${column}`);
+    const before = await shape();
+    const long = new Client({ connectionString: DB_URL });
+    await long.connect();
+    // A migration without a limit gets the table after this time, and the test fails.
+    const release = setTimeout(() => void long.query("COMMIT").catch(() => {}), 15_000);
+    try {
+      await long.query("BEGIN");
+      await long.query(`SELECT count(*) FROM ${turns()}`);
+      const from = Date.now();
+      await expect(migrate()).rejects.toMatchObject({ code: "55P03" });
+      expect(Date.now() - from).toBeLessThan(10_000);
+      expect(await shape()).toEqual(before);
+      expect(await ledger()).toEqual([]);
+      // The long transaction is still open, and the application saves.
+      expect(await save("t-new", ["one", "two"])).toEqual(["one", "two"]);
+    } finally {
+      clearTimeout(release);
+      await long.query("COMMIT").catch(() => {});
+      await long.end();
+    }
+    const rows = await rowsAsBefore();
+    await migrate();
+    expect(await ledger()).toHaveLength(1);
+    expect(await rowsAsBefore()).toEqual(rows);
+    const upgraded = await shape();
+    // The same as on a database where it went through at once.
+    await buildTheShapeBefore();
+    await migrate();
+    expect(upgraded).toEqual(await shape());
+  }, 40_000);
+
   it("finds the answers of a message by an index, also the lost ones", async () => {
     await migrate();
     // The unique index leaves out the lost ones, so it cannot answer this.
