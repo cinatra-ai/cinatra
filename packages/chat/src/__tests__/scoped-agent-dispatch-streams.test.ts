@@ -52,7 +52,7 @@ const CINATRA_CANONICAL = "cinatra-2";
  *  published as an assistant — AC#7 of #1873). */
 const HOST_ONLY_REGISTRY: AudienceScopedAssistantResolver = {
   async byPackageRef(packageRef) {
-    return packageRef === "@cinatra-ai/cinatra-assistant"
+    return packageRef === "@example/helper-assistant"
       ? { assistantUserId: CINATRA_HOST_ID, handle: CINATRA_CANONICAL, packageName: packageRef }
       : null;
   },
@@ -61,7 +61,7 @@ const HOST_ONLY_REGISTRY: AudienceScopedAssistantResolver = {
       ? {
           assistantUserId: CINATRA_HOST_ID,
           handle: CINATRA_CANONICAL,
-          packageName: "@cinatra-ai/cinatra-assistant",
+          packageName: "@example/helper-assistant",
         }
       : null;
   },

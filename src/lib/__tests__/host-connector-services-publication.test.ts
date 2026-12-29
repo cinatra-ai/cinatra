@@ -349,6 +349,7 @@ import {
   type HostConnectorConfigService,
   type NangoConnectionMaterializer,
   type HostMcpPaginationService,
+  type HostContentEditorDispatchService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
@@ -578,11 +579,21 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
     const anthropic = resolveSingle<HostAnthropicConnectionService>(svc.anthropicConnection);
     expect(typeof anthropic.readRowFromDatabase).toBe("function");
 
-    expect(typeof resolveSingle<{ dispatch: unknown }>(svc.contentEditorDispatch).dispatch).toBe(
-      "function",
-    );
     expect(typeof resolveSingle<{ create: unknown }>(svc.notifications).create).toBe("function");
     expect(typeof resolveSingle<{ read: unknown }>(svc.skillsCatalog).read).toBe("function");
+  });
+
+  // red-first-expect: instead of rejecting
+  it("no connector can start a content edit: the published service refuses every call (cinatra#7789)", async () => {
+    const service = resolveSingle<HostContentEditorDispatchService>(HOST_CONNECTOR_SERVICE_CAPABILITIES.contentEditorDispatch);
+    const call = { agentUrl: "http://localhost/agents/example", payload: {}, timeoutMs: 1 };
+    const actorOverride = { runBy: "user-1", orgId: "org-1", instanceId: "inst-1", sourceType: "public_site_widget" as const };
+    const preCreateAuthorize = vi.fn(async () => true);
+    for (const input of [call, { ...call, packageName: "@example/editor-agent" }, { ...call, actorOverride, preCreateAuthorize }]) {
+      await expect(service.dispatch(input)).rejects.toThrow("A connector cannot start a content edit.");
+    }
+    expect(preCreateAuthorize).not.toHaveBeenCalled();
+    expect(service.resolveWidgetActor).toBeUndefined();
   });
 
   it("the old nango-connection-storage id is FULLY retired — out of the SDK contract AND no longer published (cinatra#151 Stage 7)", () => {
@@ -1932,10 +1943,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.21.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.24.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.21.0");
+    expect(seen.abiVersion).toBe("2.24.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
