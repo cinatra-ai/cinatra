@@ -227,9 +227,9 @@ describe("a chat that this person may not use", () => {
   });
 
   it.each(Object.keys(CHANGES))("%s does nothing for a chat that somebody else stores right after it was asked for", async (title) => {
-    // red-first-expect: expected false to be true
     stored.mockReturnValueOnce(null).mockReturnValue(chat(ABSENT, { ownerUserId: "user-2" }));
     await run(CHANGES[title].name, CHANGES[title].args(ABSENT));
+    expect(stored).toHaveBeenCalledExactlyOnceWith(ABSENT);
     expect(nothingWritten()).toBe(true);
   });
 });
@@ -260,6 +260,8 @@ describe("a chat that this person may use", () => {
     // Read again, the chat has another owner: the write names what was checked.
     stored.mockReturnValueOnce(CHATS.get(id)).mockReturnValue(chat(id, { ownerUserId: "user-3" }));
     await run(name, args(id));
+    // One read, of this chat: what it answered is what was checked.
+    expect(stored).toHaveBeenCalledExactlyOnceWith(id);
     expectOneWrite(write, id, ...values, checked);
   });
 

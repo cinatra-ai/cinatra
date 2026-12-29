@@ -29,7 +29,6 @@ import { classifyMentions } from "./classify-mentions";
 import { buildAudienceRoutingContext } from "./server-audience-resolver";
 import { decideMessageRouting } from "./route-decision";
 import type { MessageRoutingResult } from "./chat-routing";
-import type { ChatThread } from "./types";
 
 // THE SIDE EXTRACTION IS GONE (cinatra#2934, lifecycle-b W5c).
 //
