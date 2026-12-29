@@ -60,14 +60,9 @@ export function systemLoopPhases(): BootPhase[] {
       name: "seed-litellm-pricing-sync",
       policy: "retryable",
       run: async () => {
-        // Schedule weekly LiteLLM pricing sync (one-time at startup). BullMQ
-        // deduplicates by jobId, so restarts don't create duplicates.
-        //
-        // While no price list is stored, a new job is first due after a minute
-        // instead of a week (cinatra#5066). It is the weekly job itself: the one
-        // jobId makes it one read however many processes boot together, a job
-        // that already waits keeps its time, and a failed read re-delays it by
-        // a week like any other cycle.
+        // Boot only schedules the job. BullMQ keeps an existing job's due time.
+        // Without a stored list, start in a minute and retry hourly.
+        // Use the weekly schedule once stored or if the record is unreadable.
         let listStored = true;
         try {
           const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
