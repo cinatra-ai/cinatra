@@ -32,18 +32,21 @@ export function useChatAttachments(
     async (files: File[]) => {
       const threadId = activeThreadIdRef.current ?? undefined;
       const of = threadId ? { threadId } : newChat.current;
-      const { refs, refusals } = await uploadChatAttachments(files, {
-        threadId,
-        ...(transport
-          ? {
-              authHeaders: transport.authHeaders,
-              credentialsMode: transport.credentialsMode,
-            }
-          : {}),
-      });
-      if (!of.threadId && of !== newChat.current) return; // that new chat was left without a message
-      pending.current.push(...refs.map((ref) => ({ of, ref })));
-      if (refusals.length > 0) setRefused((prev) => [...prev, ...refusals.map((refusal) => ({ of, refusal }))]);
+      // One after the other: each file is ready when its own upload has ended.
+      for (const file of files) {
+        const { refs, refusals } = await uploadChatAttachments([file], {
+          threadId,
+          ...(transport
+            ? {
+                authHeaders: transport.authHeaders,
+                credentialsMode: transport.credentialsMode,
+              }
+            : {}),
+        });
+        if (!of.threadId && of !== newChat.current) continue; // that new chat was left without a message
+        pending.current.push(...refs.map((ref) => ({ of, ref })));
+        if (refusals.length > 0) setRefused((prev) => [...prev, ...refusals.map((refusal) => ({ of, refusal }))]);
+      }
     },
     [activeThreadIdRef, transport],
   );

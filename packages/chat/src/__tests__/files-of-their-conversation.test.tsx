@@ -69,18 +69,24 @@ vi.mock("../inline-agent-run-card", () => ({
 }));
 
 type Msg = { content: string; attachments?: Array<{ filename: string }> };
-/** Every message that a save or a turn of Cinatra carries: conversation, text and files. */
-const said: string[] = [];
-const note = (id: string, messages: unknown) => (messages as Msg[]).forEach((m) => {
+/** Every message that the saves carry, and every one that the turns of Cinatra carry: conversation, text and files. */
+const saved: string[] = [];
+const asked: string[] = [];
+const note = (said: string[], id: string, messages: unknown) => (messages as Msg[]).forEach((m) => {
   const line = `${NAMES[id] ?? "new"}: ${m.content} [${(m.attachments ?? []).map((file) => file.filename).join()}]`;
   if (!said.includes(line)) said.push(line);
 });
-/** Set: an upload is answered when this ends. */
+/** The saves and the turns, each of them, carried these messages and no others. */
+const expectSaid = (lines: string[]) => {
+  expect(saved).toEqual(lines);
+  expect(asked).toEqual(lines);
+};
+/** Set: an upload is answered when this ends, except that of a file named "ready". */
 let uploading: Promise<void> | undefined;
 vi.mock("../ag-ui-chat-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ag-ui-chat-client")>()),
   ensureAssistantChatWireNegotiated: vi.fn(async () => true),
-  driveAssistantChatTurn: vi.fn(async (turn: { threadId: string; messages: unknown }) => note(turn.threadId, turn.messages)),
+  driveAssistantChatTurn: vi.fn(async (turn: { threadId: string; messages: unknown }) => note(asked, turn.threadId, turn.messages)),
 }));
 
 // Some Node builds expose a global `localStorage` that SHADOWS jsdom's and
@@ -115,13 +121,13 @@ async function mount(initialThreadId?: string) {
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
     if (path === "/api/artifacts/upload") {
       const { name } = init!.body as File;
-      await uploading;
+      if (!name.startsWith("ready")) await uploading;
       return name.endsWith(".exe") ? json({ error: `${name} is refused` }, 415) : json({ ok: true, ref: { artifactId: name } });
     }
     if (path === "/api/assistants/threads" && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
       stored[sent.id] = sent.messages;
-      note(sent.id, sent.messages);
+      note(saved, sent.id, sent.messages);
       return json({});
     }
     if (path === "/api/assistants/threads") return json([thread("thr-one"), thread("thr-other")]);
@@ -153,7 +159,7 @@ async function send(view: View, text: string) {
   editor.textContent = text;
   fireEvent.input(editor);
   fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(said.some((line) => line.includes(text))).toBe(true));
+  await waitFor(() => expect(asked.some((line) => line.includes(text))).toBe(true));
 }
 async function open(threadId: string | null) {
   act(() => void window.dispatchEvent(threadId ? new CustomEvent("cinatra:chat:select", { detail: { threadId } }) : new CustomEvent("cinatra:chat:new")));
@@ -162,7 +168,8 @@ async function open(threadId: string | null) {
 const notice = (view: View) => view.queryByLabelText("Attachment not added");
 
 beforeEach(() => {
-  said.length = 0;
+  saved.length = 0;
+  asked.length = 0;
   uploading = undefined;
   for (const id of Object.keys(stored)) delete stored[id];
   resolveMessageRouting.mockReset();
@@ -188,7 +195,7 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     await send(view, "here it is");
     await send(view, "and more");
     await pass();
-    expect(said).toEqual(["other: hello []", "one: here it is [report.txt]", "one: and more []"]);
+    expectSaid(["other: hello []", "one: here it is [report.txt]", "one: and more []"]);
   });
 
   it("each of two conversations keeps its own file", async () => {
@@ -201,7 +208,7 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     await open("thr-one");
     await send(view, "here it is");
     await pass();
-    expect(said).toEqual(["other: hello [other.txt]", "one: here it is [one.txt]"]);
+    expectSaid(["other: hello [other.txt]", "one: here it is [one.txt]"]);
   });
 
   it("a new chat keeps its files when its first message gives it an id, also one whose upload ends later", async () => {
@@ -220,18 +227,32 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     await open(id);
     await send(view, "here it is");
     await pass();
-    expect(said).toEqual(["new: a new question [first.txt]", "other: hello []", "new: here it is [late.txt]"]);
+    expectSaid(["new: a new question [first.txt]", "other: hello []", "new: here it is [late.txt]"]);
   });
 
-  it.each([["with the button", "button"], ["with the back button of the browser", "back"]] as const)("a new chat that is opened %s starts without the files of one that was left without a message", async (_how, how) => {
+  it.each([["a conversation", "thr-one", "one"], ["a new chat", undefined, "new"]])("two files chosen together in %s: each goes with the first message after its own upload has ended", async (_where, id, name) => {
+    // red-first-expect: to deeply equal
+    const upload = Promise.withResolvers<void>();
+    const view = await mount(id);
+    uploading = upload.promise;
+    await choose(view, "ready.txt", "slow.txt");
+    await send(view, "with the first");
+    upload.resolve();
+    await pass();
+    await send(view, "with the second");
+    await pass();
+    expectSaid([`${name}: with the first [ready.txt]`, `${name}: with the second [slow.txt]`]);
+  });
+
+  it.each([["with the button", "button"], ["with the button while it is still empty", "again"], ["with the back button of the browser", "back"]] as const)("a new chat that is opened %s starts without the files of one that was left without a message", async (_how, how) => {
     // red-first-expect: to deeply equal
     const upload = Promise.withResolvers<void>();
     const view = await mount();
     await choose(view, "left.txt", "left.exe");
     uploading = upload.promise;
     await choose(view, "late.txt", "late.exe");
-    await open("thr-other");
-    if (how === "button") await open(null);
+    if (how !== "again") await open("thr-other");
+    if (how !== "back") await open(null);
     else {
       window.history.replaceState(null, "", "/chat");
       act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
@@ -242,7 +263,7 @@ describe("a chosen file belongs to the conversation that was open when it was ch
     expect(notice(view)).toBeNull();
     await send(view, "a new question");
     await pass();
-    expect(said).toEqual(["new: a new question []"]);
+    expectSaid(["new: a new question []"]);
   });
 
   it("a refused file is reported in its own conversation only, and dismissed only there", async () => {
