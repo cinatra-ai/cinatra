@@ -6,15 +6,13 @@
 // Not held here: the other fields of the row, keys saved without this request,
 // webhooks and the hooks that run after a save.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
-import { loadDevExtensionPins } from "../../../packages/cli/src/cinatra-dev-extensions.mjs";
+import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
@@ -69,9 +67,9 @@ type Attempt = {
 type Save = { key: string; scope: "app" | "user"; providerConfigKey: string; attempts: Attempt[] };
 
 const root = join(__dirname, "../../..");
-const pins: string[] = [...loadDevExtensionPins(root).keys()];
-const missing = pinnedExtensionsNotOnDisk(root, pins);
-const incomplete = !existsSync(join(root, "extensions")) || missing.length > 0;
+const packs: Array<{ name: string; sha: string }> = pinnedPacks(root);
+const missing = pinnedExtensionsNotOnDisk(root, packs.map((pack) => pack.name));
+const incomplete = missing.length > 0;
 const connectionId = "saved-connection";
 const siteUrl = "https://site.example";
 /** The verdict from before the save, and the one that a new probe of the site gives. */
@@ -89,9 +87,16 @@ const succeeded = (attempt: Attempt) => attempt.status === 200 && attempt.body.s
 /** What a store gives back: the value as it was written, never the writer's own object. */
 const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 
-async function register() {
-  const load = createRequire(import.meta.url);
-  const paths = pins.map((name) => join(root, "extensions", name.slice(1)));
+type Manifest = { kind?: string; serverEntry?: string };
+/** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
+function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | undefined {
+  const { dir, rel } = packCheckout(root, name, sha);
+  const file = "package.json";
+  const entry = packFiles(dir, sha, rel).find((candidate: { rel: string }) => candidate.rel === file);
+  return readPinnedJson(dir, sha, entry, `${name} ${file}`).cinatra;
+}
+
+async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
   await import("@/lib/register-host-connector-services");
   await import("@/lib/register-extension-action-guard");
   await import("@/lib/register-extension-connector-config-store");
@@ -112,8 +117,7 @@ async function register() {
   expect(results.filter((r) => r.status === "failed")).toEqual([]);
   const active = new Set(results.filter((r) => r.status === "registered" || r.status === "bootstrapped")
     .map((r) => r.packageName));
-  for (const [index, name] of pins.entries()) {
-    const { cinatra } = load(join(paths[index], "package.json"));
+  for (const { name, cinatra } of manifests) {
     if (cinatra?.kind === "connector" && cinatra.serverEntry) expect(active.has(name), name).toBe(true);
   }
 }
@@ -136,16 +140,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
     await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
     const serverUrl = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
-    await register();
+    const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
+    await register(manifests);
     const { resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
     // A save asks which installed connector owns the key. The pinned manifests stand in for the install records.
-    const load = createRequire(import.meta.url);
-    const records = pins.flatMap((name) => {
-      const { cinatra } = load(join(root, "extensions", name.slice(1), "package.json"));
-      return cinatra?.kind === "connector"
-        ? [{ kind: "connector", status: "active", packageName: name, connectorConnectionDeclaration: cinatra }]
-        : [];
-    });
+    const records = manifests.flatMap(({ name, cinatra }) => cinatra?.kind === "connector"
+      ? [{ kind: "connector", status: "active", packageName: name, connectorConnectionDeclaration: cinatra }]
+      : []);
     setConnectionOwnershipReaders({
       listConnectorRecords: async () => records as never,
       readConnectionIdentity: async () => null,
