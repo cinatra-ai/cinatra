@@ -8,6 +8,7 @@ const bind = vi.fn();
 const resolveContainer = vi.fn();
 const listed = vi.fn();
 const isAdmin = vi.fn(() => false);
+const stored = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: async () => ({ user: { id: "user-1" }, session: { activeOrganizationId: "org-1" } }),
@@ -27,7 +28,7 @@ vi.mock("@/lib/chat-route-resolver", () => ({
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: () => false,
-  readChatThreadOwnershipById: () => null,
+  readChatThreadOwnershipById: () => stored(),
 }));
 vi.mock("@/lib/projects-store-dao", () => ({ readProjectById: vi.fn() }));
 vi.mock("@/lib/sealed-room", () => ({ assertProjectReadAccess: vi.fn() }));
@@ -46,6 +47,7 @@ function save(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   isAdmin.mockReturnValue(false);
+  stored.mockReturnValue(null);
   resolveContainer.mockResolvedValue({ ok: true, container: CONTAINER });
   listed.mockReturnValue({
     id: "th-1", title: "T", ownerUserId: "user-1", teamId: null,
@@ -64,9 +66,27 @@ describe("the first save of a conversation", () => {
     expect(upsert.mock.calls[0]?.[0]).not.toHaveProperty("chatContainer");
   });
 
-  it("binds nothing for an assistant this person may not use", async () => {
+  it("is refused for an assistant this person may not use, and nothing is stored", async () => {
+    // red-first-expect: to be 404
+    resolveContainer.mockResolvedValue({ ok: false });
+    const res = await save({ id: "th-1", messages: [], chatContainer: CONTAINER });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Assistant not found", code: "assistant_not_available" });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+  });
+
+  it("stores nothing when the assistant could not be looked up", async () => {
+    resolveContainer.mockRejectedValue(new Error("offline"));
+    await expect(save({ id: "th-1", messages: [], chatContainer: CONTAINER })).rejects.toThrow("offline");
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stored conversation, also when its assistant is not available any more", async () => {
+    stored.mockReturnValue({ ownerUserId: "user-1", teamId: null });
     resolveContainer.mockResolvedValue({ ok: false });
     expect((await save({ id: "th-1", messages: [], chatContainer: CONTAINER })).status).toBe(200);
+    expect(upsert).toHaveBeenCalledOnce();
     expect(bind).not.toHaveBeenCalled();
   });
 

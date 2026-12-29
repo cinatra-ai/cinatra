@@ -200,6 +200,15 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   });
   if (projectRefusal) return projectRefusal;
 
+  // The assistant a chat was opened with (cinatra#7877), looked up as the turn does
+  // it: only one that this person may use. A NEW conversation without it is refused
+  // before anything is written. Stored without it, it would belong to nobody, and an
+  // assistant with an outside service would still be told about the message.
+  const home = await assertedHome(body.chatContainer);
+  if (home && !home.ok && !existing) {
+    return Response.json({ error: "Assistant not found", code: "assistant_not_available" }, { status: 404 });
+  }
+
   // assistantMirrorOrgId anchors the structured assistant_threads mirror row
   // (cinatra#1037 P2b) to the caller's auth-derived org — distinct from the
   // pin-sync orgId. Team-owned threads mirror with a NULL org regardless (the
@@ -216,31 +225,20 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
   });
-  await bindNewConversation(body, { userId: callerId, orgId });
+  // A turn binds the conversation too, but an assistant that answers through an
+  // outside service gets no turn here. Only while nothing is bound.
+  if (home?.ok) bindThreadContainerIfUnbound(body.id, home.container, { userId: callerId, orgId });
   return Response.json({ ok: true });
 }
 
-/**
- * The first save of a conversation names the assistant it was opened with
- * (cinatra#7877). A turn binds the conversation too, but an assistant that
- * answers through an outside service gets no turn here, and its conversation
- * would then belong to nobody. Looked up and bound exactly as the turn does it:
- * only an assistant this person may use, and only while nothing is bound.
- */
-async function bindNewConversation(
-  body: { id: string } & Record<string, unknown>,
-  actor: { userId: string; orgId: string | null },
-): Promise<void> {
-  const asserted = body.chatContainer as
-    | { assistantPackage?: unknown; instanceId?: unknown }
-    | null
-    | undefined;
-  if (typeof asserted?.assistantPackage !== "string") return;
-  const resolved = await resolveChatContainerForCurrentActor({
-    assistantPackage: asserted.assistantPackage,
-    instanceId: typeof asserted.instanceId === "string" ? asserted.instanceId : null,
+/** The assistant that a save names for its chat, as this person may use it. Null when it names none. */
+async function assertedHome(asserted: unknown) {
+  const { assistantPackage, instanceId } = (asserted ?? {}) as { assistantPackage?: unknown; instanceId?: unknown };
+  if (typeof assistantPackage !== "string") return null;
+  return resolveChatContainerForCurrentActor({
+    assistantPackage,
+    instanceId: typeof instanceId === "string" ? instanceId : null,
   });
-  if (resolved.ok) bindThreadContainerIfUnbound(body.id, resolved.container, actor);
 }
 
 /**

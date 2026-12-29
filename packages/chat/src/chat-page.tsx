@@ -57,7 +57,7 @@ import {
 import type { UiMessage as Message, UiThread as Thread, UiThreadSummary as ThreadSummary } from "./types";
 import type { ChatViewComponents } from "./chat-messages-view";
 import type { ChatPageProps } from "./chat-page-props";
-import { editAndResend as runEditAndResend, isEditedAway, nobodyAnswered } from "./message-edit-flow";
+import { editAndResend as runEditAndResend, isEditedAway, nobodyAnswered, refusedAnswer } from "./message-edit-flow";
 import { whoContinues } from "./continue-turn";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
@@ -737,10 +737,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     }
   }
 
-  // A turn the page starts itself (./continue-turn).
+  // A turn the page starts itself (./continue-turn), unless an edit took its last message away meanwhile (cinatra#8188).
   async function continueTurn(contextMessages: Message[], threadId: string | null) {
     const next = await whoContinues(threadId, pausedParticipants, chatTurnContainer(threadId));
-    if (activeThreadIdRef.current !== threadId || next.kind === "none") return;
+    if (activeThreadIdRef.current !== threadId || next.kind === "none" || isEditedAway(contextMessages[contextMessages.length - 1].id)) return;
     if (next.kind === "unknown") setMessages(threadId, (prev) => [...prev, nobodyAnswered()]);
     else await streamResponse(contextMessages, next.named, undefined, next.authorUserId, next.named, undefined, undefined, threadId);
   }
@@ -887,15 +887,14 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // Always persist the user message immediately — before routing, before LLM call.
     // This ensures the message is saved even if routing returns early (external assistant)
     // or if streamResponse fails partway through.
-    {
-      const now = new Date().toISOString();
-      const title = threads.find((t) => t.id === threadId)?.title ?? deriveThreadTitle(trimmed);
-      // createdAt is immutable: prefer the summary, then the loaded thread's
-      // createdAt, then now for a genuinely new thread (#283).
-      const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      const container = activeThreadId ? {} : { chatContainer: chatTurnContainer(threadId) }; // the first save names the assistant this chat was opened with
-      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId, ...container } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
-    }
+    const now = new Date().toISOString();
+    const title = threads.find((t) => t.id === threadId)?.title ?? deriveThreadTitle(trimmed);
+    // createdAt is immutable: prefer the summary, then the loaded thread's
+    // createdAt, then now for a genuinely new thread (#283).
+    const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
+    const container = activeThreadId ? {} : { chatContainer: chatTurnContainer(threadId) }; // the first save names the assistant this chat was opened with
+    const stored = saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId, ...container } as Record<string, unknown> & { id: string });
+    stored.catch((err) => console.error("[chat] saveChatThread failed:", err));
 
     // -----------------------------------------------------------------------
     // ONE ROAD, for everything except a waiting screen's fields (cinatra#2932,
@@ -1013,6 +1012,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // (removes the visible gap before the cinatra thinking indicator).
         if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
       });
+      // A new chat that was refused reaches nobody: the refusal stands in the answer's place and ends the wait.
+      stored.catch((err) => { const refused = refusedAnswer(err); if (refused && !isGone()) setMessages(threadId, (prev) => [...prev, refused]); });
       return;
     }
 

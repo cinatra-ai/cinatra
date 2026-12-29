@@ -15,7 +15,7 @@
  * The exported flow keeps the name the whole codebase calls it by; only the path
  * avoids the token.
  */
-import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
+import { saveChatThreadInOrder, generateId, deriveThreadTitle, NewChatRefused } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
 import {
   countMentions,
@@ -38,6 +38,10 @@ export function nobodyAnswered(): Message {
     error: "Nobody answered, because it could not be checked who answers. Try again.",
   };
 }
+
+/** The same line for a message in a new chat that was not stored, or null for another failure. */
+export const refusedAnswer = (err: unknown): Message | null =>
+  err instanceof NewChatRefused ? { ...nobodyAnswered(), error: err.message } : null;
 
 /** The messages that an edit removes, from the moment it is submitted: they stay in
  *  the list until the edit is saved. Outside the page, which can be built anew. */

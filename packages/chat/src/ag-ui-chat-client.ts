@@ -999,6 +999,9 @@ export async function saveChatThreadViaFetch(
       body: JSON.stringify(thread),
       signal: bound.signal,
     });
+    if (res.status === 404 && (await res.clone().json().catch(() => null))?.code === "assistant_not_available") {
+      throw new NewChatRefused(GENERIC_TURN_REJECTION);
+    }
     if (!res.ok) {
       throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
     }
@@ -1045,17 +1048,28 @@ export async function saveChatThreadViaFetch(
  */
 const chatThreadSaveChains = new Map<string, Promise<void>>();
 
+/** A new chat was not stored, because this person may not use its assistant (any
+ *  more). The message is the one that a refused turn shows. */
+export class NewChatRefused extends Error {}
+
+/** The assistant of each chat that no save has stored yet (cinatra#7877). Every save
+ *  names it until one has: a later one alone would store the chat without it. */
+const containersOfUnstoredChats = new Map<string, unknown>();
+
 export function saveChatThreadInOrder(
   thread: Record<string, unknown> & { id: string },
   options?: { attempts?: number; timeoutMs?: number },
 ): Promise<void> {
   const attempts = Math.max(1, options?.attempts ?? 1);
+  if (thread.chatContainer) containersOfUnstoredChats.set(thread.id, thread.chatContainer);
   const prior = chatThreadSaveChains.get(thread.id) ?? Promise.resolve();
   const result = prior.then(async () => {
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        await saveChatThreadViaFetch(thread, { timeoutMs: options?.timeoutMs });
+        const chatContainer = containersOfUnstoredChats.get(thread.id);
+        await saveChatThreadViaFetch(chatContainer ? { ...thread, chatContainer } : thread, { timeoutMs: options?.timeoutMs });
+        containersOfUnstoredChats.delete(thread.id);
         return;
       } catch (err) {
         lastError = err;

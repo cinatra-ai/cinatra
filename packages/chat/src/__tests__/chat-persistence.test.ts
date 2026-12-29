@@ -124,6 +124,22 @@ describe("saveChatThreadInOrder", () => {
     };
   }
 
+  it("names the assistant of a new chat in every save until one is stored", async () => {
+    // red-first-expect: to deeply equal
+    const sent: unknown[] = [];
+    const statuses = [404, 500, 200, 200];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      sent.push((JSON.parse(String(init?.body)) as { chatContainer?: unknown }).chatContainer);
+      return new Response("{}", { status: statuses[sent.length - 1] });
+    }));
+    const chatContainer = { assistantPackage: "@acme/own-assistant", instanceId: null };
+    await Promise.allSettled([
+      saveChatThreadInOrder({ id: "t-new", chatContainer }),
+      ...[1, 2, 3].map(() => saveChatThreadInOrder({ id: "t-new" })),
+    ]);
+    expect(sent).toEqual([chatContainer, chatContainer, chatContainer, undefined]);
+  });
+
   it("does not POST a thread's next save until the previous one has settled", async () => {
     const net = heldFetch();
     const first = saveChatThreadInOrder({ id: "t1", title: "intent" });

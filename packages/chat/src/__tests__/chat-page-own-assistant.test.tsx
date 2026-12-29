@@ -122,12 +122,15 @@ const FORM = {
 const saves: Array<Record<string, unknown>> = [];
 
 let paused: string[] = [];
+/** The server refuses to store a new chat: its assistant is not available any more. */
+let refusing = false;
 
 async function mount(threadId?: string, messages: unknown[] = []) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
     if (u === "/api/assistants/threads" && init?.method === "POST") {
       saves.push(JSON.parse(String(init.body)));
+      if (refusing) return Response.json({ error: "Assistant not found", code: "assistant_not_available" }, { status: 404 });
       return new Response("{}");
     }
     if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY]));
@@ -169,6 +172,7 @@ beforeEach(() => {
   drives.length = 0;
   saves.length = 0;
   paused = [];
+  refusing = false;
   resolveMessageRouting.mockReset();
   resolveMessageRouting.mockResolvedValue(OWN);
 });
@@ -216,6 +220,27 @@ describe("the page in the chat of another assistant", () => {
     });
     expect(drives).toHaveLength(1);
     expect(drives[0]).toMatchObject({ assistant: "cinatra" });
+  });
+
+  it("does not wait for an outside assistant when the new chat was refused, and every save names its assistant", async () => {
+    // red-first-expect: to be null
+    refusing = true;
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "other", externalMentions: [mention("other")] });
+    const view = await mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await send(view, "@other what is new?");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.queryByText("Waiting for @other...")).toBeNull();
+    expect(view.getByText("Chat request failed.")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    expect(drives).toHaveLength(0);
+    // A later save must not store the chat without its assistant.
+    expect(saves.length).toBeGreaterThan(1);
+    for (const save of saves) expect(save.chatContainer).toEqual(CONTAINER);
   });
 
   it("shows after an edit that it waits for an outside assistant, and stops when the time is over", async () => {
@@ -276,6 +301,28 @@ describe("the page goes on by itself after a form was saved", () => {
     expect(drives[0]).toMatchObject({ assistant: "cinatra" });
     await afterTheWait();
     expect(drives).toHaveLength(1);
+  });
+
+  it("sends nothing when the confirmation was edited away while it asked who goes on", async () => {
+    // red-first-expect: expected undefined to deeply equal
+    const asked = Promise.withResolvers<unknown>();
+    resolveMessageRouting.mockReturnValueOnce(asked.promise);
+    const view = await saveForm();
+    // The edit stays in the air, so only its removal of the later messages counts here.
+    resolveMessageRouting.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(view.getByTitle("Edit message"));
+    const draft = await waitFor(() => view.container.querySelector("textarea") ?? Promise.reject(new Error("no field")));
+    fireEvent.change(draft, { target: { value: "make another thing" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(view.queryByText(/Thing created\./)).toBeNull();
+    await act(async () => {
+      asked.resolve(OWN);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(drives).toHaveLength(0);
   });
 
   it("sends nothing while the assistant of the chat is paused", async () => {
