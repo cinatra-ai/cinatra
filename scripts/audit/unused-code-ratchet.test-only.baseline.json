@@ -1277,11 +1277,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/generation.ts",
-      "readBlogPostsProjectGenerationState"
-    ],
-    [
-      "exports",
       "src/lib/blog/integration/asset-blog-backfill.ts",
       "isSafeReconcileType"
     ],
@@ -2507,16 +2502,6 @@
     ],
     [
       "files",
-      "src/lib/blog/index.ts",
-      "index.ts"
-    ],
-    [
-      "files",
-      "src/lib/blog/wordpress.ts",
-      "wordpress.ts"
-    ],
-    [
-      "files",
       "src/lib/connection-credential-resolver.ts",
       "connection-credential-resolver.ts"
     ],
@@ -2629,16 +2614,6 @@
       "types",
       "src/lib/authz/resource-ref.ts",
       "ProjectRefinementTarget"
-    ],
-    [
-      "types",
-      "src/lib/blog/application/use-cases.ts",
-      "BlogContentUseCases"
-    ],
-    [
-      "types",
-      "src/lib/blog/mcp/client/deterministic-client.ts",
-      "DeterministicBlogContentClient"
     ],
     [
       "types",
