@@ -3006,9 +3006,18 @@ export function AgenticRunPanel({
   // THE PUBLISH CARD (cinatra#4150), keyed by the run under this panel's own `run_card` declaration. It stands down
   // inside a conversation host for the hitl screen's reason, and draws nothing with no decision. ONE element, drawn by
   // exactly one of the two arms below.
+  // UNTIL THE FIRST PUBLISH READ ENDS, a wait with no screen of its own may be a publish gate or an ordinary approval
+  // (cinatra#7876). The run page draws the card's loading reading, which names no decision, and holds back the general
+  // approval box until the read answers or fails.
+  const awaitingPublishRead =
+    panelMountsHitlScreenCard &&
+    publishRead.firstReadPending === true &&
+    isPendingApproval &&
+    !effectiveHitlContext?.xRenderer &&
+    !(parkedWithNoGate && gateGoneOnResume);
   const publishCard = panelMountsHitlScreenCard ? (
     <LifecycleCardSurfaceProvider host="run_card">
-      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />
+      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} awaitingFirstRead={awaitingPublishRead} />
     </LifecycleCardSurfaceProvider>
   ) : null;
 
@@ -3567,7 +3576,7 @@ export function AgenticRunPanel({
         // that can never resolve, because the gate it waits for is decided and
         // gone. The surface draws its blocked state instead.
         <ReviewGateBlocked reason="no-longer-pending" />
-      ) : isPendingApproval ? (
+      ) : isPendingApproval && !awaitingPublishRead ? (
         // Standard HITL approval banner (tool-call gate without x-renderer).
         // cinatra#2444 — the decision for an actively-watched run is taken
         // INLINE: the shared renderApprovalActionsRow (the same machinery the
