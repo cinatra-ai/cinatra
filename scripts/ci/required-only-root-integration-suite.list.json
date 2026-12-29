@@ -20,6 +20,7 @@
     "test:run-window": {},
     "test:screen-fill": {},
     "test:server-owned-answer": {},
+    "test:settings-save-keeps-others": {},
     "test:typed-promotion-real-writer": {},
     "test:typed-schedule-adjust": {},
     "test:unknown-cost": {},
