@@ -77,20 +77,25 @@ export function wrapUserResponseWithAttachments(
   // drops invalid optional fields rather than failing the whole ref,
   // strips extras. The READ side (`tryParseWrappedUserResponse`) uses
   // the STRICT variant that mirrors bridge `.strict()` rejection.
-  const valid: LlmAttachmentRef[] = [];
+  //
+  // Words that hold their files already are not wrapped a second time: they stay
+  // the words, and a file they do not hold yet joins theirs (cinatra#7570).
+  const read = tryParseWrappedUserResponse(payloadText);
+  const held = read !== null && read.attachments.length > 0 ? read : null;
+  const valid: LlmAttachmentRef[] = held === null ? [] : [...held.attachments];
   for (const r of attachments) {
+    if (valid.length >= MAX_ATTACHMENTS) break;
     const sanitized = sanitizeAttachmentRefForEmit(r);
-    if (sanitized) {
-      valid.push(sanitized);
-      if (valid.length >= MAX_ATTACHMENTS) break;
-    }
+    if (!sanitized) continue;
+    const { artifactId, representationRevisionId } = sanitized;
+    if (!valid.some((v) => v.artifactId === artifactId && v.representationRevisionId === representationRevisionId)) valid.push(sanitized);
   }
   if (valid.length === 0) {
     return { wrapped: false, userResponse: payloadText };
   }
   return {
     wrapped: true,
-    userResponse: JSON.stringify({ text: payloadText, attachments: valid }),
+    userResponse: JSON.stringify({ text: held === null ? payloadText : held.text, attachments: valid }),
   };
 }
 

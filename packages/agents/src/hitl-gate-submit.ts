@@ -1622,16 +1622,20 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  * `userResponse` the run would receive the approval marker in place of a
  * chosen "reject" or a typed value.
  *
- *  - A setup question, and a payload that already carries its words
- *    (`userResponse`, or an `approvalNote`), is returned as it is.
+ *  - A setup question is returned as it is, and so is a payload that already
+ *    carries its words (`userResponse`, or an `approvalNote`) while no file
+ *    waits for the answer.
  *  - A value that is not an object, given to a question that asks for one value
  *    or declares no field, is the answer itself: a typed text word for word.
  *  - Any other payload keeps its keys and gains the approval with the answer of
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
- *  - Nothing answered: the payload as it is.
+ *  - Nothing answered: the payload as it is, or, with files, the approval
+ *    marker the server sends for it, and the files beside it.
  *
- * `attachments` join an answer that is put into words here. A payload that
- * cannot be put into words (a number that is not finite) is returned as it is,
+ * `attachments` join the answer, whether it is put into words here or carries
+ * its words already (a field named `userResponse`, cinatra#7570). A Try again
+ * is no answer and takes no file. A payload that cannot be put into words (a
+ * number that is not finite) is returned as it is,
  * and the server refuses it.
  */
 export function carryGateAnswer(args: {
@@ -1644,11 +1648,18 @@ export function carryGateAnswer(args: {
   const { reviewTaskId, schema, payload, attachments = [] } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
-  if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
   const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
     attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
+  const spoken = isText(given.userResponse) ? given.userResponse : isText(given.approvalNote) ? given.approvalNote.trim() : null;
+  if (spoken !== null) {
+    const isAgain = ownValue(given, "choiceRetryRecord") !== undefined;
+    return isAgain || attachments.length === 0 ? payload : attach(given, spoken);
+  }
+  // No words: the payload as it is, or, with files, the approval the server would send in their place.
+  const withoutWords = () => (attachments.length === 0 ? payload : attach(given, APPROVAL_MARKER));
   if (asksForOneValue(schema) || declaresNoField(schema)) {
-    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
+    if (isPlainSchemaObject(payload) || isBlankRendererValue(payload)) return withoutWords();
+    if (holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
     return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
   }
@@ -1661,7 +1672,7 @@ export function carryGateAnswer(args: {
     return payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : withoutWords();
 }
 
 /**
