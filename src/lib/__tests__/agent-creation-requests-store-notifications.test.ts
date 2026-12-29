@@ -238,7 +238,9 @@ describe("editRejectedRequest", () => {
     cannedResults = missed({ snapshot_hash: "hash-1" });
     expect(edit).toThrow(StaleProposalError);
     const update = capturedQueries.find((q) => q.text.startsWith("UPDATE"))!;
-    expect(update.text).toMatch(/WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7/);
+    expect(update.text).toMatch(
+      /WHERE id = \$1 AND org_id = \$2\s+AND status = 'rejected' AND snapshot_hash = \$7 AND review_report IS NOT DISTINCT FROM \$8::jsonb/,
+    );
     expect(update.values.slice(6)).toEqual(["hash-0", JSON.stringify({ reviewRuns: ["r0"] })]);
     cannedResults = missed({ status: "approved" });
     expect(edit).toThrow(/^The proposal changed since this edit began\. Nothing was saved\. Read the proposal again\.$/);

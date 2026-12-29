@@ -112,6 +112,7 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
   it("the same holds when the other edit filed the same content again", async () => {
     const id = rejected();
     const { proposalSnapshot, snapshotHash } = readAgentCreationRequestById(id, ORG)!;
+    const refusedBefore = refusedRuns().length;
     hooks.duringReview = async () => {
       await edit(id, "0.1.0");
       reject(id);
@@ -119,11 +120,13 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     const answer = await edit(id, "0.3.0");
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "rejected", proposalSnapshot, snapshotHash });
     expect(runsOf(id)).toHaveLength(2);
+    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
     expect(answer).toEqual({ error: CHANGED });
   });
 
   it("a request that was edited and approved between the edit's check and its write stays approved", async () => {
     const id = rejected();
+    const refusedBefore = refusedRuns().length;
     // The edit has checked that the request is rejected; another edit and an approval land before it writes.
     hooks.beforeUpdate = () => {
       const cur = readAgentCreationRequestById(id, ORG)!;
@@ -135,6 +138,7 @@ describe.skipIf(!process.env.CINATRA_TEST_DB_URL)("an edit and what happens to i
     };
     const answer = await edit(id, "0.3.0");
     expect(readAgentCreationRequestById(id, ORG)).toMatchObject({ status: "approved", packageVersion: "0.2.0", decidedBy: "user-admin" });
+    expect(refusedRuns()).toHaveLength(refusedBefore + 1);
     expect(answer).toEqual({ error: CHANGED_AND_CLOSED });
   });
 });
