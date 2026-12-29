@@ -251,7 +251,7 @@ function buildProjectResourceCheck(row: {
  * page (`actorHoldsProjectGrant`), for a run the grant of its person. A person's
  * own project and the project that the limit of a run names need none. A caller
  * that is not the person it is recorded under is shown what belongs to the
- * organization itself. A failed read stops the call.
+ * organization itself. A failed read stops the call, for a person's own project too.
  */
 async function assertShownOnProjectPage(
   row: { id: string; ownerLevel: string; ownerId: string; organizationId: string | null },
@@ -263,8 +263,9 @@ async function assertShownOnProjectPage(
     if (hasBorrowedUserId(actor)) {
       if (row.ownerLevel === "organization" && row.ownerId === orgId) return;
     } else if (userId) {
+      const projectGrants = orgId ? await grantsOfCall(actor, userId, orgId) : [];
       if (row.ownerLevel === "user" && row.ownerId === userId) return;
-      if (orgId && actorHoldsProjectGrant({ projectGrants: await grantsOfCall(actor, userId, orgId) }, row.id)) return;
+      if (actorHoldsProjectGrant({ projectGrants }, row.id)) return;
     }
   }
   throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });

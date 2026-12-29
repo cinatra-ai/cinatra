@@ -74,6 +74,19 @@ describe.each(callers)("%s", (_name, userId, frame) => {
   });
 });
 
+describe.each<[string, Frame]>([
+  ["directly", {}],
+  ["in a chat", chat("cy")],
+  ["in a run", run("cy", studio)],
+])("the owner of the project, %s", (_call, frame) => {
+  it.each(["teams", "grants"] as const)("gets no answer when the first read of the %s fails", async (failing) => {
+    world[failing].mockRejectedValueOnce(new Error("the database is away"));
+    const thrown = await read("cy", frame).then(() => null, (error: Error) => error);
+    expect(thrown?.message ?? "an answer").toMatch(/could not be read|the database is away/);
+    expect(await read("cy", frame), "the next call").toBe("project");
+  });
+});
+
 it("a run reads the project that its limit names, and no other", async () => {
   const limit = (id: string): Ceiling => [...studio, { tier: "project", id }];
   expect(await read("bea", run("bea", limit("project")))).toBe("project");
