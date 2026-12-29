@@ -69,7 +69,7 @@ if (typeof globalThis.window !== "undefined" &&
 }
 
 const RUN_ID = "764eb973-3f5f-4592-96c2-891f160a92d6";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/letter-draft-agent";
 
 // The card's own authority. The REAL `RecommendationHoldCard` renders against
 // whatever this returns, so the held/decided shapes below are the only stand-in.
@@ -196,7 +196,7 @@ import {
  *  (`RUN_START_PARKED_CLAUSE`), the line the 3062-walk1 round recorded. */
 function dispatchTurn(startName = AGENT_RUN_TOOL_NAME): UiMessage[] {
   return [
-    { id: "u1", role: "user", content: `run cinatra_blog-draft-writer-agent for me` },
+    { id: "u1", role: "user", content: `run cinatra_letter-draft-agent for me` },
     {
       id: "a1",
       role: "assistant",
