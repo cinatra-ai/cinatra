@@ -97,7 +97,8 @@ function limitsOf(workflow, job) {
   if (!key) return null;
   const matrix = matrixOf(workflow, job);
   if (!matrix) return null;
-  const rows = (matrix.include ?? []).map((row) => row[key]).filter((value) => value !== undefined);
+  // A row without the key has a limit this cannot read.
+  const rows = (matrix.include ?? []).map((row) => row[key]);
   const values = [...(Array.isArray(matrix[key]) ? matrix[key] : []), ...rows];
   return values.length && values.every((value) => typeof value === "number") ? values : null;
 }
@@ -131,6 +132,12 @@ describe("a dead git fetch ends before its job does", () => {
     expect(checkoutJobs).not.toEqual([]);
     const unread = checkoutJobs.filter((job) => job.limits === null).map((job) => `${job.file}: ${job.name}`);
     expect(unread, "jobs whose time limit, or the matrix that gives it, this test cannot read").toEqual([]);
+  });
+
+  it("cannot read a matrix with a row that gives no time limit", () => {
+    const include = [{ timeout: 5 }, { name: "no-limit" }];
+    const job = { "timeout-minutes": "${{ matrix.timeout }}", strategy: { matrix: { include } } };
+    expect(limitsOf({}, job)).toBeNull();
   });
 
   it.each(checkedFiles)("%s sets the git low-speed limit for all its jobs", (file) => {
