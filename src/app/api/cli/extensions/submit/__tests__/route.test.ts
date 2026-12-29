@@ -163,7 +163,7 @@ describe("POST /api/cli/extensions/submit", () => {
       expect(await res.json()).toEqual({ error: "The package is larger than the 7 MB limit." });
     });
 
-    it("refuses a body for its size only when the package is above its limit", () => {
+    it("leaves more than 1 MB of room in the body limit for a package at its limit in base64", () => {
       const packageAsBase64 = 4 * Math.ceil(MAX_SUBMIT_PACKAGE_BYTES / 3);
       expect(MAX_SUBMIT_BODY_BYTES).toBeGreaterThan(packageAsBase64 + 1024 * 1024);
     });
