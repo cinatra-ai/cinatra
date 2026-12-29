@@ -63,6 +63,7 @@ afterEach(() => {
   stored = undefined;
   records = [["first"]];
   read.mockClear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -84,10 +85,13 @@ it("uses the first available key and distinguishes missing connections from unre
   expect((await readIndexerKey()).state).toBe("absent");
   stored = { first: [{ connectionId: "one" }] };
   await expect(readIndexerKey()).rejects.toThrow(failed);
+  // Without a saved record, only the error itself ends the search.
+  stored = undefined;
   connector("first", async () => { throw Error(key); });
   await expect(readIndexerKey()).rejects.toThrow(failed);
   connector("second", async () => key);
   await expect(readIndexerKey()).rejects.toThrow(failed);
+  stored = { first: [{ connectionId: "one" }] };
   connector("first", async () => null);
   await expect(readIndexerKey()).rejects.toThrow(failed);
   // The saved record is gone, as after a disconnect. A registration that is left does not count.
@@ -156,6 +160,32 @@ it("reports a silent connector after ten seconds", async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(ended).toBe(true);
   await result;
+});
+
+/** A clock that only `block` moves, without a timer, as for a connector that blocks the process. */
+function clock() {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  return { block: (time: number) => { now += time; } };
+}
+
+it.each([
+  ["at once", async () => key],
+  ["with a refusal", async (): Promise<string | null> => { throw Error(key); }],
+  ["without a key", async () => null],
+])("reports a connector that blocks for ten seconds and then answers %s", async (_, answer) => {
+  const { block } = clock();
+  connector("second", async () => key);
+  connector("first", () => { block(10_000); return answer(); });
+  await expect(readIndexerKey()).rejects.toThrow(failed);
+  metadata.set(committed, JSON.stringify("first"));
+  await expect(readIndexerKey()).rejects.toThrow(failed);
+});
+
+it("takes the key of a connector that blocks for less than ten seconds", async () => {
+  const { block } = clock();
+  connector("first", async () => { block(9_999); return key; });
+  expect(await readIndexerKey()).toEqual({ state: "configured", provider: "first", key });
 });
 
 it.each([committed, selection])("asks no connector with a damaged %s", async name => {

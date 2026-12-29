@@ -8,13 +8,20 @@ type Answer =
   | { state: "configured"; provider: string; key: string }
   | { state: "absent" | "unsupported"; provider: string | null };
 
-async function answered<T>(answer: Promise<T>): Promise<T> {
+const LIMIT_MS = 10_000;
+
+// The time starts before the call. A connector that blocks holds the timer back too, so the
+// time that has passed is read again when the answer is there.
+async function answered<T>(ask: () => Promise<T>): Promise<T> {
+  const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("no answer")), 10_000);
+    timer = setTimeout(() => reject(new Error("no answer")), LIMIT_MS);
   });
   try {
-    return await Promise.race([answer, limit]);
+    const answer = await Promise.race([ask(), limit]);
+    if (performance.now() - started >= LIMIT_MS) throw new Error("no answer");
+    return answer;
   } finally {
     clearTimeout(timer);
   }
@@ -76,7 +83,7 @@ export async function readIndexerKey(providers: readonly string[]): Promise<Answ
   // never changes the vendor.
   for (const provider of selected ? [selected] : providers) {
     try {
-      const key = await answered(ask(provider));
+      const key = await answered(() => ask(provider));
       if (key) return { state: "configured", provider, key };
     } catch {
       throw searchFailed();
