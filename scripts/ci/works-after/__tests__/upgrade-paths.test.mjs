@@ -46,6 +46,14 @@ function runBash(args, env = {}) {
   return spawnSync("bash", args, { encoding: "utf8", env: { ...process.env, ...env } });
 }
 
+// A refusal is held to its REASON, not to its exit code alone: one code stands
+// for several reasons (3 is also a missing volume, 2 is also a missing docker or
+// a bash syntax error), so the code by itself passes when the named rule is gone.
+function assertRefused(r, code, reason, why) {
+  assert.equal(r.status, code, `${why}: exit ${r.status}, expected ${code} (stderr=${r.stderr})`);
+  assert.match(r.stderr, reason, why);
+}
+
 // ── fixture candidate defaults ───────────────────────────────────────────────
 // An arm declares each candidate image as an OVERRIDABLE default:
 //   VAR="${VAR:-<default expression>}"
@@ -122,8 +130,7 @@ test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
   const p = join(dir, "matrix.json");
   writeFileSync(p, JSON.stringify(doctored));
   const r = runNode([RESOLVE, "wordpress-mariadb", "11.4", "11.8", "--matrix", p]);
-  assert.equal(r.status, 3, "revision skew must fail closed");
-  assert.match(r.stderr, /FAIL-CLOSED/);
+  assertRefused(r, 3, /FAIL-CLOSED: upgrade-matrix revision \d+ != expected \d+/, "revision skew must fail closed");
 });
 
 // ── ledger.mjs (transactional journal semantics) ─────────────────────────────
@@ -145,18 +152,20 @@ test("ledger journal: record -> begin -> commit promotes the target; rollback re
   assert.equal(l.pending.service, "platform-redis", "begin opens the pending journal");
   assert.equal(l.services["platform-redis"].image, "redis:7-alpine", "live entry stays the SOURCE until commit");
   // A second begin while pending must refuse (one migration at a time).
-  assert.equal(ledgerOp(f, "begin").status, 6, "second begin must refuse (exit 6)");
+  assertRefused(ledgerOp(f, "begin"), 6, /a pending migration journal already exists/, "second begin must refuse");
   // commit must name the exact pending target.
   assert.equal(ledgerOp(f, "commit", ["--image", "redis:8-alpine"]).status, 0);
   l = JSON.parse(readFileSync(f, "utf8"));
   assert.equal(l.pending, null);
   assert.equal(l.services["platform-redis"].image, "redis:8-alpine", "commit promotes the target");
   // rollback without a journal refuses.
-  assert.equal(ledgerOp(f, "rollback").status, 6, "rollback without a pending journal must refuse");
+  assertRefused(ledgerOp(f, "rollback"), 6, /no pending migration journal/, "rollback without a pending journal must refuse");
   // A fresh begin + rollback restores the (now 8-alpine) source entry —
   // rollback must name the EXACT pending target it is unwinding.
   assert.equal(ledgerOp(f, "begin", ["--image", "redis:9-alpine"]).status, 0);
-  assert.equal(ledgerOp(f, "rollback", ["--image", "redis:6-alpine"]).status, 6, "rollback naming a different target must refuse");
+  assertRefused(
+    ledgerOp(f, "rollback", ["--image", "redis:6-alpine"]), 6, /rollback names target image 'redis:6-alpine'/, "rollback naming a different target must refuse",
+  );
   assert.equal(ledgerOp(f, "rollback", ["--image", "redis:9-alpine"]).status, 0);
   l = JSON.parse(readFileSync(f, "utf8"));
   assert.equal(l.services["platform-redis"].image, "redis:8-alpine", "rollback restores the source entry");
@@ -169,18 +178,20 @@ test("ledger: begin fail-closes on a volume-identity mismatch; commit refuses a 
   assert.equal(ledgerOp(f, "record").status, 0);
   // A recreated same-named volume has a different createdAt — begin must refuse.
   const r = ledgerOp(f, "begin", ["--image", "redis:8-alpine", "--volume-created-at", "t1-recreated"]);
-  assert.equal(r.status, 6, "begin against a recreated volume identity must refuse (fail-closed)");
-  assert.match(r.stderr, /identity mismatch/);
+  assertRefused(r, 6, /the live volume is \{ vol-x, t1-recreated \} — identity mismatch/, "begin against a recreated volume identity must refuse (fail-closed)");
   // A renamed volume likewise.
-  assert.equal(ledgerOp(f, "begin", ["--image", "redis:8-alpine", "--volume-name", "vol-other"]).status, 6);
+  assertRefused(
+    ledgerOp(f, "begin", ["--image", "redis:8-alpine", "--volume-name", "vol-other"]), 6, /the live volume is \{ vol-other, t0 \} — identity mismatch/, "begin against a renamed volume must refuse",
+  );
   // A matching begin, then a commit naming a different target image refuses.
   assert.equal(ledgerOp(f, "begin", ["--image", "redis:8-alpine"]).status, 0);
-  assert.equal(ledgerOp(f, "commit", ["--image", "redis:9-alpine"]).status, 6, "commit naming a different target must refuse");
+  assertRefused(
+    ledgerOp(f, "commit", ["--image", "redis:9-alpine"]), 6, /commit names target image 'redis:9-alpine'/, "commit naming a different target must refuse",
+  );
   // A volume destroyed+recreated MID-migration (new createdAt) can never be
   // committed over — fail-closed.
   const rc = ledgerOp(f, "commit", ["--image", "redis:8-alpine", "--volume-created-at", "t9-recreated"]);
-  assert.equal(rc.status, 6, "commit over a mid-migration recreated volume must refuse");
-  assert.match(rc.stderr, /destroyed\+recreated mid-migration/);
+  assertRefused(rc, 6, /destroyed\+recreated mid-migration/, "commit over a mid-migration recreated volume must refuse");
   assert.equal(ledgerOp(f, "commit", ["--image", "redis:8-alpine"]).status, 0);
 });
 
@@ -188,7 +199,7 @@ test("ledger: a malformed file is refused (exit 6), never silently reset", () =>
   const dir = mkdtempSync(join(tmpdir(), "uf-ledger-"));
   const f = join(dir, "ledger.json");
   writeFileSync(f, "{not json");
-  assert.equal(ledgerOp(f, "record").status, 6);
+  assertRefused(ledgerOp(f, "record"), 6, /is unreadable\/invalid JSON/, "a malformed ledger must refuse");
   assert.equal(readFileSync(f, "utf8"), "{not json", "the corrupt file must be left untouched");
 });
 
@@ -196,12 +207,12 @@ test("ledger: a malformed file is refused (exit 6), never silently reset", () =>
 
 test("path scripts: bad invocations exit the documented usage code 2", () => {
   // Missing required args.
-  assert.equal(runBash([MARIADB_PATH]).status, 2);
-  assert.equal(runBash([REDIS_PATH]).status, 2);
+  assertRefused(runBash([MARIADB_PATH]), 2, /required: --service/, "mariadb: missing required args");
+  assertRefused(runBash([REDIS_PATH]), 2, /required: --service/, "redis: missing required args");
   // Unknown flag.
-  assert.equal(runBash([REDIS_PATH, "--bogus", "x"]).status, 2);
+  assertRefused(runBash([REDIS_PATH, "--bogus", "x"]), 2, /unknown argument '--bogus'/, "redis: unknown flag");
   // A known flag with a MISSING value is still the documented usage exit.
-  assert.equal(runBash([REDIS_PATH, "--service"]).status, 2, "trailing flag without a value");
+  assertRefused(runBash([REDIS_PATH, "--service"]), 2, /missing value for --service/, "trailing flag without a value");
   // An image tag that does not bind to the resolved matrix version is a
   // misconfigured invocation (eligibility would cover a version the tag
   // does not run).
@@ -209,15 +220,13 @@ test("path scripts: bad invocations exit the documented usage code 2", () => {
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "7", "--to", "8", "--from-tag", "8-alpine", "--backup-dir", "/tmp"],
     { UPGRADE_LEDGER_FILE: "/tmp/never-upgrade-paths-test.json" },
   );
-  assert.equal(rBind.status, 2, "a --from-tag off the resolved series must refuse");
-  assert.match(rBind.stderr, /does not run the matrix version/);
+  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
   // mariadb requires the root password via ENV (never argv).
   const r = runBash(
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "11.8", "--backup-dir", "/tmp"],
     { UPGRADE_MARIADB_ROOT_PASSWORD: "" },
   );
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /UPGRADE_MARIADB_ROOT_PASSWORD/);
+  assertRefused(r, 2, /UPGRADE_MARIADB_ROOT_PASSWORD must be set/, "the mariadb root password is required via env");
 });
 
 test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any mutation — ledger never created", () => {
@@ -227,12 +236,12 @@ test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any muta
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "12.0", "--backup-dir", dir],
     { UPGRADE_MARIADB_ROOT_PASSWORD: "x", UPGRADE_LEDGER_FILE: ledger },
   );
-  assert.equal(mdb.status, 3, `mariadb 11.4->12.0 must refuse: ${mdb.stderr}`);
+  assertRefused(mdb, 3, /matrix refuses wordpress-mariadb: 11\.4 -> 12\.0/, "mariadb 11.4->12.0 must refuse");
   const rds = runBash(
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "8", "--to", "7", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assert.equal(rds.status, 3, `redis 8->7 downgrade must refuse: ${rds.stderr}`);
+  assertRefused(rds, 3, /matrix refuses platform-redis: 8 -> 7/, "redis 8->7 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -295,15 +304,14 @@ test("postgres: a downgrade, an unsupported hop and an unlisted hop fail closed 
 });
 
 test("postgres path script: bad invocations exit usage code 2; an unsupported tuple refuses fail-closed 3 with no ledger", () => {
-  assert.equal(runBash([PG_PATH]).status, 2, "missing required args");
-  assert.equal(runBash([PG_PATH, "--bogus", "x"]).status, 2, "unknown flag");
+  assertRefused(runBash([PG_PATH]), 2, /required: --service/, "missing required args");
+  assertRefused(runBash([PG_PATH, "--bogus", "x"]), 2, /unknown argument '--bogus'/, "unknown flag");
   // A --from-tag off the resolved series is a misconfigured invocation.
   const rBind = runBash(
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "17", "--to", "18", "--from-tag", "18-alpine", "--backup-dir", "/tmp"],
     { UPGRADE_LEDGER_FILE: "/tmp/never-upgrade-postgres-test.json" },
   );
-  assert.equal(rBind.status, 2, "a --from-tag off the resolved series must refuse");
-  assert.match(rBind.stderr, /does not run the matrix version/);
+  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
   // An unsupported tuple refuses fail-closed BEFORE any mutation — ledger never created.
   const dir = mkdtempSync(join(tmpdir(), "uf-pg-refuse-"));
   const ledger = join(dir, "never.json");
@@ -311,7 +319,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "18", "--to", "17", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assert.equal(down.status, 3, `postgres 18->17 downgrade must refuse: ${down.stderr}`);
+  assertRefused(down, 3, /matrix refuses platform-postgres: 18 -> 17/, "postgres 18->17 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -410,26 +418,25 @@ test("the drift-guard table covers EVERY matrix-derived fixture default (no sile
 
 test("resolve-transition --pin/--image-repo fail closed on malformed invocations (cinatra#2304)", () => {
   // A typo must never silently change WHICH pin is printed (codex round-1).
-  for (const [args, code, why, message = /^ERROR: /] of [
-    [["--pin", "neo4j", "--tagg"], 2, "unknown flag must not be swallowed as a positional"],
-    [["--pin", "nango-postgres", "--couple", "nangohq/nango-server"], 2, "misspelled --coupled must not fall back to the baseline pin"],
-    [["--image-repo", "neo4j", "--pin", "platform-redis"], 2, "mixed modes must refuse"],
-    [["--pin", "neo4j", "stray"], 2, "a stray positional must refuse"],
-    [["--coupled", "x"], 2, "--coupled without --pin must refuse"],
+  for (const [args, code, why, message] of [
+    [["--pin", "neo4j", "--tagg"], 2, "unknown flag must not be swallowed as a positional", /unknown flag '--tagg'/],
+    [["--pin", "nango-postgres", "--couple", "nangohq/nango-server"], 2, "misspelled --coupled must not fall back to the baseline pin", /unknown flag '--couple'/],
+    [["--image-repo", "neo4j", "--pin", "platform-redis"], 2, "mixed modes must refuse", /mutually exclusive/],
+    [["--pin", "neo4j", "stray"], 2, "a stray positional must refuse", /unexpected argument\(s\) for --pin: stray/],
+    [["--coupled", "x"], 2, "--coupled without --pin must refuse", /only valid with --pin/],
     [["--pin", "wordpress-mariadb"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)", /is not digest-bound/],
     [["--pin", "nope"], 3, "an unknown service must refuse", /unknown matrix service/],
     [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse", /found 0/],
     // A repeated value flag must not silently last-one-wins (codex round-1).
-    [["--pin", "neo4j", "--pin", "platform-redis"], 2, "a duplicate --pin must refuse, not print the second pin"],
-    [["--image-repo", "neo4j", "--image-repo", "platform-redis"], 2, "a duplicate --image-repo must refuse"],
-    [["--pin", "neo4j", "--coupled", "a", "--coupled", "b"], 2, "a duplicate --coupled must refuse"],
+    [["--pin", "neo4j", "--pin", "platform-redis"], 2, "a duplicate --pin must refuse, not print the second pin", /--pin given more than once/],
+    [["--image-repo", "neo4j", "--image-repo", "platform-redis"], 2, "a duplicate --image-repo must refuse", /--image-repo given more than once/],
+    [["--pin", "neo4j", "--coupled", "a", "--coupled", "b"], 2, "a duplicate --coupled must refuse", /--coupled given more than once/],
     // An omitted value must be a usage error, not a swallowed flag.
-    [["--pin", "--tag"], 2, "--pin with no value must not swallow the next flag"],
-    [["--pin", "nango-postgres", "--coupled", "--tag"], 2, "--coupled with no value must not swallow the next flag"],
+    [["--pin", "--tag"], 2, "--pin with no value must not swallow the next flag", /missing value for --pin/],
+    [["--pin", "nango-postgres", "--coupled", "--tag"], 2, "--coupled with no value must not swallow the next flag", /missing value for --coupled/],
   ]) {
     const r = runNode([RESOLVE, ...args]);
-    assert.equal(r.status, code, `${args.join(" ")}: ${why} (stdout=${r.stdout} stderr=${r.stderr})`);
-    assert.match(r.stderr, message, `${args.join(" ")}: ${why}`);
+    assertRefused(r, code, message, `${args.join(" ")}: ${why}`);
     assert.equal(r.stdout, "", `${args.join(" ")}: a refusal must print no image`);
   }
 });
@@ -451,7 +458,7 @@ test("resolve-transition --tag projects repo:tag@digest and refuses a tagless re
   assert.equal(withPort.stdout, `8-alpine@${digest}`);
   // A digest-only (tagless) ref has nothing to project — refuse, never emit junk.
   const tagless = runNode([RESOLVE, "--pin", "platform-redis", "--tag", "--matrix", write(`registry:5000/org/img@${digest}`)]);
-  assert.equal(tagless.status, 3, `a tagless ref must refuse: ${tagless.stdout}`);
+  assertRefused(tagless, 3, /carries no tag to project/, "a tagless ref must refuse");
   assert.equal(tagless.stdout, "");
 });
 
@@ -533,22 +540,20 @@ test("neo4j: the supported store-format hop resolves; downgrade + unlisted + unk
 });
 
 test("neo4j path script: bad invocations exit usage code 2; the neo4j password is required via env", () => {
-  assert.equal(runBash([NEO4J_PATH]).status, 2, "missing required args");
-  assert.equal(runBash([NEO4J_PATH, "--bogus", "x"]).status, 2, "unknown flag");
+  assertRefused(runBash([NEO4J_PATH]), 2, /required: --service/, "missing required args");
+  assertRefused(runBash([NEO4J_PATH, "--bogus", "x"]), 2, /unknown argument '--bogus'/, "unknown flag");
   // The neo4j password must come from the environment (never argv).
   const rPw = runBash(
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "5.26", "--to", "2026.05", "--backup-dir", "/tmp"],
     { UPGRADE_NEO4J_PASSWORD: "", UPGRADE_LEDGER_FILE: "/tmp/never-neo4j-paths-test.json" },
   );
-  assert.equal(rPw.status, 2, "missing UPGRADE_NEO4J_PASSWORD must refuse");
-  assert.match(rPw.stderr, /UPGRADE_NEO4J_PASSWORD/);
+  assertRefused(rPw, 2, /UPGRADE_NEO4J_PASSWORD must be set/, "missing UPGRADE_NEO4J_PASSWORD must refuse");
   // A --from-tag that does not bind to the resolved series is a usage error.
   const rBind = runBash(
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "5.26", "--to", "2026.05", "--from-tag", "2026.05-community", "--backup-dir", "/tmp"],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: "/tmp/never-neo4j-paths-test.json" },
   );
-  assert.equal(rBind.status, 2, "a --from-tag off the resolved series must refuse");
-  assert.match(rBind.stderr, /does not run the matrix version/);
+  assertRefused(rBind, 2, /does not run the matrix version/, "a --from-tag off the resolved series must refuse");
 });
 
 test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any mutation — ledger never created", () => {
@@ -558,7 +563,7 @@ test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "2026.05", "--to", "5.26", "--backup-dir", dir],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: ledger },
   );
-  assert.equal(down.status, 3, `neo4j 2026.05->5.26 downgrade must refuse: ${down.stderr}`);
+  assertRefused(down, 3, /matrix refuses neo4j: 2026\.05 -> 5\.26/, "neo4j 2026.05->5.26 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
