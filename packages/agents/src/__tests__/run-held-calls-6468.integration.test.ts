@@ -342,6 +342,23 @@ describe.skipIf(!HAS_DB)("the waiting calls of a run that ends (cinatra#6469)", 
     expect(await waiting(runId)).toEqual([id]);
   });
 
+  it("cannot stay behind: a run whose calls cannot be closed is not ended", async () => {
+    const runId = await seedRun();
+    const id = await hold(runId);
+    const fn = `"${TEST_SCHEMA}".refuse_closing_6469`;
+    await admin.query(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'made-up refusal'; END $$`);
+    try {
+      await admin.query(`CREATE TRIGGER refuse_closing_6469 BEFORE UPDATE ON ${HOLDS} FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+      await expect(end(runId, "stopped")).rejects.toThrow();
+      expect((await admin.query(`SELECT status FROM ${RUNS} WHERE id = $1`, [runId])).rows).toEqual([{ status: "running" }]);
+      expect(await waiting(runId)).toEqual([id]);
+    } finally {
+      await admin.query(`DROP FUNCTION ${fn}() CASCADE`);
+    }
+    await end(runId, "stopped");
+    expect(await row(id)).toMatchObject(closed);
+  });
+
   it("include a call that is being left while the run ends, and none is left after it", async () => {
     const runId = await seedRun();
     const leaving = new Client({ connectionString: DB_URL });

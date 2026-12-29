@@ -31,7 +31,7 @@ const shared = vi.hoisted(() => ({
   },
   // Unified ordered op log: "set:<status>" (CAS + meta), "insert", "settle".
   log: [] as string[],
-  /** What stood in `log` at each closing of the waiting calls (cinatra#6469). */
+  /** For each closing of the waiting calls: what its OWN transaction had written before it (cinatra#6469). */
   closedCalls: [] as string[][],
   returningRows: [] as Array<Array<{ id: string }>>,
   updateCalls: 0,
@@ -52,12 +52,17 @@ vi.mock("../db", async () => {
   const { wrapTxWithOrgWriteKernel } = await import(
     "@cinatra-ai/org-write-kernel/testing"
   );
-  const update = () => {
+  // Every transaction is an object of its own and keeps what was written on it.
+  const note = (written: string[], op: string) => {
+    shared.log.push(op);
+    written.push(op);
+  };
+  const updateOn = (written: string[]) => () => {
     shared.updateCalls += 1;
     const thisCall = shared.updateCalls;
     return {
       set: (payload: unknown) => {
-        shared.log.push(`set:${(payload as { status?: string })?.status ?? "?"}`);
+        note(written, `set:${(payload as { status?: string })?.status ?? "?"}`);
         return {
           where: () => {
             if (shared.failOnUpdateCall === thisCall) {
@@ -80,31 +85,35 @@ vi.mock("../db", async () => {
       },
     };
   };
-  const insert = () => ({
+  const insertOn = (written: string[]) => () => ({
     values: () => ({
       onConflictDoNothing: async () => {
-        shared.log.push("insert");
+        note(written, "insert");
       },
     }),
   });
-  const inner = wrapTxWithOrgWriteKernel(
-    { update, insert, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
-  // OUTER recording layer: capture the settle DELETE (a non-kernel writer
-  // statement) BEFORE the kernel wrap answers its own `org_archive_lease` needle.
-  const tx = Object.create(inner) as typeof inner;
-  Object.defineProperty(tx, "execute", {
-    enumerable: true,
-    value: async (q: unknown) => {
-      const text = sqlText(q);
-      if (/delete/i.test(text) && text.includes("org_archive_lease")) {
-        shared.log.push("settle");
-      }
-      if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...shared.log]);
-      return inner.execute(q);
-    },
-  });
+  const begin = () => {
+    const written: string[] = [];
+    const inner = wrapTxWithOrgWriteKernel(
+      { update: updateOn(written), insert: insertOn(written), execute: async () => ({ rows: [] }) },
+      shared.kernelAnswers,
+    );
+    // OUTER recording layer: capture the settle DELETE (a non-kernel writer
+    // statement) BEFORE the kernel wrap answers its own `org_archive_lease` needle.
+    const tx = Object.create(inner) as typeof inner;
+    Object.defineProperty(tx, "execute", {
+      enumerable: true,
+      value: async (q: unknown) => {
+        const text = sqlText(q);
+        if (/delete/i.test(text) && text.includes("org_archive_lease")) {
+          note(written, "settle");
+        }
+        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...written]);
+        return inner.execute(q);
+      },
+    });
+    return tx;
+  };
   // cinatra#2485 C: the `→queued` dispatch edge asserts the run's install scope
   // first; answer the guard's run + template reads.
   const { agentRuns, agentTemplates } = await import("../schema");
@@ -131,7 +140,7 @@ vi.mock("../db", async () => {
   return {
     db: {
       select,
-      transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
+      transaction: async (fn: (t: ReturnType<typeof begin>) => Promise<unknown>) => fn(begin()),
     },
     agentBuilderPool: { end: vi.fn() },
   };

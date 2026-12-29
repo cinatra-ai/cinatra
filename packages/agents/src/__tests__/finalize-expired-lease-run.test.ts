@@ -34,7 +34,7 @@ const shared = vi.hoisted(() => ({
     leaseHeld: true,
   },
   log: [] as string[],
-  /** What stood in `log` at each closing of the waiting calls (cinatra#6469). */
+  /** For each closing of the waiting calls: what its OWN transaction had written before it (cinatra#6469). */
   closedCalls: [] as string[][],
   runRow: { status: "running" } as { status: string } | null,
   updateCalls: 0,
@@ -60,12 +60,17 @@ vi.mock("../db", async () => {
   const { wrapTxWithOrgWriteKernel } = await import(
     "@cinatra-ai/org-write-kernel/testing"
   );
-  const update = () => {
+  // Every transaction is an object of its own and keeps what was written on it.
+  const note = (written: string[], op: string) => {
+    shared.log.push(op);
+    written.push(op);
+  };
+  const updateOn = (written: string[]) => () => {
     shared.updateCalls += 1;
     const thisCall = shared.updateCalls;
     return {
       set: (payload: unknown) => {
-        shared.log.push(`set:${(payload as { status?: string })?.status ?? "?"}`);
+        note(written, `set:${(payload as { status?: string })?.status ?? "?"}`);
         return {
           where: () => {
             if (shared.failOnUpdateCall === thisCall) {
@@ -93,27 +98,31 @@ vi.mock("../db", async () => {
       where: async () => (shared.runRow ? [{ status: shared.runRow.status }] : []),
     }),
   });
-  const inner = wrapTxWithOrgWriteKernel(
-    { update, select, execute: async () => ({ rows: [] }) },
-    shared.kernelAnswers,
-  );
-  // OUTER recording layer: capture the settle DELETE (a non-kernel writer
-  // statement, matched the same way the P1 precedent does) BEFORE the kernel
-  // wrap answers its own `org_archive_lease` needle.
-  const tx = Object.create(inner) as typeof inner;
-  Object.defineProperty(tx, "execute", {
-    enumerable: true,
-    value: async (q: unknown) => {
-      const text = sqlText(q);
-      if (/delete/i.test(text) && text.includes("org_archive_lease")) {
-        shared.log.push("settle");
-      }
-      if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...shared.log]);
-      return inner.execute(q);
-    },
-  });
+  const begin = () => {
+    const written: string[] = [];
+    const inner = wrapTxWithOrgWriteKernel(
+      { update: updateOn(written), select, execute: async () => ({ rows: [] }) },
+      shared.kernelAnswers,
+    );
+    // OUTER recording layer: capture the settle DELETE (a non-kernel writer
+    // statement, matched the same way the P1 precedent does) BEFORE the kernel
+    // wrap answers its own `org_archive_lease` needle.
+    const tx = Object.create(inner) as typeof inner;
+    Object.defineProperty(tx, "execute", {
+      enumerable: true,
+      value: async (q: unknown) => {
+        const text = sqlText(q);
+        if (/delete/i.test(text) && text.includes("org_archive_lease")) {
+          note(written, "settle");
+        }
+        if (/update/i.test(text) && text.includes("connector_instance_pending_call")) shared.closedCalls.push([...written]);
+        return inner.execute(q);
+      },
+    });
+    return tx;
+  };
   return {
-    db: { transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx) },
+    db: { transaction: async (fn: (t: ReturnType<typeof begin>) => Promise<unknown>) => fn(begin()) },
     agentBuilderPool: { end: vi.fn() },
   };
 });
@@ -219,7 +228,7 @@ describe("finalizeExpiredLeaseRun — the real settle (non-terminal run)", () =>
     expect(shared.log).toEqual(["set:failed", "set:failed", "settle"]);
   });
 
-  it("closes the calls of the run that wait for a person once, after the run is failed (cinatra#6469)", async () => {
+  it("closes the calls of the run that wait for a person once, in the same transaction and after the run is failed (cinatra#6469)", async () => {
     await finalizeExpiredLeaseRun(ORG, RUN);
     expect(shared.closedCalls).toHaveLength(1);
     expect(shared.closedCalls[0]).toContain("set:failed");
