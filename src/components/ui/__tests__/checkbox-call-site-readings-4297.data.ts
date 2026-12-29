@@ -260,14 +260,14 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         tagIncludes: ["required"],
         fileIncludes: [],
         evidence: [
-          { file: "src/app/configuration/environment/marketplace-publish-card.tsx", text: "<form action={requestMarketplacePublishAction}" },
+          { file: "src/app/configuration/environment/marketplace-register-form.tsx", text: "<form action={requestMarketplacePublishAction}" },
           { file: "src/app/configuration/environment/marketplace-publish-actions.ts", text: 'if (formData.get("termsAccepted") !== "on") {' },
         ],
       },
     ],
   },
   {
-    file: "src/app/configuration/environment/marketplace-publish-card.tsx",
+    file: "src/app/configuration/environment/marketplace-register-form.tsx",
     tokens: 2,
     sites: [
       {
@@ -868,6 +868,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
   {
+    file: "packages/sdk-ui/src/ui/alert.tsx",
+    tokens: 0,
+    sites: [{ anchor: 'data-slot="alert"', tag: "div", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
     file: "src/components/ui/breadcrumb.tsx",
     tokens: 0,
     sites: [
@@ -878,6 +883,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   },
   {
     file: "src/components/ui/spinner.tsx",
+    tokens: 0,
+    sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
+  },
+  {
+    file: "packages/sdk-ui/src/ui/spinner.tsx",
     tokens: 0,
     sites: [{ anchor: 'role="status"', tag: "Loader2Icon", drawn: "no checkbox", effect: "none", reading: ROLE_PASS_THROUGH, tagIncludes: ["{...props}"], fileIncludes: [] }],
   },
@@ -951,6 +961,22 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
       { anchor: "extractVerifiedTarball(tarBuffer, extractDir, { tar, skillFolder })", tag: "tar", drawn: "no checkbox", effect: "none", reading: SERVER_MODULE, tagIncludes: [], fileIncludes: ["export async function extractVerifiedTarball(tarBuffer, destDir, { tar, skillFolder = null }) {"] },
     ],
   },
+  {
+    file: "src/lib/sign-in-clients.ts",
+    tokens: 0,
+    sites: [
+      {
+        anchor: "socialProviders[id]",
+        tag: "socialProviders[id]",
+        drawn: "no checkbox",
+        effect: "none",
+        reading:
+          "one entry of the sign-in library's table of server-side provider functions, picked by the id of a sign-in method and called with that method's client (no React component in it): it draws nothing",
+        tagIncludes: [],
+        fileIncludes: ['import { socialProviders } from "better-auth/social-providers";', "(socialProviders[id] as SocialProviderFactory)({"],
+      },
+    ],
+  },
   { file: "packages/chat/src/mermaid-block.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "mermaid", reading: LIBRARY_LOADS } },
   { file: "packages/chat/src/syntax-highlight.ts", tokens: 0, sites: [], loads: { count: 1, modules: "shiki", reading: LIBRARY_LOADS } },
   {
@@ -964,16 +990,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "src/lib/better-auth-org-hooks.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-archive-guard.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-dispatch-policy.ts", tokens: 0, sites: [], loads: { count: 3, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its sql template tag, read by name in three queries: it draws nothing" } },
-  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 38, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 41, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/chat-views.ts", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-artifact/src/views/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/connector-setup-pages.ts", tokens: 0, sites: [], loads: { count: 23, modules: "@cinatra-ai/[a-z0-9-]+-connector/(?:setup|settings)-page", reading: EXTENSION_LOADS } },
-  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 89, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
-  {
-    file: "src/lib/generated/field-renderer-components.ts",
-    tokens: 0,
-    sites: [],
-    loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-agents?/src/[a-z0-9/-]+", reading: EXTENSION_LOADS },
-  },
+  { file: "src/lib/generated/extensions.client.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-connector/connect-window", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 90, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];
 

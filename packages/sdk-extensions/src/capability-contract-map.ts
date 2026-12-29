@@ -60,7 +60,6 @@ import type {
 } from "./host-connector-services-contract";
 import type { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
 import type { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
-import type { CRM_LIST_READER_CAPABILITY_ID } from "./crm-list-reader-contract";
 import type { EMAIL_SENDER_IDENTITIES_CAPABILITY_ID } from "./email-sender-identities-contract";
 import type { APPOINTMENT_SCHEDULES_CAPABILITY_ID } from "./appointment-schedules-contract";
 
@@ -81,7 +80,6 @@ import type {
 import type { EmailConnector } from "./email-connector-contract";
 import type { CrmConnector } from "./crm-connector-contract";
 import type { SocialMediaConnector } from "./social-media-connector-contract";
-import type { CrmListReader } from "./crm-list-reader-contract";
 import type { NangoSystemSurface } from "./nango-system-contract";
 import type { ChatUserContextContributor } from "./chat-user-context-contract";
 import type { EmailSenderIdentitiesProvider } from "./email-sender-identities-contract";
@@ -112,7 +110,6 @@ export type CapabilityContractMap = {
   [SOCIAL_POST_CAPABILITY]: SocialMediaConnector;
   [CRM_POINTER_WRITER_CAPABILITY]: CrmPointerWriterProvider;
   [CRM_PROVIDER_CAPABILITY]: CrmConnector;
-  [CRM_LIST_READER_CAPABILITY_ID]: CrmListReader;
   [OBJECT_TYPE_REGISTRAR_CAPABILITY]: ObjectTypeRegistrarProvider;
   [DEV_TUNNEL_STATUS_CAPABILITY]: DevTunnelStatusProvider;
   [APPOINTMENT_SCHEDULES_CAPABILITY_ID]: AppointmentSchedulesProvider;

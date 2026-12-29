@@ -78,7 +78,10 @@ vi.mock("../store", () => storeMock);
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
 }));
-vi.mock("../auth-policy", () => authPolicyMock);
+vi.mock("../auth-policy", async (importOriginal) => ({
+  resolveEffectivePolicy: (await importOriginal<typeof import("../auth-policy")>()).resolveEffectivePolicy,
+  ...authPolicyMock,
+}));
 
 // ---------------------------------------------------------------------------
 // authz mock — logAuditEvent + AuthzError + POLICY_VERSION + can
@@ -160,7 +163,7 @@ async function getHandlers(): Promise<HandlerMap> {
 const RUN_ID = "run-ctx-1";
 const ORG_ID = "org-1";
 const OWNER_ID = "owner-1";
-const PKG = "@cinatra-ai/author-agent";
+const PKG = "@example/flow-author-agent";
 
 const RUN = {
   id: RUN_ID,

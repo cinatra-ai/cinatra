@@ -25,10 +25,10 @@ import { encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-r
 import type { ActorRoleHints } from "./auth-policy";
 import {
   PUBLISH_DECISION_CARD_NONE,
-  declaredPublishRowsFor,
   publishDecisionCardRows,
   type PublishDecisionCardAnswer,
-  type DrawPublishArtifactsRow,
+  type PublishDecisionCardArtifactsRow,
+  type PublishDecisionCardRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
@@ -58,6 +58,7 @@ export type {
 export type PublishDecisionCardActor = {
   actor: PrimitiveActorContext;
   roleHints: ActorRoleHints;
+  orgId?: string;
 };
 
 /** The card for a run already read through the access door. */
@@ -87,6 +88,28 @@ export async function publishDecisionCardStateForWidgetRun(
   );
 }
 
+/**
+ * The headers of one items row's items, as this reader may read them; null when nothing may be named. An item that was
+ * deleted is not named, as its preview shows none of its content, so the names do not depend on whether the card is
+ * answered.
+ */
+async function reviewedItemHeaders(input: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
+  const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
+  if (!orgId) return null;
+  try {
+    // Keep artifact reads off the static graph of the decision routes.
+    const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
+    const actorCtx = { ...who, orgId };
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, actorCtx });
+    if (!subject) return null;
+    const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
+    const { headers } = await readPinnedTargetHeaders(subject.targets, actorCtx, false);
+    return headers?.length ? [...headers] : null;
+  } catch {
+    return null;
+  }
+}
+
 async function cardStateForRun(
   run: AgentRunRecord,
   who: PublishDecisionCardActor,
@@ -96,25 +119,28 @@ async function cardStateForRun(
   if (!decision || decision.status === "run_ended") return PUBLISH_DECISION_CARD_NONE;
   const template = await readAgentTemplateById(run.templateId).catch(() => null);
   if (!template) return PUBLISH_DECISION_CARD_NONE;
-  // The rows the decision kept at its park: a later recompile of the template never relabels a decision. Only a row
-  // older than that record (declaredRows null) falls back to the template's current rows. An own key only: a node id
-  // that names an Object.prototype member reads as no declaration.
-  const declared = decision.declaredRows ?? declaredPublishRowsFor(template.publishRows, decision.nodeId);
+  const declared = decision.declaredRows ?? [];
   // An artifacts row (cinatra#4150 W4 C1b) carries the island ref for THIS row of THIS decision, never a target id: the
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  const drawArtifacts: DrawPublishArtifactsRow = (row, surfaced) => {
-    const targets = normalizeReviewTargets(surfaced);
-    const ref = targets.ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input: row.input })
+  const inputOf = new Map<PublishDecisionCardRow, string>();
+  const rows = publishDecisionCardRows(declared, decision.surfacedValues, ({ input, label }, surfaced) => {
+    const ref = normalizeReviewTargets(surfaced).ok
+      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
       : null;
-    return { kind: "artifacts", label: row.label, ref, islandSrc: null };
-  };
+    const row: PublishDecisionCardArtifactsRow = { kind: "artifacts", label, ref, islandSrc: null, headers: null };
+    inputOf.set(row, input);
+    return row;
+  });
+  // Each items row names its items above their previews, as the review card does, before and after the answer.
+  for (const [row, input] of inputOf) {
+    if (row.kind === "artifacts" && row.ref !== null) row.headers = await reviewedItemHeaders(input, run.id, decision.id, who);
+  }
   const common = {
     runId: run.id,
     agentName: template.name,
-    rows: publishDecisionCardRows(declared, decision.surfacedValues, drawArtifacts),
+    rows,
   };
   // A settled card names its decider. A row with none recorded, or a name read that fails, draws nothing: never an
   // anonymous card, and never a decline reason the read could not attribute.

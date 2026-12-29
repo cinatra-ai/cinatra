@@ -7,6 +7,7 @@
 // no render.
 
 import { describe, it, expect, expectTypeOf } from "vitest";
+import { readFile } from "node:fs/promises";
 import {
   FIELD_RENDERER_PROPS_API_VERSION as VERSION_FROM_LEAF,
 } from "../field-renderer-props";
@@ -14,13 +15,11 @@ import type {
   FieldRendererProps as PropsFromLeaf,
   FieldRendererContext as ContextFromLeaf,
   RendererMode as ModeFromLeaf,
-  GmailSendAsAliasOption as AliasFromLeaf,
 } from "../field-renderer-props";
 import type {
   FieldRendererProps as PropsFromRoot,
   FieldRendererContext as ContextFromRoot,
   RendererMode as ModeFromRoot,
-  GmailSendAsAliasOption as AliasFromRoot,
 } from "../index";
 
 describe("@cinatra-ai/sdk-ui field-renderer props contract", () => {
@@ -53,12 +52,25 @@ describe("@cinatra-ai/sdk-ui field-renderer props contract", () => {
     expect(props.context.connectedApps).toEqual([]);
   });
 
-  it("root and leaf export the identical props/context/mode/alias types", () => {
+  it("root and leaf export the identical props/context/mode types", () => {
     // Type-level identity: the root barrel re-export must not drift from the leaf.
     expectTypeOf<PropsFromRoot>().toEqualTypeOf<PropsFromLeaf>();
     expectTypeOf<ContextFromRoot>().toEqualTypeOf<ContextFromLeaf>();
     expectTypeOf<ModeFromRoot>().toEqualTypeOf<ModeFromLeaf>();
-    expectTypeOf<AliasFromRoot>().toEqualTypeOf<AliasFromLeaf>();
+  });
+
+  // A field added to or removed from the reader context changes the public
+  // contract, and no connector gets a field of its own there (cinatra#4852).
+  it("the reader context has these fields and no other", async () => {
+    // By type: the typecheck fails on any other key, however the field is written.
+    expectTypeOf<keyof ContextFromLeaf>().toEqualTypeOf<
+      "connectedApps" | "allFieldValues" | "runId" | "templateId" | "xRenderer"
+    >();
+    // The same list read from the declaration, so a run without a typecheck sees it too.
+    const source = await readFile(new URL("../field-renderer-props.ts", import.meta.url), "utf8");
+    const body = /export type FieldRendererContext = \{([\s\S]*?)\n\};/.exec(source)?.[1] ?? "";
+    const fields = [...body.matchAll(/^  (?:readonly )?(\w+)\??:/gm)].map((match) => match[1]);
+    expect(fields).toEqual(["connectedApps", "allFieldValues", "runId", "templateId", "xRenderer"]);
   });
 
   it("RendererMode is the closed edit|view union", () => {

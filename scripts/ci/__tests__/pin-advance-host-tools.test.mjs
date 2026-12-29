@@ -20,6 +20,7 @@ import {
 } from "../pin-advance-host-tools.mjs";
 // Imported as a namespace so a missing export fails only the case that reads it.
 import * as check from "../pin-advance-host-tools.mjs";
+import { dropContentAtBase } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SCRIPT = path.join(REPO_ROOT, "scripts/ci/pin-advance-host-tools.mjs");
@@ -47,6 +48,8 @@ describe("the allowlist reader over this tree's own route", () => {
       "agent_creation_request_propose",
       "agent_run_hitl_prompts_exclude",
       "agent_run_hitl_prompts_list",
+      // cinatra#6834: later runs of other agents, started by a flow step without a model.
+      "agent_runs_start_later",
       "artifact_content_read",
       "artifact_image_generate",
       "artifact_materialize",
@@ -54,7 +57,6 @@ describe("the allowlist reader over this tree's own route", () => {
       "artifacts_get",
       "artifacts_list",
       "dashboards_create",
-      "email_outreach_recipients_update",
       "extension_data",
       "extension_tool",
       "list_bind",
@@ -756,6 +758,46 @@ describe("the pin-advance flow-version check (cinatra#4903)", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("refused");
     expect(lines[0]).toContain("there is no checkout extensions/made-up/agent-a");
+  });
+
+  // The check's main program in the made-up tree, for a pin moved from `first` to
+  // `second`; `file` is then taken out of the old or the new commit (cinatra#7543).
+  function mainProgram(first, second, { side, file } = {}) {
+    const tree = makeTree();
+    for (const rel of ["scripts/route-graph.mjs", "scripts/ci/lib/passthrough-steps.mjs", "scripts/ci/pin-advance-host-tools.mjs", "scripts/ci/pin-advance-flow-version.mjs", "scripts/audit/lib/floor-base-guard.mjs"]) {
+      mkdirSync(path.dirname(path.join(tree.host, rel)), { recursive: true });
+      copyFileSync(path.join(REPO_ROOT, rel), path.join(tree.host, rel));
+    }
+    const from = tree.commit(A, first);
+    tree.setLocks({ [A]: from });
+    const base = tree.commitBase();
+    const to = tree.commit(A, second);
+    tree.setLocks({ [A]: to });
+    const sha = side === "new" ? to : from;
+    if (file) dropContentAtBase(path.join(tree.host, "extensions/made-up/agent-a"), file, sha);
+    const r = spawnSync(process.execPath, [path.join(tree.host, "scripts/ci/pin-advance-flow-version.mjs"), "--base", base], { cwd: tree.host, encoding: "utf8" });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, sha };
+  }
+  const v1 = { "cinatra/oas.json": FLOW_V1, "package.json": pkgJson("1.0.0") };
+  const v2 = { "cinatra/oas.json": { ...FLOW_V1, steps: [] }, "package.json": pkgJson("1.0.1") };
+
+  it.each([
+    ["old", "cinatra/oas.json"],
+    ["old", "package.json"],
+    ["new", "cinatra/oas.json"],
+    ["new", "package.json"],
+  ])("ends red and names the file when the %s commit holds %s and it cannot be read", (side, file) => {
+    const r = mainProgram(v1, v2, { side, file });
+    expect(r.out).toContain(`refused: cinatra/oas.json cannot be compared (${file} cannot be read at the commit ${r.sha})`);
+    expect(r.status).toBe(1);
+  });
+
+  // red-first-pin: a commit without a flow and one without a package.json are read as absent
+  it("a commit without a flow and one without a package.json are read as absent", () => {
+    expect(mainProgram({ "package.json": pkgJson("1.0.0") }, { "package.json": pkgJson("1.0.1") }).status).toBe(0);
+    const r = mainProgram({ "cinatra/oas.json": FLOW_V1 }, v2);
+    expect(r.out).toContain("package.json carries no readable version at");
+    expect(r.status).toBe(1);
   });
 
   it("the script's own command line runs both checks in one step and exits 0 when no pin moved", () => {

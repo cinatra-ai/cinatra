@@ -5,6 +5,7 @@ import {
   ensureBackgroundJobRuntime,
 } from "@/lib/background-jobs";
 import { markTriggerReleased } from "./trigger-gate";
+import { firstScheduleId } from "./trigger-job-id";
 
 // ---------------------------------------------------------------------------
 // trigger-schedule
@@ -16,10 +17,10 @@ import { markTriggerReleased } from "./trigger-gate";
 //                   (NEVER the deprecated `Queue.add(..., { repeat })` option)
 //
 // BullMQ 5.x's `Queue.add(..., { repeat })` is deprecated and slated for
-// removal in v6, so we use `upsertJobScheduler` exclusively. The release-job
-// ID convention `trigger-release-{runId}` is shared between the one-shot
-// delayed job (jobId) and the recurring scheduler (schedulerId) so cancel paths
-// can use a single id.
+// removal in v6, so we use `upsertJobScheduler` exclusively. One id serves the
+// one-shot delayed job (jobId) and the recurring scheduler (schedulerId), so cancel
+// paths can use a single id: the caller's own, or the first one of the run
+// (./trigger-job-id).
 // ---------------------------------------------------------------------------
 
 export type ScheduleTriggerArgs = {
@@ -28,13 +29,11 @@ export type ScheduleTriggerArgs = {
   scheduledAt?: Date;
   cronExpression?: string;
   timezone: string;
+  /** The id of the job; without one, the first id of the run. */
+  jobSchedulerId?: string;
 };
 
 export type ScheduleResult = { jobSchedulerId: string | null };
-
-function jobSchedulerIdFor(runId: string): string {
-  return `trigger-release-${runId}`;
-}
 
 /**
  * Configure the BullMQ side of the trigger.
@@ -68,7 +67,7 @@ export async function scheduleTrigger(
       throw new Error("scheduled time is in the past or too close to now");
     }
     const delay = rawDelay;
-    const id = jobSchedulerIdFor(args.runId);
+    const id = args.jobSchedulerId ?? firstScheduleId(args.runId);
     // ATTEMPTS + BACKOFF, MATCHING THE RECURRING SCHEDULER BELOW (cinatra#2981).
     // This delayed job is a one-off schedule's ONLY
     // chance to fire, and BullMQ's default is a single attempt — so any failure
@@ -98,7 +97,7 @@ export async function scheduleTrigger(
       throw new Error("cronExpression is required for recurring triggers");
     }
     const runtime = await ensureBackgroundJobRuntime();
-    const id = jobSchedulerIdFor(args.runId);
+    const id = args.jobSchedulerId ?? firstScheduleId(args.runId);
     await runtime.queue.upsertJobScheduler(
       id,
       { pattern: args.cronExpression, tz: args.timezone },

@@ -1357,7 +1357,7 @@ describe("agent_creation_request handlers", () => {
   // refuses it, advice of the review agents never does, and reject always works.
   describe("review report gates the approval (cinatra#6302)", () => {
     const lintBlocker = {
-      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "rule-check",
       message: "A literal credential is in the flow.",
     };
     const preflightBlocker = {

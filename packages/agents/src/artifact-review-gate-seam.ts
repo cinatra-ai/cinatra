@@ -71,6 +71,9 @@ export type ArtifactReviewGateSeam = {
   emitFamily(
     input: Parameters<ArtifactReviewGateSeam["emit"]>[0] & { answerOrder?: readonly ReviewAnswerEntry[] },
   ): ReturnType<ArtifactReviewGateSeam["emit"]>;
+  readRevisionText(input: {
+    orgId: string; artifactId: string; representationRevisionId: string;
+  }): Promise<{ text: string } | null>;
   readGate(
     runId: string,
     reviewTaskId: string,
@@ -91,6 +94,7 @@ export type ArtifactReviewGateSeam = {
   listReviews(runId: string, executor?: unknown): Promise<Array<{
     id: string; status: string; disposition: string | null; createdAt: Date; runGeneration: number | null;
     fingerprint: string | null; resolvedBy: string | null; successorGateId: string | null; reproducedGeneration: number | null;
+    orgId: string; targets: Array<{ artifactId: string; representationRevisionId: string }>;
   }>>;
   /** cinatra#4762 — does a produced event of this attempt still wait for the review orchestration (a review it may raise
    *  is not settled yet)? An event with no generation (written before the column existed) counts for every attempt.
@@ -103,7 +107,7 @@ export type ArtifactReviewGateSeam = {
     executor?: unknown,
   ): Promise<Array<{
     artifactId: string; representationRevisionId: string;
-    reviews: Array<{ status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null }>;
+    reviews: Array<{ runId: string; status: string; disposition: string | null; fingerprint: string | null; resolvedBy: string | null }>;
   }>>;
   /** cinatra#5649 — may the person `userId` read every one of these artifacts in the run's organization? Read as that
    *  person in that organization (the run-row actor builder with the person as its runner) through the canonical
@@ -160,6 +164,18 @@ export function bindArtifactReviewGateSeam(): void {
         throw err;
       }
     },
+    async readRevisionText({ orgId, artifactId, representationRevisionId }) {
+      try {
+        const { readArtifactRepresentationText, isExtensionArtifactTextMime } =
+          await import("@/lib/artifacts/artifact-representation-text");
+        const result = await readArtifactRepresentationText({ orgId, artifactId, representationRevisionId, wholeAsRecorded: true });
+        if (result.artifactId !== artifactId || result.representationRevisionId !== representationRevisionId ||
+          result.truncated !== false || !isExtensionArtifactTextMime(result.mime) || typeof result.text !== "string") return null;
+        return { text: result.text };
+      } catch {
+        return null;
+      }
+    },
     async readGate(runId, reviewTaskId) {
       const gate = await readReviewGate(runId, reviewTaskId);
       return gate ? {
@@ -180,6 +196,8 @@ export function bindArtifactReviewGateSeam(): void {
         id: gate.id, status: gate.status, disposition: gate.disposition, createdAt: gate.createdAt,
         runGeneration: gate.runGeneration ?? null, fingerprint: gate.fingerprint ?? null, resolvedBy: gate.resolvedBy ?? null,
         successorGateId: gate.successorGateId ?? null, reproducedGeneration: gate.reproducedGeneration ?? null,
+        orgId: gate.orgId,
+        targets: (gate.pinnedTargets ?? []).map(({ artifactId, representationRevisionId }) => ({ artifactId, representationRevisionId })),
       }));
     },
     async hasPendingProducedReview(input, executor) {

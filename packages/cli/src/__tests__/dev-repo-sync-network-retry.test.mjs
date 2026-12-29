@@ -8,31 +8,31 @@ import * as repoSync from "../dev-repo-sync.mjs";
 
 const { syncOneRepo, defaultRepoSyncDeps } = repoSync;
 
-const DEST = "/repo/extensions/cinatra-ai/blog-pipeline-agent";
-const URL = "https://github.com/cinatra-ai/blog-pipeline-agent.git";
-const TOKEN_URL = "https://ghp_exampletoken@github.com/cinatra-ai/blog-pipeline-agent.git";
+const DEST = "/repo/extensions/example/story-pipeline-agent";
+const URL = "https://github.com/example/story-pipeline-agent.git";
+const TOKEN_URL = "https://ghp_exampletoken@github.com/example/story-pipeline-agent.git";
 const PIN = "0123456789abcdef0123456789abcdef01234567";
 
 // Real git stderr lines, as a failed `git clone` / `git fetch` prints them.
 const STDERR = {
-  resolve: "Cloning into 'blog-pipeline-agent'...\nfatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': Could not resolve host: github.com\n",
-  connect: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': Failed to connect to github.com port 443 after 129 ms: Couldn't connect to server\n",
-  reset: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': Recv failure: Connection reset by peer\n",
-  timedOut: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': Connection timed out after 300000 milliseconds\n",
-  operationTimedOut: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': Operation timed out after 300000 milliseconds with 0 bytes received\n",
+  resolve: "Cloning into 'story-pipeline-agent'...\nfatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': Could not resolve host: github.com\n",
+  connect: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': Failed to connect to github.com port 443 after 129 ms: Couldn't connect to server\n",
+  reset: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': Recv failure: Connection reset by peer\n",
+  timedOut: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': Connection timed out after 300000 milliseconds\n",
+  operationTimedOut: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': Operation timed out after 300000 milliseconds with 0 bytes received\n",
   earlyEof: "fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n",
   hungUp: "error: 1234 bytes of body are still expected\nfatal: the remote end hung up unexpectedly\n",
   rpc: "error: RPC failed; curl 56 GnuTLS recv error (-9): Error decoding the received TLS packet.\n",
-  http502: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': The requested URL returned error: 502\n",
+  http502: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': The requested URL returned error: 502\n",
   http429: "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429\n",
   notOurRef: `fatal: remote error: upload-pack: not our ref ${PIN}\n`,
   notOurRefHungUp: `fatal: remote error: upload-pack: not our ref ${PIN}\nfatal: the remote end hung up unexpectedly\n`,
   noRemoteRef: `fatal: couldn't find remote ref ${PIN}\n`,
-  noBranch: "Cloning into 'blog-pipeline-agent'...\nwarning: Could not find remote branch nope to clone.\nfatal: Remote branch nope not found in upstream origin\n",
+  noBranch: "Cloning into 'story-pipeline-agent'...\nwarning: Could not find remote branch nope to clone.\nfatal: Remote branch nope not found in upstream origin\n",
   notFound: "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n",
   http404: "error: RPC failed; HTTP 404 curl 22 The requested URL returned error: 404\nfatal: the remote end hung up unexpectedly\n",
-  http403: "fatal: unable to access 'https://github.com/cinatra-ai/blog-pipeline-agent.git/': The requested URL returned error: 403\n",
-  auth: "remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/cinatra-ai/blog-pipeline-agent.git/'\n",
+  http403: "fatal: unable to access 'https://github.com/example/story-pipeline-agent.git/': The requested URL returned error: 403\n",
+  auth: "remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/example/story-pipeline-agent.git/'\n",
   username: "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
 };
 
@@ -106,7 +106,7 @@ const OK = { ok: "" };
 function run(deps, extra = {}) {
   const lines = [];
   const result = syncOneRepo({
-    pkgName: "@cinatra-ai/blog-pipeline-agent",
+    pkgName: "@example/story-pipeline-agent",
     url: URL,
     branch: "main",
     dest: DEST,
@@ -123,7 +123,7 @@ function runThrows(deps, extra = {}) {
   let thrown = null;
   try {
     syncOneRepo({
-      pkgName: "@cinatra-ai/blog-pipeline-agent",
+      pkgName: "@example/story-pipeline-agent",
       url: URL,
       branch: "main",
       dest: DEST,
@@ -197,11 +197,11 @@ describe("syncOneRepo — the clone retries a transient network failure", () => 
   it("clones on the second attempt after a DNS failure, with one retry line", () => {
     const deps = makeDeps({ plan: { clone: [STDERR.resolve, OK] } });
     const { result, lines } = run(deps);
-    expect(result).toEqual({ pkgName: "@cinatra-ai/blog-pipeline-agent", action: "cloned" });
+    expect(result).toEqual({ pkgName: "@example/story-pipeline-agent", action: "cloned" });
     expect(count(deps.calls, "clone")).toBe(2);
     expect(deps.sleeps).toEqual([2000]);
     expect(retryLines(lines)).toEqual([
-      "  @cinatra-ai/blog-pipeline-agent: git clone failed on a transient network error (could not resolve host); attempt 2 of 3 in 2 s.",
+      "  @example/story-pipeline-agent: git clone failed on a transient network error (could not resolve host); attempt 2 of 3 in 2 s.",
     ]);
   });
 
@@ -223,7 +223,7 @@ describe("syncOneRepo — the clone retries a transient network failure", () => 
     expect(deps.sleeps).toEqual([2000, 8000]);
     expect(retryLines(lines)).toHaveLength(3);
     expect(lines.at(-1)).toBe(
-      "  @cinatra-ai/blog-pipeline-agent: git clone failed 3 times on a transient network error (early EOF) — giving up.",
+      "  @example/story-pipeline-agent: git clone failed 3 times on a transient network error (early EOF) — giving up.",
     );
   });
 
@@ -281,7 +281,7 @@ describe("syncOneRepo — the clone's cleanup takes only what this call created"
     expect(deps.sleeps).toEqual([]);
     expect(deps.state.exists.has(DEST)).toBe(true);
     expect(retryLines(lines)).toEqual([
-      "  @cinatra-ai/blog-pipeline-agent: git clone failed on a transient network error (could not resolve host); not retried — what the failed attempt left could not be told apart from what was there before.",
+      "  @example/story-pipeline-agent: git clone failed on a transient network error (could not resolve host); not retried — what the failed attempt left could not be told apart from what was there before.",
     ]);
   });
 
@@ -302,12 +302,12 @@ describe("syncOneRepo — the pinned commit's fetch retries a transient network 
   it("fetches the pin on the second attempt after a connection reset", () => {
     const deps = makeDeps({ plan: { clone: [OK], fetch: [STDERR.reset, OK] } });
     const { result, lines } = run(deps, { sha: PIN });
-    expect(result).toEqual({ pkgName: "@cinatra-ai/blog-pipeline-agent", action: "cloned", changed: true, pinnedSha: PIN });
+    expect(result).toEqual({ pkgName: "@example/story-pipeline-agent", action: "cloned", changed: true, pinnedSha: PIN });
     expect(deps.calls.filter((c) => c === `fetch origin ${PIN}`)).toHaveLength(2);
     expect(deps.calls).toContain(`checkout --detach ${PIN}`);
     expect(deps.sleeps).toEqual([2000]);
     expect(retryLines(lines)).toEqual([
-      `  @cinatra-ai/blog-pipeline-agent: git fetch of the pinned commit ${PIN.slice(0, 12)} failed on a transient network error (connection reset); attempt 2 of 3 in 2 s.`,
+      `  @example/story-pipeline-agent: git fetch of the pinned commit ${PIN.slice(0, 12)} failed on a transient network error (connection reset); attempt 2 of 3 in 2 s.`,
     ]);
   });
 
@@ -341,7 +341,7 @@ describe("syncOneRepo — the pinned commit's fetch retries a transient network 
       },
     });
     const { result } = run(deps, { sha: PIN });
-    expect(result).toEqual({ pkgName: "@cinatra-ai/blog-pipeline-agent", action: "repinned", changed: true, pinnedSha: PIN });
+    expect(result).toEqual({ pkgName: "@example/story-pipeline-agent", action: "repinned", changed: true, pinnedSha: PIN });
     expect(count(deps.calls, "fetch")).toBe(2);
     expect(deps.sleeps).toEqual([2000]);
   });

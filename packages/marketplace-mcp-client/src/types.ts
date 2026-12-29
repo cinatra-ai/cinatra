@@ -633,6 +633,12 @@ export interface MarketplaceVendorRegisterSelfInput {
   terms_url?: string;
   store_name?: string;
   display_name?: string;
+  /**
+   * The vendor's declaration whether it acts as a trader (marketplace#354).
+   * Omit it when the person gave no answer: the marketplace then keeps the
+   * recorded one, or refuses while none is recorded.
+   */
+  is_trader?: boolean;
 }
 
 export interface MarketplaceVendorRegisterSelfOutput {
@@ -657,6 +663,8 @@ export interface MarketplaceVendorGetSelfOutput {
   published_count: number;
   has_registry_token: boolean;
   registry_url: string;
+  /** The recorded trader declaration (marketplace#354); null while none is recorded. */
+  is_trader?: boolean | null;
 }
 
 export type MarketplaceVendorVisibility = "private" | "public";
@@ -714,6 +722,12 @@ export interface MarketplaceExtensionSubmitForReviewInput {
   source_identity_token?: string;
 }
 
+/** A sentence of the marketplace about an accepted submission; it refuses nothing. */
+export interface MarketplaceExtensionSubmitNotice {
+  code: string;
+  message: string;
+}
+
 export interface MarketplaceExtensionSubmitForReviewOutput {
   submission_id: string;
   target_final_identity: string;
@@ -721,6 +735,8 @@ export interface MarketplaceExtensionSubmitForReviewOutput {
   status: string;
   /** True when the same-digest submission was already pending — no new staging publish happened. */
   idempotent_replay: boolean;
+  /** Absent from an older marketplace and when there is nothing to say. */
+  notices?: MarketplaceExtensionSubmitNotice[];
 }
 
 /** Vendor-facing submission row — the admin-only `staging_artifact_path` is stripped. */
@@ -1156,41 +1172,3 @@ export type MarketplaceVendorApplicationCompleteRecoveryOutput =
       recovery_attempts: number;
       recovery_not_applicable: true;
     };
-
-// ---------------------------------------------------------------------------
-// Package sync primitives
-// ---------------------------------------------------------------------------
-
-export interface PackageMetadata {
-  packageName: string;
-  version: string;
-  description: string | null;
-  longDescription: string | null;
-  kind: ExtensionKind;
-  license: string | null;
-  marketplaceAssets: MarketplaceAsset[];
-  readmeMarkdown: string | null;
-  /**
-   * SHIPS-A-DASHBOARD marketplace facet (cinatra#1896 / #2005 carrier re-home).
-   * True iff the package is a `kind:"artifact"` meaning pack that declares a
-   * `cinatra.dashboardContribution` claim (a ready-made dashboard) — the signal
-   * the marketplace catalog surfaces as the "ships a dashboard" facet. Derived by
-   * the sync-side mapper through the SAME artifact-kind + object gate the sdk leaf's
-   * `resolveDashboardContributionClaim` applies (never a looser parse). OPTIONAL /
-   * fail-closed: absent or false = does not ship a dashboard (older catalog builds
-   * and non-dashboard packages simply omit it; a consumer treats absent as false).
-   */
-  shipsDashboard?: boolean;
-}
-
-export interface MarketplacePackageSyncFromRegistryInput {
-  metadata: PackageMetadata;
-  versions: Array<{ version: string; releasedAt: string }>;
-  idempotencyKey: string;
-}
-
-export interface MarketplacePackageSyncFromRegistryOutput {
-  catalogEntryId: string;
-  changed: boolean;
-  warnings: string[];
-}

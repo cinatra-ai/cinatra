@@ -1,5 +1,6 @@
-// The four optional fields a connector declares about its tools and its
-// connection (cinatra#5317), and the ONE rule that judges them:
+// The optional fields a connector declares about its tools, its connection
+// (cinatra#5317), its category (cinatra#7137), the outside system it connects to
+// and who owns its settings (cinatra#7175), and the ONE rule that judges them:
 //
 //   cinatra.mcpPrimitivePrefixes        a list of non-empty strings: the starts of
 //                                       the names of the tools this connector owns.
@@ -14,6 +15,25 @@
 //                                       under which the host stores this connector's
 //                                       connections (such as ["exampleMail"]). Core
 //                                       does not read it yet (cinatra#5317, step 4b).
+//   cinatra.category                    which category the connector belongs to:
+//                                       `is` (with `label` and, optionally,
+//                                       `needsProvider`) for the category connector,
+//                                       `provides` (a list) for a provider. Leaving
+//                                       the field out means no category. The install
+//                                       record keeps it; core does not use it yet
+//                                       (cinatra#7137).
+//   cinatra.outsideSystem               the name of the outside system this connector
+//                                       connects to. `ordinaryWord` says the name is
+//                                       also an ordinary word (default false).
+//                                       The host checks and records it. No product
+//                                       code reads it. A later border check will.
+//   cinatra.settingsOwner               who owns the settings, keys and connections.
+//                                       Use person, organization or installation,
+//                                       or a list of at least two distinct owners
+//                                       when each stored row states its owner.
+//   cinatra.signInMethods               a non-empty list of unique sign-in method ids
+//                                       for which this connector supplies the OAuth
+//                                       client under the sign-in-client capability.
 //
 // Read by the manifest generator (a source checkout and the packages built into
 // the image), by the install road (src/lib/extension-kind-role-install-gate.ts)
@@ -43,4 +63,4 @@ export {
   CONNECTOR_CONNECTION_FIELDS,
   connectorConnectionDeclarationOf,
   connectorConnectionProblems,
-} from "./conformance-rules.mjs";
+} from "../../../packages/extensions/check/src/conformance-rules.mjs";

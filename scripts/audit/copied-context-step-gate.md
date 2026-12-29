@@ -33,8 +33,7 @@ uses `--pinned --shallow`).
   and `cinatra.devExtensions`), read from the lock's pinned commit. A file whose
   root object is not a Flow is not read.
 - **A copy:** a node found by core's `readContextMarkers`
-  (`src/lib/artifacts/context-attestation.ts`, the reading the server's context
-  verifier uses): `metadata.cinatra.purpose` is
+  (`src/lib/artifacts/context-attestation.ts`): `metadata.cinatra.purpose` is
   `author-placed-context-resolution-for-<slotId>` or
   `loader-injected-context-resolution-for-<slotId>`. Both families follow the
   same rule; a flow file that holds the loader-injected marker carries a stored

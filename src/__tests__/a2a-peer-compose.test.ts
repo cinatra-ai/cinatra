@@ -73,18 +73,18 @@ describe("a2a peer docker-compose.yml", () => {
     // 1. Each active host port appears in the file; 10003 does not.
     for (const port of ACTIVE_PORTS) {
       expect(
-        yaml.includes(`"${port}:`),
+        yaml.includes(`"127.0.0.1:${port}:`),
         `expected active host port ${port} to be mapped`,
       ).toBe(true);
     }
     expect(
-      yaml.includes(`"10003:`),
+      /[":]10003:/.test(yaml),
       "bob (10003) must NOT be mapped — it has no A2A HTTP endpoint",
     ).toBe(false);
 
-    // 2. Collect every "<host>:<container>" mapping, restrict to our expected
+    // 2. Collect every "127.0.0.1:<host>:<container>" mapping, restrict to our expected
     // active set, and assert exactly six unique host ports (no duplicates).
-    const mappingRegex = /"(\d+):\d+"/g;
+    const mappingRegex = /"127\.0\.0\.1:(\d+):\d+"/g;
     const seenHostPorts: number[] = [];
     let match: RegExpExecArray | null;
     while ((match = mappingRegex.exec(yaml)) !== null) {

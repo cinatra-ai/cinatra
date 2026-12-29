@@ -30,7 +30,7 @@
  * SUPABASE_DB_URL — except in its own lane, which refuses to skip, because a
  * suite whose only failure mode is "skipped" reports success by doing nothing.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -65,12 +65,15 @@ import {
   renderableViewTypeOf,
 } from "@cinatra-ai/chat/renderer/ag-ui-reducer";
 import { createLifecycleCardSettleBus } from "@cinatra-ai/agents/lifecycle-card-runtime";
+import { ensureBackgroundJobRuntime } from "@/lib/background-jobs";
+import { postgresSchema } from "@/lib/postgres-config";
 import { X2853_SCHEMA } from "./typed-schedule-adjust-redraw.setup";
+import { hasOwnRedisUrl, requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
-const describeDb = HAS_DB ? describe : describe.skip;
+const describeDb = HAS_DB && hasOwnRedisUrl() ? describe : describe.skip;
 
 const IN_DEDICATED_LANE = process.env.CINATRA_TYPED_SCHEDULE_ADJUST_REALDB === "1";
 
@@ -81,11 +84,24 @@ if (IN_DEDICATED_LANE && !HAS_DB) {
   );
 }
 
+if (IN_DEDICATED_LANE) {
+  requireOwnRedisUrl("typed-schedule-adjust-redraw");
+}
+
+// Global setup already installed the store. A second bootstrap would run
+// migrations against shared public tables during product imports.
+vi.hoisted(() => {
+  if (process.env.CINATRA_X2853_SCHEMA) globalThis.__cinatraPostgresSchemaInitialized = true;
+});
+
 const TEST_SCHEMA = X2853_SCHEMA;
+const fixture = TEST_SCHEMA.replace("cinatra_x2853_", "x2853-");
+const MEMBER_ID = `mem-${fixture}`;
+const publicRows: [string, string][] = [];
 const q = (s: string) => s.replaceAll('"', '""');
 
-const PERSON_ID = "usr-x2853";
-const ORG_ID = "org-x2853";
+const PERSON_ID = `usr-${fixture}`;
+const ORG_ID = `org-${fixture}`;
 const TEMPLATE_ID = "11111111-2853-4000-8000-000000000001";
 const PACKAGE_NAME = "@cinatra-ai/x2853-agent";
 
@@ -210,23 +226,28 @@ async function driveSink(result: string): Promise<{
 
 describeDb("the typed schedule adjust, end to end on a real store", () => {
   beforeAll(async () => {
+    expect(postgresSchema).toBe(TEST_SCHEMA);
+    expect(TEST_SCHEMA).toMatch(/^cinatra_x2853_[a-f0-9]{32}$/);
     admin = new Client({ connectionString: DB_URL });
     await admin.connect();
     await admin.query(
       `INSERT INTO public."user" (id, username, name, email, "emailVerified")
-       VALUES ($1, $2, $3, $4, false) ON CONFLICT (id) DO NOTHING`,
-      [PERSON_ID, "x2853", "x2853", "x2853@example.test"],
+       VALUES ($1, $2, $3, $4, false)`,
+      [PERSON_ID, fixture, fixture, `${fixture}@example.test`],
     );
+    publicRows.unshift(["user", PERSON_ID]);
     await admin.query(
       `INSERT INTO public."organization" (id, slug, name, "createdAt")
-       VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO NOTHING`,
-      [ORG_ID, "x2853", "x2853"],
+       VALUES ($1, $2, $3, now())`,
+      [ORG_ID, fixture, "x2853"],
     );
+    publicRows.unshift(["organization", ORG_ID]);
     await admin.query(
       `INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role)
-       VALUES ($1, $2, $3, now(), $4) ON CONFLICT (id) DO NOTHING`,
-      ["mem-x2853", ORG_ID, PERSON_ID, "member"],
+       VALUES ($1, $2, $3, now(), $4)`,
+      [MEMBER_ID, ORG_ID, PERSON_ID, "member"],
     );
+    publicRows.unshift(["member", MEMBER_ID]);
     await admin.query(
       `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
          (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy, org_id, owner_level, owner_id, status)
@@ -248,11 +269,16 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
   }, 120_000);
 
   afterAll(async () => {
-    if (!admin) return;
-    await admin.query(`DELETE FROM public."member" WHERE id = $1`, ["mem-x2853"]);
-    await admin.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON_ID]);
-    await admin.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG_ID]);
-    await admin.end();
+    const { attempt, finish } = scheduleCleanup();
+    if (admin) {
+      for (const [table, id] of publicRows) {
+        await attempt(`${table} ${id}`, () =>
+          admin.query(`DELETE FROM public."${table}" WHERE id = $1`, [id]),
+        );
+      }
+      await attempt("admin connection", () => admin.end());
+    }
+    finish();
   }, 120_000);
 
   it("carries the REPLACEMENT ref back to the page — one grant, one spend, no second card", async () => {
@@ -416,6 +442,11 @@ describeDb("the typed schedule adjust, end to end on a real store", () => {
     const access = actorCtx
       ? { actor: actorCtx.actor, roles: actorCtx.roleHints }
       : undefined;
+    // Confirm installs a real scheduler. A tick during this test would
+    // release a clone and create a trigger:released key outside the queue.
+    const { worker } = await ensureBackgroundJobRuntime();
+    if (!worker) throw new Error("Expected a BullMQ worker");
+    await worker.pause(true);
     const confirmed = await decideTriggerScheduleProposal({
       ref: replacementRef,
       op: "confirm",

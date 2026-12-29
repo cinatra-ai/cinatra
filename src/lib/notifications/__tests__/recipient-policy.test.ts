@@ -48,7 +48,7 @@ describe("topicForRecipient", () => {
 describe("getRecipientForJob", () => {
   it("routes user-launched jobs with initiatorUserId to that user", () => {
     const out = getRecipientForJob({
-      jobName: "blog-post-wordpress-draft-creation",
+      jobName: "agent-builder-execution",
       jobData: { initiatorUserId: "u-7" },
       status: "completed",
     });
@@ -81,13 +81,13 @@ describe("getRecipientForJob", () => {
   it("warns when a user-job without initiator fails (visibility gap signal)", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const out = getRecipientForJob({
-      jobName: "blog-post-wordpress-draft-creation",
+      jobName: "agent-builder-execution",
       jobData: {},
       status: "failed",
     });
     expect(out).toBeNull();
     expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0]![0]).toContain("blog-post-wordpress-draft-creation");
+    expect(warnSpy.mock.calls[0]![0]).toContain("agent-builder-execution");
     warnSpy.mockRestore();
   });
 
@@ -115,14 +115,17 @@ describe("getRecipientForJob", () => {
       "blog-post-idea-generation",
       "blog-post-draft-generation",
       "blog-post-linkedin-draft-creation",
+      // The two jobs of the blog that nothing queued any more (cinatra#4866).
+      "blog-post-wordpress-draft-creation",
+      "blog-post-linkedin-draft-publish",
     ]) {
-      expect(
-        getRecipientForJob({
-          jobName,
-          jobData: { initiatorUserId: "u-9" },
-          status: "completed",
-        }),
-      ).toBeNull();
+      for (const status of ["started", "completed", "failed"] as const) {
+        // red-first-expect: No notice for a retired job
+        expect(
+          getRecipientForJob({ jobName, jobData: { initiatorUserId: "u-9" }, status }),
+          `No notice for a retired job: ${jobName} ${status}`,
+        ).toBeNull();
+      }
     }
     warnSpy.mockRestore();
   });
@@ -135,7 +138,7 @@ describe("getRecipientForJob", () => {
       "ExternalA2AAgent",
     ]) {
       const out = getRecipientForJob({
-        jobName: "blog-post-wordpress-draft-creation",
+        jobName: "agent-builder-execution",
         jobData: {
           __actorContext: {
             principalType,
@@ -204,7 +207,7 @@ describe("getRecipientForJob", () => {
 
   it("started: user-init job → notify initiator (same as completed)", () => {
     const out = getRecipientForJob({
-      jobName: "blog-post-wordpress-draft-creation",
+      jobName: "agent-builder-execution",
       jobData: { initiatorUserId: "u-7" },
       status: "started",
     });
@@ -214,7 +217,7 @@ describe("getRecipientForJob", () => {
   it("started: user-init job without initiator → null (no warn for started)", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const out = getRecipientForJob({
-      jobName: "blog-post-wordpress-draft-creation",
+      jobName: "agent-builder-execution",
       jobData: {},
       status: "started",
     });

@@ -7,7 +7,7 @@ import {
   openWidget,
   readSeed,
   sendPrompt,
-  trackContentEditRun,
+  trackTextOnlyEditRequest,
   trackFrameAuthPath,
   trackNoDirectCmsEgress,
   waitForEditTurnFinished,
@@ -64,26 +64,25 @@ test.describe("Drupal assistant UAT", () => {
     auth.verify();
   });
 
-  test("5. an edit prompt streams a *_content_editor_run round-trip against the seeded node — with NO direct-egress (cinatra#1214)", async ({ page }) => {
+  test("5. an edit request on the seeded node is answered in text with no tool call — and NO direct-egress (cinatra#1214)", async ({ page }) => {
     const seed = readSeed();
     await page.goto(`${DRUPAL_BASE}${seed.drupal.viewUrl}`);
     const frame = await openWidget(page);
     // cinatra#1214: the in-admin assistant edit routes server-side over MCP; the
     // client must issue no direct /jsonapi content-mutation on the agent timeline.
     const egress = trackNoDirectCmsEgress(page, "drupal");
-    // Post-#87 (design#87): the unified /api/assistants/chat AG-UI stream carries
-    // no field-level `changes` diff payload — the live diff card was retired — so
-    // the content-edit signal is the drupal_content_editor_run TOOL_CALL on the
-    // wire (route TEE, unaffected by the iframe's own consumption timing).
-    const edit = await trackContentEditRun(page, "drupal");
+    // The widget is offered no tool that edits a page, so the turn is a text reply
+    // with no tool call (read at the route TEE, unaffected by the iframe's own
+    // consumption timing).
+    const edit = await trackTextOnlyEditRequest(page);
     await sendPrompt(page, "Please add a short summary.");
-    // Scope (held from #1924): assert the edit ROUND-TRIP streamed + no direct
-    // egress — we do NOT click the renderer's explicit apply affordance, and the
-    // renderer never auto-emits apply_intent, so the parent's async apply handler
-    // never runs. The iframe applies nothing to the page (no reload); the
+    // Scope (held from #1924): assert the turn streamed to its end + no direct
+    // egress. The frame sends the parent no apply signal, so no async parent
+    // handler runs. The iframe applies nothing to the page (no reload); the
     // client-consumed RUN_FINISHED terminal is therefore the complete end of the
     // round-trip's client window. Fence on it before inspecting egress.
     await waitForEditTurnFinished(frame);
+    await expect(frame.locator(SEL.embedAssistant).last()).toContainText("CINATRA_UAT_OK", { timeout: 30_000 });
     await edit.verify();
     await egress.verify();
   });
