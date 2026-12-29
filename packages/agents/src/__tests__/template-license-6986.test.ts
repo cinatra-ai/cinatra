@@ -142,6 +142,21 @@ describe("cinatra#6986: the license of a package published from a stored templat
     expect(await readFile(path.join((await received()).dir, ".spdx"), "utf8")).toBe(MIT);
   });
 
+  it("takes the license of a source folder that has no agent definition yet", async () => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "Lantern terms." });
+    await rm(path.join(dir, "cinatra"), { recursive: true });
+    await publish();
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it("publishes as before beside an old folder of the same short name", async () => {
+    const old = path.join(state.sourceRoot, "lantern-courier-agent");
+    await mkdir(old, { recursive: true });
+    await writeFile(path.join(old, "agent.json"), "{}");
+    await publish();
+    expect((await received()).files).toEqual(PLAIN);
+  });
+
   it("refuses two license files by name", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: "Terms", COPYING: "Other terms" });
     await refused(/more than one license file: COPYING, LICENSE/);
@@ -180,6 +195,8 @@ describe("cinatra#6986: the license of a package published from a stored templat
     [{}, { ".spdx": GPL }, /copyleft/i],
     [{}, { ".spdx": MIT, LICENSE: "Terms" }, /more than one license file: \.spdx, LICENSE/],
     [{ license: "SEE LICENSE IN README.md" }, { "README.md": "Terms" }, /cannot be sent as the license file/],
+    [{ license: "SEE LICENSE IN package-lock.json" }, { "package-lock.json": "Terms" }, /cannot be sent as the license file/],
+    [{ license: "SEE LICENSE IN notes.txt" }, { "notes.txt": "Terms" }, /cannot be sent as the license file/],
     [{ license: "SEE LICENSE IN terms.pdf" }, { "terms.pdf": "Terms" }, /cannot be sent as the license file/],
   ])("refuses %j with %j", async (manifest, files, reason) => {
     await writeSource(manifest, files as Record<string, string>);

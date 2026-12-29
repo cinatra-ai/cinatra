@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -28,7 +28,7 @@ import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import { detectSpdxLicense, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
 import { isRegularFile, listLicenseFiles, readLicenseFile, readPackageManifest } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
-import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
+import { createRedactingPacote, ensureConfig, isSafePathSegment, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
  * Redacting facade over pacote — see @cinatra-ai/registries verdaccio/registry-auth.
@@ -448,11 +448,16 @@ export async function isVersionPublished(
 async function stageTemplateLicense(input: PublishAgentPackageInput, config: VerdaccioConfig, stageDir: string) {
   const name = input.template.packageName;
   if (!name) return null;
-  const { resolveAgentOasPathForPackage } = await import("../mcp/agent-source-paths");
-  const source = resolveAgentOasPathForPackage(name);
-  if (!source) return null;
-  if ("error" in source) throw new Error(source.error);
-  const dir = source.rootDir;
+  // The folder of exactly this package, vendor and name, whether or not it holds an agent definition.
+  const [, vendor, slug] = /^@([^/]+)\/([^/]+)$/.exec(name) ?? [];
+  if (!isSafePathSegment(vendor) || !isSafePathSegment(slug)) return null;
+  const { resolveDevExtensionSourceRoot } = await import("../agent-runtime-mount");
+  const dir = path.join(resolveDevExtensionSourceRoot(), vendor, slug);
+  const folder = await stat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  });
+  if (!folder?.isDirectory()) return null;
   const manifest = (await isRegularFile(path.join(dir, "package.json"))) ? await readPackageManifest(dir) : null;
   if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
   const entry = manifest.license === null || manifest.license === "" ? undefined : manifest.license;
@@ -464,15 +469,15 @@ async function stageTemplateLicense(input: PublishAgentPackageInput, config: Ver
   if (entry === undefined && !file) return null;
 
   const built = buildAgentPackageFiles({ ...input, license: entry }, config);
-  const { BINARY_EXTS, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  const { scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
   if (file) {
+    // Only a license text file goes out: one of the usual names, or .spdx.
+    if (!(await listLicenseFiles(dir, undefined)).includes(file)) {
+      throw new Error(`${file} cannot be sent as the license file. Put the text in LICENSE, LICENSE.md, LICENSE.txt or COPYING.`);
+    }
     // Without an entry the header of the license file decides, and it is read under these names.
     if (entry === undefined && !["LICENSE", "LICENSE.md", "COPYING", ".spdx"].includes(file)) {
       throw new Error(`Without a license entry in package.json, name ${file} LICENSE, LICENSE.md or COPYING.`);
-    }
-    const generated = Object.keys(built.files).some((other) => other.toLowerCase() === file.toLowerCase());
-    if (generated || BINARY_EXTS.has(path.extname(file).toLowerCase())) {
-      throw new Error(`${file} cannot be sent as the license file. Put the text in a file such as LICENSE.`);
     }
     await writeFile(path.join(stageDir, file), await readLicenseFile(dir, file));
   }
