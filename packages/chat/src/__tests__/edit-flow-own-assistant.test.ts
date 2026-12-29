@@ -111,7 +111,7 @@ describe.each([false, true])("an edited message (Slack layout: %s)", (isSlackMod
     const { streamResponse, tagAssistants, showWaitingFor, transcript } = await edit("again", { isSlackMode });
     expect(streamResponse).not.toHaveBeenCalled();
     expect(tagAssistants).toHaveBeenCalledWith(["id-acme"]);
-    expect(showWaitingFor).toHaveBeenCalledWith("acme");
+    expect(showWaitingFor).toHaveBeenCalledExactlyOnceWith({ kind: "wait-external", handle: "acme" }, "edited-1");
     expect(transcript.at(-1)?.mentionState).toEqual({ "id-acme": "pending" });
   });
 

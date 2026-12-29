@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getAssistantThread = vi.fn();
+const listChats = vi.fn();
 const visible = vi.fn();
 /** Whether this person may use the chat that is asked about, its site included. */
 const mayUse = vi.fn();
@@ -41,7 +42,7 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   getAssistantThreadByTeamId: vi.fn(),
   setAssistantThreadPauseParticipant: vi.fn(),
   listPausedParticipants: (id: string) => (id === "th-1" ? storedPause : []),
-  listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
+  listAssistantThreadSummariesForOwnerInOrg: (...asked: unknown[]) => listChats(...asked),
   reconstructThreadPayload: vi.fn(),
   classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
 }));
@@ -56,7 +57,7 @@ vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   }),
 }));
 
-import { resolveMessageRouting } from "../../../packages/chat/src/actions";
+import { fetchChatThreads, resolveMessageRouting } from "../../../packages/chat/src/actions";
 
 const OWN = { assistantUserId: "id-own", handle: "acme", packageName: "@acme/own-assistant" };
 const OTHER = { assistantUserId: "id-other", handle: "other", packageName: "@acme/other-assistant" };
@@ -189,4 +190,13 @@ describe("a chat that this person may not read", () => {
       expect(await resolveMessageRouting("hi", "th-1", undefined, undefined, home)).toEqual(absent);
     }
   });
+});
+
+it("the list of chats is that of the signed-in person, and names the assistant of each", async () => {
+  // red-first-expect: to deeply equal
+  const chat = { id: "th-1", title: "One", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", ...asserted(OWN) };
+  listChats.mockReturnValue([chat]);
+  const call = fetchChatThreads as (...given: unknown[]) => Promise<unknown>;
+  expect(await call("user-2")).toEqual([chat]);
+  expect(listChats.mock.calls).toEqual([["org-1", "user-1"]]);
 });

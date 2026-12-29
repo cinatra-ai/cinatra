@@ -287,6 +287,80 @@ describe("a message without a name while somebody is paused", () => {
   });
 });
 
+describe("the wait for the outside assistant of the chat", () => {
+  const answer = (from: string) => ({ id: `new-${from}`, role: "assistant", content: `This is ${from}`, authorUserId: `id-${from}` });
+
+  it.each([
+    ["another one answers and it stays silent", ["other"], 1],
+    ["it answers first and another one after it", ["acme", "other"], 0],
+  ] as const)("ends only with an answer of that assistant: %s", async (_what, answers, turns) => {
+    tagged = ["id-acme", "id-other"];
+    realDecision(ACME, "webhook");
+    const stored: unknown[] = [
+      { id: "u1", role: "user", content: "before", mentions: [mention("acme"), mention("other")] },
+      // An older answer of the same assistant does not count.
+      { id: "a1", role: "assistant", content: "older", authorUserId: "id-acme" },
+    ];
+    // Before the page is there, so that its regular read runs on this clock too.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const view = await mount(THREAD, stored);
+    await send(view, "what is new?");
+    const saved = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)));
+    stored.push(saved.at(-1).messages.at(-1), ...answers.map(answer));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(view.queryByText("This is other")).not.toBeNull();
+    expect(view.queryByText("Waiting for @acme...") !== null).toBe(turns === 1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS);
+    });
+    expect(view.queryByText("Waiting for @acme...")).toBeNull();
+    expect(drives.map((d) => d.assistant)).toEqual(Array(turns).fill("cinatra"));
+  });
+});
+
+describe("the check of the stream before the first turn", () => {
+  /** Sends a message; the check answers only when the returned function is called. */
+  async function sendDuringTheCheck() {
+    const checked = Promise.withResolvers<boolean>();
+    const { ensureAssistantChatWireNegotiated } = await import("../ag-ui-chat-client");
+    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
+    vi.mocked(ensureAssistantChatWireNegotiated).mockReturnValueOnce(checked.promise);
+    await send(view, "what is new?");
+    expect(drives).toHaveLength(0);
+    return { view, answer: () => act(async () => { checked.resolve(true); await new Promise((r) => setTimeout(r, 50)); }) };
+  }
+
+  it("starts the turn when the conversation is still open", async () => {
+    const { answer } = await sendDuringTheCheck();
+    await answer();
+    expect(drives).toHaveLength(1);
+  });
+
+  it("starts no turn when another conversation is open by then", async () => {
+    // red-first-expect: to have a length of
+    const { view, answer } = await sendDuringTheCheck();
+    view.unmount();
+    await mount("thr-other");
+    await answer();
+    expect(drives).toHaveLength(0);
+  });
+
+  it("starts no turn for a message that was edited away by then", async () => {
+    const { view, answer } = await sendDuringTheCheck();
+    // The edit stays in the air, so only its removal of the message counts here.
+    resolveMessageRouting.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(view.getAllByTitle("Edit message").at(-1)!);
+    const draft = await waitFor(() => view.container.querySelector("textarea") ?? Promise.reject(new Error("no field")));
+    fireEvent.change(draft, { target: { value: "what is new today?" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    await answer();
+    expect(drives).toHaveLength(0);
+  });
+});
+
 describe("the page goes on by itself after a form was saved", () => {
   async function saveForm() {
     const view = await mount(THREAD, [

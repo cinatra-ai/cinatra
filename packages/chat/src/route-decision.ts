@@ -158,6 +158,7 @@ function routeToOwnAssistant(
       shouldCallLlm: false,
       activeHandle: own.handle,
       externalMentions: [mention, ...others],
+      awaitedAssistantUserId: own.assistantUserId,
       hostMayStepIn: !cinatraPaused,
     };
   }

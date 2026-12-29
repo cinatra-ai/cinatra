@@ -75,6 +75,7 @@ import {
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  isWaitOver,
   turnSelector,
 } from "./chat-routing";
 import { useConversationOnPage } from "./conversation-on-page";
@@ -294,6 +295,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
+  const waitRef = useRef<{ messageId: string; answerFrom?: string } | null>(null);
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
   const titleUserEditedRef = useRef(false);
   const hasMessages = messages.length > 0;
@@ -506,12 +508,11 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     };
   }, [activeThreadId, hasActiveStream, startThreadNameRead, setMessages, takeLoad]);
 
-  // Clear the pending-external-reply state as soon as an assistant message arrives
-  // (either from the external assistant via polling, or from the @cinatra fallback).
+  // Clear the pending-external-reply state as soon as the answer that is waited for
+  // arrives (./chat-routing, `isWaitOver`).
   useEffect(() => {
-    if (!pendingExternalHandle) return;
-    const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "assistant") {
+    if (!pendingExternalHandle || !waitRef.current) return;
+    if (isWaitOver(messages, waitRef.current)) {
       setPendingExternalHandle(null);
       if (externalReplyTimerRef.current) {
         clearTimeout(externalReplyTimerRef.current);
@@ -689,7 +690,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       console.error("[chat] turn dispatched with no active thread — dropped");
       return;
     }
-    if (!(await ensureAssistantChatWireNegotiated())) {
+    const negotiated = await ensureAssistantChatWireNegotiated();
+    // The reader may have left the conversation, or edited the message, meanwhile.
+    if (!isOpen(threadId) || isEditedAway(anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? "")) return;
+    if (!negotiated) {
       // Fail-closed per S1 CONTRACT.md §5 — surface the failure, never blank.
       const assistantId = generateId();
       setMessages(threadId, (prev) => [...prev, {
@@ -803,8 +807,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   }
 
   /** The sign that an outside assistant is waited for: until an answer arrives, or for the time after which `onSilence` runs. */
-  function showWaitingFor(handle: string, onSilence?: () => void) {
-    setPendingExternalHandle(handle);
+  function showWaitingFor(plan: { handle: string; answerFrom?: string }, messageId: string, onSilence?: () => void) {
+    waitRef.current = { messageId, answerFrom: plan.answerFrom };
+    setPendingExternalHandle(plan.handle);
     if (externalReplyTimerRef.current) clearTimeout(externalReplyTimerRef.current);
     externalReplyTimerRef.current = window.setTimeout(() => { externalReplyTimerRef.current = null; onSilence?.(); setPendingExternalHandle(null); }, EXTERNAL_TAKEOVER_MS);
   }
@@ -1000,7 +1005,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     if (plan.kind === "wait-external") {
       // Only external assistants are active — show waiting indicator.
-      showWaitingFor(plan.handle, () => {
+      showWaitingFor(plan, userMessage.id, () => {
         // Cinatra takeover — the stream starts FIRST, so that its abort controller is there
         // in the render that clears pendingExternalHandle (no gap before "thinking").
         if (!isGone() && routing.hostMayStepIn !== false) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);

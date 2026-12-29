@@ -10,7 +10,7 @@ import {
 import { classifyMentions, type AudienceScopedAssistantResolver } from "../classify-mentions";
 import {
   attachRoutingMentionsToMessage,
-  resolveDispatchPlan,
+  isWaitOver, resolveDispatchPlan,
   turnSelector,
 } from "../chat-routing";
 import type { AssistantDeliveryKind } from "../dispatch-planner";
@@ -78,7 +78,7 @@ describe("a message that names no assistant, in the chat of another assistant", 
   it("goes to an assistant that answers through an outside service as a pending message", async () => {
     const r = await route("what is new?", { delivery: { "id-own": "webhook" } });
     expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-own"]);
-    expect(resolveDispatchPlan(r, r.activeHandle)).toEqual({ kind: "wait-external", handle: "acme" });
+    expect(resolveDispatchPlan(r, r.activeHandle)).toEqual({ kind: "wait-external", handle: "acme", answerFrom: "id-own" });
   });
 
   it("has Cinatra answer where the chat has no assistant of its own", async () => {
@@ -149,7 +149,27 @@ describe("other assistants take part in the chat", () => {
     const r = await route("what is new?", { delivery: { "id-own": "webhook", "id-second": "webhook" }, broadcastContext: participants(["id-own", "id-second"]) });
     expect(r.externalMentions?.map((m) => m.assistantUserId)).toEqual(["id-own", "id-second"]);
     expect(r.hostMayStepIn).toBe(true);
-    expect(resolveDispatchPlan(r, r.activeHandle)).toEqual({ kind: "wait-external", handle: "acme" });
+    expect(resolveDispatchPlan(r, r.activeHandle)).toEqual({ kind: "wait-external", handle: "acme", answerFrom: "id-own" });
+  });
+
+  it("the wait is over when that assistant answered below the message, whoever else did", () => {
+    const by = (id: string, authorUserId: string): UiMessage => ({ id, role: "assistant", content: "x", authorUserId });
+    const message: UiMessage = { id: "u1", role: "user", content: "what is new?" };
+    const wait = { messageId: "u1", answerFrom: "id-own" };
+    const own = by("a1", "id-own"), second = by("a2", "id-second");
+    expect(isWaitOver([own, message], wait)).toBe(false);
+    expect(isWaitOver([own, message, second], wait)).toBe(false);
+    expect(isWaitOver([message, own], wait)).toBe(true);
+    expect(isWaitOver([message, own, second], wait)).toBe(true);
+    expect(isWaitOver([message, own, { ...message, id: "u2" }], wait)).toBe(true);
+    // The page shows another conversation, or the message was edited away.
+    expect(isWaitOver([second], wait)).toBe(true);
+  });
+
+  it("the wait for an assistant that a message names is over with the next answer", () => {
+    const message: UiMessage = { id: "u1", role: "user", content: "@acme hi" };
+    expect(isWaitOver([message], { messageId: "u1" })).toBe(false);
+    expect(isWaitOver([message, { id: "a1", role: "assistant", content: "x" }], { messageId: "u1" })).toBe(true);
   });
 
   it("the message carries all of them, and only the outside ones are waited for", async () => {

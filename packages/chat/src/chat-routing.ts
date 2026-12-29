@@ -134,15 +134,29 @@ export type MessageRoutingResult = {
    *  that names nobody: whether Cinatra may go on in its place, where that service is not
    *  told (`./continue-turn`) or stays silent. False while Cinatra is paused. */
   hostMayStepIn?: boolean;
+  /** Set together with `hostMayStepIn`: the assistant of the chat, whose answer is waited
+   *  for. An answer of another participant does not end the wait. */
+  awaitedAssistantUserId?: string;
 };
 
 export type DispatchPlan =
   /** Broadcast fired to external assistants but Cinatra is paused — nothing more to do locally. */
   | { kind: "none" }
   /** Only external assistants are active — show the waiting indicator and arm the takeover timer. */
-  | { kind: "wait-external"; handle: string }
+  | { kind: "wait-external"; handle: string; answerFrom?: string }
   /** Dispatch the Cinatra/built-in stream. */
   | { kind: "stream"; endpoint: string; authorUserId?: string };
+
+/**
+ * Whether the wait for an outside assistant is over. With `answerFrom`: when that one has
+ * answered below the message, whoever else answered there, or when the page does not show
+ * the message any more. Without: when the last message is an answer.
+ */
+export function isWaitOver(messages: readonly UiMessage[], wait: { messageId: string; answerFrom?: string }): boolean {
+  if (!wait.answerFrom) return messages[messages.length - 1]?.role === "assistant";
+  const at = messages.findIndex((m) => m.id === wait.messageId);
+  return at < 0 || messages.slice(at + 1).some((m) => m.role === "assistant" && m.authorUserId === wait.answerFrom);
+}
 
 /**
  * Derive the dispatch plan from a routing result. `nextActiveHandle` is the
@@ -161,6 +175,7 @@ export function resolveDispatchPlan(
     return {
       kind: "wait-external",
       handle: nextActiveHandle ?? routing.activeHandle ?? "the assistant",
+      ...(routing.awaitedAssistantUserId ? { answerFrom: routing.awaitedAssistantUserId } : {}),
     };
   }
   if (routing.shouldCallLlm) {

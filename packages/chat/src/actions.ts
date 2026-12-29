@@ -72,9 +72,8 @@ type Thread = {
 
 export type TeamSummary = { id: string; name: string; orgName: string };
 
-export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]> {
+export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   const session = await requireAuthSession();
-  const effectiveUserId = userId ?? session.user.id;
   const activeOrgId =
     (session.session as { activeOrganizationId?: string | null } | undefined)
       ?.activeOrganizationId ?? null;
@@ -88,7 +87,7 @@ export async function fetchChatThreads(userId?: string): Promise<ThreadSummary[]
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, effectiveUserId).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
