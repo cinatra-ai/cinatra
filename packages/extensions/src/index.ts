@@ -971,6 +971,14 @@ async function syncCanonicalManifestInstall(
     assertNoWorkspaceSupersession(packageName, all, rowAnchor);
   }
 
+  // A VERSION INSTALLED BESIDE (cinatra#7308): refused here, on the very rows
+  // the steps below act on, so a failed earlier read cannot skip it.
+  if ((op === "update" || replaceInstalledRowId) && ref.version) {
+    const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
+    const replaced = all.find((r) => r.id === replaceInstalledRowId);
+    assertNoVersionInstalledBeside(packageName, ref.version, all, replaced ?? rowAnchor);
+  }
+
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
       "./lifecycle-primitive"
@@ -1833,21 +1841,6 @@ class ExtensionRegistryImpl {
           options.expectedInstalledVersion,
           liveVersion,
         );
-      }
-    }
-
-    // 0.8 A VERSION INSTALLED BESIDE (cinatra#7308). The row this update
-    //    rewrites is the anchor's, not always the actor's own, so the check
-    //    runs here, after the anchor and before the first mutation.
-    if ((op === "update" || options?.replaceInstalledRowId) && ref.version) {
-      const rows = updateTarget
-        ? updateTarget.rows
-        : await (await import("./canonical-store")).readInstalledExtensionsByPackageName(ref.packageName);
-      // A failed read is left to the ensure step below, which decides per kind.
-      if (rows) {
-        const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
-        const replaced = rows.find((r) => r.id === options?.replaceInstalledRowId);
-        assertNoVersionInstalledBeside(ref.packageName, ref.version, rows, replaced ?? rowAnchor);
       }
     }
 

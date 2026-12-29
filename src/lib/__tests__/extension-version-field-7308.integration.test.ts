@@ -9,6 +9,22 @@ vi.mock("@cinatra-ai/agents", () => ({
   withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
 }));
 
+// The real store, except that a test can let the next reads of a package fail.
+const failing = vi.hoisted(() => ({ reads: 0 }));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>();
+  return {
+    ...real,
+    readInstalledExtensionsByPackageName: async (packageName: string) => {
+      if (failing.reads > 0) {
+        failing.reads -= 1;
+        throw new Error("the database did not answer");
+      }
+      return real.readInstalledExtensionsByPackageName(packageName);
+    },
+  };
+});
+
 const TEST_SCHEMA = "cinatra_test_version_field_7308";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -103,6 +119,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  failing.reads = 0;
   if (!HAS_DB) return;
   // Per-test cleanup THROUGH THE PRIMITIVE — never a raw write against
   // installed_extension (the canonical-gate drift guard confines those to the
@@ -269,6 +286,22 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
       expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
     },
   );
+
+  it.each(KINDS)("a read that fails once does not let that update through (%s)", async (kind) => {
+    const id = await installAt("1.0.0", kind);
+    await installBeside(id, "3.0.0");
+    const stored: string[] = [];
+    const handled = vi.fn(async () => {});
+    const { extensionRegistry } = await wireDispatcher(kind, stored, handled);
+    failing.reads = 1;
+    await expect(
+      extensionRegistry.update(kind, refTo("3.0.0"), ORG_ADMIN),
+    ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
+    expect(failing.reads).toBe(0);
+    expect(stored).toEqual([]);
+    expect(handled).not.toHaveBeenCalled();
+    expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
+  });
 
   it("a version installed beside another organization's row does not stop this one's update", async () => {
     const own = await installAt("1.0.0", "agent");
