@@ -971,6 +971,15 @@ async function syncCanonicalManifestInstall(
     assertNoWorkspaceSupersession(packageName, all, rowAnchor);
   }
 
+  // A VERSION INSTALLED BESIDE (cinatra#7308): refused here, on the very rows
+  // the steps below act on, so a failed earlier read cannot skip it. An install
+  // counts too: it can run the pipeline on a default row that is already there.
+  if (ref.version) {
+    const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
+    const replaced = all.find((r) => r.id === replaceInstalledRowId);
+    assertNoVersionInstalledBeside(packageName, ref.version, all, replaced ?? rowAnchor);
+  }
+
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
       "./lifecycle-primitive"
@@ -989,7 +998,7 @@ async function syncCanonicalManifestInstall(
     // re-activation below would flip a stranger's row, and
     // `existing.find(live)` would hand the update pipeline whichever row came
     // first.
-    const existing = all.filter((r) => {
+    let existing = all.filter((r) => {
       if ((r.organizationId ?? null) !== orgId) return false;
       // An ORGANIZATION scope carries exactly one tier (the org identity index
       // keys on the organization), so the org filter alone IS the identity
@@ -1008,6 +1017,11 @@ async function syncCanonicalManifestInstall(
         throw new Error("the installation to be replaced is no longer there");
       }
       return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
+    }
+    // An update writes the DEFAULT row. A version installed beside it stays as it
+    // is, and a failed update never goes back to that one (cinatra#7308).
+    if (op === "update" && existing.some((r) => r.isDefault !== false)) {
+      existing = existing.filter((r) => r.isDefault !== false);
     }
     if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition

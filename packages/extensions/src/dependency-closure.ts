@@ -19,6 +19,7 @@ import type {
   InstalledExtension,
   ResolvedDependencyEdge,
 } from "./canonical-types";
+import { platformizeOwnerId } from "./canonical-types";
 
 /**
  * The set of statuses that count as "present" for closure purposes.
@@ -461,7 +462,7 @@ export function findBrokenClosures(
 
 export class DependencyClosureError extends Error {
   constructor(
-    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "RANGE_VIOLATION",
+    public readonly code: "REQUIRED_MISSING" | "ARCHIVE_BREAKS_CLOSURE" | "UPDATE_BREAKS_DEPENDENTS" | "VERSION_INSTALLED_BESIDE" | "RANGE_VIOLATION",
     message: string,
     public readonly dependents: string[],
   ) {
@@ -490,6 +491,36 @@ export class ClosureCheckUnavailableError extends Error {
     );
     this.name = "ClosureCheckUnavailableError";
   }
+}
+
+/**
+ * A version installed beside the default one has its own row, so the default row
+ * of the same owner cannot take that version too (cinatra#7308). `written` names
+ * the owner and scope of the row an update or install rewrites, which is not
+ * always the caller's own; its owner id is compared as the store writes it.
+ * PURE over the snapshot: wire it BEFORE any durable mutation.
+ */
+export function assertNoVersionInstalledBeside(
+  packageName: string,
+  newVersion: string,
+  allRows: InstalledExtension[],
+  written: { organizationId: string | null; ownerLevel: string; ownerId: string | null },
+): void {
+  const ownerId = platformizeOwnerId(written.ownerLevel, written.ownerId);
+  const ofOwner = allRows.filter(
+    (r) =>
+      r.packageName === packageName &&
+      (r.organizationId ?? null) === (written.organizationId ?? null) &&
+      r.ownerLevel === written.ownerLevel &&
+      platformizeOwnerId(r.ownerLevel, r.ownerId) === ownerId,
+  );
+  if (!ofOwner.some((r) => r.isDefault !== false)) return;
+  if (!ofOwner.some((r) => r.isDefault === false && r.version === newVersion)) return;
+  throw new DependencyClosureError(
+    "VERSION_INSTALLED_BESIDE",
+    `Cannot change the installed ${packageName} to ${newVersion} — ${newVersion} is already installed beside it.`,
+    [],
+  );
 }
 
 /**

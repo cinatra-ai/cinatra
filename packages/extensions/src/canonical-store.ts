@@ -26,7 +26,7 @@ import type {
   ResolvedDependencyEdge,
   VersionConstraint,
 } from "./canonical-types";
-import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
+import { PLATFORM_OWNER_SENTINEL, findReanchorConflict, platformizeOwnerId } from "./canonical-types";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -247,10 +247,6 @@ export type CanonicalIdentity = {
   ownerId: string | null;
   packageName: string;
 };
-
-function platformizeOwnerId(ownerLevel: ExtensionOwnerLevel, ownerId: string | null): string {
-  return ownerLevel === "platform" ? PLATFORM_OWNER_SENTINEL : (ownerId ?? PLATFORM_OWNER_SENTINEL);
-}
 
 // The drizzle handle both the module-level db and a transaction expose.
 type CanonicalDbLike = Pick<CanonicalDb, "select" | "insert" | "update" | "delete">;
@@ -634,11 +630,15 @@ export async function _internalUpdateInstalledExtensionSource(
   source: ExtensionSource,
   version?: string,
 ): Promise<InstalledExtension> {
+  // The `version` field names the version the source names (cinatra#7308). A
+  // source that names none (a checkout, an upload) takes the caller's.
+  const named = (source as { version?: unknown }).version;
+  const next = typeof named === "string" && named.length > 0 ? named : version;
   const db = await getDb();
   return db.transaction(async (tx) => {
     const result = await tx
       .update(installedExtensionTable)
-      .set({ source: source as unknown, ...(version ? { version } : {}), updatedAt: new Date() })
+      .set({ source: source as unknown, ...(next ? { version: next } : {}), updatedAt: new Date() })
       .where(eq(installedExtensionTable.id, id))
       .returning();
     if (!result[0]) throw new Error(`installed_extension ${id} not found for source update`);
