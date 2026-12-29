@@ -8,6 +8,9 @@
 // requests, the connector whose manifest owns the key, and whether that
 // connector registers a handler. What such a key's row has to hold is written
 // here, in SHARED_BINDING; the test fails when its keys differ from those.
+// In the run with only the required extensions on disk, the keys of the
+// connectors that are there are judged; everywhere else a missing one fails the
+// test, or skips it where the extensions are not required.
 // Not checked here: whether a personal save reaches its owner's handler, the
 // other fields of the row, the service's records of other keys, keys saved
 // without this request, webhooks and the hooks that run after a save.
@@ -20,6 +23,7 @@ import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
@@ -56,9 +60,11 @@ type Save = {
 };
 
 const root = join(__dirname, "../../..");
-const packs: Array<{ name: string; sha: string }> = pinnedPacks(root);
-const missing = pinnedExtensionsNotOnDisk(root, packs.map((pack) => pack.name));
-const incomplete = missing.length > 0;
+const pinned: Array<{ name: string; sha: string }> = pinnedPacks(root);
+const missing = pinnedExtensionsNotOnDisk(root, pinned.map((pack) => pack.name));
+const requiredOnly = requiredOnlyTree();
+const incomplete = missing.length > 0 && !requiredOnly;
+const packs = pinned.filter((pack) => !missing.includes(pack.name));
 const connectionId = "saved-connection";
 /** The row in which the connection service keeps its records. It is the only row written without a handler. */
 const SERVICE_ROW = "nango_connections";
@@ -150,7 +156,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   beforeAll(async () => {
-    expect(missing, "Missing pinned extensions").toEqual([]);
+    if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
     let siteStatus = 200;
     vi.stubGlobal("fetch", async () =>
       Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }, { status: siteStatus }));
@@ -271,17 +277,21 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   const label = (save: Save) => `${save.key} ${save.scope}`;
-  const accepted = () => saves.filter((save) => saveKeys.includes(save.key));
+  /** A key without an owner is a finding, but with only the required extensions on disk its connector is not there. */
+  const ownerHere = (save: Save) => !requiredOnly || save.owners.length > 0;
+  const accepted = () => saves.filter((save) => saveKeys.includes(save.key) && ownerHere(save));
   const ownerHandles = (save: Save) => save.owners.some((owner) => registered.has(owner));
   const shared = () => accepted().filter((save) => ownerHandles(save) && save.scope === "app");
+  /** The keys whose shared save a handler is to take. */
+  const bound = () => Object.keys(SHARED_BINDING).filter((key) => !requiredOnly || saves.some((save) => save.key === key && ownerHere(save))).sort();
   const each = (list: Save[]) => list.flatMap((save) =>
     save.attempts.map((attempt, index) => ({ save, attempt, name: `${label(save)}, attempt ${index + 1}` })));
 
   it("finds one owner for every connect-flow key, and takes a save for every key a connection can be started for", () => {
-    for (const save of saves) expect.soft(save.owners, label(save)).toHaveLength(1);
+    for (const save of saves.filter(ownerHere)) expect.soft(save.owners, label(save)).toHaveLength(1);
     expect(sessionKeys.length).toBeGreaterThan(0);
     expect(saveKeys).toEqual(expect.arrayContaining(sessionKeys));
-    expect(accepted().map((save) => save.key)).toEqual(expect.arrayContaining(sessionKeys));
+    expect(saves.map((save) => save.key)).toEqual(expect.arrayContaining(sessionKeys));
   });
 
   it("answers every request with a status that agrees with its body", () => {
@@ -322,7 +332,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("has the owner's handler take a shared save, once and alone, in the requested scope", () => {
-    expect(shared().length).toBeGreaterThan(0);
+    expect(shared().map((save) => save.key).sort()).toEqual(bound());
     for (const { save, attempt, name } of each(accepted().filter(ownerHandles))) {
       const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
       if (!succeeded(attempt)) expect.soft(took, name).toEqual([]);
@@ -334,7 +344,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("changes no connector's row but the key's own, only on the successful request of a shared save, from the one call that takes it, and adds the connection there", () => {
-    expect(shared().map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
+    expect(shared().map((save) => save.key).sort()).toEqual(bound());
     for (const { save, attempt, name } of each(accepted())) {
       const outside = attempt.changes.filter(({ by }) => !by).map(({ change }) => change);
       expect.soft(outside.filter((change) => change !== `write ${SERVICE_ROW}`), name).toEqual([]);
@@ -362,10 +372,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("evicts the site's cached verdict after the row of a shared WordPress save is written", () => {
-    const save = saves.find((s) => s.key === "wordpress" && s.scope === "app");
-    const log = save?.attempts.at(-1)?.log ?? [];
-    expect(log).toContain("write wordpress");
-    expect(log.lastIndexOf(`evict ${siteUrl}`)).toBeGreaterThan(log.lastIndexOf("write wordpress"));
-    expect(save?.attempts.at(-1)?.verdict).toBe(FRESH);
+    const saved = shared().filter((save) => save.key === "wordpress");
+    expect(saved).toHaveLength(bound().includes("wordpress") ? 1 : 0);
+    for (const { attempts } of saved) {
+      const { log, verdict } = attempts.at(-1)!;
+      expect(log).toContain("write wordpress");
+      expect(log.lastIndexOf(`evict ${siteUrl}`)).toBeGreaterThan(log.lastIndexOf("write wordpress"));
+      expect(verdict).toBe(FRESH);
+    }
   });
 });
