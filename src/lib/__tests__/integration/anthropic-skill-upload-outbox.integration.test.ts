@@ -1226,6 +1226,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     ["another person's", { ownerUserId: "other-owner", scope: "other-owner" }],
     ["another agent's", { agentId: "other-agent" }],
     ["in another package", { packageId: "custom:notes", packageName: "Notes", packageSlug: "notes" }],
+    ["renamed", { name: "Renamed by its owner" }],
+    ["described anew", { description: "Written by its owner" }],
+    ["shared", { level: "team", scope: "group" }],
     ["gone", null],
   ])("outside a run a save leaves a skill that is %s by the time of the write", async (word, patch) => {
     const { id } = await draft("Replaced draft " + word);

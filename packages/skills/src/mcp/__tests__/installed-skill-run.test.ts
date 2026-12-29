@@ -5,6 +5,8 @@
  * red-first-expect: the save must keep the owner and the agent
  */
 import { beforeEach, expect, it, vi } from "vitest";
+import { AuthzError } from "@/lib/authz";
+import { buildSkillResourceRef, requireResourceAccess } from "@cinatra-ai/agents/auth-policy";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { createSkillsPrimitiveHandlers } from "../handlers";
 
@@ -79,10 +81,22 @@ it("a call without a run keeps the owner and the agent, and checks them at the w
   const { guardWrite } = save.mock.calls[0]![0] as unknown as { guardWrite: (catalog: unknown) => Promise<unknown> };
   const catalog = (skill?: object) => ({ skillPackages: [], skills: skill ? [skill] : [] });
   expect(await guardWrite(catalog(draft))).toEqual([]);
-  for (const now of [undefined, { ...draft, ownerUserId: "other" }, { ...draft, agentId: "other" }, { ...draft, packageId: "other" }]) {
+  for (const now of [undefined, { ...draft, ownerUserId: "other" }, { ...draft, agentId: "other" }, { ...draft, packageId: "other" },
+    { ...draft, name: "other" }, { ...draft, description: "other" }, { ...draft, level: "personal" }]) {
     await expect(guardWrite(catalog(now))).rejects.toThrow("private skill changed");
   }
   expect(save.mock.calls[0]?.[0], "the save must keep the owner and the agent").toMatchObject({ ownerUserId: "owner", agentId: "agent" });
+});
+
+it("a call without a run checks the permission again at the write", async () => {
+  const now = { ...draft, accessPolicy: { runListVisibility: ["owner"] } };
+  save.mockImplementationOnce(async (input) => {
+    vi.mocked(requireResourceAccess).mockImplementationOnce(() => { throw new AuthzError({ statusCode: 403, reason: "forbidden" }); });
+    await (input as unknown as { guardWrite: (catalog: unknown) => Promise<unknown> }).guardWrite({ skillPackages: [], skills: [now] });
+    return input;
+  });
+  expect(await call({})).toEqual({ error: "Access denied. You do not have permission to update this skill." });
+  expect(buildSkillResourceRef).toHaveBeenLastCalledWith(expect.objectContaining({ id: "draft", ownerUserId: "owner" }));
 });
 
 it("refuses a run for a personal skill without an owner", async () => {

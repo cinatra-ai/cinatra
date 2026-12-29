@@ -1055,10 +1055,10 @@ export function createSkillsPrimitiveHandlers() {
         write = { ...input, type: "personal", prefillText: undefined, guardWrite: async (catalog) =>
           buildPrivateSkillUnchangedGuard(postgresSchema, { ...existing, ownerUserId, agentId: existing.agentId ?? "" }, catalog) };
       } else {
-        // The write names the owner and the agent, so the skill still has to be theirs.
+        // The write names all of these as they were read, so the skill still has to have them.
         write = { ...input, guardWrite: async (catalog) => {
           const current = catalog.skills.find((skill) => skill.id === existing.id);
-          if (!current || (["ownerUserId", "agentId", "packageId"] as const).some((key) => current[key] !== existing[key])) {
+          if (!current || (["ownerUserId", "agentId", "packageId", "level", "name", "description"] as const).some((key) => current[key] !== existing[key])) {
             throw new Error(PRIVATE_SKILL_CHANGED);
           }
           requireManage(current, catalog.skillPackages);
