@@ -54,9 +54,10 @@ import { CrumbContributions } from "@/components/crumb-contributions";
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
 import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
+// The display names are ones that no formatting of a slug can give.
 const actor: ActorContext = { principalType: "HumanUser", principalId: "reader", authSource: "ui", policyVersion: "v2" };
-const catalog = { packageId: "@example/mailbox-connector", vendor: "example", slug: "mailbox-connector", displayName: "Mailbox", setupSubroute: "setup" };
-const runtime = { packageName: "@example/booking-slots-connector", vendor: "example", slug: "booking-slots-connector", displayName: "Booking Slots" };
+const catalog = { packageId: "@example/mailbox-connector", vendor: "example", slug: "mailbox-connector", displayName: "Postroom & Co.", setupSubroute: "setup" };
+const runtime = { packageName: "@example/booking-slots-connector", vendor: "example", slug: "booking-slots-connector", displayName: "Desk Diary (Northwind)" };
 const paramsFor = (entry = catalog, overrides: Partial<{ vendor: string; slug: string; subroute: string }> = {}) => ({ vendor: entry.vendor, slug: entry.slug, subroute: "setup", ...overrides });
 const rootLayout = readFileSync(join(process.cwd(), "src/app/layout.tsx"), "utf8");
 const rootTemplate = rootLayout.match(/template:\s*"([^"]+)"/)![1];
@@ -84,7 +85,7 @@ beforeEach(() => {
 
 describe("connector metadata and page share an authorized identity", () => {
   it("uses the root template once for a catalog connector", async () => {
-    expect(await titleFor(paramsFor())).toBe("Mailbox | Cinatra");
+    expect(await titleFor(paramsFor())).toBe("Postroom & Co. | Cinatra");
     expect(ports.policy).toHaveBeenCalledWith(catalog.packageId, actor, "read");
     expect(ports.card).not.toHaveBeenCalled();
   });
@@ -92,7 +93,7 @@ describe("connector metadata and page share an authorized identity", () => {
     ports.catalog.mockReturnValue(undefined);
     ports.card.mockResolvedValue(runtime);
     const params = { vendor: runtime.vendor, slug: runtime.slug, subroute: "setup" };
-    expect(await titleFor(params)).toBe("Booking Slots | Cinatra");
+    expect(await titleFor(params)).toBe("Desk Diary (Northwind) | Cinatra");
     const page = await Page({ params: Promise.resolve(params) });
     expect(publishedEntries(page)).toContainEqual({ prefix: `/connectors/${params.vendor}/${params.slug}/setup`, label: runtime.displayName });
     expect(ports.card).toHaveBeenCalledWith(runtime.packageName, actor);
@@ -100,8 +101,8 @@ describe("connector metadata and page share an authorized identity", () => {
   });
   it("publishes the catalog name for the connector and its own four-segment route", async () => {
     const page = await Page({ params: Promise.resolve(paramsFor()) });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector", label: "Mailbox" });
-    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector/setup", label: "Mailbox" });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector", label: "Postroom & Co." });
+    expect(publishedEntries(page)).toContainEqual({ prefix: "/connectors/example/mailbox-connector/setup", label: "Postroom & Co." });
   });
   it.each([
     ["wrong vendor", { vendor: "someone-else" }],

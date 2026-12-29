@@ -48,6 +48,7 @@ import {
   artifactRevisionLabel,
 } from "../artifact-detail-header";
 import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
+import { DASHBOARD_ARTIFACT_OBJECT_TYPE } from "@/lib/dashboards/dashboard-artifact-surface";
 
 const NOW = new Date("2026-09-02T18:00:00.000Z");
 
@@ -273,9 +274,11 @@ describe("the page draws the model, and nothing of the old header survives", () 
     expect(modelAt).toBeLessThan(source.indexOf("<PageHeader"));
     expect(source.indexOf("<PageHeader")).toBeGreaterThan(source.indexOf("resolveArtifactDisplayMount("));
     expect(source).not.toContain('title="Dashboard"');
+    expect(DASHBOARD_ARTIFACT_OBJECT_TYPE).toContain(":");
     for (const objectType of [
       "@example/picture-artifact:image",
-      "@example/chart-board-artifact:dashboard",
+      // The type the product itself takes for a dashboard row.
+      DASHBOARD_ARTIFACT_OBJECT_TYPE,
       "@fixture/notes:note",
     ]) {
       const extension = objectType.slice(0, objectType.indexOf(":"));
