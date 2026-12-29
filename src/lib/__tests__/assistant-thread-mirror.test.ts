@@ -294,7 +294,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     expect(del.text).toContain(`DELETE FROM "${SCHEMA}"."assistant_turns"`);
     expect(del.text).toContain(`id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'`);
     expect(del.text).toContain("NOT (id = ANY($2::text[]))");
-    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"]]);
+    // The third value is what the save names as removed: nothing here.
+    // red-first-expect: to deeply equal
+    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"], []]);
 
     // Constant parameter count regardless of history length: parallel arrays,
     // the durable content array as $6 and the faithful-order ordinal as $7.
@@ -329,7 +331,8 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()");
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = COALESCE((");
+    expect(ins.text).toContain(", EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {
       expect(text.toLowerCase()).not.toContain("payload");
@@ -343,7 +346,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       turns: [],
     });
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["t1", []]);
+    expect(queries[0].values).toEqual(["t1", [], []]);
   });
 
   // ── the supersede half (cinatra#2823 S9j), scoped onto an EXPLICIT

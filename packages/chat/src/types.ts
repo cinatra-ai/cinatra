@@ -22,6 +22,7 @@ export type ChatMessage = {
   thinking?: string;
   // Optional — newly added fields; absent in legacy rows
   authorUserId?: string;
+  answerTo?: string; // the id of the user message that an answer from outside answers
   mentions?: Mention[];
   mentionState?: Record<string, "pending" | "handled">; // key = assistantUserId
 };

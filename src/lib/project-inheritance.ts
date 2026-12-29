@@ -645,14 +645,21 @@ export function extractRemovedRunIdsFromThread(
  *      [delete, insert] pair it always was.
  *   1. DELETE mirror-namespace rows for messages no longer in the payload
  *      (edit/regenerate truncation). Scoped by `id LIKE 'legacy:%'` so a
- *      legacy write can NEVER delete a runtime-minted turn row.
+ *      legacy write can NEVER delete a runtime-minted turn row. THE ANSWER OF AN
+ *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
+ *      writing a reply, so a page's copy can lack it. It is known by its author, who is
+ *      marked on the message it answers, and stays while the save keeps that message. A
+ *      save that names it as removed removes it.
  *   2. Constant-parameter multi-row INSERT (parallel unnest arrays — no
  *      per-message parameters, so long histories cannot hit the parameter
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
  *      `content` jsonb (PR1 EXPAND). ON CONFLICT (id) DO UPDATE SET content so a
  *      re-written message (edit/regenerate reusing the same id) refreshes its
- *      durable content; the identity metadata (role/created_at/attribution) is
+ *      durable content — but a mark that says "handled" never goes back to
+ *      "pending", or the outside assistant would be asked again; the identity metadata (role/created_at/attribution) is
  *      immutable and left as first inserted.
+ *      The outside answers that the DELETE kept and the save does not contain get new
+ *      numbers with it: they stand behind the saved messages, in the order they had.
  * Returns [delete] / [delete, insert], with the supersede PREPENDED when — and
  * only when — the save carried an explicit truncation intent.
  */
@@ -703,8 +710,14 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
       text: `DELETE FROM "${schema}"."assistant_turns"
 WHERE thread_id = $1
   AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'
-  AND NOT (id = ANY($2::text[]))`,
-      values: [args.threadId, ids],
+  AND NOT (id = ANY($2::text[]))
+  AND (id = ANY($3::text[]) OR role <> 'assistant' OR assistant_user_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM "${schema}"."assistant_turns" AS asked
+    WHERE asked.thread_id = $1 AND asked.id = ANY($2::text[]) AND asked.run_id IS NULL
+      AND asked.role = 'user' AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
+      AND asked.content->'mentionState' ? "assistant_turns".assistant_user_id
+  ))`,
+      values: [args.threadId, ids, assertedRemovedIds],
     },
   ];
   if (args.turns.length > 0) {
@@ -713,7 +726,18 @@ WHERE thread_id = $1
 SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
-ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()`,
+UNION ALL
+SELECT id, thread_id, NULL, assistant_user_id, role, status, content,
+       cardinality($2::text[]) + row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1, created_at, updated_at
+FROM "${schema}"."assistant_turns"
+WHERE thread_id = $1 AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%' AND NOT (id = ANY($2::text[]))
+ON CONFLICT (id) DO UPDATE SET content = COALESCE((
+         SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
+           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
+           || jsonb_object_agg(mark.key, mark.value))
+         FROM jsonb_each(CASE
+           WHEN jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
+         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,
