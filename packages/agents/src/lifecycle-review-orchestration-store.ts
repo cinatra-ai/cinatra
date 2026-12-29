@@ -623,8 +623,8 @@ type ReuseResult = "linked" | "settled" | "absent" | "unpinned";
 /**
  * Link a produced event to the declared gate that already reviews its revision,
  * in the automatic road's own order: park (checkpointed) -> link -> mark. No
- * notification and no suggestions: the declared gate is not new, and its own
- * road already announced it.
+ * notification: the declared gate is not new, and its own road already
+ * announced it.
  *
  * cinatra#4245: the row this sweep read may be stale, so the link is decided under
  * the event's row lock, and the park, the link and the mark are written in the
@@ -958,19 +958,6 @@ export async function orchestrateProducedEvent(row: ProducedEventRow): Promise<O
     if (!emitted.idempotent && row.producerRunId) {
       await dispatchAutoGateOpen({ runId, reviewTaskId: plan.reviewTaskId });
     }
-    // cinatra#2570 (epic #2564 S6a) — the auditor's gate-bound SUGGESTION
-    // producer, now resolving the projector BY KIND (enabler 0.15 of
-    // `PLAN: Agents Lifecycle (C)`, cinatra#3028, closing cinatra#2950). This is
-    // the choke point the successor store was always missing: a gate has just
-    // frozen its targets, so there is exactly one set to propose against and
-    // exactly one row to bind to. Only on a genuinely NEW emit — a re-sweep must
-    // never re-derive a snapshot against a gate a reviewer may already be
-    // reading.
-    if (!emitted.idempotent) {
-      await produceSuggestionsForPinnedTargets(emitted.gateId, row.orgId, [
-        { artifactId: row.artifactId, representationRevisionId: row.representationRevisionId },
-      ]);
-    }
   } catch (err) {
     // A pin-conflict means a DIFFERENT gate already occupies (run, task) — an
     // invariant violation for a deterministic auto-task id. Leave the event
@@ -1036,58 +1023,6 @@ export interface ReviewOrchestrationSweepSummary {
    * pass. Each member opens its own gate, counted in `gatesCreated`. Zero when
    * every pending event is a single-artifact production. */
   batchesCoalesced: number;
-}
-
-/**
- * Run the kind-resolved suggestion producer over a gate's pinned targets
- * (enabler 0.15 of `PLAN: Agents Lifecycle (C)`, cinatra#3028).
- *
- * ONE helper, called from BOTH gate-creation paths, because the plan's sentence
- * is "on the single-artifact path and the batch path alike" and two call sites
- * with two shapes is how they drifted apart in the first place (cinatra#2950).
- *
- * The KIND is read here — the artifact's own object type — because that is the
- * only place both paths already hold the organization and the target set. A row
- * whose type cannot be read yields the empty kind, which resolves to no
- * projector and is recorded as such rather than guessed at.
- *
- * BEST-EFFORT BY CONSTRUCTION, exactly as before: dynamically imported so the
- * producer's graph stays off this module's static surface, every lane outcome is
- * a value, and the catch is the backstop — a suggestion is an aid to the
- * reviewer, never a condition of the gate existing.
- */
-async function produceSuggestionsForPinnedTargets(
-  gateId: string,
-  orgId: string,
-  targets: ReadonlyArray<{ artifactId: string; representationRevisionId: string }>,
-): Promise<void> {
-  if (targets.length === 0) return;
-  try {
-    const artifactIds = [...new Set(targets.map((t) => t.artifactId))];
-    const rows = await db
-      .select({ id: objectsRef.id, type: objectsRef.type })
-      .from(objectsRef)
-      .where(and(eq(objectsRef.orgId, orgId), inArray(objectsRef.id, artifactIds)));
-    const kindById = new Map(rows.map((r) => [r.id, String(r.type ?? "")]));
-
-    const { produceSuggestionsForGateTargets } = await import(
-      "./lifecycle-suggestion-producer-lane"
-    );
-    await produceSuggestionsForGateTargets({
-      gateId,
-      orgId,
-      targets: targets.map((t) => ({
-        target: {
-          artifactId: t.artifactId,
-          representationRevisionId: t.representationRevisionId,
-        },
-        kind: kindById.get(t.artifactId) ?? "",
-      })),
-    });
-  } catch {
-    // swallowed — a suggestion is an aid to the reviewer, never a condition of
-    // the gate existing.
-  }
 }
 
 function tallyOutcome(outcome: OrchestrateOutcome, summary: ReviewOrchestrationSweepSummary): void {
@@ -1618,12 +1553,10 @@ async function orchestrateProducedBatch(
     // partition is idempotent — never double-count).
     if (!gateIdempotent) summary.gatesCreated += 1;
 
-    // One notification and one suggestion snapshot per fresh individual gate.
-    // Same best-effort seams and ordering as the per-event path; a retry neither
-    // repeats those effects nor binds a sibling's suggestions to this review.
+    // One notification per fresh individual gate. Same best-effort seam and
+    // ordering as the per-event path; a retry does not repeat it.
     if (!gateIdempotent) {
       await dispatchAutoGateOpen({ runId, reviewTaskId });
-      await produceSuggestionsForPinnedTargets(gateId, orgId, partition);
     }
 
     // Phase 1: PARK every checkpointed member (idempotent on run,event,checkpoint)
