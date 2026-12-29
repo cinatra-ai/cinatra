@@ -24,11 +24,12 @@ import path from "node:path";
 import { createElement as h, type ReactElement } from "react";
 
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Sidebar, SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import {
   AlertDialog as SdkAlertDialog,
   AlertDialogContent as SdkAlertDialogContent,
@@ -40,7 +41,10 @@ import {
   DialogTitle as SdkDialogTitle,
 } from "../../../../packages/sdk-ui/src/ui/dialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const read = (rel: string) => readFileSync(path.join(process.cwd(), rel), "utf8");
 
@@ -53,12 +57,12 @@ function zIndexOf(snippet: string, label: string): number {
   return Number(bare[1]);
 }
 
-/** The classes of the drawn element with `data-slot="<slot>"`. */
-function slotClasses(open: ReactElement, slot: string): string {
+/** The drawn element with `data-slot="<slot>"`. */
+function drawnSlot(open: ReactElement, slot: string): Element {
   render(open);
   const drawn = document.querySelectorAll(`[data-slot="${slot}"]`);
   expect(drawn, slot).toHaveLength(1);
-  return drawn[0].className;
+  return drawn[0];
 }
 
 /** The layer of the fixed sidebar in the host stylesheet: every dialog lies above it. */
@@ -82,21 +86,21 @@ const POPOVER_Z = (() => {
 })();
 
 /**
- * The classes of a stock slot as the host stylesheet changes them: the layer
+ * The classes of a drawn slot as the host stylesheet changes them: the layer
  * rule replaces the stock layer, the header band rule starts the slot one
  * navbar down, and the sidebar edge rule starts it beside the sidebar. The
  * rules are outside the cascade layers, so they win against the stock
- * utilities.
+ * utilities. A rule counts only when its selector matches the drawn element.
  */
-function withHostRules(classes: string, slot: string): string {
+function withHostRules(drawn: Element, slot: string): string {
   const css = read("src/app/globals.css");
   const layer = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\] \\{\\s*z-index: (\\d+);\\s*\\}`));
-  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: calc\\(4rem \\+ var\\(--banner-height, 0px\\)\\);`));
-  let out = classes;
+  const band = css.match(new RegExp(`\\n(\\[data-slot="${slot}"\\]:where\\([^{]*\\)) \\{\\s*top: calc\\(4rem \\+ var\\(--banner-height, 0px\\)\\);`));
+  let out = drawn.className;
   if (layer) out = out.replace(/(^|\s)z-\S+/, `$1z-[${layer[1]}]`);
-  if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
+  if (band && drawn.matches(band[1])) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
   const beside = [...css.matchAll(/\n((?:\[data-slot="[a-z-]+"\],?\s)+)\{\s*left: var\(--app-sidebar-edge, 0px\);[^}]*\}/g)]
-    .some((rule) => rule[1].includes(`[data-slot="${slot}"]`));
+    .some((rule) => drawn.matches(rule[1].trim()));
   if (beside) out = out.replace(/(^|\s)inset-x-0(?=\s|$)/, "$1right-0 beside-the-sidebar");
   return out;
 }
@@ -145,12 +149,44 @@ describe("the sidebar's own stacking level is the number to beat", () => {
   });
 });
 
+describe("the edge the grounds start at is the edge of the drawn sidebar", () => {
+  /** What each edge rule of the host looks for in the page, with the width it sets. */
+  const edges = [
+    ...read("src/app/globals.css").matchAll(/:root:has\(([^{]+)\)\s*\{\s*--app-sidebar-edge: var\(([a-z-]+)\);\s*\}/g),
+  ].map((rule) => ({ looksFor: rule[1], width: rule[2] }));
+
+  // red-first-expect: the host sets the edge for no state of the sidebar
+  it.each([
+    { open: true, width: "--app-sidebar-width" },
+    { open: false, width: "--app-sidebar-width-icon" },
+  ])("finds the sidebar beside the page content and takes its width (open: $open)", ({ open, width }) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    render(h(SidebarProvider, { defaultOpen: open, children: [
+      h(Sidebar, { key: "sidebar", collapsible: "icon" }),
+      h(SidebarInset, { key: "content" }),
+    ] }));
+    const found = edges.filter(({ looksFor }) => document.querySelector(looksFor) !== null);
+    expect(found.map((edge) => edge.width), "the host sets the edge for no state of the sidebar").toEqual([width]);
+  });
+
+  // red-first-pin: the shell draws that sidebar, with nothing between it and the page content
+  it("the shell draws that sidebar, with nothing between it and the page content", () => {
+    expect(read("src/components/app-shell.tsx")).toMatch(/<AppSidebar\b[^<]*\/>\s*<SidebarInset\b/);
+    expect(read("src/components/app-sidebar.tsx")).toMatch(/return \(\s*<Sidebar collapsible="icon">/);
+  });
+});
+
 describe.each(MODALS)(
   "the overlay dims the content part only — $name",
   ({ open, overlay, content }) => {
     const classesOf = (slot: string) => {
       cleanup();
-      return withHostRules(slotClasses(open, slot), slot);
+      return withHostRules(drawnSlot(open, slot), slot);
     };
 
     // red-first-expect: to deeply equal

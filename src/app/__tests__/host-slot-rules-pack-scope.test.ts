@@ -277,9 +277,39 @@ describe("a host rule outside a layer on a component slot", () => {
       `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); } ` +
         `${SIDEBAR_EDGE("collapsed")} { --app-sidebar-edge: var(--app-sidebar-width-icon); } }`,
     );
+    // Those two are the only ones: an edge set elsewhere would also hold on a phone and on a page without a sidebar.
+    const edges = (sheet: string) => sheet.replace(/\/\*[\s\S]*?\*\//g, "").match(/--app-sidebar-edge\s*:/g) ?? [];
+    expect(edges(css), `${HOST} sets the edge outside that block`).toHaveLength(2);
+    expect(edges(read("packages/design/src/retro.css")), "the retro stylesheet sets the edge").toHaveLength(0);
     const provider = read("src/components/app-shell.tsx").match(/<SidebarProvider\b[\s\S]*?<AppSidebar\b/)?.[0];
     expect(provider).toContain('"--sidebar-width": "var(--app-sidebar-width)"');
     expect(provider).toContain('"--sidebar-width-icon": "var(--app-sidebar-width-icon)"');
+  });
+
+  // red-first-expect: to deeply equal
+  it("no other rule places the ground of a dialog: a later one would win against the edge or the header offset", () => {
+    const rules = (file: string) =>
+      [...read(file).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .map((rule) => ({ selector: rule[1].replace(/\s+/g, " ").trim(), body: rule[2].replace(/\s+/g, " ").trim() }))
+        .filter(({ selector }) => /\[data-slot="(?:dialog|alert-dialog|sheet)-overlay"\]/.test(selector));
+    const below = "top: calc(4rem + var(--banner-height, 0px));";
+    expect(rules(HOST).map(({ selector, body }) => `${selector} { ${body} }`).sort()).toEqual(
+      [
+        `[data-slot="dialog-overlay"] { z-index: 145; }`,
+        `[data-slot="alert-dialog-overlay"] { z-index: 145; }`,
+        `[data-slot="sheet-overlay"] { z-index: 75; }`,
+        `[data-slot="dialog-overlay"]:where([data-state]) { ${below} }`,
+        `[data-slot="alert-dialog-overlay"]:where([data-state]) { ${below} }`,
+        `[data-slot="sheet-overlay"]:where([data-state]) { ${below} }`,
+        `[data-slot="sheet-overlay"]:has(+ [data-mobile="true"]) { top: 4rem; }`,
+        `${SCRIMS} { left: var(--app-sidebar-edge, 0px); transition: left 200ms linear; }`,
+      ].sort(),
+    );
+    // The retro look may draw the ground in its own colour, but it does not place it.
+    const placed = rules("packages/design/src/retro.css").filter(({ body }) =>
+      /(?:^|;)\s*(?:top|right|bottom|left|inset[a-z-]*)\s*:/.test(body),
+    );
+    expect(placed).toEqual([]);
   });
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {
