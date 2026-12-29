@@ -476,6 +476,16 @@ async function readSourceFile(file: string, limit: number, unreadable: () => Err
   }
 }
 
+/** The text of a file that is valid UTF-8. Anything else is refused with `refusal`. */
+function utf8Text(bytes: Buffer, refusal: () => Error): string {
+  try {
+    // A byte order mark of UTF-8 stays in the text; one of another encoding is not valid UTF-8.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw refusal();
+  }
+}
+
 async function stageTemplateLicense(
   input: PublishAgentPackageInput,
   config: VerdaccioConfig,
@@ -497,7 +507,7 @@ async function stageTemplateLicense(
   if (!sourceBytes) return;
   let source: { name?: unknown; license?: unknown } | null;
   try {
-    source = JSON.parse(sourceBytes.toString("utf8"));
+    source = JSON.parse(utf8Text(sourceBytes, badSource));
   } catch {
     throw badSource();
   }
@@ -508,28 +518,31 @@ async function stageTemplateLicense(
   const built = buildAgentPackageFiles({ ...input, license: entry }, config);
   const manifest = built.files["package.json"];
   if (Buffer.byteLength(manifest) > MAX_SCAN_BYTES) throw new Error("package.json is too large to scan for credentials.");
-  await writeFile(path.join(tempDir, "package.json"), manifest);
 
   // Only the usual license file names are taken: no name from package.json is opened or packed.
   const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
   for (const file of listed.filter((f) => !f.isDirectory() && isUsualLicenseName(f.name)).map((f) => f.name).sort()) {
     const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
     if (!bytes) continue;
-    if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)) {
-      throw new Error(`${file} is not a text file.`);
-    }
+    const notText = () => new Error(`${file} is not a text file.`);
+    utf8Text(bytes, notText);
+    if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)) throw notText();
     await writeFile(path.join(tempDir, file), bytes).catch(() => { throw new Error(unreadable); });
   }
 
-  // Only the manifest and source license files count here, before we write the generated README.
+  // Only package.json and source license files count here, before we write the generated README.
+  // package.json is checked twice: as the author wrote it, then as it is sent.
   // Any finding refuses: a file that the scan skipped was not checked.
-  const findings = await scanPackageSiblingFilesForLiteralSecrets(tempDir);
-  const finding = findings.find((f) => f.severity === "blocker") ?? findings[0];
-  if (finding) {
-    const where = finding.location ?? "package.json";
-    throw new Error(
-      finding.severity === "blocker" ? `${where} contains a possible credential.` : `${where} could not be scanned for credentials.`,
-    );
+  for (const packageJson of [sourceBytes, manifest]) {
+    await writeFile(path.join(tempDir, "package.json"), packageJson);
+    const findings = await scanPackageSiblingFilesForLiteralSecrets(tempDir);
+    const finding = findings.find((f) => f.severity === "blocker") ?? findings[0];
+    if (finding) {
+      const where = finding.location ?? "package.json";
+      throw new Error(
+        finding.severity === "blocker" ? `${where} contains a possible credential.` : `${where} could not be scanned for credentials.`,
+      );
+    }
   }
   // The folder has an entry, so no header is read. A missing text is told in own words: the detection names the file of the entry.
   const verdict = await detectSpdxLicense(tempDir);

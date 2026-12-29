@@ -70,9 +70,9 @@ async function writeSource(manifest: Record<string, unknown>, files: Record<stri
   return dir;
 }
 
-function publish(packageName: string | null = PKG, name = "Lantern courier agent", packageScope = "@lantern-ns", options?: Parameters<typeof publishAgentPackage>[2]) {
+function publish(packageName: string | null = PKG, name = "Lantern courier agent", packageScope = "@lantern-ns", options?: Parameters<typeof publishAgentPackage>[2], description = "Carries lantern notes.") {
   const template = {
-    id: "tpl-lantern", orgId: "org-lantern", name, description: "Carries lantern notes.",
+    id: "tpl-lantern", orgId: "org-lantern", name, description,
     sourceNl: "n/a", taskSpec: "n/a", type: "leaf", status: "draft", packageName, packageVersion: null,
     inputSchema: {}, outputSchema: null, approvalPolicy: { steps: [] }, hitlScreens: [], compiledPlan: [],
     executionProvider: "wayflow", triggerMode: "manual", gatedSteps: [], ownerLevel: "organization",
@@ -199,7 +199,7 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   });
 
   it("carries the declared entry and the usual license files byte for byte", async () => {
-    const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0x4c, 0xe9, 9, 10, 11, 12, 13, 0xff]);
+    const bytes = Buffer.from("\uFEFFL\u00e9\t\n\u000b\f\r\u4e2d", "utf8");
     await writeSource({ license: "MIT" }, { License: bytes, "LICENSE.md": "Terms\r\n", "license.txt": "T", COPYING: "C", "TERMS.txt": "Other", ".spdx": "MIT" });
     const dir = await carried("MIT");
     expect(await readFile(path.join(dir, "License"))).toEqual(bytes);
@@ -268,18 +268,52 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     await carried(license);
   });
 
-  it("refuses an oversized license file", async () => {
-    await writeSource({ license: "MIT" }, { LICENSE: "x".repeat(1_048_577) });
+  /** Counts the bytes read from `file` through any handle that opens it, by `read` or `readFile`. */
+  function countReads(file: string, size?: number) {
+    const real = fs.open.bind(fs);
+    const count = { bytes: 0 };
+    vi.spyOn(fs, "open").mockImplementation((async (target: string, flags?: never) => {
+      const handle = await real(target, flags);
+      if (target !== file) return handle;
+      const stat = handle.stat.bind(handle);
+      const read = handle.read.bind(handle) as (...args: unknown[]) => Promise<{ bytesRead: number }>;
+      const all = handle.readFile.bind(handle) as (...args: unknown[]) => Promise<Buffer>;
+      vi.spyOn(handle, "stat").mockImplementation((async () => {
+        const info = await stat();
+        if (size !== undefined) info.size = size;
+        return info;
+      }) as never);
+      vi.spyOn(handle, "read").mockImplementation((async (...args: unknown[]) => {
+        const result = await read(...args);
+        count.bytes += result.bytesRead;
+        return result;
+      }) as never);
+      vi.spyOn(handle, "readFile").mockImplementation((async (...args: unknown[]) => {
+        const bytes = await all(...args);
+        count.bytes += bytes.length;
+        return bytes;
+      }) as never);
+      return handle;
+    }) as never);
+    return count;
+  }
+
+  it("refuses an oversized license file without reading it", async () => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "x".repeat(1_048_577) });
+    const count = countReads(path.join(dir, "LICENSE"));
     await refused(/LICENSE is too large/);
+    expect(count.bytes).toBe(0);
   });
 
-  it("refuses an oversized source manifest", async () => {
-    await writeSource({ license: "MIT", padding: " ".repeat(1_048_576) });
+  it("refuses an oversized source manifest without reading it", async () => {
+    const dir = await writeSource({ license: "MIT", padding: " ".repeat(1_048_576) });
+    const count = countReads(path.join(dir, "package.json"));
     await refused(/package\.json.*too large/);
+    expect(count.bytes).toBe(0);
   });
 
   /** Runs `change` after the check of the source file, on its open handle. */
-  function afterTheCheck(file: string, change: () => Promise<void>, size?: number) {
+  function afterTheCheck(file: string, change: () => Promise<void>) {
     const real = fs.open.bind(fs);
     const opened: string[] = [];
     vi.spyOn(fs, "open").mockImplementation((async (target: string, flags?: never) => {
@@ -290,7 +324,6 @@ describe("cinatra#6986: the license of a package built from a stored template", 
       vi.spyOn(handle, "stat").mockImplementation((async () => {
         const info = await stat();
         await change();
-        if (size !== undefined) info.size = size;
         return info;
       }) as never);
       return handle;
@@ -311,10 +344,11 @@ describe("cinatra#6986: the license of a package built from a stored template", 
     expect(opened.filter((file) => file === source)).toHaveLength(1);
   });
 
-  it("reads no more than the limit of a file that is larger than its check said", async () => {
-    const dir = await writeSource({ license: "MIT" }, { LICENSE: "x".repeat(1_048_577) });
-    afterTheCheck(path.join(dir, "LICENSE"), async () => {}, 5);
+  it("reads at most one byte over the limit of a file that is larger than its check said", async () => {
+    const dir = await writeSource({ license: "MIT" }, { LICENSE: "x".repeat(4 * 1_048_576) });
+    const count = countReads(path.join(dir, "LICENSE"), 5);
     await refused(/LICENSE is too large/);
+    expect(count.bytes).toBe(1_048_577);
   });
 
   it("refuses a generated manifest that exceeds the scan limit", async () => {
@@ -333,6 +367,33 @@ describe("cinatra#6986: the license of a package built from a stored template", 
   });
 
   const key = "AKIA" + "QZ7LANTERN2COURI";
+
+  it("refuses a credential in another field of the author's package.json without echoing it", async () => {
+    await writeSource({ license: "MIT", publishing: { token: key } }, { LICENSE: "Terms" });
+    expect(await refused(/package\.json:\d+.*credential/)).not.toMatch(/AKIA|QZ7|LANTERN|COURI/);
+  });
+
+  it("refuses a credential that only the manifest to be sent holds, without echoing it", async () => {
+    await writeSource({ license: "MIT" }, { LICENSE: "Terms" });
+    const error = await publish(undefined, undefined, undefined, undefined, `Notes ${key}`).catch((cause: Error) => cause);
+    expect(sent).toEqual([]);
+    expect((error as Error).message).toMatch(/package\.json:\d+.*credential/);
+    expect((error as Error).message).not.toMatch(/AKIA|QZ7|LANTERN|COURI/);
+  });
+
+  it.each([
+    ["UTF-16 with its byte order mark", Buffer.from("\uFEFF\u4e2d\u6587", "utf16le")],
+    ["bytes that are no UTF-8", Buffer.from([0x4c, 0xe9, 0x20])],
+  ])("refuses a license text of %s", async (_case, bytes) => {
+    await writeSource({ license: "MIT" }, { LICENSE: bytes });
+    await refused(/LICENSE is not a text file/);
+  });
+
+  it("refuses a source package.json of bytes that are no UTF-8", async () => {
+    const dir = await writeSource({});
+    await writeFile(path.join(dir, "package.json"), Buffer.concat([Buffer.from(`{"name":"${PKG}","license":"MIT","author":"`), Buffer.from([0xe9]), Buffer.from('"}')]));
+    await refused(/package\.json.*cannot be read/);
+  });
 
   it("refuses a credential in LICENSE without echoing it", async () => {
     await writeSource({ license: "MIT" }, { LICENSE: "Terms\n" + key });
