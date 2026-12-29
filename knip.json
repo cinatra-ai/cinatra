@@ -21,7 +21,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ],
       "project": [
         "src/**/*.{ts,tsx}!",
@@ -30,7 +30,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/*": {
@@ -41,7 +41,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/extensions/check": {
@@ -52,7 +52,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/agents": {
@@ -77,7 +77,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/agent-ui-protocol": {
@@ -88,7 +88,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/execution-plane": {
@@ -105,7 +105,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/cli": {
@@ -118,7 +118,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/google-oauth-connection": {
@@ -129,7 +129,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/design": {
@@ -142,7 +142,7 @@
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
         "!**/test-support/**!",
-        "!**/vitest*.config.*!"
+        "!**/vitest*{config,setup}.*!"
       ]
     }
   },

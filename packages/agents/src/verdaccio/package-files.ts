@@ -1,3 +1,4 @@
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
 import type { AgentTemplateRecord, AgentVersionRecord } from "../store";
 import type { VerdaccioConfig } from "./config";
 import {
@@ -11,6 +12,16 @@ import {
   parseAgentPackageManifest,
   parseAgentPackagePayload,
 } from "./package-contract";
+
+/**
+ * The SDK versions a published package states (cinatra#7023): the text its
+ * author wrote, or `^` and the major version of the host's SDK. A blank text and
+ * a value that is no text state nothing, as the loader reads them.
+ */
+export function publishedSdkAbiRange(stated: unknown): string {
+  if (typeof stated === "string" && stated.trim() !== "") return stated;
+  return `^${SDK_EXTENSIONS_ABI_VERSION.split(".")[0]}`;
+}
 
 export type BuildAgentPackageInput = {
   license?: unknown;
@@ -336,6 +347,7 @@ function buildAgentMetadata(
     // emits.
     kind: "agent",
     apiVersion: "cinatra.ai/v1",
+    sdkAbiRange: publishedSdkAbiRange(undefined),
   };
   if (input.agentDependencies && Object.keys(input.agentDependencies).length > 0) {
     metadata.agentDependencies = { ...input.agentDependencies };
