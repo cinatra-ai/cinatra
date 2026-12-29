@@ -972,8 +972,9 @@ async function syncCanonicalManifestInstall(
   }
 
   // A VERSION INSTALLED BESIDE (cinatra#7308): refused here, on the very rows
-  // the steps below act on, so a failed earlier read cannot skip it.
-  if ((op === "update" || replaceInstalledRowId) && ref.version) {
+  // the steps below act on, so a failed earlier read cannot skip it. An install
+  // counts too: it runs the pipeline on a default row that is already there.
+  if (ref.version) {
     const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
     const replaced = all.find((r) => r.id === replaceInstalledRowId);
     assertNoVersionInstalledBeside(packageName, ref.version, all, replaced ?? rowAnchor);

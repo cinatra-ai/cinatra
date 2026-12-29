@@ -495,8 +495,8 @@ export class ClosureCheckUnavailableError extends Error {
 /**
  * A version installed beside the default one has its own row, so the default row
  * of the same owner cannot take that version too (cinatra#7308). `written` names
- * the owner and scope of the row an update rewrites, which is not always the
- * caller's own. PURE over the snapshot: wire it BEFORE any durable mutation.
+ * the owner and scope of the row an update or install rewrites, which is not
+ * always the caller's own. PURE over the snapshot: wire it BEFORE any durable mutation.
  */
 export function assertNoVersionInstalledBeside(
   packageName: string,
@@ -515,8 +515,7 @@ export function assertNoVersionInstalledBeside(
   if (!ofOwner.some((r) => r.isDefault === false && r.version === newVersion)) return;
   throw new DependencyClosureError(
     "VERSION_INSTALLED_BESIDE",
-    `Cannot update ${packageName} to ${newVersion} — ${newVersion} is already installed beside it. ` +
-      `Remove that version first, then update.`,
+    `Cannot change the installed ${packageName} to ${newVersion} — ${newVersion} is already installed beside it.`,
     [],
   );
 }

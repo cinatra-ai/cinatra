@@ -303,6 +303,24 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
     expect(await versionsOf(id)).toEqual({ field: "1.0.0", source: "1.0.0" });
   });
 
+  // An install of a package that is already there runs the pipeline on its default row.
+  it.each(KINDS.flatMap((kind) => [[kind, "active"], [kind, "archived"]] as const))(
+    "an install of a version that stands beside is refused before anything is written (%s, default row %s)",
+    async (kind, status) => {
+      const id = await installAt("1.0.0", kind);
+      await installBeside(id, "3.0.0");
+      if (status === "archived") await lifecycle.transitionExtensionLifecycle(id, "archive", ACTOR as never);
+      const before = await rawRows(PKG);
+      const stored: string[] = [];
+      const { extensionRegistry } = await wireDispatcher(kind, stored, async () => {});
+      await expect(
+        extensionRegistry.install(kind, refTo("3.0.0"), ORG_ADMIN),
+      ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
+      expect(stored).toEqual([]);
+      expect(await rawRows(PKG)).toEqual(before);
+    },
+  );
+
   it("a version installed beside another organization's row does not stop this one's update", async () => {
     const own = await installAt("1.0.0", "agent");
     const other = await installAtAnchor(anchors.actorDerivedRowAnchor(OTHER_ORG), { version: "1.0.0", kind: "agent" });
