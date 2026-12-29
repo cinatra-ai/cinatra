@@ -74,7 +74,7 @@ vi.mock("@/lib/agent-run-enqueue", () => enqueue);
 vi.mock("@/lib/auth-session", () => ({
   resolveActorGrantsForUserInOrg: vi.fn(async () => ({ orgRole: "member", teamIds: [], projectGrants: [] })),
 }));
-vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdmin: vi.fn(async (id: string) => state.admins.includes(id)) }));
+vi.mock("@/lib/better-auth-db", () => ({ readUserIsPlatformAdminStrict: vi.fn(async (id: string) => state.admins.includes(id)) }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: vi.fn(async () => null),
   readExtensionCoOwners: vi.fn(async () => []),

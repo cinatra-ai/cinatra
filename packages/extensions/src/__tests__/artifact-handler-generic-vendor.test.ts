@@ -80,7 +80,7 @@ describe("validate() accepts third-vendor artifact packages (AC-5, handler half)
 
   it("accepts a well-formed PLURAL-named artifact manifest (cinatra#1453)", async () => {
     const result = await validate({
-      name: "@cinatra-ai/email-artifacts",
+      name: "@example/letter-artifacts",
       cinatra: {
         kind: "artifact",
         artifact: { accepts: { file: { mimeTypes: ["text/markdown"] } } },

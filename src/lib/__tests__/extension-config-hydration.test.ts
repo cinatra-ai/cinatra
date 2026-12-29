@@ -14,7 +14,7 @@ function surface(raw: unknown): SchemaConfigSurface {
   return r.surface;
 }
 
-const PKG = "@cinatra-ai/anthropic-connector";
+const PKG = "@example/second-model-connector";
 
 const hydratingSurface = surface({
   fields: [

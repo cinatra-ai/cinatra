@@ -1,6 +1,6 @@
 /**
  * cinatra#7093: a start of an agent has to tell a failed read from an empty answer. The readers of
- * the memberships, of the platform role and of the project bindings pass a failure on when asked to,
+ * the memberships and of the project bindings pass a failure on when asked to,
  * and answer as before for everybody else.
  *
  * Real: the readers. Double: the database driver.
@@ -26,7 +26,6 @@ vi.mock("pg", () => {
 
 import { resolveActorGrantsForUserInOrg } from "@/lib/auth-session";
 import { resolveAgentProjectAccess } from "@/lib/authz/agent-project-access";
-import { readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 
 const STRICT = { throwOnReadError: true };
 const projectGrants = [{ projectId: "p", effectiveRole: "write" as const }];
@@ -39,14 +38,8 @@ describe.each([
   {
     read: "whether team roles exist",
     asks: /information_schema/i,
-    call: (opts?: typeof STRICT) => resolveActorGrantsForUserInOrg("person", "org", opts),
+    call: (opts?: typeof STRICT) => resolveActorGrantsForUserInOrg("person", "org", undefined, undefined, opts),
     empty: { projectGrants: [], teamIds: [] },
-  },
-  {
-    read: "the platform role",
-    asks: /"user"/,
-    call: (opts?: typeof STRICT) => readUserIsPlatformAdmin("person", opts),
-    empty: false,
   },
   {
     read: "the project bindings",

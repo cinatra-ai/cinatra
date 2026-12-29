@@ -378,8 +378,8 @@ async function platformRoleOf(userId: string, sent: PrimitiveActorContext | null
     if (actsOnBehalf(sent)) return "member";
   }
   const isAdmin = await readFact(async () => {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return readUserIsPlatformAdmin(userId, { throwOnReadError: true });
+    const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+    return readUserIsPlatformAdminStrict(userId);
   });
   return isAdmin ? "platform_admin" : "member";
 }

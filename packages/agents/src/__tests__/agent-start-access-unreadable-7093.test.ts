@@ -42,16 +42,8 @@ vi.mock("@/lib/auth-session", () => ({
       projectGrants: id === "project writer" ? [{ projectId: "shared", effectiveRole: "write", accessSource: "user" }] : [],
     }),
 }));
-// As the real reader: a failed read is "not an administrator" unless the caller asks for the failure.
 vi.mock("@/lib/better-auth-db", () => ({
-  readUserIsPlatformAdmin: async (id: string, opts: { throwOnReadError?: boolean } = {}) => {
-    try {
-      return read("administrator", id === "administrator");
-    } catch (error) {
-      if (opts.throwOnReadError) throw error;
-      return false;
-    }
-  },
+  readUserIsPlatformAdminStrict: async (id: string) => read("administrator", id === "administrator"),
 }));
 vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
   readExtensionInstalledBy: async () => read("installer", "installer"),

@@ -88,9 +88,10 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readTeamsForUser: async (id: string) => teamsOf(id),
   readProjectGrantsForUser: async (id: string) => projectsOf(id),
   readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: teamsOf(id) }],
-  readUserIsPlatformAdmin: async (id: string, opts: { throwOnReadError?: boolean } = {}) => {
-    if (down.has("account") && opts.throwOnReadError) throw new Error("connection lost");
-    return !down.has("account") && id === "platform administrator";
+  readUserIsPlatformAdmin: async (id: string) => !down.has("account") && id === "platform administrator",
+  readUserIsPlatformAdminStrict: async (id: string) => {
+    if (down.has("account")) throw new Error("connection lost");
+    return id === "platform administrator";
   },
 }));
 vi.mock("@/lib/auth-session", async (importOriginal) => {
@@ -103,7 +104,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     isPlatformAdmin: () => false,
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
     resolveOrgRoleForUser: async (org: string, id: string) => roleIn(org, id),
-    resolveActorGrantsForUserInOrg: async (id: string, org: string, opts: { throwOnReadError?: boolean } = {}) => {
+    resolveActorGrantsForUserInOrg: async (id: string, org: string, _tx?: unknown, _grants?: unknown, opts: { throwOnReadError?: boolean } = {}) => {
       if (down.has("memberships") && opts.throwOnReadError) throw new Error("connection lost");
       return roleIn(org, id) && !down.has("memberships")
         ? { orgRole: roleIn(org, id), teamIds: PEOPLE[id]!.teams, projectGrants: projectsOf(id) }

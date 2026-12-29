@@ -26,6 +26,7 @@ import {
 } from "./trigger-store";
 import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -247,46 +248,6 @@ function resolveCronParser(mod: CronParserModule): CronParser | null {
     }
   }
   return null;
-}
-
-/** MCP supplies a UTC instant. The UI supplies a wall time in the selected timezone. */
-function scheduledAtToUtcMs(value: string, timezone: string): number {
-  if (value.endsWith("Z")) return Date.parse(value);
-  // Normalise to full seconds precision.
-  const padded = value.length === 16 ? value + ":00" : value;
-  // Treat the string as UTC to get a reference epoch.
-  const asUtcMs = new Date(padded + "Z").getTime();
-  if (Number.isNaN(asUtcMs)) return NaN;
-  // Re-format that reference epoch in the target timezone to find its
-  // wall-clock representation there.
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(asUtcMs));
-  const get = (type: string) => parts.find((p) => p.type === type)!.value;
-  const tzYear = get("year");
-  const tzMonth = get("month");
-  const tzDay = get("day");
-  const rawHour = get("hour");
-  // hour12: false can return "24" for midnight — normalise to "00".
-  const tzHour = rawHour === "24" ? "00" : rawHour;
-  const tzMinute = get("minute");
-  const tzSecond = get("second");
-  // Treat the reformatted parts as UTC to get the timezone's interpretation
-  // of the reference epoch.
-  const inTzMs = new Date(
-    `${tzYear}-${tzMonth}-${tzDay}T${tzHour}:${tzMinute}:${tzSecond}Z`,
-  ).getTime();
-  // The offset is the difference; adding it back converts the naive input
-  // (interpreted as that timezone) to a true UTC epoch.
-  const offsetMs = asUtcMs - inTzMs;
-  return asUtcMs + offsetMs;
 }
 
 function isOwnerOrAdmin(
@@ -761,18 +722,17 @@ export async function setRunTriggerForActor(
   }
   const tz = args.timezone ?? "UTC";
 
+  const scheduledAt = args.scheduledAt == null || args.scheduledAt === ""
+    ? null
+    : new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz));
+  if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+    return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
+  }
   if (args.triggerType === "scheduled") {
-    if (!args.scheduledAt) {
-      return {
-        ok: false,
-        error: "scheduledAt is required for scheduled triggers",
-      };
+    if (!scheduledAt) {
+      return { ok: false, error: "scheduledAt is required for scheduled triggers" };
     }
-    const ts = scheduledAtToUtcMs(args.scheduledAt, tz);
-    if (Number.isNaN(ts)) {
-      return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
-    }
-    const refusedByTime = timeRefusal(ts);
+    const refusedByTime = timeRefusal(scheduledAt.getTime());
     if (refusedByTime) return { ok: false, error: refusedByTime };
   }
 
@@ -916,15 +876,15 @@ export async function setRunTriggerForActor(
         const refusedNow =
           firedOneOffRefusal(args, existing) ??
           (await refusalByRun(args.triggerType, existing, runNow)) ??
-          (args.triggerType === "scheduled" && args.scheduledAt
-            ? timeRefusal(scheduledAtToUtcMs(args.scheduledAt, tz))
+          (args.triggerType === "scheduled" && scheduledAt
+            ? timeRefusal(scheduledAt.getTime())
             : null);
         if (refusedNow) return { ok: false, error: refusedNow };
 
         const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
-          scheduledAt: args.scheduledAt ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)) : null,
+          scheduledAt,
           cronExpression: args.cronExpression ?? null,
           timezone: tz,
           enabled: args.enabled ?? true,
@@ -958,9 +918,7 @@ export async function setRunTriggerForActor(
   await syncRunTriggerPmTask({
     runId: args.runId,
     triggerType: args.triggerType,
-    scheduledAt: args.scheduledAt
-      ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)).toISOString()
-      : null,
+    scheduledAt: scheduledAt?.toISOString() ?? null,
     cronExpression: args.cronExpression ?? null,
     timezone: tz,
     enabled: args.enabled ?? true,

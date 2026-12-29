@@ -164,7 +164,7 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
-  readUserIsPlatformAdmin: vi.fn(async () => false),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
 }));
 
 import { enqueueBackgroundJob } from "@/lib/background-jobs";

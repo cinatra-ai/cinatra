@@ -34,6 +34,7 @@ import {
   readAgentRunById,
   readAgentTemplateById,
 } from "./store";
+import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import { runSetupIsOpen } from "./run-waits-for-schedule";
 import { firstScheduleId, rowNamesJob, scheduleIdOfJob } from "./trigger-job-id";
 import {
@@ -185,6 +186,19 @@ export async function runAgentRunTriggerReleaseJob(
     }
   }
 
+  // Has an earlier attempt of this one-off opened its gate already? Then the start is decided: its time takes no change
+  // any more (firedOneOffRefusal in ./trigger-service), and this retry is the only thing that still hands the run to the
+  // queue. The two gates below are asked before that point only, or a refusal would leave the run waiting for good.
+  const startIsDecided = trigger.triggerType !== "recurring" && Boolean(trigger.releasedAt);
+
+  // ---------- Install gate (cinatra#7648) ----------
+  // The question the Run button and `agent_run` ask, asked again at the set time:
+  // a disabled or uninstalled agent starts nothing. The run stays as it is: a
+  // recurring schedule asks again at its next time, a one-off takes a new time.
+  // The shared gate lets the start go on when the install records cannot be read.
+  // THE AGENT IS READ ONCE, FOR BOTH GATES, AND A FAILED READ IS NOT CAUGHT: the
+  // attempt fails before anything has started, and the retry of the job asks again.
+
   // ---------- Configuration-needs FIRE gate (cinatra #1057 ruling (b)) ----------
   // A scheduled/recurring trigger must NOT fire an agent whose REQUIRED
   // connectors are not configured for its owner. Re-checked HERE, at FIRE time,
@@ -195,8 +209,10 @@ export async function runAgentRunTriggerReleaseJob(
   // infra error only — a glitch must never strand the run (matches this job's
   // local-side-effect philosophy). Covers BOTH branches below (recurring source
   // run + scheduled/immediate).
-  if (runForFire) {
-    const fireBlock = await agentRunConfigBlockForTrigger(runForFire);
+  if (runForFire && !startIsDecided) {
+    const template = await readAgentTemplateById(runForFire.templateId);
+    if (template && (await agentCannotRunAtItsTime(runForFire, template))) return;
+    const fireBlock = await agentRunConfigBlockForTrigger(runForFire, template);
     if (fireBlock) {
       console.warn(
         `[trigger-release] run ${data.runId} NOT fired — required connections unconfigured: ${fireBlock.unconfiguredConnectors
@@ -291,6 +307,9 @@ export async function runAgentRunTriggerReleaseJob(
           producer: "recurring_trigger_tick",
           frame: null,
           authority: releaseAuthority,
+          // cinatra#6436 - a scheduled copy belongs to the scope its schedule's run was
+          // launched from, so it takes the stored scope as it is.
+          launchScopeAnchor: source.launchScopeAnchor ?? null,
           create: {
             kind: "pre_dispatch",
             input: {
@@ -647,7 +666,7 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
 // ---------------------------------------------------------------------------
 // agentRunConfigBlockForTrigger — the cinatra #1057 (b) fire-time run gate
 // ---------------------------------------------------------------------------
-// Resolves the run's agent package (from the ALREADY-read run row) and
+// Takes the run's agent package (from the agent the job has read already) and
 // re-evaluates the shared configuration-needs run gate (src/lib/agent-run-
 // readiness) scoped to the run's OWNER (`runBy`). Returns the structured refusal
 // (naming each unconfigured connector) when the agent must NOT fire, else null.
@@ -656,16 +675,10 @@ async function sourceOfRecurringStart(runId: string, stillLive: TriggerRecord | 
 // that could not be read and on any thrown infra error (returns null → fire) so
 // a glitch never strands the run; the primitive-level gates are the backstop. Dynamic imports
 // mirror the established @/lib boundary break used across this package.
-async function agentRunConfigBlockForTrigger(run: {
-  id: string;
-  templateId: string;
-  runBy: string | null;
-  orgId?: string | null;
-}): Promise<{
+async function agentRunConfigBlockForTrigger(run: RefusedRun, template: AgentOfTheRun | null): Promise<{
   unconfiguredConnectors: { displayName: string; packageName: string }[];
 } | null> {
   try {
-    const template = await readAgentTemplateById(run.templateId);
     if (!template?.packageName) return null;
 
     const { assertAgentRunReadyByPackage } = await import("@/lib/agent-run-readiness");
@@ -677,33 +690,11 @@ async function agentRunConfigBlockForTrigger(run: {
     if (!block) return null;
 
     // Decision record: the fire was refused because required connections are
-    // unconfigured. Best-effort — never let an audit-write failure change the
-    // fire decision.
-    try {
-      const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
-      void logAuditEvent({
-        actorPrincipalId: run.runBy ?? undefined,
-        actorPrincipalType: "system",
-        authSource: "scheduler",
-        resourceType: "agent_run",
-        resourceId: run.id,
-        operation: "create",
-        decision: "denied",
-        policyVersion: POLICY_VERSION,
-        runId: run.id,
-        organizationId: run.orgId ?? undefined,
-        metadata: {
-          via: "trigger-fire",
-          reason: block.code,
-          connectors: block.unconfiguredConnectors.map((c) => c.packageName),
-        },
-      });
-    } catch (auditErr) {
-      console.warn(
-        `[trigger-release] config-needs fire-gate audit write failed for run ${run.id} (continuing):`,
-        auditErr instanceof Error ? auditErr.message : auditErr,
-      );
-    }
+    // unconfigured.
+    await auditRefusedFire(run, {
+      reason: block.code,
+      connectors: block.unconfiguredConnectors.map((c) => c.packageName),
+    });
     return { unconfiguredConnectors: block.unconfiguredConnectors };
   } catch (err) {
     console.warn(
@@ -711,6 +702,50 @@ async function agentRunConfigBlockForTrigger(run: {
       err instanceof Error ? err.message : err,
     );
     return null;
+  }
+}
+
+type RefusedRun = { id: string; runBy: string | null; orgId?: string | null };
+type AgentOfTheRun = NonNullable<Awaited<ReturnType<typeof readAgentTemplateById>>>;
+
+/** Does the shared install gate refuse this run's agent now (cinatra#7648)? */
+async function agentCannotRunAtItsTime(run: RefusedRun, template: AgentOfTheRun): Promise<boolean> {
+  const refusal = await assertAgentPackageRunnable(
+    template.packageName,
+    template.packageName ?? template.name,
+    { packageVersion: template.packageVersion ?? null },
+  );
+  if (!refusal) return false;
+  console.warn("[trigger-release] run", run.id, "NOT fired —", refusal.error, "(left as it is; audited)");
+  await auditRefusedFire(run, { reason: "agent-not-runnable", package: template.packageName });
+  return true;
+}
+
+/** The audit record of a start a gate refused. A failure to write it never
+ *  changes the refusal. */
+async function auditRefusedFire(run: RefusedRun, why: Record<string, unknown>): Promise<void> {
+  try {
+    const { logAuditEvent, POLICY_VERSION } = await import("@/lib/authz");
+    void logAuditEvent({
+      actorPrincipalId: run.runBy ?? undefined,
+      actorPrincipalType: "system",
+      authSource: "scheduler",
+      resourceType: "agent_run",
+      resourceId: run.id,
+      operation: "create",
+      decision: "denied",
+      // Two refused starts of one owner within a minute are two records.
+      deniedCooldown: "record_every",
+      policyVersion: POLICY_VERSION,
+      runId: run.id,
+      organizationId: run.orgId ?? undefined,
+      metadata: { via: "trigger-fire", ...why },
+    });
+  } catch (auditErr) {
+    console.warn(
+      `[trigger-release] audit of a refused fire failed for run ${run.id} (continuing):`,
+      auditErr instanceof Error ? auditErr.message : auditErr,
+    );
   }
 }
 

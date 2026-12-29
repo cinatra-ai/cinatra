@@ -51,7 +51,7 @@ import type {
   HostWordPressMcpService,
   HostYouTubeConnectionService,
 } from "@cinatra-ai/sdk-extensions";
-import type { GitHubTreeClient } from "@cinatra-ai/skills/repository-package-intake";
+import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 
@@ -136,11 +136,6 @@ export type WordPressInstanceAdminClient = {
     orgId?: string;
     runBy?: string;
   }): Promise<WordPressInstanceRow>;
-  saveWordPressInstanceFromNangoConnection(input: {
-    siteUrl: string;
-    providerConfigKey: string;
-    connectionId: string;
-  }): Promise<unknown>;
   /** `orgId`/`runBy`: the dev owner's binding the host's dev member passes
    * (cinatra#4720, as for Drupal in cinatra#4387). */
   persistLocalDevWordPressInstanceUnvalidated(input: {
@@ -210,13 +205,6 @@ export type DrupalInstanceAdminClient = {
  * the SDK contract (token-stripped rows) plus the additive members the
  * eviction re-points to (linkedin-connector#42). */
 export type LinkedInConnectionClient = HostLinkedInConnectionService & {
-  /** The linkedin branch of the BLOCKING nango connection-save materializer
-   * (row upsert; the return row is deliberately dropped connector-side so
-   * token-adjacent material never rides the published surface). */
-  saveAccountFromNangoConnection(input: {
-    providerConfigKey: string;
-    connectionId: string;
-  }): Promise<void>;
   /** The telemetry-page logging read (`enabled` + the host-owned #981 capture
    * directory as a read-only display value). */
   getLoggingSettings(): { enabled: boolean; directory: string };
@@ -247,7 +235,7 @@ export type GitHubConnectionClient = HostGitHubConnectionService & {
    * An empty `connectionId` is refused: leave it out instead. `repository` is
    * the stored repository selection, or null. Not part of the structural
    * guard: a connector without it keeps every other GitHub surface, and only
-   * the skill store and the repository install refuse (`getGitHubOctokit`). */
+   * the skill store and the repository install refuse (`getRepositoryClient`). */
   openRepositoryClient(input?: {
     connectionId?: string;
   }): Promise<{
@@ -258,10 +246,10 @@ export type GitHubConnectionClient = HostGitHubConnectionService & {
 };
 
 /** The repository client `openRepositoryClient` returns: the reads the
- * repository intake types structurally (`GitHubTreeClient`) plus the skill
+ * repository intake types structurally (`RepositoryTreeClient`) plus the skill
  * store's push. Each call answers `{ status, data }`; a failed request rejects
  * with an error whose `status` is the HTTP status as a number. */
-type RepositoryClient = GitHubTreeClient & {
+type RepositoryClient = RepositoryTreeClient & {
   rest: {
     git: {
       createBlob: (input: { owner: string; repo: string; content: string; encoding?: "base64" | "utf-8" }) => Promise<{
@@ -316,7 +304,7 @@ function resolveOwnedClient<T>(
 }
 
 /** Fail-loud twin of `resolveOwnedClient` for surfaces that cannot proceed
- * without the client (writes, credential mints, the nango materializer). The
+ * without the client (writes and credential mints). The
  * message names the catalog-derived owner — never a hardcoded package
  * literal. */
 function requireOwnedClient<T>(
@@ -366,7 +354,6 @@ function isWordPressInstanceAdminClient(impl: unknown): impl is WordPressInstanc
       "deleteInstance",
       "validateWordPressInstanceConnection",
       "saveWordPressInstance",
-      "saveWordPressInstanceFromNangoConnection",
       "persistLocalDevWordPressInstanceUnvalidated",
       "setWordPressInstanceBlogConnector",
       "saveWordPressLoggingSettings",
@@ -406,7 +393,6 @@ const isLinkedInConnectionClient = structuralGuard<LinkedInConnectionClient>(
   "listAccounts",
   "listDestinations",
   "publishPost",
-  "saveAccountFromNangoConnection",
   "getLoggingSettings",
 );
 
@@ -483,7 +469,7 @@ export function listManagedExternalMcpEndpointUrls(): string[] {
 }
 
 /** Fail-loud resolution for the surfaces that cannot proceed without the
- * WordPress client (the admin save action, the nango materializer, the blog
+ * WordPress client (the admin save action, the blog
  * publish/status/delete flows, the host wordpress-mcp delegation). */
 export function requireWordPressInstanceAdmin(): WordPressInstanceAdminClient {
   return requireOwnedClient(
@@ -526,15 +512,6 @@ export function requireDrupalInstanceAdmin(): DrupalInstanceAdminClient {
  * degrades visibly). */
 export function resolveLinkedInConnectionClient(): LinkedInConnectionClient | null {
   return resolveOwnedClient(
-    LINKEDIN_CONNECTION_CAPABILITY,
-    LINKEDIN_CONNECTOR_SLUG,
-    isLinkedInConnectionClient,
-  );
-}
-
-/** Fail-loud twin for the nango materializer's linkedin branch. */
-export function requireLinkedInConnectionClient(): LinkedInConnectionClient {
-  return requireOwnedClient(
     LINKEDIN_CONNECTION_CAPABILITY,
     LINKEDIN_CONNECTOR_SLUG,
     isLinkedInConnectionClient,
