@@ -1,0 +1,127 @@
+// The flow rules an installation refuses by (cinatra#7020), as the check of a
+// file list and the CI gate report them: the same place and the same sentence,
+// as a warning.
+
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import { scanOasForInstallFindings } from "../../../packages/agents/src/validate-oas-runtime-invariants";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const NAME = "@example-org/made-up-agent";
+const PLACEHOLDER = "flow.environment-placeholder";
+const CATCH = "flow.catch-node-or-reserved-name";
+const CODES = { "OAS-RUNTIME-017": PLACEHOLDER, "OAS-RUNTIME-018": CATCH };
+
+const step = (more = {}) => ({ component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { note: "{{ topic }}" }, inputs: [], outputs: [], ...more });
+const flow = (components = {}, more = {}) => ({
+  agentspec_version: "26.1.0",
+  component_type: "Flow",
+  id: "made-up-agent",
+  name: "Made up",
+  metadata: { cinatra: { packageName: NAME, type: "leaf" } },
+  inputs: [],
+  outputs: [],
+  start_node: { $component_ref: "start" },
+  nodes: [{ $component_ref: "start" }, { $component_ref: "call" }, { $component_ref: "end" }],
+  control_flow_connections: [],
+  data_flow_connections: [],
+  $referenced_components: {
+    start: { component_type: "StartNode", id: "start", name: "start", inputs: [] },
+    call: step(),
+    end: { component_type: "EndNode", id: "end", name: "end", outputs: [] },
+    ...components,
+  },
+  ...more,
+});
+
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function pack(oas, { kind = "agent", rel = "cinatra/oas.json" } = {}) {
+  return {
+    "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind } }),
+    [rel]: typeof oas === "string" ? oas : JSON.stringify(oas),
+  };
+}
+const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow."));
+const fromList = (files) => ofFlow(checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
+function fromGate(files) {
+  const root = mkdtempSync(join(tmpdir(), "agent-flow-rules-"));
+  roots.push(root);
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  }
+  const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
+  expect(result.infra, result.message).toBe(false);
+  expect(ofFlow(result.blocking)).toEqual([]);
+  return ofFlow(result.advisory);
+}
+const seen = (findings) => findings.map((f) => [f.rule, f.item]);
+
+const CASES = [
+  ["an environment placeholder in a step", flow({ call: step({ url: "{{INTERNAL_URL}}/x" }) }), [[PLACEHOLDER, undefined]]],
+  ["an environment placeholder in a key", flow({ call: step({ data: { "{{OTHER_NAME}}": 1 } }) }), [[PLACEHOLDER, undefined]]],
+  ["two names in one document", flow({ call: step({ data: { a: "{{FIRST}}", b: "{{SECOND}}" } }) }), [[PLACEHOLDER, undefined]]],
+  ["a catch node", flow({ wrap: { component_type: "PluginCatchExceptionNode", id: "wrap" } }), [[CATCH, "$.$referenced_components.wrap"]]],
+  ["the other catch node", flow({ wrap: { component_type: "CatchExceptionNode", id: "wrap" } }), [[CATCH, "$.$referenced_components.wrap"]]],
+  ["a reserved id", flow({ call: step({ id: "cinatra_optional_call" }) }), [[CATCH, "$.$referenced_components.call"]]],
+  ["a reserved name", flow({ cinatra_optional_x: step({ id: "x" }) }), [[CATCH, "$.$referenced_components.cinatra_optional_x"]]],
+  ["two reserved components", flow({ call: step({ id: "cinatra_optional_call" }), cinatra_optional_x: step({ id: "x" }) }), [[CATCH, "$.$referenced_components.call"], [CATCH, "$.$referenced_components.cinatra_optional_x"]]],
+  ["a catch node inside the flow of a step", flow({ inner: { component_type: "FlowNode", id: "inner", subflow: { component_type: "Flow", id: "sub", nodes: [{ component_type: "CatchExceptionNode", id: "deep" }] } } }), [[CATCH, "$.$referenced_components.inner.subflow.nodes[0]"]]],
+  ["both rules", flow({ call: step({ id: "cinatra_optional_call", url: "{{INTERNAL_URL}}" }) }), [[PLACEHOLDER, undefined], [CATCH, "$.$referenced_components.call"]]],
+];
+
+describe("what an installation refuses in a flow is a warning of the check", () => {
+  // red-first-expect: expected [] to deeply equal
+  it.each(CASES)("%s", (_, oas, expected) => {
+    const files = pack(oas);
+    const listed = fromList(files);
+    expect(seen(listed)).toEqual(expected);
+    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    expect(fromGate(files)).toEqual(listed);
+  });
+
+  // red-first-expect: expected [] to deeply equal
+  it.each(CASES)("the installation refuses the same: %s", (_, oas) => {
+    const refused = scanOasForInstallFindings(oas).filter((f) => f.code in CODES);
+    expect(refused.every((f) => f.severity === "blocker")).toBe(true);
+    expect(fromList(pack(oas)).map((f) => [f.rule, f.detail])).toEqual(
+      refused.map((f) => [CODES[f.code], `An installation refuses this flow (${f.code}): ${f.message}`]),
+    );
+  });
+
+  it("reads a name that stands only in the text of a repeated key, as the compile does", () => {
+    const oas = JSON.stringify(flow()).replace('"url":', '"url":"{{INTERNAL_URL}}","url":');
+    expect(JSON.stringify(JSON.parse(oas))).not.toContain("INTERNAL_URL");
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(fromList(pack(oas)))).toEqual([[PLACEHOLDER, undefined]]);
+  });
+
+  it("reads a name written with a JSON escape", () => {
+    const oas = JSON.stringify(flow({ call: step({ url: "{{INTERNAL_URL}}" }) })).replace("{{INTERNAL", "\\u007b{INTERNAL");
+    expect(oas).not.toContain("{{INTERNAL");
+    // red-first-expect: expected [] to deeply equal
+    expect(seen(fromList(pack(oas)))).toEqual([[PLACEHOLDER, undefined]]);
+  });
+
+  it.each([
+    ["a sound flow with the base URL and a template input", pack(flow())],
+    ["an object in a payload that looks like a catch node", pack(flow({ call: step({ data: { component_type: "CatchExceptionNode", id: "cinatra_optional_x" } }) }))],
+    ["the reserved word later in a name", pack(flow({ call: step({ id: "my_cinatra_optional_x" }) }))],
+    ["a package of another kind", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { kind: "skill" })],
+    ["a document at another path", pack(flow({ call: step({ url: "{{INTERNAL_URL}}" }) }), { rel: "cinatra/other.json" })],
+    ["a document that does not parse", pack("{ \"a\": ")],
+    ["a document that is a list", pack("[\"{{INTERNAL_URL}}\"]")],
+  ])("nothing for %s", (_, files) => {
+    expect(fromList(files)).toEqual([]);
+    expect(fromGate(files)).toEqual([]);
+  });
+});

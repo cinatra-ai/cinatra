@@ -64,12 +64,12 @@ const ORG = "org-2139";
 
 /** A registered isArtifact PACK type whose OWN pack holds the dedicated claim
  * over it — what a real marketplace install produces. */
-const PACK_TYPE = "@cinatra-ai/blog-post-artifact:post";
-const PACK_EXT = "@cinatra-ai/blog-post-artifact";
+const PACK_TYPE = "@example/field-note-artifact:post";
+const PACK_EXT = "@example/field-note-artifact";
 /** A SECOND pack type + claim, used only by the claim-status rung so retiring
  * its claim cannot disturb the rungs that share the primary one. */
-const PACK_TYPE_2 = "@cinatra-ai/blog-idea-artifact:idea";
-const PACK_EXT_2 = "@cinatra-ai/blog-idea-artifact";
+const PACK_TYPE_2 = "@example/topic-idea-artifact:idea";
+const PACK_EXT_2 = "@example/topic-idea-artifact";
 const CLAIM_ID_2 = "claim-pack-2-2139";
 /** A claimed TYPED-DATA type: claim-backed, NO isArtifact descriptor — the row
  * class cinatra#1430's claimant isolation governs. */
@@ -77,7 +77,7 @@ const DATA_TYPE = "@cinatra-ai/campaigns:campaign";
 const DATA_EXT = "@cinatra-ai/campaigns";
 /** The CMS page snapshot type, registered isArtifact. */
 const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
-const CMS_SNAPSHOT_EXT = "@cinatra-ai/cms-snapshot-artifact";
+const CMS_SNAPSHOT_EXT = "@example/site-snapshot-artifact";
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;

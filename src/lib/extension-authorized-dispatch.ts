@@ -91,7 +91,8 @@ export async function dispatchAuthorizedExtensionPrimitive(
   // THE DEFAULT CAN MOVE UNDER ITS OWN NAME (codex round-2 #1). The authorized
   // registration's own resolved version must still be the authorized version
   // (a defensive check: the target was stamped from this object).
-  const servingVersion = tool.resolvedVersion ?? UNRESOLVED_EXTENSION_VERSION;
+  // The image's copy of a package states the version of its loaded identity (cinatra#6880).
+  const servingVersion = tool.resolvedVersion ?? tool.loadedIdentity?.version ?? UNRESOLVED_EXTENSION_VERSION;
   if (servingVersion !== target.version) {
     throw new Error(
       `[mcp] "${target.name}" was admitted at ${target.packageName}@${target.version} but the ` +

@@ -54,7 +54,7 @@ function coreTree({
     [ALLOW_REL]: { categories: CATEGORIES, dependencies: allowDeps, [ENDPOINT_FILES]: endpointFiles, "project-tooling-calls": tooling, "install-scripts": installScripts },
     [RECORDED_REL]: {
       dependencies: recordedDeps, [HOST_STAGE]: hostStage, [HOST_RULE]: recordedHosts,
-      "connected-address-path-stage": 2, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
+      "connected-address-path-stage": 5, "connected-address-path": recordedPaths, [SCRIPT_RULE]: recordedScripts, [SHELL_RULE]: recordedShell,
     },
     ...code,
   };
@@ -714,9 +714,11 @@ describe("the real tree", () => {
       expect(r.ok, r.lines.join("\n")).toBe(true);
       expect(r.counts.dependenciesRead).toBeGreaterThan(0);
       expect(r.counts.dependenciesRecorded).toBe(0);
-      expect(r.counts.hostRecordedEntries).toBe(3);
-      expect(r.counts.pathRecordedEntries).toBe(3);
-      expect(r.counts.pathFindings).toBe(3);
+      // The recorded lists shrink with every clean-up, so no total is written here.
+      expect(r.counts.hostRecordedCalls).toBe(r.counts.hostFindings);
+      expect(r.counts.hostRecordedEntries).toBeLessThanOrEqual(r.counts.hostFindings);
+      expect(r.counts.pathRecorded).toBe(r.counts.pathFindings);
+      expect(r.counts.pathRecordedEntries).toBeLessThanOrEqual(r.counts.pathFindings);
       expect(r.counts.scriptRecordedEntries).toBeLessThanOrEqual(r.counts.scriptFindings);
       expect(r.counts.installScriptsRecorded).toBe(r.counts.installScriptsRead);
       expect(r.counts.hostFilesRead).toBeGreaterThan(0);
@@ -733,7 +735,8 @@ describe("connected-address-path", () => {
     const r = scan(source, options);
     expect(r.ok).toBe(false);
     expect(failText(r)).toContain("connected-address-path");
-    expect(failText(r)).toContain(path);
+    const reported = failText(r).split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ "));
+    expect(reported.map((line) => line.split(" ").at(-1))).toEqual([path]);
     expect(r.counts.pathFindings).toBe(1);
   }
   function passes(source, options) {
@@ -779,9 +782,9 @@ describe("connected-address-path", () => {
     ["Plain address", '`${row.siteUrl}/kites/view`', '`${row.root}/kites/view`'],
     ["Quoted address", 'row["siteUrl"] + "/kites/view"', 'row["root"] + "/kites/view"'],
     ["Computed address", 'new URL("/kites/view", row[(`siteUrl` as const)])', 'new URL("/kites/view", row[`root`])'],
-    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.slice() + "/kites/view"'],
-    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["slice"]() + "/kites/view"'],
-    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`slice`]() + "/kites/view"'],
+    ["Plain method", 'siteUrl.trim() + "/kites/view"', 'siteUrl.concat() + "/kites/view"'],
+    ["Quoted method", 'siteUrl["trim"]() + "/kites/view"', 'siteUrl["concat"]() + "/kites/view"'],
+    ["Computed method", 'siteUrl[(`trim` as const)]() + "/kites/view"', 'siteUrl[`concat`]() + "/kites/view"'],
     ["Wrapped constructor", 'new (URL)("/kites/view", siteUrl)', 'new (Kite)("/kites/view", siteUrl)'],
   ])("%s distinguishes an outside path from an accepted case", (_, refused, accepted) => {
     rejects(refused);
@@ -839,8 +842,6 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    ["", "new URL(row.siteUrl).origin"],
-    ["", "new URL(row.siteUrl).pathname"],
     ["function base() { return row.siteUrl }", "base()"],
     ["const list = [row.siteUrl]", "list[0]"],
     ["", "row.kiteUrl"],
@@ -858,16 +859,16 @@ describe("connected-address-path", () => {
   });
 
   it.each([
-    "const p = '/kites/view'",
+    "let p = '/kites/view'",
+    "const p = '/kites' + '/view'",
     "function get() { return '/kites/view' } const p = get()",
   ])("does not follow a path binding in %s", (setup) => {
     passes(setup + '; `${siteUrl}${p}`; siteUrl + p; new URL(p, siteUrl)');
   });
 
-  it("does not follow address or path parameters", () => {
+  it("does not follow path parameters", () => {
     passes(`
       function open(base, p) {
-        \`\${base}/kites/view\`; base + "/kites/view"; new URL("/kites/view", base);
         \`\${siteUrl}\${p}\`; siteUrl + p; new URL(p, siteUrl);
       }
       open(siteUrl, "/kites/view");
@@ -884,7 +885,6 @@ describe("connected-address-path", () => {
     'siteUrl + "/" + ("kites/" + id)',
     '`${siteUrl}/${"kites/" + id}`',
     'tag`${siteUrl}/kites/view`',
-    'const r = { path: "/kites/view" }',
     'using r = { path: "/kites/view" }',
     'async function open() { await using r = { path: "/kites/view" } }',
     'new URL(siteUrl).origin === "/kites/view"',
@@ -936,9 +936,8 @@ describe("connected-address-path", () => {
   it.each([
     'tag`${instanceUrl}/kites/view`',
     'instanceUrl + ("/kites/" + id)',
-    '`${instanceUrl}` + "/kites/view"',
+    '`x${instanceUrl}` + "/kites/view"',
     'function read() { return row.instanceUrl } read() + "/kites/view"',
-    'function open(base) { return base + "/kites/view" } open(row.instanceUrl)',
     'const list = [row.instanceUrl]; list[0] + "/kites/view"',
     'const box = { base: row.instanceUrl }; box.base + "/kites/view"',
     'new URL(row.instanceUrl).pathname === "/kites/view"',

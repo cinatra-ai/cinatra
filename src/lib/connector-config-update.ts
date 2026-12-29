@@ -1,0 +1,44 @@
+import "server-only";
+
+import { hasSecretFields } from "@/lib/connector-config-secret-fields";
+import {
+  compareAndSwapMetadataValueInternal,
+  readRawMetadataStringInternal,
+  writeMetadataValueIfAbsentInternal,
+} from "@/lib/database-metadata";
+
+const ATTEMPTS = 5;
+
+function parseSettings(raw: string): Record<string, unknown> {
+  try {
+    const stored: unknown = JSON.parse(raw);
+    return typeof stored === "object" && stored !== null && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Applies `change` to the settings that are stored now. `change` may run more than once, so it must do nothing but
+ * compute the new settings.
+ */
+export function updateConnectorConfigInDatabase(
+  connectorId: string,
+  change: (stored: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  // A field that is stored sealed has to pass `writeConnectorConfigToDatabase`.
+  if (hasSecretFields(connectorId)) throw new Error(`The settings "${connectorId}" have secret fields and cannot be updated in place.`);
+  const key = `connector_config:${connectorId}`;
+  try {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+      // Each attempt starts with a row, so a missing row costs none.
+      writeMetadataValueIfAbsentInternal(key, {});
+      const raw = readRawMetadataStringInternal(key);
+      if (raw !== null && compareAndSwapMetadataValueInternal(key, JSON.stringify(change(parseSettings(raw))), raw)) return;
+    }
+  } finally {
+    // The next read takes the stored row, whether the save went through or not.
+    globalThis.__cinatraConnectorConfigCache?.delete(key);
+  }
+  throw new Error(`The settings "${connectorId}" were not saved, because they kept changing. Try again.`);
+}
