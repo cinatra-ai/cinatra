@@ -573,11 +573,6 @@
     [
       "exports",
       "src/app/campaigns/actions.ts",
-      "saveWordPressInstanceAction"
-    ],
-    [
-      "exports",
-      "src/app/campaigns/actions.ts",
       "setAnthropicMcpModeAction"
     ],
     [
@@ -1749,11 +1744,6 @@
       "exports",
       "src/lib/external-mcp-registry.ts",
       "_resetManagedEndpointSweepForTests"
-    ],
-    [
-      "exports",
-      "src/lib/external-mcp-registry.ts",
-      "getTwentyConnectionState"
     ],
     [
       "exports",
