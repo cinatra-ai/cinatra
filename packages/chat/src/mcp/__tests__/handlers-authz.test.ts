@@ -18,7 +18,9 @@ const h = vi.hoisted(() => ({
   actorUserType: undefined as "human" | "assistant" | undefined,
   thread: null as Record<string, unknown> | null,
   pending: [] as Array<Record<string, unknown>>,
-  upserts: [] as Array<Record<string, unknown>>,
+  answers: [] as Array<Record<string, unknown>>,
+  /** What another call left on the mention before this one is stored. */
+  meanwhile: null as (() => void) | null,
 }));
 
 vi.mock("../actor-context", () => ({
@@ -30,9 +32,12 @@ vi.mock("../actor-context", () => ({
   }),
 }));
 
-vi.mock("@/lib/database", () => ({
-  upsertChatThreadInDatabase: (t: Record<string, unknown>) => {
-    h.upserts.push(t);
+vi.mock("@/lib/assistant-mention-answer", () => ({
+  answerWaitingMention: async (answer: Record<string, unknown>) => {
+    h.meanwhile?.();
+    if (h.meanwhile) return false;
+    h.answers.push(answer);
+    return true;
   },
 }));
 
@@ -59,7 +64,8 @@ beforeEach(() => {
   h.actorUserType = undefined;
   h.thread = null;
   h.pending = [];
-  h.upserts = [];
+  h.answers = [];
+  h.meanwhile = null;
 });
 
 describe("chat_mentions_poll authz", () => {
@@ -107,7 +113,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
       req({ threadId: "t1", messageId: "m1", message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("assistant identity");
-    expect(h.upserts).toHaveLength(0);
+    expect(h.answers).toHaveLength(0);
   });
 
   it("DENIES when the pending mention is for a DIFFERENT assistant", async () => {
@@ -118,7 +124,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
       req({ threadId: "t1", messageId: "m1", message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("No pending mention");
-    expect(h.upserts).toHaveLength(0);
+    expect(h.answers).toHaveLength(0);
   });
 
   it("DENIES a missing thread", async () => {
@@ -129,7 +135,7 @@ describe("chat_mention_reply authz — the mention's audience", () => {
       req({ threadId: "gone", messageId: "m1", message: "reply" }),
     )) as { error?: string };
     expect(res.error).toContain("Thread not found");
-    expect(h.upserts).toHaveLength(0);
+    expect(h.answers).toHaveLength(0);
   });
 
   it("ALLOWS the mentioned assistant, marks handled, and persists the reply", async () => {
@@ -141,14 +147,33 @@ describe("chat_mention_reply authz — the mention's audience", () => {
     )) as { handled?: boolean; assistantMessage?: string };
     expect(res.handled).toBe(true);
     expect(res.assistantMessage).toBe("here you go");
-    expect(h.upserts).toHaveLength(1);
-    const written = h.upserts[0] as { messages?: Array<Record<string, unknown>> };
-    // the mention flipped to handled + the reply turn appended
-    const userMsg = written.messages?.find((m) => m.id === "m1");
-    expect((userMsg?.mentionState as Record<string, string>)[ASSISTANT]).toBe("handled");
-    // The answer says whose it is and which message it answers (cinatra#7877).
-    // red-first-expect: to match object
-    expect(written.messages?.at(-1)).toMatchObject({ authorUserId: ASSISTANT, answerTo: userMsg?.id });
-    expect(written.messages?.some((m) => m.role === "assistant" && m.content === "here you go")).toBe(true);
+    // The mark and the answer are stored together: whose answer it is, and to which message (cinatra#7877).
+    const answer = { threadId: "t1", messageId: "m1", assistantUserId: ASSISTANT, text: "here you go" };
+    expect(h.answers).toEqual([{ ...answer, orgId: null }]);
+    const call = req({ threadId: "t1", messageId: "m1", message: "here you go" });
+    await handlers.chat_mention_reply({ ...call, actor: { ...call.actor, orgId: "org-1" } });
+    expect(h.answers[1]).toEqual({ ...answer, orgId: "org-1" });
+  });
+
+  const mark = (mentionState?: Record<string, string>) => {
+    const messages = h.thread!.messages as Array<Record<string, unknown>>;
+    h.thread = { ...h.thread, messages: mentionState ? [{ ...messages[0], mentionState }] : [] };
+  };
+
+  it.each([
+    ["was answered before", () => mark({ [ASSISTANT]: "handled" }), null, "answered already"],
+    ["is answered by another call at the same moment", null, () => mark({ [ASSISTANT]: "handled" }), "answered already"],
+    ["is taken away with its message at the same moment", null, () => mark(), "No pending mention"],
+    ["is still there though nothing was stored", null, () => {}, "was not stored"],
+  ])("says so when the mention %s", async (_when, before, meanwhile, said) => {
+    h.actorUserId = ASSISTANT;
+    h.actorUserType = "assistant";
+    seedThreadWithPendingMentionFor(ASSISTANT);
+    before?.();
+    h.meanwhile = meanwhile;
+    const res = (await handlers.chat_mention_reply(req({ threadId: "t1", messageId: "m1", message: "late" }))) as Record<string, unknown>;
+    // red-first-expect: to deeply equal
+    expect(res).toEqual({ error: expect.stringContaining(said) });
+    expect(h.answers).toEqual([]);
   });
 });

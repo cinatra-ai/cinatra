@@ -724,14 +724,13 @@ WHERE thread_id = $1
 SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int,
        COALESCE(t.created_at::timestamptz, now()), COALESCE(t.created_at::timestamptz, now())
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::int[]) AS t(id, assistant_user_id, role, created_at, content, ordinal)
-ON CONFLICT (id) DO UPDATE SET content = CASE
-         WHEN jsonb_typeof("assistant_turns".content->'mentionState') = 'object'
-          AND jsonb_path_exists("assistant_turns".content, '$.mentionState.* ? (@ == "handled")')
-         THEN jsonb_set(EXCLUDED.content, '{mentionState}', CASE
-           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END || (
-           SELECT jsonb_object_agg(mark.key, mark.value) FROM jsonb_each("assistant_turns".content->'mentionState') AS mark
-           WHERE mark.value = '"handled"'::jsonb))
-         ELSE EXCLUDED.content END, ordinal = EXCLUDED.ordinal, updated_at = now()`,
+ON CONFLICT (id) DO UPDATE SET content = COALESCE((
+         SELECT jsonb_set(EXCLUDED.content, '{mentionState}', CASE
+           WHEN jsonb_typeof(EXCLUDED.content->'mentionState') = 'object' THEN EXCLUDED.content->'mentionState' ELSE '{}'::jsonb END
+           || jsonb_object_agg(mark.key, mark.value))
+         FROM jsonb_each(CASE
+           WHEN jsonb_typeof("assistant_turns".content->'mentionState') = 'object' THEN "assistant_turns".content->'mentionState' ELSE '{}'::jsonb END) AS mark
+         WHERE mark.value = '"handled"'::jsonb), EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()`,
       values: [
         args.threadId,
         ids,

@@ -1468,6 +1468,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
+    module: "src/lib/assistant-mention-answer.ts",
+    exportName: "answerWaitingMention",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (the answer is keyed by thread id and the waiting mark of its message)",
+    storageReferences: ["assistant_threads", "assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
     module: "src/lib/assistant-thread-store.ts",
     exportName: "updateAssistantTurn",
     capability: "content.write",

@@ -101,6 +101,9 @@ const COVERED_PREFIXES = [
   // and registers the way every store above does: a registry row + a writer-set
   // lockstep pin over its whole export surface.
   "src/lib/assistant-turn-supersede.ts",
+  // cinatra#7877: the answer of an outside assistant, a module of its own with one
+  // registered writer; the same lockstep test pins its export surface.
+  "src/lib/assistant-mention-answer.ts",
   "src/lib/connect-sites-store.ts",
   "src/lib/widget-user-auth.ts",
   "src/lib/drizzle-store.ts", // DDL owner

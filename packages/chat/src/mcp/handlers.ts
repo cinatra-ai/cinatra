@@ -15,15 +15,14 @@ import "server-only";
 // Only the TWO narrow external-assistant reply primitives survive, both reading
 // the AUTHORITATIVE structured store (never the legacy chat_threads table):
 //   - chat_mentions_poll  → scanPendingMentionsForAssistant
-//   - chat_mention_reply  → reconstructThreadPayload (+ structured write-through)
-import { upsertChatThreadInDatabase } from "@/lib/database";
+//   - chat_mention_reply  → reconstructThreadPayload + answerWaitingMention
+import { answerWaitingMention } from "@/lib/assistant-mention-answer";
 import {
   reconstructThreadPayload,
   scanPendingMentionsForAssistant,
 } from "@/lib/assistant-thread-store";
-import { randomUUID } from "node:crypto";
 import { resolveActorFromRequest } from "./actor-context";
-import type { ChatMessage, ChatThread } from "../types";
+import type { ChatThread } from "../types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -75,19 +74,11 @@ async function handleChatMentionsPoll(
 // unauthenticated caller is rejected.
 //
 // The thread is read from the AUTHORITATIVE structured store
-// (reconstructThreadPayload) and the reply is persisted THROUGH the structured
-// write-through (upsertChatThreadInDatabase mints a reconstruction-visible
-// `legacy:` content turn via the mirror). No LLM call — the assistant supplied
-// the text.
-//
-// CONCURRENCY (codex convergence): the pending-mention check + whole-thread
-// upsert here are the SAME non-atomic read-modify-write model as the reply path
-// this primitive replaced (the retired chat_thread_send assistant branch). It is
-// NOT a regression this teardown introduces — the shape is unchanged. Now that
-// this stage makes the structured store the SOLE writer, an ATOMIC per-turn
-// consume-pending + append (a CAS/locked-transaction store op, no full-payload
-// overwrite) is newly UNBLOCKED and is the tracked follow-up hardening; it is a
-// deliberate scope boundary of this destructive teardown, not part of it.
+// (reconstructThreadPayload) to say why a reply is refused. Whether the mention
+// still waits is decided where the reply is stored: `answerWaitingMention` takes
+// the mark and stores the reply in one statement, so of two replies at the same
+// moment one is stored and the other is told that the mention was answered
+// (cinatra#7877). No LLM call — the assistant supplied the text.
 // ---------------------------------------------------------------------------
 
 async function handleChatMentionReply(
@@ -106,52 +97,33 @@ async function handleChatMentionReply(
     };
   }
 
-  const thread = reconstructThreadPayload(threadId) as unknown as ChatThread | null;
-  if (!thread) return { error: `Thread not found: ${threadId}` };
+  const assistantUserId = actor.userId;
+  /** Why the mention is not waiting for this assistant, or null when it is. */
+  const refusal = (): string | null => {
+    const thread = reconstructThreadPayload(threadId) as unknown as ChatThread | null;
+    if (!thread) return `Thread not found: ${threadId}`;
+    // Audience authz: a PENDING mention for THIS assistant on THIS exact message.
+    const target = thread.messages?.find((m) => m.id === messageId && m.role === "user");
+    const state = target?.mentionState?.[assistantUserId];
+    if (state === "pending") return null;
+    return state === "handled"
+      ? `The mention on message ${messageId} in thread ${threadId} was answered already.`
+      : `No pending mention for this assistant on message ${messageId} in thread ${threadId}.`;
+  };
+  const refused = refusal();
+  if (refused) return { error: refused };
 
-  // Audience authz: a PENDING mention for THIS assistant on THIS exact message.
-  const messages = [...(thread.messages ?? [])];
-  const idx = messages.findIndex((m) => m.id === messageId);
-  const target = idx >= 0 ? messages[idx] : undefined;
-  if (!target || target.role !== "user" || target.mentionState?.[actor.userId] !== "pending") {
-    return {
-      error: `No pending mention for this assistant on message ${messageId} in thread ${threadId}.`,
-    };
+  const transportOrgId = (request.actor as Record<string, unknown>)?.orgId;
+  const stored = await answerWaitingMention({
+    threadId,
+    messageId,
+    assistantUserId,
+    text: message,
+    orgId: typeof transportOrgId === "string" ? transportOrgId : null,
+  });
+  if (!stored) {
+    return { error: refusal() ?? `The reply to message ${messageId} in thread ${threadId} was not stored.` };
   }
-
-  // Mark the exact mention handled (idempotent flip on this one message only).
-  messages[idx] = {
-    ...target,
-    mentionState: { ...target.mentionState, [actor.userId]: "handled" },
-  };
-
-  // Append the reply as a reconstruction-visible content turn.
-  const replyMsg: ChatMessage = {
-    id: randomUUID(),
-    role: "assistant",
-    content: message,
-    createdAt: new Date().toISOString(),
-    authorUserId: actor.userId,
-    answerTo: messageId,
-  };
-  messages.push(replyMsg);
-
-  const updatedThread: ChatThread = {
-    ...thread,
-    messages,
-    updatedAt: new Date().toISOString(),
-    taggedAssistantUserIds: [
-      ...new Set([...(thread.taggedAssistantUserIds ?? []), actor.userId]),
-    ],
-  };
-  const transportOrgId =
-    typeof (request.actor as Record<string, unknown>)?.orgId === "string"
-      ? ((request.actor as Record<string, unknown>).orgId as string)
-      : undefined;
-  upsertChatThreadInDatabase(
-    updatedThread as unknown as { id: string } & Record<string, unknown>,
-    { assistantMirrorOrgId: transportOrgId ?? null },
-  );
 
   return { threadId, messageId, handled: true, assistantMessage: message };
 }
