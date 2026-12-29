@@ -55,7 +55,7 @@ export async function resolveRunCoOwnerUserIds(runId: string): Promise<string[]>
 /**
  * Clear the original run owner. Used when the owner removes themselves from
  * the ownership list. Answers false, and changes nothing, when no co-owner
- * remains. The run is locked first, as in the removal of a co-owner: of two
+ * remains or the run is gone. The run is locked first, as in the removal of a co-owner: of two
  * removals at once, the second sees what the first did.
  */
 export async function clearRunRunBy(runId: string): Promise<boolean> {

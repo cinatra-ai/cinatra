@@ -72,10 +72,10 @@ vi.mock("@cinatra-ai/skills/skill-packages", () => ({
   }),
 }));
 
-type Query = { text: string; values: [string, string | string[], string] };
+type Query = { text: string; values?: [string, string | string[], string] };
 vi.mock("@/lib/postgres-sync", () => ({
   runPostgresQueriesSync: ({ queries }: { queries: Query[] }) =>
-    queries.map(({ text, values: [kind, resource, value] }) => {
+    queries.map(({ text, values: [kind, resource, value] = [, , ] }) => {
       if (failReadBack && writeAttempted && text.startsWith("SELECT")) throw new Error(cause);
       const id = String(resource);
       const key = `${id}:${friend}`;

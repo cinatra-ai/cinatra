@@ -328,6 +328,9 @@ export async function setExtensionInstalledBy(
   return result.rowCount > 0;
 }
 
+// The caller stands still while it waits, and with it a change of the run in this process. So the wait for the run is short.
+const WAIT_FOR_RUN = { text: "SET LOCAL lock_timeout = '1s'" };
+
 export async function addExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
@@ -338,10 +341,11 @@ export async function addExtensionCoOwner(
   const schema = `"${postgresSchema.replaceAll('"', '""')}"`;
   // For add and remove, losing the connection after a timeout rolls back a write
   // that still waits. A write whose COMMIT was already sent can still arrive.
-  const [result] = runPostgresQueriesSync({
+  const result = runPostgresQueriesSync({
     connectionString,
     transaction: true,
     queries: [
+      ...(resourceKind === "agent_run" ? [WAIT_FOR_RUN] : []),
       {
         text: resourceKind === "agent_run"
           ? `WITH run AS (
@@ -359,7 +363,7 @@ export async function addExtensionCoOwner(
         values: [resourceKind, resourceId, userId, grantedBy],
       },
     ],
-  });
+  }).at(-1)!;
   return resourceKind !== "agent_run" || result.rows.length > 0;
 }
 
@@ -383,10 +387,11 @@ export async function removeExtensionCoOwner(
     return true;
   }
   // The run is locked first, as in `clearRunRunBy`: of two removals at once, the second sees what the first did.
-  const [, before, removed] = runPostgresQueriesSync({
+  const [, , before, removed] = runPostgresQueriesSync({
     connectionString,
     transaction: true,
     queries: [
+      WAIT_FOR_RUN,
       { text: `SELECT id FROM ${schema}."agent_runs" WHERE id = $1 FOR NO KEY UPDATE`, values: [resourceId] },
       { text: `SELECT user_id FROM ${grants} WHERE ${grant}`, values },
       {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -193,13 +194,6 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     return waiting;
   }
 
-  async function waitUntilEnded(sessions: number[]) {
-    await vi.waitFor(async () => {
-      const { rows } = await client.query(`SELECT pid FROM pg_stat_activity WHERE pid = ANY($1)`, [sessions]);
-      expect(rows).toEqual([]);
-    }, { timeout: 5000, interval: 20 });
-  }
-
   async function waitForActivity(query: string, event: "Lock" | "PgSleep") {
     await vi.waitFor(async () => {
       const { rows } = await client.query(`SELECT 1 FROM pg_stat_activity
@@ -272,14 +266,36 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
   }, 20_000);
 
   it("a grant that times out does not arrive after the lock is released", async () => {
-    // The caller gives up after 5 seconds; the run is held for 6 from the moment the grant waits.
-    const waiting = await holdRun(`SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR UPDATE`, 6, async () => {
-      await expect(add()).rejects.toThrow("Timed out");
+    // The caller gives up after one second; the run is held for 3 from the moment the grant waits.
+    const waiting = await holdRun(`SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR UPDATE`, 3, async () => {
+      await expect(add()).rejects.toMatchObject({ message: expect.stringContaining("lock timeout"), nothingStored: true });
     });
-    expect(waiting).toHaveLength(1);
-    await waitUntilEnded(waiting);
+    expect(waiting).toEqual([]);
     expect(await owners()).toEqual([]);
   }, 30_000);
+
+  it("an addition or removal gives up when a change in this process holds the run", async () => {
+    const actions = await import("@cinatra-ai/extensions/permissions-actions");
+    const { db } = await import("../db");
+    const { agentRuns } = await import("../schema");
+    await permissions.writeExtensionAccessPolicy("agent_template", templateId, {
+      ...policy, runListVisibility: ["workspace"],
+    });
+    await add(second);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, id)).for("update");
+        const notSaved = { ok: false, error: "access_not_saved" };
+        expect(await actions.addExtensionCoOwner("agent_run", id, first)).toEqual(notSaved);
+        expect(await actions.removeExtensionCoOwner("agent_run", id, second)).toEqual(notSaved);
+      });
+    } finally {
+      vi.mocked(console.error).mockRestore();
+    }
+    expect(await owners()).toEqual([second]);
+    expect(await actions.removeExtensionCoOwner("agent_run", id, second)).toEqual({ ok: true });
+  }, 20_000);
 
   it("an addition or removal whose answer comes too late has an unknown outcome", async () => {
     const actions = await import("@cinatra-ai/extensions/permissions-actions");
