@@ -620,4 +620,21 @@ describe.skipIf(!HAS_DB)("cinatra#8353 — a copy beside the default row", () =>
     const def = await put("1.0.0", true);
     expect((await canonicalStore.readInstalledExtensionByIdentity(identity))?.id).toBe(def);
   });
+
+  it("the journal names the default's finished entry, also when a copy finished before and after it", async () => {
+    const ops = await import("@/lib/extension-install-ops");
+    const finish = async (name: string, version?: string) => {
+      const installOpId = `${name}-${randomUUID().slice(0, 12)}`;
+      await ops.beginInstallOp({ installOpId, packageName: PKG, orgId: ORG_A, digest: name, ...(version ? { version } : {}) });
+      await ops.finalizeInstallOp(installOpId);
+      return installOpId;
+    };
+    const copy = await finish("copy", "0.9.0");
+    expect(await ops.readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: copy, digest: "copy", ofCopy: true });
+    expect(await ops.readLatestInstallOpPhase(PKG, ORG_A)).toBeNull();
+    const byDefault = await finish("default");
+    await finish("later-copy", "2.0.0");
+    expect(await ops.readInstallOp(PKG, ORG_A)).toEqual({ phase: "finalized", installOpId: byDefault, digest: "default" });
+    expect(await ops.readLatestInstallOpPhase(PKG, ORG_A)).toBe("finalized");
+  });
 });

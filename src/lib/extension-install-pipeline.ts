@@ -976,9 +976,9 @@ async function runInstallPipelineCore(
   // captured row, each ownership / widget-metadata grant to its captured row, and one
   // this attempt added is revoked or deleted. Best-effort + isolated per step.
   const giveGrantsBack = async (onFailure: (step: "grant" | "ownership-grant", e: unknown) => void) => {
-    if (priorGrant && deps.restoreGrant) {
+    if (priorGrant) {
       try {
-        await deps.restoreGrant({
+        await deps.restoreGrant?.({
           packageName: input.packageName,
           orgId: input.orgId,
           status: priorGrant.status as "pending" | "approved" | "revoked",
@@ -986,6 +986,13 @@ async function runInstallPipelineCore(
           requestedPortsHash: priorGrant.requestedPortsHash,
           approvedBy: priorGrant.approvedBy ?? null,
         });
+      } catch (e) {
+        onFailure("grant", e);
+      }
+    } else if (grantsInUse) {
+      // There was no ports record before: the request goes back to no ports, approved by nobody.
+      try {
+        await deps.recordRequestedGrant({ packageName: input.packageName, orgId: input.orgId, requestedPorts: [] });
       } catch (e) {
         onFailure("grant", e);
       }
@@ -1537,9 +1544,10 @@ async function runInstallPipelineCore(
       activated = false;
       activationReason = `activate-threw:${err instanceof Error ? err.message : String(err)}`;
     }
-    // A start that fails beside a copy leaves no rights behind: the grants go back to
-    // what the copy had (cinatra#8353). A kind that has nothing to start did not fail.
-    if (!activated && grantsInUse && !isUpdate && !nothingToStart) {
+    // Where grants were in use before this attempt, a start that fails puts them back to
+    // what they were, also when an earlier attempt at the same version was finished
+    // (cinatra#8353). A kind that has nothing to start did not fail.
+    if (!activated && grantsInUse && !nothingToStart) {
       await giveGrantsBack(reportGrantFailure("post-commit-rollback"));
     }
   }

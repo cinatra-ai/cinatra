@@ -1078,13 +1078,11 @@ const REASON_ORG_SIBLING_WAYBACK =
   "there. If you do not, this session cannot reach it: Force-delete the " +
   "extension, then install it again.";
 
-export function resolveLifecycleScope(
-  rows: readonly InstalledExtension[],
-  actor: Actor,
+function rowsInScope(
+  addressable: ReturnType<typeof addressableLifecycleRows>,
   selector?: LifecycleRowSelector | null,
-): LifecycleScopeResolution {
-  const addressable = addressableLifecycleRows(rows, actor);
-  const scoped = selector
+): readonly InstalledExtension[] {
+  return selector
     ? // NAMED TIER → THE ACTOR'S OWN ADDRESSABLE SET, filtered to it. The filter
       // is applied to `addressable.all`, which was just recomputed from the
       // ACTOR — so this narrows, and can never reach a row the actor does not
@@ -1097,7 +1095,15 @@ export function resolveLifecycleScope(
       addressable.own.length > 0
       ? addressable.own
       : addressable.platformFallback;
-  const candidates = narrowByInstallSourcePrecedence(scoped);
+}
+
+export function resolveLifecycleScope(
+  rows: readonly InstalledExtension[],
+  actor: Actor,
+  selector?: LifecycleRowSelector | null,
+): LifecycleScopeResolution {
+  const addressable = addressableLifecycleRows(rows, actor);
+  const candidates = narrowByInstallSourcePrecedence(rowsInScope(addressable, selector));
   if (candidates.length === 0) {
     return {
       ok: false,
@@ -1243,17 +1249,24 @@ export function lifecycleRowAnchor(row: InstalledExtension): {
 }
 
 /** The place an update or a reinstall works at, or null when no row this actor may
- *  address names one. The default row names it. Where no default is left, a copy
- *  still tells the place, so that the missing default comes back there and not in
- *  the actor's own scope (cinatra#8353). */
+ *  address names one. The default row names it. Where no default is left, the copies
+ *  still tell the place, so that the missing default comes back there and not in
+ *  the actor's own scope (cinatra#8353). Several copies at one place name one place. */
 export function resolveInstallPlace(
   rows: readonly InstalledExtension[],
   actor: Actor,
   selector?: LifecycleRowSelector | null,
 ): ReturnType<typeof lifecycleRowAnchor> | null {
   const byDefault = resolveLifecycleScope(defaultInstallRows(rows), actor, selector);
-  const resolution = byDefault.ok ? byDefault : resolveLifecycleScope(rows, actor, selector);
-  return resolution.ok ? lifecycleRowAnchor(resolution.row) : null;
+  if (byDefault.ok) return lifecycleRowAnchor(byDefault.row);
+  if (byDefault.code !== "no_addressable_row") return null;
+  const places = new Map(
+    rowsInScope(addressableLifecycleRows(rows, actor), selector).map((row) => {
+      const place = lifecycleRowAnchor(row);
+      return [JSON.stringify(place), place] as const;
+    }),
+  );
+  return places.size === 1 ? [...places.values()][0]! : null;
 }
 
 // cinatra#2698 (rework): `normalizeLifecycleRowSelector` is GONE — it had grown

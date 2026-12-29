@@ -75,6 +75,7 @@ vi.mock("@cinatra-ai/agents", () => ({
 }));
 
 import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatra-ai/extensions";
+import { resolveInstallPlace } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 
@@ -243,13 +244,27 @@ describe("an install and an update work on the default row only (cinatra#8353)",
   });
 
   // A copy outside an organization stands at the platform level.
-  it("an update from an organization, only a platform copy there: the missing default comes back at the platform level", async () => {
-    store.rows = [row("copy", "0.9.0", "agent", "live", PLATFORM)];
+  it.each<{ copies: State[] }>([
+    { copies: ["live"] },
+    { copies: ["live", "live"] },
+    { copies: ["archived", "live"] },
+    { copies: ["archived", "archived", "live"] },
+    { copies: ["archived", "archived"] },
+  ])("an update from an organization, only platform copies there ($copies): the missing default comes back at the platform level", async ({ copies }) => {
+    const before = copies.map((state, i) => row(`copy-${i}`, `0.${i + 1}.0`, "agent", state, PLATFORM));
+    store.rows = structuredClone(before);
     registerKind("agent");
     const admin: Actor = { ...actor, platformRole: "platform_admin" };
     await extensionRegistry.update("agent", ref("3.0.0"), admin);
     expect(defaults()).toMatchObject([{ source: { version: "3.0.0" }, status: "active", ...PLATFORM }]);
-    expect(copyNow()).toEqual(row("copy", "0.9.0", "agent", "live", PLATFORM));
+    expect(store.rows.filter((r) => !r.isDefault)).toEqual(before);
+  });
+
+  it("copies at different places name none of them", () => {
+    const rows = [row("a", "0.1.0", "agent", "live", PLATFORM), row("b", "0.2.0", "agent", "live", WORKSPACE)] as never;
+    const admin: Actor = { ...actor, platformRole: "platform_admin" };
+    expect(resolveInstallPlace(rows, admin)).toBeNull();
+    expect(resolveInstallPlace(rows, admin, { ownerLevel: "workspace" })).toEqual(WORKSPACE);
   });
 
   it.each([

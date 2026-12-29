@@ -914,6 +914,23 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       expect([...keys]).toEqual([["acme.kept", "pending"], ["acme.added", "revoked"]]);
     });
 
+    // The first attempt leaves a finished journal entry of the default, so the second looks like an update.
+    it(`a ${signed ? "signed" : "not signed"} default beside a copy whose start fails twice leaves no rights behind (cinatra#8353)`, async () => {
+      let op: { installOpId: string; phase: string; digest: string; ofCopy?: boolean } = COPY_OP;
+      const { rights, keys, seen, deps } = rightsOfACopy(before, {
+        ...road(),
+        readInstallOp: async () => op,
+        finalizeInstallOp: async (installOpId) => void (op = { installOpId, phase: "finalized", digest: "new-digest" }),
+      });
+      for (const attempt of [1, 2]) {
+        expect(await install(deps)).toMatchObject({ installed: true, activated: false, digest: op.digest });
+        expect(op.ofCopy).toBeUndefined();
+        expect(seen).toEqual(Array(attempt).fill(signed ? "approved" : "pending"));
+        expect(rights.ports).toEqual(before);
+        expect([...keys]).toEqual([["acme.kept", "pending"], ["acme.added", "revoked"]]);
+      }
+    });
+
     it.each<[string, Partial<InstallPipelineDeps>]>([
       ["that starts", { activateInProcess: async () => ({ activated: true }) }],
       ["that has nothing to start", { activateInProcess: async () => ({ activated: false, nothingToStart: true, reason: "metadata-only-kind" }) }],
@@ -924,6 +941,29 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       expect(keys.get("acme.added")).toBe(signed ? "approved" : "pending");
     });
   }
+
+  // A copy that asks for no ports has no record of them.
+  it("a signed default beside a copy without a ports record: a failed start leaves no approved port, a good one keeps its own (cinatra#8353)", async () => {
+    const kp = generateExtensionSigningKeyPair();
+    process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = kp.publicKeyDerB64;
+    const signature = signExtension({ packageName: "@cinatra-ai/foo", version: "2.0.0", integrity: "sha512-new" }, kp.privateKeyPkcs8DerB64);
+    for (const activated of [false, true]) {
+      let ports: { status: string; approvedPorts: string[]; requested: string[] } | null = null;
+      const seen: unknown[] = [];
+      await install(updateBaseDeps({
+        readInstallOp: async () => COPY_OP,
+        resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY, signature }),
+        readRequestedPorts: async () => ["settings", "mcp"],
+        readGrantForScope: async () => ports as never,
+        recordRequestedGrant: async (g) => void (ports = { status: "pending", approvedPorts: [], requested: [...g.requestedPorts] }),
+        approveGrant: async (g) => void (ports = { ...ports!, status: "approved", approvedPorts: [...g.approvedPorts] }),
+        activateInProcess: async () => (seen.push(ports), activated ? { activated } : { activated, reason: "register-threw" }),
+      }));
+      const approved = { status: "approved", approvedPorts: ["settings", "mcp"], requested: ["settings", "mcp"] };
+      expect(seen).toEqual([approved]);
+      expect(ports).toEqual(activated ? approved : { status: "pending", approvedPorts: [], requested: [] });
+    }
+  });
 
   it("UPDATE with a GOOD new digest → activated:true, NOT rolledBack", async () => {
     const deps = updateBaseDeps({
