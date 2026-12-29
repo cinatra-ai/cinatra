@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Loaded here, so a missing module is a failed test and not a file that does not load.
 const { stopAnswers } = (await import("../stop-answer").catch(() => ({}))) as typeof import("../stop-answer");
 
-const replies: Array<number | "no connection"> = [];
+const replies: Array<number | "no connection" | "no reply"> = [];
 const fetchStub = vi.fn(async (_url: string, _init: RequestInit) => {
   const reply = replies.shift() ?? 204;
   if (reply === "no connection") throw new TypeError("Failed to fetch");
+  if (reply === "no reply") return new Promise<Response>(() => {});
   return { status: reply } as Response;
 });
 
@@ -55,6 +56,13 @@ describe("the request behind Stop", () => {
       replies.push(no);
       expect(await stop("t-1", ["m-2"]), String(no)).toBe(1);
     }
+  });
+
+  it("asks again when a try gets no reply", async () => {
+    replies.push("no reply", 204);
+    expect(await stop("t-1", ["m-2"])).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchStub).toHaveBeenCalledTimes(2);
   });
 
   it("gives up at last, and stops nothing without a conversation", async () => {
