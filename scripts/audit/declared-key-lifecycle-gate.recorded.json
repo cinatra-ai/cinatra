@@ -64,8 +64,12 @@
         {
           "function": "context",
           "item": "two-slots-of-one-type",
-          "open": "cinatra#6457",
-          "note": "Two slots that accept one type, the first accumulating: the first takes the context a person bound to the second (src/lib/artifacts/context-allocation-planner.ts). No pinned agent declares it; the lifecycle test reports such an agent."
+          "tests": [
+            {
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(b) two slots of one kind, the first accumulating: the context assigned to the second reaches the second"
+            }
+          ]
         },
         {
           "function": "context",
