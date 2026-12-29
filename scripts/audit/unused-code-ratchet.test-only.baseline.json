@@ -147,11 +147,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/gate-suggestion-snapshot-store.ts",
-      "readSuggestionSnapshotsForGates"
-    ],
-    [
-      "exports",
       "packages/agents/src/hitl-actions.ts",
       "rejectReviewTask"
     ],
@@ -184,11 +179,6 @@
       "exports",
       "packages/agents/src/lifecycle-repair-producer-registry.ts",
       "BLOG_POST_LIFECYCLE"
-    ],
-    [
-      "exports",
-      "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
-      "produceSuggestionsForNewGate"
     ],
     [
       "exports",
@@ -699,6 +689,11 @@
       "exports",
       "src/app/lifecycle/review-island/island-height-report.ts",
       "reviewIslandFrameName"
+    ],
+    [
+      "exports",
+      "src/components/dashboards/scope-dashboards-tab.tsx",
+      "ScopeDashboardsTabLoading"
     ],
     [
       "exports",
@@ -2624,6 +2619,11 @@
       "types",
       "src/lib/anthropic-skill-sync-store.ts",
       "AnthropicSkillSyncRecord"
+    ],
+    [
+      "types",
+      "src/lib/authz/audit.ts",
+      "AuditEvent"
     ],
     [
       "types",

@@ -30,9 +30,8 @@ import type { Action } from "./registry";
 // rather than overwrite the whole object. This helper centralizes that RMW so a
 // new toggle can never accidentally clobber a sibling key (D8).
 async function updateInstanceIdentityConfig(patch: Record<string, unknown>): Promise<void> {
-  const { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } = await import("@/lib/database");
-  const existing = readConnectorConfigFromDatabase<Record<string, unknown> | null>("instance_identity", null) ?? {};
-  writeConnectorConfigToDatabase("instance_identity", { ...existing, ...patch });
+  const { updateConnectorConfigInDatabase } = await import("@/lib/connector-config-update");
+  updateConnectorConfigInDatabase("instance_identity", (stored) => ({ ...stored, ...patch }));
 }
 
 /** Read the single-org toggle. Defaults to false (multi-org). */

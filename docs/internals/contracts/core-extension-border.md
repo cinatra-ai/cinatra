@@ -38,7 +38,7 @@ Where the code holds it today:
 - The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The blog
   system (`src/lib/blog-system-provider.ts`), the social media system
   (`src/lib/social-media-system-provider.ts`), the email system facade
-  (`src/lib/email-transport-provider.ts`) and the CRM list reader and pointer writer
+  (`src/lib/email-transport-provider.ts`) and the CRM pointer writer
   (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
   chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
   can send system mail; with no assignment, the only such provider. An assignment that is not
@@ -49,12 +49,11 @@ Where the code holds it today:
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
   (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
   CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
-- `src/lib/__tests__/made-up-extension-border-proof.test.ts` proves the blog system, the social
-  media system, the email system and the CRM list reader each with a made-up second provider; none
-  of them is on its expected-failure list.
+- `src/lib/__tests__/made-up-extension-border-proof.test.ts` tests the blog, social media and
+  email systems with a made-up second provider each. None is on its expected-failure list.
 - No check of the core/extension border enumerates families: the word list that found family
   modules was removed (cinatra#5060), and the application border floor no longer holds them. The
-  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists three
+  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists
   family contract modules by name.
 
 Not done yet:
@@ -704,6 +703,13 @@ also a member of a union, through parentheses) at one of four positions:
   signature, a class property, a parameter, a variable or a type alias, when every member of the
   type other than `null` and `undefined` is a short name (`provider: "<name>"`).
 
+A fifth position (cinatra#7325) is a type argument that is one string, wherever a type argument can
+stand: `ConnectionRow<"<name>">`, `Record<"<name>", V>`, `connectionFor<"<name>">()`, `new Row<"<name>">()`,
+an `extends` clause or an element of a screen. A union there belongs to `vendor-name-in-type-union`. For an
+outside system whose name is an ordinary word, the argument is not read beside a tag of core's own
+(`RowOf<RowKind, "<name>">`, also `rows.RowKind` or an imported type) or on a type or call named for one
+(`RowOfKind<"<name>">`), unless one of them names a connector or a connection.
+
 In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
 anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`
 over a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
@@ -728,8 +734,8 @@ value type of the index signature that matches the member's key kind (a number k
 signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
 is read too. Nothing new on main.
 
-Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
-a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+Stated limits of stage 9: a name inside an object or tuple type that is a type argument, the default of a
+type parameter, a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
 substitution, a literal type reached through another type name, a table type name imported from
 another file, and names outside the vendor set are not read. An identity value declared under a name that does
 not end like one takes a disguise.
@@ -2049,13 +2055,20 @@ It is also read inside a nested object, an array, a condition (`a ? b : c`, `a &
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
-A name is followed to its declaration in the same file (stage 2), so `{ twenty: TwentyLogo }` is a finding
-when `TwentyLogo` is a picture. How the name is spelled decides nothing. TypeScript's own checker finds the
-declaration in the scopes of the file. Two kinds are followed: a `const`, whose value is read, and a function
-declaration, of which it is read what it returns.
+A name and a property are followed to what they stand for, so `{ twenty: TwentyLogo }` and
+`{ icon: domainIcons.desk }` are findings when `TwentyLogo` and the member `desk` are pictures. How a name is
+spelled decides nothing. TypeScript's own checker finds the declaration in the scopes of the file:
 
-Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace
-import (`import * as`), and an import from any other module.
+| Written form | Followed |
+| --- | --- |
+| A `const` | yes, to its value |
+| A function declaration | yes, to what it returns |
+| An import from another product file, through the path alias and from a workspace package too | yes, to what that file exports |
+| A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
+| A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
+| A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
+| A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
+| An import from a file outside the product code, a test or a generated file | no |
 
 What passes on purpose:
 
@@ -2076,24 +2089,26 @@ the name of an outside system that no pinned connector declares as one of the na
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
-that is the display name of a pinned connector. A component or a function of the file that returns JSX is
+that is the display name of a pinned connector. A component or a function of core that returns JSX is
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside.
 
-Not read (next stage):
+Not read (next stage), because product code uses these forms today:
 
-- A picture or a component imported from another file of the repository or from any other package
-  (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is refused by `brand-icon-import-in-core`.
-- A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
-  SVG (`"<svg …>"`).
-- A picture that a call returns (`memo(…)`, `createElement(…)`, `createLucideIcon(…)`) or that is reached through a property
-  (`marks.linkedin`).
-- A display name compared in a condition or a `switch` that returns a picture (the short names there are
-  read by the vendor short-name rules).
-- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture that a call returns: `createLucideIcon(…)`, `createElement(…)`.
+- Path data as text (`"M4.98 3.5…"`), as core holds its share networks.
 - A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
-- An image file or a hand-drawn mark in core with no extension's name beside it.
+- A display name compared in a condition that gives a picture (the short names there are read by the
+  vendor short-name rules).
+
+Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
+
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `memo(…)` or `new URL(…)`.
+- The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A `switch` on a display name that returns a picture.
+- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
+- An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
 
 ### `vendor-provider-name-in-core` (cinatra#4517)
 
@@ -2159,10 +2174,7 @@ including any occurrence number in the detail.
 
 Not read: whatever the reading in use does not read, as its stage above states. Among them are:
 
-- a name passed to a call other than `.includes`, `.has` and `.indexOf`, such as `.get`;
 - a name held in a named list or set that is asked with a variable (`NAMES.includes(id)`);
-- a literal key in the type arguments of a generic type other than `Pick`, `Omit`, `Extract` and
-  `Exclude`;
 - a longer key that carries a host or provider name, as an object key without quotes
   (`{ quillLogin: 1 }`).
 

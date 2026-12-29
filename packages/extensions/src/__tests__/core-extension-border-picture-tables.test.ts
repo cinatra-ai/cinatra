@@ -99,7 +99,24 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a picture after ??", "", "custom ?? <svg />", true],
     ["an imported image file", 'import mark from "./quill.svg";', "mark", true],
     ["an imported image in a file where a function uses the name again", 'import mark from "./quill.svg";\nconst f = (mark: string) => mark;', "mark", true],
-    ["a component imported from another file, which is not read", 'import { QuillLogo } from "./quill-logo";', "QuillLogo", false],
+    ["a component imported from a file that the tree does not hold", 'import { QuillLogo } from "./quill-logo";', "QuillLogo", false],
+    ["a property of a constant of the file", "const marks = { site: <svg />, name: 'Desk' } as const;", "marks.site", true],
+    ["a property in brackets", "const marks = { 'a site': <svg /> };", 'marks["a site"]', true],
+    ["a property of the same constant that holds text", "const marks = { site: <svg />, name: 'Desk' };", "marks.name", false],
+    ["a property that the constant does not hold", "const marks = { site: <svg /> };", "marks.other", false],
+    ["a property under a name of the program", "const marks = { site: <svg /> };\nconst kind = 'site';", "marks[kind]", false],
+    ["a property of a property", "const marks = { sites: { desk: <svg /> } };", "marks.sites.desk", true],
+    ["a shorthand property", "const site = <svg />;\nconst marks = { site };", "marks.site", true],
+    ["a property that names a component", "function Site() { return <svg />; }\nconst marks = { site: Site };", "marks.site", true],
+    ["a property that is a method", "const marks = { site() { return <svg />; } };", "marks.site", true],
+    ["two properties of one constant, the second a picture", "const marks = { name: 'Desk', site: <svg /> };", "[marks.name, marks.site]", true],
+    ["a property that leads back to itself", "const marks = { site: marks.site };", "marks.site", false],
+    ["a property of a variable that is no constant", "let marks = { site: <svg /> };", "marks.site", false],
+    ["a property of an object with a spread", "const all = { site: <svg /> };\nconst marks = { ...all };", "marks.site", false],
+    ["a name taken out of an object", "const marks = { site: <svg /> };\nconst { site } = marks;", "site", false],
+    ["a class of the file", "class QuillLogo { render() { return <svg />; } }", "QuillLogo", false],
+    ["an icon of a whole icon package", 'import * as Icons from "lucide-react";', "Icons.Globe", true],
+    ["the address of an imported image", 'import mark from "./quill.svg";', "mark.src", true],
     ["a component of the file", "function QuillLogo() { return <svg />; }", "QuillLogo", true],
     ["an overloaded component of the file", "function QuillLogo(a: string): unknown;\nfunction QuillLogo(a?: unknown) { return <svg />; }", "QuillLogo", true],
     ["a component of the file written as a constant", "const QuillLogo = () => <svg />;", "QuillLogo", true],
@@ -145,6 +162,14 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(scan(`${mark}for (const mark of names) use({ quillpress: mark });`)).toEqual([]);
   });
 
+  it("follows a property by the scopes of its file, and never into a parameter", () => {
+    const marks = "const marks = { site: <svg /> };\n";
+    expect(scan(`${marks}const rows = () => ({ quillpress: marks.site });`)).toEqual(["2 quillpress (object key)"]);
+    expect(scan(`${marks}const rows = (marks: Marks) => ({ quillpress: marks.site });`)).toEqual([]);
+    expect(scan("const rows = (marks = { site: <svg /> }) => ({ quillpress: marks.site });")).toEqual([]);
+    expect(scan(`${marks}function rows() {\n  const marks = { site: "Quill" };\n  return { quillpress: marks.site };\n}`)).toEqual([]);
+  });
+
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {
     expect(scan('import type { QuillMark } from "./marks";\nconst T = { quillpress: "Quill", inkwell: { label: "Ink", href: "/connectors" } };')).toEqual([]);
     expect(scan(`const T = { error: ${SVG}, "quillpress-other": ${SVG}, Quillpresses: ${SVG} };`)).toEqual([]);
@@ -185,7 +210,7 @@ describe("core/extension border — the recorded picture tables", () => {
   });
 
   /** The rows the whole check finds in a small tree of its own; `manifests` are the pinned packages, `old` one that only the list still names. */
-  const run = (manifests: Record<string, Record<string, unknown>>, table: string, options: Record<string, unknown>) => {
+  const run = (manifests: Record<string, Record<string, unknown>>, table: string, options: Record<string, unknown>, files: Record<string, string> = {}) => {
     const root = mkdtempSync(path.join(tmpdir(), "border-picture-tables-"));
     const put = (file: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -199,6 +224,7 @@ describe("core/extension border — the recorded picture tables", () => {
       for (const [name, cinatra] of Object.entries(manifests)) put(`extensions/${name.slice(1)}/package.json`, JSON.stringify({ name, cinatra }));
       put("packages/agents/src/kinds.ts", 'const RENDERER_KIND_TABLE = {\n  "list-picker": { renderer: "x" },\n};\n');
       put("src/tile.tsx", table);
+      for (const [file, text] of Object.entries(files)) put(file, text);
       const old = { rule: "pack-slug-in-core", key: "src/old.ts::@cinatra-ai/gone-connector", reason: "a package that no lock pins" };
       put("ledger.json", JSON.stringify({ rules: [...gate.KNOWN_RULES], entries: [old] }));
       const input = { repoRoot: root, baselinePath: path.join(root, "ledger.json"), ports: false, coreToolRegistrations: [], singleFamilyKinds: new Map(), ...options };
@@ -211,6 +237,39 @@ describe("core/extension border — the recorded picture tables", () => {
   it("reads the names of the pinned packages only, not of one that the list still names", () => {
     const table = `const T = { "quillpress-connector": ${SVG}, "gone-connector": ${SVG} };\n`;
     expect(run({ "@cinatra-ai/quillpress-connector": { kind: "connector" } }, table, { declaredTypeIds: new Map() })).toEqual(["quillpress-connector (object key)"]);
+  });
+
+  // One row per form: what the row's file imports, the value beside the name, the other files, and whether it is a picture.
+  const MARK = "export const Mark = () => <svg />;";
+  const IMPORTS: [string, string, string, Record<string, string>, boolean][] = [
+    ["a component", 'import { Mark } from "./marks";', "Mark", { "src/marks.tsx": MARK }, true],
+    ["a component under another name", 'import { Mark as Logo } from "./marks";', "Logo", { "src/marks.tsx": MARK }, true],
+    ["a component by the path alias of the product", 'import { Mark } from "@/ui/marks";', "Mark", { "src/ui/marks.tsx": MARK }, true],
+    ["a component of a workspace package", 'import { Mark } from "@cinatra-ai/marks";', "Mark", { "packages/marks/src/index.tsx": MARK }, true],
+    ["the default export of a function", 'import Mark from "./marks";', "Mark", { "src/marks.tsx": "export default function Mark() { return <svg />; }" }, true],
+    ["the default export of a value", 'import Mark from "./marks";', "Mark", { "src/marks.tsx": "const mark = <svg />;\nexport default mark;" }, true],
+    ["a constant with an image address", 'import { MARK } from "./marks";', "MARK", { "src/marks.ts": 'export const MARK = "/marks/quill.svg";' }, true],
+    ["a property of an imported constant", 'import { icons } from "./marks";', "icons.desk", { "src/marks.tsx": 'import { Pen } from "lucide-react";\nexport const icons = { desk: Pen, label: "Desk" } as const;' }, true],
+    ["another property of that constant", 'import { icons } from "./marks";', "icons.label", { "src/marks.tsx": 'import { Pen } from "lucide-react";\nexport const icons = { desk: Pen, label: "Desk" } as const;' }, false],
+    ["a name of a whole module", 'import * as marks from "./marks";', "marks.Mark", { "src/marks.tsx": MARK }, true],
+    ["a name that a module passes on", 'import { Logo } from "./index";', "Logo", { "src/index.ts": 'export { Mark as Logo } from "./marks";', "src/marks.tsx": MARK }, true],
+    ["a name that a module passes on with all others", 'import { Mark } from "./index";', "Mark", { "src/index.ts": 'export * from "./other";\nexport * from "./marks";', "src/other.ts": "export const other = 1;", "src/marks.tsx": MARK }, true],
+    ["a module that another one passes on whole", 'import { marks } from "./index";', "marks.Mark", { "src/index.ts": 'export * as marks from "./marks";', "src/marks.tsx": MARK }, true],
+    ["a name exported apart from its declaration", 'import { Logo } from "./marks";', "Logo", { "src/marks.tsx": "function Mark() { return <svg />; }\nexport { Mark as Logo };" }, true],
+    ["an icon that a module passes on", 'import { Pen } from "./marks";', "Pen", { "src/marks.ts": 'export { Pen } from "lucide-react";' }, true],
+    ["text", 'import { NAME } from "./marks";', "NAME", { "src/marks.ts": 'export const NAME = "Quill";' }, false],
+    ["a name that the file does not export", 'import { Mark } from "./marks";', "Mark", { "src/marks.tsx": "const Mark = <svg />;\nexport const other = 1;" }, false],
+    ["modules that pass on each other", 'import { Mark } from "./a";', "Mark", { "src/a.ts": 'export * from "./b";', "src/b.ts": 'export * from "./a";' }, false],
+    ["constants that name each other", 'import { a } from "./a";', "a", { "src/a.ts": 'import { b } from "./b";\nexport const a = b;', "src/b.ts": 'import { a } from "./a";\nexport const b = a;' }, false],
+    ["a component of a test", 'import { Mark } from "./__tests__/marks";', "Mark", { "src/__tests__/marks.tsx": MARK }, false],
+    ["a component outside the product code", 'import { Mark } from "../scripts/marks";', "Mark", { "scripts/marks.tsx": MARK }, false],
+  ];
+  it.each(IMPORTS)("reads %s of another file", (_form, imports, value, files, picture) => {
+    const paths = { "@/*": ["./src/*"], "@cinatra-ai/marks": ["./packages/marks/src/index.tsx"] };
+    const tsconfig = JSON.stringify({ compilerOptions: { module: "esnext", moduleResolution: "bundler", jsx: "preserve", paths } });
+    const table = `${imports}\nconst T = { "quillpress-connector": ${value} };\nconst U = [{ name: "quillpress-connector", icon: ${value} }];\n`;
+    const manifests = { "@cinatra-ai/quillpress-connector": { kind: "connector" } };
+    expect(run(manifests, table, { declaredTypeIds: new Map() }, { "tsconfig.json": tsconfig, ...files })).toEqual(picture ? ["quillpress-connector (object key)", "quillpress-connector (record)"] : []);
   });
 
   it("reads the names that the manifests in the tree declare", () => {

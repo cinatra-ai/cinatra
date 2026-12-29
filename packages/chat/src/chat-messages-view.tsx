@@ -52,7 +52,7 @@ import {
   RenderableViewCard,
   RenderableViewFallback,
 } from "./renderable-views";
-import { AppRouteLink } from "./app-route-link";
+import { AppRouteLink, useBrokerCredentialSurface } from "./app-route-link";
 import { buildChartView } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import { FriendlyErrorBody } from "./chat-error-display"; // friendly error card (#534)
 import { InlineAgentRunCard } from "./inline-agent-run-card";
@@ -1376,6 +1376,7 @@ function OrderedPartsSection({
    *  sentence is the turn's one line — and only the slots know the answer. */
   onScheduleStandingReadingsChange?: (readings: readonly ScheduleCardReading[]) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   // WHICH RUNS IN THIS TURN ARE WAITING FOR A SCHEDULE (cinatra#3044). Each
   // run's own container reads its row for the card it draws and reports the
   // answer here, because the sentence that has to be corrected is a SIBLING of
@@ -1596,7 +1597,7 @@ function OrderedPartsSection({
               data-embed-content
               data-transcript-slot={idx}
               className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
             />
           );
         }
@@ -2507,6 +2508,7 @@ function FlatAssistantContent({
   streaming: boolean;
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   const scheduleSentences = useContext(ScheduleWaitContext);
   // THE TURN'S ONE PROSE LINE IS THE DRAWN SENTENCE, ON THIS ROAD TOO
   // (cinatra#3281). This is the identical decision `OrderedPartsSection` makes
@@ -2567,7 +2569,7 @@ function FlatAssistantContent({
     <div
       data-embed-content
       className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
     />

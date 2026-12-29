@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
@@ -164,7 +165,6 @@ export const RULE_DAYS = Object.freeze({
     "manifest.connector-access-config-invalid-json",
     "manifest.connector-access-config-scope-xor",
     "manifest.connector-missing-access-config",
-    "manifest.connector-sdk-abi-range-advisory",
     "manifest.missing",
     "manifest.sdk-abi-range-malformed",
     "manifest.webhooks-shape",
@@ -331,10 +331,20 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-29": [
     "connector.asks-model",
+    "install.lifecycle-script",
+    "install.machine-code",
     "connector.undeclared-skill",
+    "manifest.context-slots-invalid",
     "flow.catch-node-or-reserved-name",
+    "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
   ],
+});
+
+/** The rules for a submitted package; their names stand here, beside their day. */
+export const SUBMISSION_RULES = Object.freeze({
+  installScript: "install.lifecycle-script",
+  machineCode: "install.machine-code",
 });
 
 // ---------------------------------------------------------------------------
@@ -3738,6 +3748,21 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     }
   }
 
+  // cinatra#7023: no statement, an empty one, `*` and a value that is no text let
+  // the package run on every host (`isSdkAbiRangeSatisfied`; the loader reads
+  // only a text), so nobody learns that a new major version of the SDK breaks
+  // it. A warning, never an error: such packages install and load as before.
+  const range = cinatra.sdkAbiRange;
+  if (["agent", "connector", "skill"].includes(kind) && (typeof range !== "string" || ["", "*"].includes(range.trim()))) {
+    const major = rules.sdkAbiVersion.split(".")[0];
+    findings.push({
+      rule: "manifest.sdk-abi-range-missing",
+      file: "package.json",
+      severity: "advisory",
+      detail: `the ${kind} does not state the version of the SDK it works with: cinatra.sdkAbiRange is ${range === undefined ? "missing" : JSON.stringify(range)}, so every version takes it. Write "sdkAbiRange": "^${major}" into the cinatra block, the major version of the present SDK.`,
+    });
+  }
+
   if (kind === "artifact") {
     const extraneous = Object.keys(cinatra).filter((k) => !rules.artifactAllowedCinatraKeys.has(k));
     if (extraneous.length > 0) {
@@ -3775,14 +3800,6 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.
     appendAll(findings, checkConnectorManifestBorder(tree, pkg, rules));
-    if (!("sdkAbiRange" in cinatra)) {
-      findings.push({
-        rule: "manifest.connector-sdk-abi-range-advisory",
-        file: "package.json",
-        severity: "advisory",
-        detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
-      });
-    }
     if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
       findings.push({
         rule: "manifest.connector-settings-owner-advisory",
@@ -3796,6 +3813,10 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
+
+  // The context slots of a flow file (cinatra#7743): whatever the kind, because
+  // the flow loader and the install gate go by the file as well.
+  appendAll(findings, checkContextSlots(tree, pkg));
 
   // cinatra.views chat renderable-view providers (cinatra#1626, S9): CROSS-KIND
   // (the carrier kinds are extendable), so this runs regardless of kind —
@@ -5083,6 +5104,23 @@ function llmRequirementsProblem(written, rules) {
     }
   }
   return undefined;
+}
+
+/**
+ * Judges the flow file that ships. A draft that is not published is no part of the
+ * package, and a file that is no JSON has findings of other rules.
+ */
+function checkContextSlots(tree, pkg) {
+  const file = "cinatra/oas.json";
+  if (!tree.exists(file) || !publishedFiles(tree, pkg).isPublished(file)) return [];
+  let oas;
+  try {
+    oas = JSON.parse(tree.readText(file));
+  } catch (err) {
+    if (!isNoJson(err, tree, file)) throw err;
+    return [];
+  }
+  return contextSlotProblemsInFlow(oas).map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
 }
 
 function checkAgentManifest(tree, pkg) {
