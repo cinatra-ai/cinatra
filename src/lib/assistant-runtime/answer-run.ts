@@ -33,6 +33,7 @@ import {
   claimAnswer,
   CONVERSATION_SLOT,
   endAnswer,
+  hasEnded,
   readAgain,
   stopReading,
 } from "@/lib/assistant-answer-store";
@@ -41,10 +42,29 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 
 /** How often a run asks whether it has to end. */
 const ORDER_MS = 1_000;
+/** How long one question to the database may take. A connection that never replies is given
+ *  up only after 30 s, and the lease of an answer is shorter than that. */
+const LOOK_MS = 5_000;
 /** How long the log may take, after the last word, for everything that is still to come. */
 const LOG_MS = 10_000;
-/** How long a run tries again to write its end. Its lease is over after that. */
-const CLOSE_MS = 20_000;
+/** The same for one try to write the end, which can be a long text. There are three. */
+const CLOSE_MS = 6_000;
+
+/** What `work` gives, or an error after `ms`: a database or a log can take a question and
+ *  never reply. */
+async function within<Result>(ms: number, work: Promise<Result>, who: string): Promise<Result> {
+  const late = new AbortController();
+  try {
+    return await Promise.race([
+      work,
+      delay(ms, undefined, { ref: false, signal: late.signal }).then(() => {
+        throw new Error(`${who} did not reply`);
+      }),
+    ]);
+  } finally {
+    late.abort();
+  }
+}
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
  *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */
@@ -76,6 +96,9 @@ export type RunningAnswer = {
  * needs this: it can wake up in front of a tool, and another answer can have the place. If
  * none has it, none gets it while the tool starts. The provider reads why a tool did not
  * start, so that text says nothing about the database.
+ *
+ * Each question has a limit of its own, and a renewal that failed is tried again with the
+ * next one. So one dead connection does not cost a living answer its lease.
  * `assistant_send` asks in the same way before its assistant starts.
  */
 export function keepAnswer(
@@ -91,20 +114,25 @@ export function keepAnswer(
   };
   const failed = (err: unknown): void =>
     console.error(`[answer-run] run ${runId} could not ask for its order:`, err instanceof Error ? err.message : err);
-  const look = async (renew: boolean): Promise<void> => {
+  const ask = (renew: boolean) => within(LOOK_MS, checkAnswer(runId, { renew, left }), "the database");
+  /** False: there was no reply. */
+  const look = async (renew: boolean): Promise<boolean> => {
     try {
-      const order = await checkAnswer(runId, { renew, left });
+      const order = await ask(renew);
       if (order !== "go-on") end(order);
+      return true;
     } catch (err) {
       // The answer goes on: the lease outlives several of these.
       failed(err);
+      return false;
     }
   };
   void (async () => {
     for (let beat = 1; ; beat += 1) {
       await delay(ORDER_MS, undefined, { ref: false });
       if (!on) return;
-      await look(beat % (ANSWER_RENEW_MS / ORDER_MS) === 0);
+      const renew = beat >= ANSWER_RENEW_MS / ORDER_MS;
+      if (await look(renew) && renew) beat = 0;
     }
   })();
   return {
@@ -116,7 +144,7 @@ export function keepAnswer(
       void look(true);
     },
     beforeTool: async () => {
-      const order = await checkAnswer(runId, { renew: true, left }).catch((err) => {
+      const order = await ask(true).catch((err) => {
         failed(err);
         throw new Error("The tool did not start: the state of this answer is not known.");
       });
@@ -142,7 +170,7 @@ export const missingEnd = (threadId: string, runId: string): AgUiEvent => ({
  */
 export async function readFromElsewhere(runId: string, signal: AbortSignal, reader: string = randomUUID()): Promise<void> {
   for (let silent = 0; silent < 2; ) {
-    const found = await readAgain(runId, reader).catch(() => ({ alive: true })); // Not known.
+    const found = await within(LOOK_MS, readAgain(runId, reader), "the database").catch(() => ({ alive: true })); // Not known.
     await delay(found === null ? LOG_MS : ANSWER_RENEW_MS, undefined, { ref: false, signal }).catch(() => {});
     if (found === null) return;
     if (signal.aborted) return stopReading(runId, reader).catch(() => {}); // Its last word counts a few seconds.
@@ -152,18 +180,22 @@ export async function readFromElsewhere(runId: string, signal: AbortSignal, read
 
 /** Write the end of an answer, at last without its text: an answer that stays open
  *  is worse. Never rejects: what cannot be written ends with its lease. FALSE: the answer
- *  did not end as given, so nobody may hear that it is complete. */
+ *  did not end as given, so nobody may hear that it is complete. A try without a reply can
+ *  have written it all the same, so the next one asks for that end. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<boolean> {
-  const from = Date.now();
+  const { runId, reason } = input;
   const withoutText = input.content === null ? input : { ...input, reason: "error" as const, content: null };
+  let unknown = false;
   for (const end of [input, input, withoutText]) {
-    if (Date.now() - from > CLOSE_MS) break;
     try {
-      const closed = await endAnswer(end);
-      if (!closed) console.warn(`[answer-run] run ${input.runId} was already closed; its end (${input.reason}) is not written`);
-      return closed && end.reason === input.reason;
+      const closed = await within(CLOSE_MS, endAnswer(end), "the database");
+      if (closed) return end.reason === reason;
+      if (unknown && await within(CLOSE_MS, hasEnded(runId, reason), "the database")) return true;
+      console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
+      return false;
     } catch (err) {
-      console.error(`[answer-run] the end of run ${input.runId} was not written:`, err instanceof Error ? err.message : err);
+      unknown = true;
+      console.error(`[answer-run] the end of run ${runId} was not written:`, err instanceof Error ? err.message : err);
     }
   }
   return false;
@@ -174,16 +206,9 @@ export function patience(): <Result>(work: Promise<Result>) => Promise<Result> {
   let left = LOG_MS;
   return async (work) => {
     const from = Date.now();
-    const late = new AbortController();
     try {
-      return await Promise.race([
-        work,
-        delay(left, undefined, { ref: false, signal: late.signal }).then(() => {
-          throw new Error("the log of the answer did not reply");
-        }),
-      ]);
+      return await within(left, work, "the log of the answer");
     } finally {
-      late.abort();
       left = Math.max(0, left - (Date.now() - from));
     }
   };

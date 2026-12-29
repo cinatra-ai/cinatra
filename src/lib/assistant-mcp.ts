@@ -751,6 +751,9 @@ async function driveTurn(args: {
         }
       },
     });
+    // An order to end comes back as an error of the provider, or as a text that just stops
+    // (cinatra#7964). What there is of it is not the answer.
+    signal.throwIfAborted();
     if (!text && toolResults.length > 0) {
       text =
         "The assistant completed the following actions:\n" +

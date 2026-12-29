@@ -345,6 +345,22 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await (await waiting).text()).toContain("RUN_ERROR");
   }, 20_000);
 
+  it("goes on reading an answer of a server from before, which renews nothing, and does not block the conversation", async () => {
+    const { readFromElsewhere } = await import("@/lib/assistant-runtime/answer-run");
+    const threadId = await conversation();
+    const runId = `old-${randomUUID()}`;
+    await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id, status) VALUES ($1, $2, $1, 'running')`, [runId, threadId]);
+    const page = new AbortController();
+    let over = false;
+    void readFromElsewhere(runId, page.signal).then(() => { over = true; });
+    await delay(7_000);
+    expect(over).toBe(false);
+    const next = held("The next answer");
+    next.release();
+    expect(await (await ask(threadId, next.producer, "m-2", AbortSignal.timeout(5_000))).text()).toContain("RUN_FINISHED");
+    page.abort();
+  }, 20_000);
+
   it("shows an error, and no second answer, when the server stood still and its answer was closed", async () => {
     const threadId = await conversation();
     const obeys: Producer = async (send, signal) => {

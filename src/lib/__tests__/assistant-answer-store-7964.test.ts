@@ -98,8 +98,27 @@ describe("the claim of an answer", () => {
     expect(await after(300, claim())).toEqual({ kind: "gone" });
   });
 
+  it.each<[string, string | null, boolean, Record<string, unknown>]>([
+    ["another message", "10:00:20", false, { kind: "taken", runId: "r-old" }],
+    ["another message, without a lease", null, false, { kind: "taken", runId: "r-old" }],
+    ["the same message", "10:00:20", true, { kind: "joined", runId: "r-old", turnId: "turn-r-old" }],
+  ])("comes to an end when the running answer says nothing and nobody closes it, for %s", async (_which, lease, same_message, result) => {
+    runPostgresQueriesAsync.mockImplementation(async ({ queries }: { queries: unknown[] }) =>
+      queries.length === 1 ? [{ rows: [{ lease, alive: false }], rowCount: 1 }] : held("r-old", lease as string, { same_message }));
+    const asked = claim();
+    expect(await after(29_000, asked)).toBe("waits");
+    expect(await after(1_500, asked)).toMatchObject(result);
+  });
+
+  it("comes to an end when it finds neither a place nor the answer that has it", async () => {
+    runPostgresQueriesAsync.mockResolvedValue(nobody);
+    const asked = claim().catch((err: Error) => err.message);
+    expect(await after(29_000, asked as never)).toBe("waits");
+    expect(await after(1_500, asked as never)).toMatch(/no end/);
+  });
+
   it("hands on a failure of the database", async () => {
-    runPostgresQueriesAsync.mockRejectedValueOnce(Object.assign(new Error("away"), { code: "57P01" }));
+    runPostgresQueriesAsync.mockRejectedValue(Object.assign(new Error("away"), { code: "57P01" }));
     await expect(claim()).rejects.toThrow("away");
   });
 });
