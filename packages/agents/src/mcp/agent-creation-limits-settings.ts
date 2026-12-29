@@ -2,9 +2,9 @@ import "server-only";
 
 import {
   countOpenAgentCreationRequestsByAuthor,
-  listAgentCreationReviewAuthorIds,
+  listAgentCreationReviewRecordsByAuthor,
 } from "@/lib/agent-creation-requests-store";
-import { changeConnectorConfigWithRecord } from "@/lib/connector-config-change";
+import { ConnectorConfigChangeUnknownError, changeConnectorConfigWithRecord } from "@/lib/connector-config-change";
 import { postgresSchema } from "@/lib/database";
 import { auditEventInsertQuery } from "@/lib/authz/audit";
 import {
@@ -14,7 +14,7 @@ import {
   agentCreationLimitsOf,
   blockedReviewRunsKeyPrefix,
   readAgentCreationLimits,
-  reviewRunsInWindow,
+  countedReviewRuns,
   type AgentCreationLimits,
 } from "./agent-creation-request-handlers";
 
@@ -60,8 +60,8 @@ export function readAgentCreationLimitsOverview(orgId: string | null, now: Date 
     // The count the limit check uses, for every author it would count: an
     // author of a request row and an author whose runs were all refused.
     const since = now.getTime() - limits.reviewWindowMinutes * 60_000;
-    for (const authorId of listAgentCreationReviewAuthorIds(orgId, blockedReviewRunsKeyPrefix(orgId))) {
-      const runs = reviewRunsInWindow({ orgId, authorId, since }).length;
+    for (const recorded of listAgentCreationReviewRecordsByAuthor(orgId, blockedReviewRunsKeyPrefix(orgId)).values()) {
+      const runs = countedReviewRuns(recorded, since).length;
       use.mostReviewsByOneAuthorInWindow = Math.max(use.mostReviewsByOneAuthorInWindow, runs);
     }
   }
@@ -75,7 +75,9 @@ export function readAgentCreationLimitsOverview(orgId: string | null, now: Date 
 
 export type AgentCreationLimitsWriteResult =
   | { ok: true; limits: AgentCreationLimits }
-  | { ok: false; error: string; field?: keyof AgentCreationLimits };
+  | { ok: false; error: string; field?: keyof AgentCreationLimits }
+  /** The database's answer was lost: the limits may have been saved or not. */
+  | { ok: false; unknown: true };
 
 /**
  * Set the limits. Every value must be a whole number from 1 to its ceiling; a
@@ -127,6 +129,7 @@ export async function writeAgentCreationLimits(input: {
       };
     });
   } catch (err) {
+    if (err instanceof ConnectorConfigChangeUnknownError) return { ok: false, unknown: true };
     return { ok: false, error: `Nothing was saved: ${err instanceof Error ? err.message : String(err)}` };
   }
   return { ok: true, limits: next };

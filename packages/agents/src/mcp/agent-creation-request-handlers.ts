@@ -6,6 +6,7 @@ import {
   readAgentCreationRequestById,
   listAgentCreationRequests,
   listAgentCreationReviewRecords,
+  type AgentCreationReviewRecords,
   editRejectedRequest,
   decideAgentCreationRequestCas,
   markAgentCreationRequestPublished,
@@ -732,8 +733,8 @@ export const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
 };
 
 export const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
-/** Runs kept on a row: enough for any window the setting can name. */
-const MAX_KEPT_RUNS = 50;
+/** Runs kept on a row: as many as the highest limit counts, so none that a limit asks for is lost. */
+const MAX_KEPT_RUNS = AGENT_CREATION_LIMIT_CEILINGS.maxReviewsPerAuthorPerWindow;
 /** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
@@ -977,16 +978,23 @@ export function blockedReviewRunsKeyPrefix(orgId: string): string {
  *  shows (cinatra#6427). It reads every row of the author. The runs this
  *  process is still busy with are added by the check only. */
 export function reviewRunsInWindow(input: { orgId: string; authorId: string; since: number }): number[] {
-  return listAgentCreationReviewRecords({ orgId: input.orgId, authorId: input.authorId })
-    .flatMap(reviewRunsOf)
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
-    .map((r) => Date.parse(r))
-    .filter((t) => Number.isFinite(t) && t > input.since);
+  return countedReviewRuns(
+    {
+      records: listAgentCreationReviewRecords({ orgId: input.orgId, authorId: input.authorId }),
+      refusedRuns: readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(input.orgId, input.authorId), []),
+    },
+    input.since,
+  );
 }
 
-function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
-  const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
-  return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
+/** Which of one author's recorded review runs lie after `since` (ms). */
+export function countedReviewRuns(recorded: AgentCreationReviewRecords, since: number): number[] {
+  const refused = Array.isArray(recorded.refusedRuns) ? recorded.refusedRuns : [];
+  return recorded.records
+    .flatMap(reviewRunsOf)
+    .concat(refused.filter((r): r is string => typeof r === "string"))
+    .map((r) => Date.parse(r))
+    .filter((t) => Number.isFinite(t) && t > since);
 }
 
 /** Concurrent refused runs of one author retry their compare-and-swap this often. */

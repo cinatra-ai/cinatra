@@ -306,38 +306,58 @@ ORDER BY open DESC, author_id`,
   return ((res?.rows ?? []) as { author_id: string; open: number }[]).map((r) => ({ authorId: r.author_id, open: r.open }));
 }
 
-/** cinatra#6427 — every author of the organization whose review runs the limit
- *  check counts: an author of a request row, and an author with refused review
- *  runs only (their metadata entries start with `blockedRunsKeyPrefix`, the
- *  rest of the key is the JSON-quoted author id and `]`). */
-export function listAgentCreationReviewAuthorIds(orgId: string, blockedRunsKeyPrefix: string): string[] {
+/** What the review limit counts of one author: the request rows, and the stored
+ *  list of refused review runs as it is (`undefined` when there is none). */
+export type AgentCreationReviewRecords = {
+  records: Array<Pick<AgentCreationRequestRow, "reviewReport" | "createdAt">>;
+  refusedRuns?: unknown;
+};
+
+/** cinatra#6427 — the same for every author of the organization, former ones
+ *  included, in one call: an author of a request row, and an author with refused
+ *  review runs only (their metadata entries start with `refusedRunsKeyPrefix`,
+ *  the rest of the key is the JSON-quoted author id and `]`). */
+export function listAgentCreationReviewRecordsByAuthor(
+  orgId: string,
+  refusedRunsKeyPrefix: string,
+): Map<string, AgentCreationReviewRecords> {
   ensurePostgresSchema();
   const schema = q();
-  const [rows, keys] = runPostgresQueriesSync({
+  const [rows, refused] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `SELECT DISTINCT author_id FROM "${schema}"."agent_creation_request" WHERE org_id = $1`,
+        text: `SELECT author_id, created_at, jsonb_build_object('reviewRuns', review_report->'reviewRuns') AS review_report
+FROM "${schema}"."agent_creation_request" WHERE org_id = $1`,
         values: [orgId],
       },
       {
-        text: `SELECT key FROM "${schema}"."metadata" WHERE left(key, length($1)) = $1`,
-        values: [blockedRunsKeyPrefix],
+        text: `SELECT key, value FROM "${schema}"."metadata" WHERE left(key, length($1)) = $1`,
+        values: [refusedRunsKeyPrefix],
       },
     ],
   });
-  const authors = new Set(((rows?.rows ?? []) as { author_id: string }[]).map((r) => r.author_id));
-  for (const { key } of (keys?.rows ?? []) as { key: string }[]) {
-    const rest = key.slice(blockedRunsKeyPrefix.length);
+  const byAuthor = new Map<string, AgentCreationReviewRecords>();
+  const of = (authorId: string) => {
+    const known = byAuthor.get(authorId) ?? { records: [] };
+    byAuthor.set(authorId, known);
+    return known;
+  };
+  for (const row of (rows?.rows ?? []) as Row[]) {
+    const { authorId, reviewReport, createdAt } = rowToRecord(row);
+    of(authorId).records.push({ reviewReport, createdAt });
+  }
+  for (const { key, value } of (refused?.rows ?? []) as { key: string; value: string }[]) {
+    const rest = key.slice(refusedRunsKeyPrefix.length);
     if (!rest.endsWith("]")) continue;
     try {
       const authorId: unknown = JSON.parse(rest.slice(0, -1));
-      if (typeof authorId === "string") authors.add(authorId);
+      if (typeof authorId === "string") of(authorId).refusedRuns = JSON.parse(value);
     } catch {
-      // Not a key this rule wrote.
+      // Not an entry this rule wrote.
     }
   }
-  return [...authors].sort();
+  return byAuthor;
 }
 
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to

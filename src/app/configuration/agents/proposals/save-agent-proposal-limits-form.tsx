@@ -7,6 +7,13 @@
 import { useNotify } from "@/context/notification-context";
 import { saveAgentProposalLimitsAction } from "@/app/configuration/agents/proposals/actions";
 
+// Neither "saved" nor "not saved" would be true when the answer was lost.
+const UNKNOWN = {
+  title: "Not known whether the proposal limits were saved",
+  body: "The answer was lost. Reload this page to see the limits that are stored now.",
+  kind: "error",
+} as const;
+
 export function SaveAgentProposalLimitsForm({
   children,
   className,
@@ -27,7 +34,9 @@ export function SaveAgentProposalLimitsForm({
         });
         return;
       }
-      addNotification({ title: "Proposal limits not saved", body: result.error, kind: "error" });
+      addNotification(
+        "unknown" in result ? UNKNOWN : { title: "Proposal limits not saved", body: result.error, kind: "error" },
+      );
     } catch (error) {
       if (
         typeof (error as { digest?: unknown })?.digest === "string" &&
@@ -35,11 +44,7 @@ export function SaveAgentProposalLimitsForm({
       ) {
         throw error;
       }
-      addNotification({
-        title: "Proposal limits not saved",
-        body: error instanceof Error ? error.message : "Unable to save the proposal limits.",
-        kind: "error",
-      });
+      addNotification(UNKNOWN);
     }
   }
 

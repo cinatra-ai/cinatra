@@ -10,7 +10,7 @@ import {
   writeAgentCreationLimits,
 } from "@cinatra-ai/agents/agent-creation-limits";
 
-export type SaveAgentProposalLimitsResult = { ok: true } | { ok: false; error: string };
+export type SaveAgentProposalLimitsResult = { ok: true } | { ok: false; error: string } | { ok: false; unknown: true };
 
 export async function saveAgentProposalLimitsAction(formData: FormData): Promise<SaveAgentProposalLimitsResult> {
   const session = await requireAdminSession();
@@ -20,7 +20,7 @@ export async function saveAgentProposalLimitsAction(formData: FormData): Promise
     actorUserId: session.user.id,
     values,
   });
-  if (!result.ok) return { ok: false, error: result.error };
+  if (!result.ok && "error" in result) return { ok: false, error: result.error };
   revalidatePath("/configuration/agents/proposals");
-  return { ok: true };
+  return result.ok ? { ok: true } : { ok: false, unknown: true };
 }

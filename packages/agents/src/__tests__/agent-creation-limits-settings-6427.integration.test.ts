@@ -177,6 +177,21 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     expect(await records()).toEqual([]);
   });
 
+  it("a save whose answer is lost does not say that nothing was saved", async () => {
+    await storeSetting("{}");
+    // The connection ends while the record is written: this process cannot know what the database kept.
+    await pg(`CREATE OR REPLACE FUNCTION cinatra.uat6427_lost() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$`);
+    await pg(`CREATE TRIGGER uat6427_lost AFTER INSERT ON cinatra.audit_events FOR EACH ROW
+      WHEN (NEW.resource_type = 'agent_creation_limits') EXECUTE FUNCTION cinatra.uat6427_lost()`);
+    try {
+      expect(await save()).toEqual({ ok: false, unknown: true });
+    } finally {
+      await pg(`DROP TRIGGER uat6427_lost ON cinatra.audit_events`);
+      await pg(`DROP FUNCTION cinatra.uat6427_lost()`);
+    }
+  });
+
   it.each(["[1]", "null", "{not json"])(
     "a stored setting that is not an object (%s) stops the save and stays",
     async (raw) => {
@@ -205,21 +220,28 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     await reviewed("user-moss", 2);
 
     expect(readAgentCreationLimitsOverview(org).use.mostReviewsByOneAuthorInWindow).toBe(205);
-    const answer = (await handleAgentCreationRequestPropose({
-      primitiveName: "agent_creation_request_propose",
-      input: {
-        packageSlug: "tide-notes",
-        packageName: "@quarry/tide-notes",
-        packageVersion: "0.2.0",
-        oas: { agentspec_version: "26.1.0", component_type: "Flow" },
-        packageJson: { name: "@quarry/tide-notes", version: "0.2.0" },
-        skillMd: null,
-      },
-      actor: { actorType: "human", source: "ui", userId: "user-fennel", organizationId: org },
-      mode: "deterministic",
-    } as never)) as { limit?: string };
-    expect(answer.limit).toBe("maxReviewsPerAuthorPerWindow");
+    const propose = async () =>
+      (await handleAgentCreationRequestPropose({
+        primitiveName: "agent_creation_request_propose",
+        input: {
+          packageSlug: "tide-notes",
+          packageName: "@quarry/tide-notes",
+          packageVersion: "0.2.0",
+          oas: { agentspec_version: "26.1.0", component_type: "Flow" },
+          packageJson: { name: "@quarry/tide-notes", version: "0.2.0" },
+          skillMd: null,
+        },
+        actor: { actorType: "human", source: "ui", userId: "user-fennel", organizationId: org },
+        mode: "deterministic",
+      } as never)) as { limit?: string };
+    expect((await propose()).limit).toBe("maxReviewsPerAuthorPerWindow");
     expect(review.handleAgentCreationReview).not.toHaveBeenCalled();
+
+    // One more is allowed to the same person: the two reviews of the other one are not theirs.
+    await storeSetting(JSON.stringify({ maxReviewsPerAuthorPerWindow: 206 }));
+    (globalThis as { __cinatraConnectorConfigCache?: Map<string, unknown> }).__cinatraConnectorConfigCache?.clear();
+    expect((await propose()).limit).toBeUndefined();
+    expect(review.handleAgentCreationReview).toHaveBeenCalledTimes(1);
   });
 
   it("shows the organization's own use: open proposals, and an author whose every filing was refused", async () => {

@@ -181,7 +181,9 @@ export function resultsOrThrow(payload: {
     if (payload.error.stack) {
       error.stack = payload.error.stack;
     }
-    throw error;
+    // The database's own code, for a caller that must tell a refused statement
+    // from a lost answer (cinatra#6427).
+    throw payload.error.code ? Object.assign(error, { postgresErrorCode: payload.error.code }) : error;
   }
   return payload.results ?? [];
 }
