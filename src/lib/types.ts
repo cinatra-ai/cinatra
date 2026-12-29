@@ -36,7 +36,6 @@ export type FounderContact = {
   facebookUrl?: string;
   isManual?: boolean;
   notes?: string;
-  apolloPerson?: Record<string, unknown>;
 };
 
 export type CompanyUpdate = {
@@ -69,7 +68,6 @@ export type Startup = {
   founderContacts: FounderContact[];
   fallbackContactEmail?: string;
   preferredContactEmail?: string;
-  apolloOrganization?: Record<string, unknown>;
   enrichmentNotes: string[];
   enrichmentStatus: "complete" | "partial" | "missing";
   agentUrls: string[];
@@ -96,7 +94,6 @@ export type Startup = {
     founderContacts: FounderContact[];
     fallbackContactEmail?: string;
     preferredContactEmail?: string;
-    apolloOrganization?: Record<string, unknown>;
     enrichmentNotes: string[];
     enrichmentStatus: "complete" | "partial" | "missing";
     agentUrls: string[];

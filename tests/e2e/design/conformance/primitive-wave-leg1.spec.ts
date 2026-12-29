@@ -323,6 +323,57 @@ for (const { name: palette, theme } of PALETTES) {
       }
     });
 
+    for (const pack of ["neutral", "retro"] as const) {
+      test.describe(pack, () => {
+        openInPack(test, pack);
+
+        // Left of the text, with its middle on the first line of the text.
+        const expectBeside = async (icon: Locator, text: Locator, name: string) => {
+          const [mark, words] = [(await icon.boundingBox())!, (await text.boundingBox())!];
+          const line = parseFloat(await style(text, "line-height"));
+          const middle = mark.y + mark.height / 2;
+          expect(mark.x + mark.width, `${name}: left of the text`).toBeLessThan(words.x);
+          expect(middle, `${name}: not above the first line`).toBeGreaterThan(words.y);
+          expect(middle, `${name}: not below the first line`).toBeLessThan(words.y + line);
+        };
+
+        test("each alert shows the one icon of its tone, in the colour of its title", async ({ page }) => {
+          await open(page, theme);
+          await expect(page.locator("html")).toHaveAttribute("data-theme", pack);
+          for (const [variant, glyph] of [
+            ["default", "info"],
+            ["destructive", "octagon-x"],
+            ["warning", "triangle-alert"],
+            ["success", "circle-check"],
+            ["info", "info"],
+          ] as const) {
+            const alert = page.locator(`${seam("alert")} [data-wave-variant="${variant}"]`);
+            await expect(alert).toBeVisible();
+            const title = alert.locator('[data-slot="alert-title"]');
+            const description = alert.locator('[data-slot="alert-description"]');
+            const icon = alert.locator("svg:visible");
+            await expect(icon).toHaveCount(1);
+            await expect(alert.locator(`svg.lucide-${glyph}[data-slot="alert-icon"]`)).toBeVisible();
+            if (variant === "destructive") {
+              await expect(alert.locator('[data-slot="alert-action"]')).toHaveCSS("position", "absolute");
+            }
+            expect(await box(icon)).toEqual({ width: 16, height: 16 });
+            expect(await style(icon, "color"), variant).toBe(await style(title, "color"));
+            await expectBeside(icon, title, variant);
+            const [titleBox, textBox] = [await title.boundingBox(), await description.boundingBox()];
+            expect(textBox!.x).toBe(titleBox!.x);
+          }
+
+          const custom = page.locator(`${seam("alert")} [data-wave-variant="custom"]`);
+          await expect(custom.locator('[data-slot="alert-icon"]')).toHaveCSS("display", "none");
+          await expect(custom.locator("svg:visible")).toHaveCount(1);
+
+          const body = page.locator(`${seam("alert")} [data-wave-variant="description"]`);
+          await expectBeside(body.locator("svg"), body.locator('[data-slot="alert-description"]'), "description");
+        });
+      });
+    }
+
     test('"12–14px text": the alert body and its description sit inside the band', async ({
       page,
     }) => {
@@ -351,9 +402,10 @@ for (const { name: palette, theme } of PALETTES) {
     }) => {
       await open(page, theme);
       const led = page.locator(`${seam("alert")} [data-wave-variant="info"]`);
-      const plain = page.locator(`${seam("alert")} [data-wave-variant="default"]`);
       const ledColumns = await style(led, "grid-template-columns");
-      const plainColumns = await style(plain, "grid-template-columns");
+      // No alert is drawn without an icon, so the text-only case is made here.
+      await led.evaluate((alert) => alert.querySelector("svg")?.remove());
+      const plainColumns = await style(led, "grid-template-columns");
       expect(ledColumns).not.toBe(plainColumns);
       expect(plainColumns.startsWith("0px")).toBe(true);
     });

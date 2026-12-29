@@ -17,7 +17,7 @@ import {
 const ACTOR = "user-actor";
 const OTHER = "user-other";
 const ORG = "org-1";
-const PKG = "@cinatra-ai/gmail-connector";
+const PKG = "@example/mailbox-connector";
 
 function policyOf(visibility: string): AgentAuthPolicy {
   return {
