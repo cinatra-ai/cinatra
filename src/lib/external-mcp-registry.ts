@@ -502,10 +502,9 @@ async function gateExternalMcpConnectionUse(row: ExternalMcpServerRecord): Promi
 }
 
 /**
- * Resolve the upstream bearer for an external MCP server row via Nango, for the
- * service for connectors. The proxy route, the tools for a model and the tool
- * names an agent is compiled with do not use this: they read the key of the
- * server that `decideExternalMcpServerUse` decided (cinatra#7169).
+ * Resolve the upstream bearer for an external MCP server row via Nango, for a
+ * caller inside the host. A use for a person goes through
+ * `decideExternalMcpServerUse` (cinatra#7169).
  *
  * Returns null when Nango is not configured, the row has no Nango connection,
  * or credential resolution fails. Callers must treat null as "no auth header"
@@ -1113,8 +1112,8 @@ export function deleteExternalMcpServerGuarded(
 // ---------------------------------------------------------------------------
 
 /**
- * Build the tools of the registered servers that are open to everybody here, for
- * a model that is offered all of them. The use of each is decided for the call,
+ * Build the tools of the servers that are registered for the whole installation and
+ * switched on, for a model that is offered all of them. The use of each is decided for the call,
  * as for a server that an agent names (`buildSingleExternalMcpTool`). One that is
  * refused, or that cannot be offered, is left out, and the others stay.
  */
