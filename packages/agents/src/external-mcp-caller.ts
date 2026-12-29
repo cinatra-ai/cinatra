@@ -126,9 +126,9 @@ function budgetedFetch(deadline: AbortSignal): FetchLike {
  * store and take no abort signal. Without this race the per-server budget would
  * start only after they returned, so a stalled store would hold `agent_compile`
  * open indefinitely — the budget would bound the MCP exchange and nothing else.
- * A reading that blocks the thread cannot be ended by it: the list of the servers is
- * read before the walk, and none is read again for a single server.
- * The settings of the key store are still read that way.
+ * A reading that blocks the thread cannot be ended by it. The list of the servers is
+ * read before the walk, and none is read again for a single server; the sharing
+ * settings and the settings of the key store are still read that way.
  * The abandoned work keeps running to completion in the background, and nobody
  * is left to hear about its failure.
  */
