@@ -1656,12 +1656,12 @@ export function listPausedParticipants(threadId: string): string[] {
   return (res?.rows ?? []).map((r) => String((r as Record<string, unknown>).participant_id));
 }
 
-/** Give a thread another title (cinatra#7807). One writing statement: the rule a
- *  save follows stands in its WHERE clause, and the membership it may rest on is
- *  held in the same transaction before it. Nothing but the title is written — not
- *  the messages, and not updated_at, so a rename never moves the thread in the
- *  activity-sorted sidebar (#283). False when no row was changed: the chat is
- *  absent or not this person's to rename. */
+/** Give a thread another title (cinatra#7807). One statement: the rule a save
+ *  follows stands in its WHERE clause, and the membership it may rest on is
+ *  locked by that same clause, so it is the one of the team the written row has.
+ *  Nothing but the title is written — not the messages, and not updated_at, so a
+ *  rename never moves the thread in the activity-sorted sidebar (#283). False
+ *  when no row was changed: the chat is absent or not this person's to rename. */
 export function renameAssistantThread(input: {
   threadId: string;
   title: string;
@@ -1670,19 +1670,9 @@ export function renameAssistantThread(input: {
 }): boolean {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  const [, renamed] = runPostgresQueriesSync({
+  const [renamed] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
-    transaction: true,
     queries: [
-      // Holds the team and the membership rows until the title is written; the
-      // statement after it reads them as they then are.
-      {
-        text: `SELECT 1 FROM public."team" t
-               JOIN public."member" m ON m."organizationId" = t."organizationId"
-               WHERE t.id = (SELECT team_id FROM "${schema}"."assistant_threads" WHERE id = $1) AND m."userId" = $2
-               FOR SHARE OF t, m`,
-        values: [input.threadId, input.actorUserId],
-      },
       {
         text: `UPDATE "${schema}"."assistant_threads" AS at SET title = $2
                WHERE at.id = $1
@@ -1692,7 +1682,8 @@ export function renameAssistantThread(input: {
                                OR $4::boolean
                                OR EXISTS (SELECT 1 FROM public."team" t
                                           JOIN public."member" m ON m."organizationId" = t."organizationId"
-                                          WHERE t.id = at.team_id AND m."userId" = $3))))`,
+                                          WHERE t.id = at.team_id AND m."userId" = $3
+                                          FOR SHARE OF t, m))))`,
         values: [input.threadId, input.title, input.actorUserId, input.isPlatformAdmin],
       },
     ],

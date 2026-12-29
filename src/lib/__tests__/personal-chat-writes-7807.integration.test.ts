@@ -331,6 +331,55 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     }
   });
 
+  it("a rename goes by the membership of the team the chat has when it is written", async () => {
+    const id = randomUUID();
+    (await upsert())({ ...payload(id, "original"), teamId: team }, { assistantMirrorOrgId: org });
+    const member = idOf("member");
+    const second = `${member}-second`;
+    const elsewhere = `team-7807w-elsewhere-${suffix}`;
+    await db.query(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [elsewhere, otherOrg]);
+    await db.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'member', now())`, [second, otherOrg, member]);
+    const holding = new Client({ connectionString: DB_URL });
+    const replacing = new Client({ connectionString: DB_URL });
+    await Promise.all([holding.connect(), replacing.connect()]);
+    try {
+      // Both run in the database by themselves. The rename starts while the first membership is held; then the
+      // chat becomes one of the other team, and the membership there is being withdrawn when it is written.
+      const held = holding.query(`BEGIN; UPDATE public."member" SET role = role WHERE id = '${member}'; SELECT pg_sleep(3); COMMIT`);
+      const replaced = replacing.query(
+        `BEGIN; SELECT pg_sleep(1.5); UPDATE "${schema}".assistant_threads SET team_id = '${elsewhere}' WHERE id = '${id}'; COMMIT;
+         BEGIN; DELETE FROM public."member" WHERE id = '${second}'; SELECT pg_sleep(4); COMMIT`,
+      );
+      await vi.waitFor(async () => {
+        const asleep = await db.query(
+          `SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE '%' || $1 || '%'`,
+          [id],
+        );
+        expect(asleep.rowCount).toBe(1);
+      });
+      expect(await change("rename", id, "member")).toBe(false);
+      await Promise.all([held, replaced]);
+      expect((await stored(id)).thread).toMatchObject([{ title: "original", team_id: elsewhere }]);
+    } finally {
+      await Promise.all([holding.end(), replacing.end()]);
+      await db.query(`DELETE FROM public."member" WHERE id = $1`, [second]);
+      await db.query(`DELETE FROM public."team" WHERE id = $1`, [elsewhere]);
+    }
+  });
+
+  it("a failure that only carries a similar name is no conflict", async () => {
+    const id = randomUUID();
+    (await upsert())({ ...payload(id, "original"), ...own }, { assistantMirrorOrgId: org });
+    const original = await stored(id);
+    await db.query(`ALTER TABLE "${schema}".assistant_turns ADD CONSTRAINT "cinatra-thread-guard-other" CHECK (content::text NOT LIKE '%changed%') NOT VALID`);
+    try {
+      await expect(change("save", id, "owner")).rejects.toThrow("cinatra-thread-guard-other");
+    } finally {
+      await db.query(`ALTER TABLE "${schema}".assistant_turns DROP CONSTRAINT "cinatra-thread-guard-other"`);
+    }
+    expect(await stored(id)).toEqual(original);
+  });
+
   it("a rename writes the title alone, and never a message", async () => {
     const id = randomUUID();
     (await upsert())({ ...payload(id, "original"), ...own }, { assistantMirrorOrgId: org });

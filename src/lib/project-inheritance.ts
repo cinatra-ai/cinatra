@@ -479,9 +479,9 @@ const GUARD_MARK = "cinatra-thread-guard";
 /** One over a set that has rows; over an empty one the cast of the mark fails. */
 const ONE_OR_ABORT = `CAST(CASE WHEN count(*) > 0 THEN '1' ELSE '${GUARD_MARK}:' || count(*) END AS integer)`;
 
-/** Did a chat guard stop this transaction? */
+/** Did a chat guard stop this transaction? Only the guard's own failed cast counts. */
 export function isThreadGuardAbort(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(GUARD_MARK);
+  return error instanceof Error && error.message === `invalid input syntax for type integer: "${GUARD_MARK}:0"`;
 }
 
 /** Who a chat belongs to: its person, its team, and the organization it is stored under. */
