@@ -292,6 +292,15 @@ describe("cinatra#6415 — OPTIONAL_NOT_READ_ONLY (fail closed: what cannot be p
     }
     await compiled(optionalAround([modelStep("think", ["objects_get"])]));
   });
+  // red-first-pin: a built-in kind that runs code or touches files cannot be named by a model step in an optional step
+  it("a built-in kind that runs code or touches files cannot be named by a model step in an optional step", async () => {
+    // So its list never meets a served tool of the container's name, and it is never offered the sandbox (cinatra#6457).
+    for (const tool of ["container_skills", "sandbox_execution", "shell"]) {
+      for (const tools of [[tool], ["objects_get", tool]]) {
+        expect(await compileError(optionalAround([modelStep("think", tools)])), tool).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "think" .*does not classify as a read/);
+      }
+    }
+  });
   it("a passthrough step: outward, writes, other actions, an unreadable or missing tool are refused; a read is accepted", async () => {
     expect(await compileError(optionalAround([passthroughStep("send", OUTWARD)]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "send" .*not classify as a read/);
     for (const tool of ["objects_save", "trigger_config_set", "dashboards_create", "artifact_image_generate", "extension_tool", "run_refuse", "{{ tool }}"]) {

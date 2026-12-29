@@ -351,7 +351,7 @@ describe("agent_creation_review — fail-closed for a kind (cinatra#6305)", () =
     const note = result?.warnings.find((w) => w.code === "rule_check_reads_agent_flows_only");
     expect(note?.message).toContain("did not run on this artifact proposal");
     expect(result?.ranPolicyAgent).toBeNull();
-    expect(result?.warnings.map((w) => w.code)).not.toContain("lint_policy_agent_not_dispatched");
+    expect(result?.warnings.map((w) => w.code)).not.toContain("rule_check_agent_not_dispatched");
   });
 
   it("adds no such note on an agent proposal", async () => {
@@ -484,7 +484,7 @@ describe("agent_creation_review — the reviewers read the files of the proposal
     const mod = await import("../agent-creation-review");
     const result = await mod.handleAgentCreationReview({ input: { oasJson: "{}", packageJson: "{}" } });
     expect(result.ok).toBe(false);
-    expect(result.blockers.some((b) => b.source === "agent-lint-policy")).toBe(true);
+    expect(result.blockers.some((b) => b.source === "rule-check")).toBe(true);
   });
 
   it("still needs the flow for an agent proposal, and hands it over with the files given", async () => {

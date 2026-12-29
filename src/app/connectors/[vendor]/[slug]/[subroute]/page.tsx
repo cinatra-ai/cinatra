@@ -11,22 +11,6 @@ import {
 // bundled connector, so the host-injected setup-page badge reads the SAME live
 // connection signal the /connectors card grid does.
 import "@/lib/connector-readiness.server";
-// Server-reference bridge for the connector setup-page form actions
-// (twenty-connector#39): SOME setup pages rendered by this route bind the
-// host's "use server" connector-setup actions (published via the capability
-// registry at boot) directly into `<form action={…}>` — today the
-// mcp-server-connector bundled-react FALLBACK, plus any lock-pinned OLDER
-// twenty-connector (the current twenty-connector binds connector-local
-// "use server" actions instead, cinatra#1097). The boot (instrumentation)
-// graph is compiled WITHOUT the "use server" reference transform, so the
-// published instances carry no server-reference marker and RSC would reject
-// them at form render. This import (side effect) reflects the compiler-minted
-// reference metadata from THIS route's transformed compilation onto those
-// published instances, and simultaneously anchors the "use server" module
-// into this route's graph so the form POST-back resolves here. See the
-// bridge module's header for the full layering story and its known
-// replacement-hazard limit (cinatra#1097).
-import "@/lib/connector-setup-action-references.server";
 // Side-effect import: loads the host extension wiring so `ctx.ui` action
 // registrations exist in THIS route's compilation before the SERVER-side
 // hydration read below resolves the registry (same reason + pattern as the
