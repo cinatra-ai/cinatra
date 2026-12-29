@@ -703,9 +703,12 @@ describe("the forms in which a flow is written", () => {
 
   it("reads a flow in place in a node with names of its own, and passes those names", () => {
     const node = (held, names) => ({ component_type: "FlowNode", subflow: held, $referenced_components: names });
-    const r = check({ doc: inPlace(node(two("look", "check", reviews), {})) });
-    refused(r);
-    expect(refusals(r)).toEqual([both("hold/look", "hold/check")]);
+    // Both reviews stand in the flow in place. What the node brings is empty, or a name that nothing uses.
+    for (const names of [{}, { note: { component_type: "EndNode", id: "note" } }]) {
+      const r = check({ doc: inPlace(node(two("look", "check", reviews), names)) });
+      refused(r);
+      expect(refusals(r)).toEqual([both("hold/look", "hold/check")]);
+    }
     const unread = check({ doc: inPlace(node(two("look", "check"), reviews)) });
     expect(unread.ok, text(unread)).toBe(true);
   });
