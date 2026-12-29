@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The error state of the Dashboards tab draws Retry on every page that shows it,
-// and Retry reads the page's data again.
+// and Retry asks the page to refresh.
 import { createElement, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -57,17 +57,21 @@ const PAGES: ReadonlyArray<[string, () => Promise<ReactElement>]> = [
 ];
 
 describe("Retry on the error state of the Dashboards tab", () => {
-  it.each(PAGES)("is drawn on %s whose read failed, and reads the data again", async (_page, body) => {
+  it.each(PAGES)("is drawn on %s whose read failed, and asks the page to refresh", async (_page, body) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     render(await body());
     expect(screen.getByText("Couldn’t load this scope’s dashboards")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retry = screen.queryByRole("button", { name: "Retry" });
+    // red-first-expect: Retry on the error state
+    expect(retry, "Retry on the error state").not.toBeNull();
+    fireEvent.click(retry!);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   // The state takes nothing from its page, so no page can leave Retry out.
   it("is drawn by the error state with nothing handed to it", () => {
     render(createElement(ScopeDashboardsTabError));
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    // red-first-expect: Retry with nothing handed in
+    expect(screen.queryByRole("button", { name: "Retry" }), "Retry with nothing handed in").not.toBeNull();
   });
 });
