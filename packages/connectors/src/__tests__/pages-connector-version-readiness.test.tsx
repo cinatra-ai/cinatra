@@ -8,7 +8,7 @@
  *
  * The cases that hold before this change too:
  * red-first-pin: the default version keeps the built-in answer
- * red-first-pin: a person who can also use the default version keeps the built-in answer
+ * red-first-pin: the built-in answer stays for a person who can use the default version too
  * red-first-pin: a connector without an installation keeps the built-in answer
  * red-first-pin: a version that only another organization uses is not asked
  * red-first-pin: a version that is not loaded keeps the built-in answer, beside a version that is
@@ -228,7 +228,7 @@ describe("in every other case the built-in answer is shown", () => {
     expect(own.read).not.toHaveBeenCalled();
   });
 
-  it("a person who can also use the default version keeps the built-in answer", async () => {
+  it("the built-in answer stays for a person who can use the default version too", async () => {
     catalogConnector(false);
     installed({ org: "org-1", version: "2.0.0", isDefault: false }, { org: "org-1", version: "1.0.0", isDefault: true });
     const own = versionAnswers("2.0.0", { connected: true });
