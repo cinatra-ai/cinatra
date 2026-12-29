@@ -73,6 +73,8 @@ function forbiddenLoads(rel, code) {
   const allowed = new Set(["node:module", "node:path"]);
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
+  // `node:vm` only for the time limit of a run: it starts no process.
+  if (rel === join("src", "run-check.mjs")) allowed.add("node:vm");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
