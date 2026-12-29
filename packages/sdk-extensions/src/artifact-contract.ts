@@ -50,6 +50,10 @@ export type ArtifactObjectTypeClaim = {
   type: string;
   /** Claim kind — arbitration is kind-over-scope (dedicated beats default). */
   claim: "dedicated" | "default";
+  /** The kind of core record the rows of this type stand for, for example
+   * `dashboard`. The access rule of that record holds for the row. Only on a
+   * type this package owns, and only a kind the application knows. */
+  coreRecord?: string;
   /** Per-claim disposition payload (the claim registry's strict union). */
   dispositions?: {
     projection: "raw" | "artifact-safe" | "none";

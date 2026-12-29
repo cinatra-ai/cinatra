@@ -692,9 +692,6 @@
       "@cinatra-ai/openai-connector": 1,
       "@cinatra-ai/tailscale-connector": 4
     },
-    "src/lib/__tests__/content-editor-dispatch-launch-adapter.test.ts": {
-      "@cinatra-ai/wordpress-agent": 1
-    },
     "src/lib/__tests__/dev-auto-setup-twenty-hook-owner-4112.test.ts": {
       "@cinatra-ai/twenty-connector": 4
     },
@@ -737,16 +734,6 @@
       "@cinatra-ai/wordpress-mcp-connector": 2,
       "@cinatra-ai/youtube-connector": 1
     },
-    "src/lib/__tests__/host-content-editor-dispatch-binding-4220.test.ts": {
-      "@cinatra-ai/wordpress-agent": 1
-    },
-    "src/lib/__tests__/host-content-editor-dispatch-widget.test.ts": {
-      "@cinatra-ai/wordpress-agent": 7
-    },
-    "src/lib/__tests__/host-content-editor-dispatch.test.ts": {
-      "@cinatra-ai/drupal-agent": 1,
-      "@cinatra-ai/wordpress-agent": 19
-    },
     "src/lib/__tests__/in-admin-cms-egress-guard.test.ts": {
       "@cinatra-ai/drupal-mcp-connector": 1,
       "@cinatra-ai/wordpress-mcp-connector": 1
@@ -778,9 +765,6 @@
     },
     "src/lib/__tests__/register-blog-providers-capability-bridge.test.ts": {
       "@cinatra-ai/blog-connector": 2
-    },
-    "src/lib/__tests__/s5-widget-obo-integration.test.ts": {
-      "@cinatra-ai/wordpress-agent": 6
     },
     "src/lib/__tests__/saved-drafts-tool-resolves-3089.test.ts": {
       "@cinatra-ai/email-drafting-agent": 1,
