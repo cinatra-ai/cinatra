@@ -36,7 +36,7 @@ import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
 const ARTIFACT = {
   artifactId: "art_c",
   title: "Checkout — step 2",
-  objectType: "@cinatra-ai/image-artifact:artifact",
+  objectType: "@example/picture-artifact:artifact",
   mime: "image/png",
   size: 4096,
   createdAt: "2026-08-30T10:00:00.000Z",
@@ -44,7 +44,7 @@ const ARTIFACT = {
   ownerLevel: "team",
   visibility: "private",
   sourceUrl: null,
-  effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/image-artifact" },
+  effectiveIdentity: { kind: "extension", extension: "@example/picture-artifact" },
 } as unknown as ArtifactSummary;
 
 const FILE_BASE = {

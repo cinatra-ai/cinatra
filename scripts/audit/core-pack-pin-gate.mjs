@@ -44,7 +44,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { PULL_REQUEST_BASE_VAR, compareFloorWithBase, raisedCounts, readFileAtBase } from "./lib/floor-base-guard.mjs";
+import { PULL_REQUEST_BASE_VAR, compareFloorWithBase, introducesList, raisedCounts } from "./lib/floor-base-guard.mjs";
 import { isGeneratedFile } from "../extensions/generated-readings.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -296,16 +296,13 @@ export function checkBaseGuard({ root = REPO_ROOT, env = process.env, headFloor 
     repoRoot: root,
     env,
   });
-  if (result.status === "unreadable" && result.ref && !readFileAtBase(root, result.ref, BASELINE_REL).ok) {
-    const gateAtBase = readFileAtBase(root, result.ref, GATE_REL);
-    if (!gateAtBase.ok && /is not on the base/.test(gateAtBase.reason)) {
-      return {
-        status: "introducing",
-        ok: true,
-        ref: result.ref,
-        lines: [`${TAG} floor base guard: the base "${result.ref}" holds neither ${BASELINE_REL} nor the check — the introducing change; nothing to compare.`],
-      };
-    }
+  if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: BASELINE_REL, script: GATE_REL })) {
+    return {
+      status: "introducing",
+      ok: true,
+      ref: result.ref,
+      lines: [`${TAG} floor base guard: the base "${result.ref}" holds neither ${BASELINE_REL} nor the check — the introducing change; nothing to compare.`],
+    };
   }
   return result;
 }

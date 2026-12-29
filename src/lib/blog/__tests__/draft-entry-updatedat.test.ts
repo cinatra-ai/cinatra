@@ -6,7 +6,6 @@
  *
  * Current invariants:
  *  - The field is part of the type.
- *  - `save{LinkedIn,WordPress}DraftReference` stamps it on the new entry.
  *  - `update{LinkedIn,WordPress}DraftReference` bumps it on the matched entry.
  *  - `readStore()` backfills the field for legacy entries (read-time normalize).
  */
@@ -122,14 +121,15 @@ vi.mock("@/lib/background-jobs", () => ({
 
 import {
   readBlogPostsProjectById,
-  saveLinkedInDraftReference,
-  saveWordPressDraftReference,
   updateLinkedInDraftReference,
   updateWordPressDraftReference,
 } from "../store";
 import { decomposeStoreToObjectRows } from "../integration/asset-blog-store-codec";
 
-function seedProjectWithPost(): void {
+function seedProjectWithPost(
+  linkedinDrafts: Array<Record<string, unknown>> = [],
+  wordpressDrafts: Array<Record<string, unknown>> = [],
+): void {
   dbStore["asset-blog"] = {
     projects: [
       {
@@ -149,8 +149,8 @@ function seedProjectWithPost(): void {
             savedPrompts: [],
             createdAt: "2026-01-01T00:00:00.000Z",
             updatedAt: "2026-01-01T00:00:00.000Z",
-            linkedinDrafts: [],
-            wordpressDrafts: [],
+            linkedinDrafts,
+            wordpressDrafts,
           },
         ],
         ideaGeneration: { status: "idle" },
@@ -174,48 +174,25 @@ beforeEach(() => {
   // sync step needed.
 });
 
-// LinkedIn copy bodies live in `@cinatra-ai/blog-post-artifact`.
-// `saveLinkedInDraftReference` takes `contentArtifactId` +
-// `contentRepresentationRevisionId` refs; the body string lives in the
-// artifact store. These tests verify the coalesce / updatedAt
-// invariants — they assert structural behavior on the draft entry, not
-// the body bytes. The publish integration test asserts payload bytes
-// match the artifact representation bytes.
-describe("saveLinkedInDraftReference — stamps updatedAt", () => {
-  it("new entry has a non-empty updatedAt equal to createdAt", async () => {
-    await saveLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      contentArtifactId: "art-hello",
-      contentRepresentationRevisionId: "rev-hello",
-      blogPostUrl: "https://example.com/p1",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    const draft = project!.posts[0].linkedinDrafts![0];
-    expect(draft.updatedAt).toBeTruthy();
-    expect(draft.updatedAt).toBe(draft.createdAt);
-  });
-});
-
 describe("updateLinkedInDraftReference — bumps updatedAt", () => {
   it("bumps updatedAt later than createdAt", async () => {
-    await saveLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      contentArtifactId: "art-hello",
-      contentRepresentationRevisionId: "rev-hello",
-      blogPostUrl: "https://example.com/p1",
-    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    seedProjectWithPost([
+      {
+        id: "lkd-1",
+        linkedinAccountId: "li-1",
+        linkedinAccountName: "Acme",
+        destinationType: "organization",
+        destinationId: "org-1",
+        destinationName: "Acme Co",
+        contentArtifactId: "art-hello",
+        contentRepresentationRevisionId: "rev-hello",
+        blogPostUrl: "https://example.com/p1",
+        status: "draft",
+        createdAt,
+        updatedAt: createdAt,
+      },
+    ]);
     const before = await readBlogPostsProjectById("proj-1");
     const draftId = before!.posts[0].linkedinDrafts![0].id;
     const originalCreatedAt = before!.posts[0].linkedinDrafts![0].createdAt;
@@ -236,33 +213,20 @@ describe("updateLinkedInDraftReference — bumps updatedAt", () => {
   });
 });
 
-describe("saveWordPressDraftReference — stamps updatedAt", () => {
-  it("new entry has a non-empty updatedAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    const draft = project!.posts[0].wordpressDrafts![0];
-    expect(draft.updatedAt).toBeTruthy();
-    expect(draft.updatedAt).toBe(draft.createdAt);
-  });
-});
-
 describe("updateWordPressDraftReference — bumps updatedAt", () => {
   it("bumps updatedAt later than createdAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    seedProjectWithPost([], [
+      {
+        id: "wpd-1",
+        wordpressInstanceId: "wp-1",
+        wordpressInstanceName: "Site",
+        wordpressPostId: 42,
+        adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
+        createdAt,
+        updatedAt: createdAt,
+      },
+    ]);
     const before = await readBlogPostsProjectById("proj-1");
     const draftId = before!.posts[0].wordpressDrafts![0].id;
     const originalCreatedAt = before!.posts[0].wordpressDrafts![0].createdAt;
@@ -279,156 +243,6 @@ describe("updateWordPressDraftReference — bumps updatedAt", () => {
     const draft = after!.posts[0].wordpressDrafts![0];
     expect(draft.createdAt).toBe(originalCreatedAt);
     expect(draft.updatedAt > draft.createdAt).toBe(true);
-  });
-});
-
-describe("saveLinkedInDraftReference — coalesce upsert", () => {
-  it("re-saving with same (account, destination, blogPostUrl) produces 1 entry, not 2", async () => {
-    const baseInput = {
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization" as const,
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      blogPostUrl: "https://example.com/p1",
-    };
-    await saveLinkedInDraftReference({
-      ...baseInput,
-      contentArtifactId: "art-first",
-      contentRepresentationRevisionId: "rev-first",
-    });
-    const after1 = await readBlogPostsProjectById("proj-1");
-    const firstDraft = after1!.posts[0].linkedinDrafts![0];
-    const firstId = firstDraft.id;
-    const firstCreatedAt = firstDraft.createdAt;
-
-    await new Promise((r) => setTimeout(r, 5));
-    await saveLinkedInDraftReference({
-      ...baseInput,
-      contentArtifactId: "art-second",
-      contentRepresentationRevisionId: "rev-second",
-    });
-    const after2 = await readBlogPostsProjectById("proj-1");
-    const drafts = after2!.posts[0].linkedinDrafts!;
-    expect(drafts).toHaveLength(1);
-    expect(drafts[0].id).toBe(firstId);
-    expect(drafts[0].createdAt).toBe(firstCreatedAt);
-    expect(drafts[0].contentArtifactId).toBe("art-second");
-    expect(drafts[0].contentRepresentationRevisionId).toBe("rev-second");
-    expect(drafts[0].updatedAt > drafts[0].createdAt).toBe(true);
-  });
-
-  it("re-saving with different destination produces 2 entries", async () => {
-    await saveLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      contentArtifactId: "art-org1",
-      contentRepresentationRevisionId: "rev-org1",
-      blogPostUrl: "https://example.com/p1",
-    });
-    await saveLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-2",
-      destinationName: "Acme Sub",
-      contentArtifactId: "art-org2",
-      contentRepresentationRevisionId: "rev-org2",
-      blogPostUrl: "https://example.com/p1",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    expect(project!.posts[0].linkedinDrafts).toHaveLength(2);
-  });
-
-  it("re-saving with same key but published status does NOT coalesce a draft over a published row", async () => {
-    // Seed with one published entry for the destination.
-    dbStore["asset-blog"] = {
-      projects: [
-        {
-          id: "proj-1",
-          name: "P",
-          companyUrl: "https://example.com",
-          ideasPerTranscript: 1,
-          transcriptIds: [],
-          log: [],
-          posts: [
-            {
-              id: "post-1",
-              ideaId: "idea-1",
-              title: "T",
-              excerpt: "E",
-              content: "C",
-              savedPrompts: [],
-              createdAt: "2026-01-01T00:00:00.000Z",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-              linkedinDrafts: [
-                {
-                  id: "lkd-published",
-                  linkedinAccountId: "li-1",
-                  linkedinAccountName: "Acme",
-                  destinationType: "organization",
-                  destinationId: "org-1",
-                  destinationName: "Acme Co",
-                  // LinkedIn copy lives in
-                  // `@cinatra-ai/blog-post-artifact`; the seed row carries
-                  // refs (matches the post-strip store shape).
-                  contentArtifactId: "art-original-published",
-                  contentRepresentationRevisionId: "rev-original-published",
-                  blogPostUrl: "https://example.com/p1",
-                  status: "published",
-                  linkedinPostUrl: "https://www.linkedin.com/feed/update/urn:li:share:99",
-                  createdAt: "2026-01-01T00:00:00.000Z",
-                  updatedAt: "2026-01-01T00:00:00.000Z",
-                },
-              ],
-              wordpressDrafts: [],
-            },
-          ],
-          ideaGeneration: { status: "idle" },
-          draftGeneration: { status: "idle" },
-          imageGeneration: { status: "idle" },
-          wordpressDraftGeneration: { status: "idle" },
-          linkedinDraftGeneration: { status: "idle" },
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-        },
-      ],
-      media: [],
-    };
-    // Save a fresh draft for the same destination — this is a new attempt,
-    // it must NOT overwrite the published row.
-    await saveLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      linkedinAccountId: "li-1",
-      linkedinAccountName: "Acme",
-      destinationType: "organization",
-      destinationId: "org-1",
-      destinationName: "Acme Co",
-      contentArtifactId: "art-second-attempt",
-      contentRepresentationRevisionId: "rev-second-attempt",
-      blogPostUrl: "https://example.com/p1",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    const drafts = project!.posts[0].linkedinDrafts!;
-    expect(drafts).toHaveLength(2);
-    const published = drafts.find((d) => d.status === "published");
-    // The published-vs-draft coalesce invariant
-    // is now asserted on the artifact refs (the body lives in the
-    // artifact store; this test verifies the refs survived the new
-    // draft attempt).
-    expect(published?.contentArtifactId).toBe("art-original-published");
-    expect(published?.contentRepresentationRevisionId).toBe("rev-original-published");
-    expect(published?.linkedinPostUrl).toBe("https://www.linkedin.com/feed/update/urn:li:share:99");
   });
 });
 
@@ -536,5 +350,19 @@ describe("readStore — backfills updatedAt for legacy entries", () => {
     const project = await readBlogPostsProjectById("proj-1");
     const draft = project!.posts[0].wordpressDrafts![0];
     expect(draft.updatedAt).toBe("2026-01-02T00:00:00.000Z");
+  });
+});
+
+describe("the store functions without a caller are gone (cinatra#4863)", () => {
+  it.each([
+    "createBlogPostsProject",
+    "readSelectedTranscriptOptions",
+    "saveGeneratedBlogPostDraft",
+    "saveGeneratedIdeas",
+    "saveLinkedInDraftReference",
+    "saveWordPressDraftReference",
+    "updateBlogPostWordPressDraftGenerationState",
+  ])("the store no longer exports %s", async (name) => {
+    expect(Object.keys(await import("../store"))).not.toContain(name);
   });
 });

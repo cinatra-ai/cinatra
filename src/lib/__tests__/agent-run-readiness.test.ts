@@ -28,7 +28,7 @@ const need = (displayName: string, packageName: string, slug: string) => ({
   displayName,
   packageName,
   slug,
-  settingsHref: `/connectors/cinatra-ai/${slug}/setup`,
+  settingsHref: `/connectors/example/${slug}/setup`,
 });
 
 const summary = (over: Partial<ConfigurationNeedsSummary>): ConfigurationNeedsSummary => ({
@@ -64,8 +64,8 @@ describe("evaluateAgentRunReadiness (pure)", () => {
         hasConnectors: true,
         allConfigured: false,
         needs: [
-          need("LinkedIn", "@cinatra-ai/linkedin-connector", "linkedin-connector"),
-          need("Apollo", "@cinatra-ai/apollo-connector", "apollo-connector"),
+          need("LinkedIn", "@example/social-note-connector", "social-note-connector"),
+          need("Apollo", "@example/contact-source-connector", "contact-source-connector"),
         ],
       }),
     });
@@ -79,13 +79,13 @@ describe("evaluateAgentRunReadiness (pure)", () => {
     expect(result!.unconfiguredConnectors).toEqual([
       {
         displayName: "LinkedIn",
-        packageName: "@cinatra-ai/linkedin-connector",
-        settingsHref: "/connectors/cinatra-ai/linkedin-connector/setup",
+        packageName: "@example/social-note-connector",
+        settingsHref: "/connectors/example/social-note-connector/setup",
       },
       {
         displayName: "Apollo",
-        packageName: "@cinatra-ai/apollo-connector",
-        settingsHref: "/connectors/cinatra-ai/apollo-connector/setup",
+        packageName: "@example/contact-source-connector",
+        settingsHref: "/connectors/example/contact-source-connector/setup",
       },
     ]);
     // ...and the human string names both displayNames.
@@ -101,7 +101,7 @@ describe("evaluateAgentRunReadiness (pure)", () => {
       summary: summary({
         hasConnectors: true,
         allConfigured: false,
-        needs: [need("LinkedIn", "@cinatra-ai/linkedin-connector", "linkedin-connector")],
+        needs: [need("LinkedIn", "@example/social-note-connector", "social-note-connector")],
       }),
     });
     expect(result).not.toBeNull();
@@ -120,7 +120,7 @@ describe("evaluateAgentRunReadiness (pure)", () => {
       summary: summary({
         hasConnectors: true,
         allConfigured: false,
-        needs: [need("LinkedIn", "@cinatra-ai/linkedin-connector", "linkedin-connector")],
+        needs: [need("LinkedIn", "@example/social-note-connector", "social-note-connector")],
       }),
     });
     expect(result!.agentDisplayName).toBe("@cinatra-ai/social-agent");
@@ -152,15 +152,15 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const readInstalled = vi.fn(async () => [
       {
         kind: "connector" as ExtensionKind,
-        packageName: "@cinatra-ai/linkedin-connector",
+        packageName: "@example/social-note-connector",
         dependencies: [] as ExtensionDependency[],
       },
     ]);
     const resolveNeeds = vi.fn();
     expect(
       await assertAgentRunReadyByPackage(
-        "@cinatra-ai/linkedin-connector",
-        "@cinatra-ai/linkedin-connector",
+        "@example/social-note-connector",
+        "@example/social-note-connector",
         { userId: "u1" },
         { readInstalled, resolveNeeds },
       ),
@@ -174,7 +174,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       summary({
         hasConnectors: true,
         allConfigured: false,
-        needs: [need("LinkedIn", "@cinatra-ai/linkedin-connector", "linkedin-connector")],
+        needs: [need("LinkedIn", "@example/social-note-connector", "social-note-connector")],
       }),
     );
     // The descriptor lookup the canonical row cannot supply — injected here so
@@ -208,7 +208,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       summary({
         hasConnectors: true,
         allConfigured: false,
-        needs: [need("LinkedIn", "@cinatra-ai/linkedin-connector", "linkedin-connector")],
+        needs: [need("LinkedIn", "@example/social-note-connector", "social-note-connector")],
       }),
     );
     const resolveAgentDisplayName = vi.fn(async () => null);

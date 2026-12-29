@@ -66,7 +66,7 @@ describe("validateAgentAssistantDeclaration (manifest-generator parser touchpoin
 
   it("returns [] for a WELL-FORMED assistant declaration", () => {
     const rel = fixture("valid", { formatVersion: 1, assistant: VALID_BLOCK });
-    expect(validateAgentAssistantDeclaration(rel, "@cinatra-ai/cinatra-assistant")).toEqual([]);
+    expect(validateAgentAssistantDeclaration(rel, "@example/helper-assistant")).toEqual([]);
   });
 
   it("FAILS a malformed assistant block, prefixing the package + file context", () => {
