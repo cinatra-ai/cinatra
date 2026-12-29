@@ -28,7 +28,7 @@
 // value attribute.
 
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { RefreshCwIcon, Unplug } from "lucide-react";
+import { RefreshCwIcon, SaveIcon, Unplug } from "lucide-react";
 
 import { ConnectionStatusCard } from "./connection-status-card";
 import { ConnectorSetupColumns } from "./connector-setup-columns";
@@ -401,25 +401,25 @@ type RoleButtonProps = {
   card: SetupPageStatusCardNode | undefined;
 };
 
-function ConnectButton({ node, draw, card }: RoleButtonProps) {
+/** On a connected connector the connect action saves the fields again: Save, with the disk. */
+function ConnectButton({ node, draw, card, saves }: RoleButtonProps & { saves: boolean }) {
   const { actionId, label } = node.props;
   const press = draw.press(actionId, card);
   const held = useRuns(() => isHeld(draw.pageKey, press));
   return (
     <Button type="button" disabled={held} onClick={() => void draw.run(press)}>
-      <PlugConnected />
-      {label}
+      {saves ? <SaveIcon /> : <PlugConnected />}
+      {saves ? "Save" : label}
     </Button>
   );
 }
 
-/** Disabled unless its status card says connected; it always asks first. */
+/** Drawn only while its status card says connected; it always asks first. */
 function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const press = draw.press(actionId, card);
   const pending = useRuns(() => isPending(draw.pageKey, actionId));
   const held = useRuns(() => isHeld(draw.pageKey, press));
-  const connected = card?.props.status === "connected";
   const open = draw.isConfirming(node);
   const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
@@ -428,7 +428,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   return (
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={!connected || held}>
+        <Button type="button" variant="destructive" disabled={held}>
           <Unplug />
           {label}
         </Button>
@@ -445,7 +445,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={!connected || held}
+            disabled={held}
             onClick={(event) => {
               event.preventDefault();
               void run();
@@ -586,8 +586,10 @@ function TabSet({ node, draw, check }: { node: SetupPageTabsNode; draw: Draw; ch
 }
 
 /**
- * One list of children. The Connect and Disconnect buttons of the list stand in
- * one row, Connect first, where the first of them stands.
+ * One list of children. The buttons of the list that carry a role stand in one
+ * row at the right end, where the first of them stands, and only those that work
+ * now: Connect while nothing is connected, then Disconnect and Save. A list
+ * without a disconnect button keeps its Connect: there it adds a connection.
  */
 function NodeList({
   nodes,
@@ -604,6 +606,8 @@ function NodeList({
     (node): node is SetupPageActionButtonNode => node.component === "action-button" && node.props.role !== undefined,
   );
   const card = draw.cardFor(columns);
+  const connected = card?.props.status === "connected";
+  const disconnects = connected ? roles.filter((button) => button.props.role === "disconnect") : [];
   // Keys count within a kind, so a moved field or button keeps its own state.
   const seen: Record<string, number> = {};
   const nth = (kind: string) => `${kind}:${(seen[kind] = (seen[kind] ?? 0) + 1)}`;
@@ -626,15 +630,21 @@ function NodeList({
               return <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />;
             }
             return node === roles[0] ? (
-              <div key="connection-actions" className="flex flex-wrap gap-2.5 pt-2">
-                {(["connect", "disconnect"] as const).flatMap((role) => {
-                  const Role = role === "connect" ? ConnectButton : DisconnectButton;
-                  return roles
-                    .filter((button) => button.props.role === role)
-                    .map((button, i) => (
-                      <Role key={`${role}:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
-                    ));
-                })}
+              <div key="connection-actions" className="flex flex-wrap justify-end gap-2.5 pt-2">
+                {disconnects.map((button, i) => (
+                  <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+                ))}
+                {roles
+                  .filter((button) => button.props.role === "connect")
+                  .map((button, i) => (
+                    <ConnectButton
+                      key={`connect:${button.props.actionId}:${i}`}
+                      node={button}
+                      draw={draw}
+                      card={card}
+                      saves={disconnects.length > 0}
+                    />
+                  ))}
               </div>
             ) : null;
           case "columns":

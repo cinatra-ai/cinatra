@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckIcon, CopyIcon, ListIcon, PlusIcon, Trash2Icon, Unplug } from "lucide-react";
+import { CheckIcon, CopyIcon, ListIcon, PlusIcon, SaveIcon, Trash2Icon, Unplug } from "lucide-react";
 // The Connect action's glyph is the first-party joined plug (cinatra#2356) —
 // the SAME mark the status badge and the §I card grid draw for Connected.
 import { PlugConnected } from "@cinatra-ai/sdk-ui/icons";
@@ -322,8 +322,9 @@ export function SchemaConfigConnectorForm({
   const [connected, setConnected] = useState<boolean>(initialConnected);
   const bannerVariants = useMemo(() => collectBannerVariants(surface), [surface]);
 
+  /** Shows the outcome of an action; false when the action failed or its answer names an error. */
   const onActionResult = useCallback(
-    (result: ActionResult) => {
+    (result: ActionResult): boolean => {
       // EVERY non-success outcome funnels through here (cinatra#2752): a
       // transport failure, a schema-declared error banner, AND any banner name
       // the surface never declared. The text preference is server-first —
@@ -345,7 +346,7 @@ export function SchemaConfigConnectorForm({
       const serverMessage = messageFromResult(result.result);
       if (!result.ok) {
         fail(serverMessage);
-        return;
+        return false;
       }
       // An `ok` transport says only that the ACTION RAN — not that it
       // succeeded. A handler that returns `{ banner: "error", message }`
@@ -363,7 +364,7 @@ export function SchemaConfigConnectorForm({
       const v = name ? bannerVariants[name] : undefined;
       if (name && !v) {
         fail(serverMessage);
-        return;
+        return false;
       }
       if (v) {
         // A declared variant OWNS its tone. Its static message is the default;
@@ -380,6 +381,7 @@ export function SchemaConfigConnectorForm({
       // ...and the SERVER half with them, so the Sharing tab reflects a
       // connection this form just saved without a manual reload.
       router.refresh();
+      return !v || TONE_TO_TOAST[v.tone] !== "error";
     },
     [bannerVariants, router],
   );
@@ -389,7 +391,7 @@ export function SchemaConfigConnectorForm({
   //
   // Canonical connection actions (design §II items 7/8/15/16): any `named-action`
   // carrying a `role` ("connect"/"disconnect") is LIFTED out of the normal
-  // one-row-per-field flow and rendered together as ONE side-by-side
+  // one-row-per-field flow and rendered together as ONE right-aligned
   // `ConnectionActionsRow`, at the slot of the FIRST role action. Role-less named
   // actions (e.g. the openai "Save skills administration") render unchanged.
   const renderGroup = (fields: SchemaConfigField[]) => {
@@ -813,10 +815,13 @@ function NamedActionRow({
 /**
  * The canonical connection-actions row (design/specs/app-connectors.html §II,
  * "One connection" — items 7/8/15/16). Renders the `role`-bearing named actions
- * SIDE BY SIDE, never stacked: Connect (indigo primary, plug leadingIcon) on the
- * left, Disconnect (destructive red, unplug leadingIcon) on the right. Disconnect
- * is disabled until the connector is connected, and its confirmation is a neutral
- * AlertDialog (never a bare prompt). The icons are the SAME PlugConnected /
+ * SIDE BY SIDE at the right end, never stacked, and only those that work now:
+ * Connect (indigo primary, plug leadingIcon) while nothing is connected; once
+ * connected, Disconnect (destructive red, unplug leadingIcon) and then Save
+ * (indigo primary, disk leadingIcon), which runs the connect action again. A
+ * connector that declares no disconnect action keeps its Connect: there it adds
+ * a connection. The confirmation of Disconnect is a neutral AlertDialog (never a
+ * bare prompt). The icons are the SAME PlugConnected /
  * Unplug the status badge + §I card grid use (cinatra#2356 — the joined plug
  * replaces `PlugZap` on the Connect action; Disconnect and its confirm keep
  * `Unplug`), so the whole surface speaks one status language (item 33).
@@ -832,27 +837,30 @@ function ConnectionActionsRow({
   installId: string;
   connected: boolean;
   setConnected: (v: boolean) => void;
-  onActionResult: (result: ActionResult) => void;
+  onActionResult: (result: ActionResult) => boolean;
 }) {
-  // Canonical order is Connect then Disconnect regardless of declared order.
+  // The order is the same regardless of the declared order.
   const connect = actions.find((a) => a.role === "connect");
   const disconnect = actions.find((a) => a.role === "disconnect");
+  const connectRef = useRef<HTMLButtonElement>(null);
   return (
-    <div data-testid="connection-actions" className="flex flex-wrap gap-2.5 pt-2">
-      {connect ? (
-        <ConnectButton
-          field={connect}
-          installId={installId}
-          onConnected={() => setConnected(true)}
-          onActionResult={onActionResult}
-        />
-      ) : null}
-      {disconnect ? (
+    <div data-testid="connection-actions" className="flex flex-wrap justify-end gap-2.5 pt-2">
+      {disconnect && connected ? (
         <DisconnectButton
           field={disconnect}
           installId={installId}
-          connected={connected}
+          focusAfter={connectRef}
           onDisconnected={() => setConnected(false)}
+          onActionResult={onActionResult}
+        />
+      ) : null}
+      {connect ? (
+        <ConnectButton
+          ref={connectRef}
+          field={connect}
+          installId={installId}
+          saves={connected && disconnect !== undefined}
+          onConnected={() => setConnected(true)}
           onActionResult={onActionResult}
         />
       ) : null}
@@ -860,17 +868,24 @@ function ConnectionActionsRow({
   );
 }
 
-/** Connect (role:"connect") — indigo primary + the joined plug. Saves the form inputs. */
+/**
+ * Connect (role:"connect") — indigo primary + the joined plug. Saves the form
+ * inputs; on a connected connector it says so: Save, with the disk.
+ */
 function ConnectButton({
+  ref,
   field,
   installId,
+  saves,
   onConnected,
   onActionResult,
 }: {
+  ref: React.Ref<HTMLButtonElement>;
   field: NamedActionField;
   installId: string;
+  saves: boolean;
   onConnected: () => void;
-  onActionResult: (result: ActionResult) => void;
+  onActionResult: (result: ActionResult) => boolean;
 }) {
   const [pending, setPending] = useState(false);
   const run = useCallback(async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -879,19 +894,18 @@ function ConnectButton({
     setPending(true);
     const r = await invokeAction(installId, field.actionId, collectFormInputs(origin));
     setPending(false);
-    if (r.ok) onConnected();
-    onActionResult(r);
+    if (onActionResult(r)) onConnected();
   }, [installId, field.actionId, onConnected, onActionResult]);
   return (
-    <Button type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
-      <PlugConnected />
-      {field.label}
+    <Button ref={ref} type="button" data-testid="connector-connect" onClick={run} disabled={pending}>
+      {saves ? <SaveIcon /> : <PlugConnected />}
+      {saves ? "Save" : field.label}
     </Button>
   );
 }
 
 /**
- * Disconnect (role:"disconnect") — destructive red + unplug, disabled until
+ * Disconnect (role:"disconnect") — destructive red + unplug, drawn only while
  * connected. Its confirmation is a neutral AlertDialog (title "Disconnect
  * connector?", connector-neutral body); `field.confirm` is intentionally NOT
  * used (the dialog is the sole confirmation path, per the vocabulary precedence).
@@ -899,15 +913,16 @@ function ConnectButton({
 function DisconnectButton({
   field,
   installId,
-  connected,
+  focusAfter,
   onDisconnected,
   onActionResult,
 }: {
   field: NamedActionField;
   installId: string;
-  connected: boolean;
+  /** Takes the focus when the dialog closes and this button is gone. */
+  focusAfter: React.RefObject<HTMLButtonElement | null>;
   onDisconnected: () => void;
-  onActionResult: (result: ActionResult) => void;
+  onActionResult: (result: ActionResult) => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -920,21 +935,19 @@ function DisconnectButton({
     const r = await invokeAction(installId, field.actionId, collectFormInputs(triggerRef.current));
     setPending(false);
     setOpen(false);
-    if (r.ok) onDisconnected();
-    onActionResult(r);
+    if (onActionResult(r)) onDisconnected();
   }, [installId, field.actionId, onDisconnected, onActionResult]);
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {/* asChild trigger (not a bare Button) so Radix owns the trigger ref and
           restores focus to it on Cancel/close — a plain controlled Button leaves
-          focus on <body>. `disabled` gates opening until connected. */}
+          focus on <body>. */}
       <AlertDialogTrigger asChild>
         <Button
           ref={triggerRef}
           type="button"
           variant="destructive"
           data-testid="connector-disconnect"
-          disabled={!connected}
         >
           <Unplug />
           {field.label}
@@ -953,7 +966,13 @@ function DisconnectButton({
           beside the red confirm, whose border is the red at 24% and whose
           unplug is 14px (the shared Button's own unsized-icon rule, set to
           size-3.5, so the glyph stays the same bare one the trigger draws). */}
-      <AlertDialogContent className="data-[size=default]:max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] data-[size=default]:sm:max-w-[400px]">
+      <AlertDialogContent className="data-[size=default]:max-w-[min(400px,calc(100%-2rem))] rounded-[10px] p-[16px_18px_15px] shadow-[0_24px_60px_rgba(21,33,58,0.34)] data-[size=default]:sm:max-w-[400px]"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef.current) return;
+          event.preventDefault();
+          focusAfter.current?.focus();
+        }}
+      >
         <div>
           {/* The drawing's 15px title and 13px text (cinatra#4123) are the
               named --text-confirm-title and --text-confirm-body roles. Each

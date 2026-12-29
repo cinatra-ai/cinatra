@@ -4795,7 +4795,7 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
   actions: {
     // connect -> connected THROUGH the real machinery: the connector is seeded
     // NOT connected, so the transition is genuine — the form's live connected
-    // state flips and the §II item-8 gate on Disconnect is released.
+    // state flips, and Disconnect and Save take the place of Connect.
     connect: {
       outcome: "connected",
       run: async (page, root) => {
@@ -4805,11 +4805,13 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
         // located on the mount, not under the surface root.
         const form = page.locator(setupTabbed("populated")).locator(SCHEMA_FORM);
         await expect(form).not.toHaveAttribute("data-connected", "");
-        await expect(root.locator('[data-testid="connector-disconnect"]')).toBeDisabled();
+        await expect(root.locator('[data-testid="connector-disconnect"]')).toHaveCount(0);
+        await expect(root.locator('[data-testid="connector-connect"]')).toHaveText("Connect");
         await clickUntil(root.locator('[data-testid="connector-connect"]'), async () => {
           await expect(form).toHaveAttribute("data-connected", "", { timeout: 5_000 });
         });
         await expect(root.locator('[data-testid="connector-disconnect"]')).toBeEnabled();
+        await expect(root.locator('[data-testid="connector-connect"]')).toHaveText("Save");
         // The connect DISPATCH carried THIS connector's own configuration —
         // the real collectFormInputs scan, scoped to this form.
         //
@@ -4833,14 +4835,14 @@ const CONNECTOR_SETUP_DRIVER: SurfaceDriver = {
     },
     // disconnect -> confirming: the specified outcome is the CONFIRMATION
     // ceremony, not the removal — Disconnect never writes unconfirmed. The
-    // real gate is honoured first (Disconnect is inert until the connector is
+    // real state comes first (Disconnect is not there until the connector is
     // genuinely connected), so this cannot pass against a dead affordance.
     disconnect: {
       outcome: "confirming",
       run: async (page, root) => {
         const log = await stubConnectorActionEndpoint(page);
         const disconnect = root.locator('[data-testid="connector-disconnect"]');
-        await expect(disconnect).toBeDisabled();
+        await expect(disconnect).toHaveCount(0);
         await clickUntil(root.locator('[data-testid="connector-connect"]'), async () => {
           await expect(disconnect).toBeEnabled({ timeout: 5_000 });
         });
