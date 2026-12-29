@@ -79,6 +79,11 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   listAssistantTurns: mocks.listAssistantTurns,
   touchAssistantThread: mocks.touchAssistantThread,
 }));
+// The fake clock of a test does not reach the promise timers of node.
+vi.mock("node:timers/promises", () => {
+  const wait = (ms: number, value?: unknown) => new Promise((resolve) => { setTimeout(() => resolve(value), ms); });
+  return { setTimeout: wait, default: { setTimeout: wait } };
+});
 // cinatra#7964: the claim and the end of the answer.
 vi.mock("@/lib/assistant-answer-store", () => ({
   ANSWER_RENEW_MS: 3_000,
@@ -684,6 +689,37 @@ describe("assistant_send", () => {
       { role: "assistant", content: "old answer" },
       { role: "user", content: "follow-up" },
     ]);
+  });
+
+  it.each<[string, string[], string[]]>([
+    ["the log does not take its message", ["run-1"], ["question a", "answer a", "question b", "answer b", "question c", "answer c"]],
+    ["the log gives nothing of the history", ["run-a", "run-b", "run-c"], []],
+    ["the log does not give one of the turns before it", ["run-a"], ["question b", "answer b", "question c", "answer c"]],
+  ])("starts its assistant, with what there is of the history, when %s (cinatra#7964)", async (_what, silent, history) => {
+    vi.useFakeTimers();
+    try {
+      const turn = (id: string, runId: string) =>
+        ({ id, threadId: "thread-1", runId, assistantUserId: null, role: "assistant", status: "completed", createdAt: "", updatedAt: "" });
+      mocks.getAssistantThread.mockReturnValue(thread());
+      mocks.listAssistantTurns.mockReturnValue([turn("t-a", "run-a"), turn("t-b", "run-b"), turn("t-c", "run-c"), turn("turn-2", "run-1")]);
+      const never = new Promise<never>(() => {});
+      mocks.xaddRunEvent.mockImplementationOnce((runId: string) => (silent.includes(runId) ? never : Promise.resolve("1-1")));
+      mocks.readRecentRunEventsReverse.mockImplementation(async (runId: string) => {
+        await (silent.includes(runId) ? never : new Promise((resolve) => { setTimeout(resolve, 50); }));
+        return [
+          { id: "2-1", event: { channel: "assistant-mcp", type: "final_message", content: `answer ${runId.at(-1)}` } },
+          { id: "1-1", event: { channel: "assistant-mcp", type: "user_message", content: `question ${runId.at(-1)}` } },
+        ];
+      });
+      const out = call("assistant_send", { handle: "cinatra", threadId: "thread-1", message: "follow-up" }, memberFrame);
+      await vi.advanceTimersByTimeAsync(10_200);
+      expect(mocks.runAssistantTurn).toHaveBeenCalledOnce();
+      const args = mocks.runAssistantTurn.mock.calls[0][1] as { messages: Array<{ content: string }> };
+      expect(args.messages.map((message) => message.content)).toEqual([...history, "follow-up"]);
+      expect((await out).status).toBe("completed");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the history after its claim, which can have waited for the answer before it (cinatra#7964)", async () => {

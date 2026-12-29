@@ -48,7 +48,8 @@ const LOOK_MS = 5_000;
 /** How many of these questions an answer may have open at the same time. Each one keeps a
  *  connection until it is given up, and all answers share them. */
 const LOOKS = 2;
-/** How long the log may take, after the last word, for everything that is still to come. */
+/** How long an answer waits for its log: each time anew, so that a slow step does not take
+ *  the time of the next one. */
 const LOG_MS = 10_000;
 /** How long a run tries to write its end. After that the answer ends with its lease. */
 const CLOSE_MS = 20_000;
@@ -232,18 +233,8 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   }
 }
 
-/** Waits for the log, but not for ever: all waits together have {@link LOG_MS}. */
-export function patience(): <Result>(work: Promise<Result>) => Promise<Result> {
-  let left = LOG_MS;
-  return async (work) => {
-    const from = Date.now();
-    try {
-      return await within(left, work, "the log of the answer");
-    } finally {
-      left = Math.max(0, left - (Date.now() - from));
-    }
-  };
-}
+/** What the log gives, or an error after {@link LOG_MS}. */
+export const fromLog = <Result>(work: Promise<Result>): Promise<Result> => within(LOG_MS, work, "the log of the answer");
 
 /** Publish one event to the log of the run. It fails loud: the log IS the wire, and
  *  a lost event would leave every reader without an end. */
@@ -318,8 +309,7 @@ export async function startAnswer(
   const ended = (async () => {
     await Promise.race([produced, wasCut]);
     // A log can take an event and never reply. The answer must not wait for that.
-    const inTime = patience();
-    await inTime(adapter.drain()).catch((err) => {
+    await fromLog(adapter.drain()).catch((err) => {
       logFailure = logFailure ?? err;
     });
     const closed = await closeAnswer({
@@ -330,14 +320,14 @@ export async function startAnswer(
     });
     keeping.stop();
     if (good && logFailure === null) {
-      await inTime(publish(runId, closed ? good : notComplete(good))).catch((err) => {
+      await fromLog(publish(runId, closed ? good : notComplete(good))).catch((err) => {
         logFailure = err;
       });
     }
     if (logFailure !== null) {
       console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
     }
-    await inTime(expireRunStream(runId)).catch(() => {});
+    void expireRunStream(runId).catch(() => {}); // Nobody needs the reply.
     return { logComplete: logFailure === null };
   })();
 

@@ -339,7 +339,7 @@ describe("the run of an answer", () => {
     expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
       runId: "r-1", reason: "error", content: expect.objectContaining({ content: "Only in the database" }),
     });
-    // Ten seconds are for everything that the answer waits for there.
+    // Nobody waits for the reply to the last one, which only says how long the log is kept.
     await vi.advanceTimersByTimeAsync(100);
     let ended = false;
     void answer.ended.then(() => { ended = true; });
@@ -348,27 +348,21 @@ describe("the run of an answer", () => {
     await expect(answer.ended).resolves.toEqual({ logComplete: false });
   });
 
-  it("gives a slow log ten seconds for the last words, the end and its time together", async () => {
-    const slow = (event: string, ms: number) => async (_run: string, { type }: { type: string }) => {
-      if (type === event) await new Promise((resolve) => setTimeout(resolve, ms));
-    };
-    const said: Produce = async (send) => {
-      send("text", { content: "All of it" });
-      send("done", {});
-    };
-    const from = Date.now();
-    log.xaddRunEvent.mockImplementation(async (id, event) => {
-      await slow("TEXT_MESSAGE_CONTENT", 6_000)(id, event);
-      await slow("RUN_FINISHED", 6_000)(id, event);
+  it.each<[string, number, boolean]>([
+    ["takes its time for the last words, and then for the end", 9_000, true],
+    ["does not take the end", 20_000, false],
+  ])("says the good end of a stored answer when the log %s", async (_how, ms, logComplete) => {
+    log.xaddRunEvent.mockImplementation(async (_id, { type }) => {
+      const wait = type === "TEXT_MESSAGE_CONTENT" ? 9_000 : type === "RUN_FINISHED" ? ms : 0;
+      await new Promise((resolve) => setTimeout(resolve, wait));
     });
-    const answer = await run(said);
-    void vi.advanceTimersByTimeAsync(30_000);
-    // Its text is stored, and its end is not in the log.
-    await expect(answer.ended).resolves.toEqual({ logComplete: false });
-    expect(Date.now() - from).toBeLessThanOrEqual(10_100);
-    expect(store.endAnswer).toHaveBeenCalledExactlyOnceWith({
-      runId: "r-1", reason: "done", content: expect.objectContaining({ content: "All of it" }),
-    });
+    const answer = await run(all);
+    const ended = settles(answer.ended);
+    await vi.advanceTimersByTimeAsync(17_900);
+    expect(ended()).toBe(null);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(ended()).toEqual({ logComplete });
+    expect(texts()).toEqual([["done", "All of it"]]);
   });
 
   it("stores the text when the log breaks, and says that the log has no end", async () => {

@@ -17,7 +17,7 @@ import {
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
 import { claimAnswer, CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
-import { closeAnswer, keepAnswer, patience } from "@/lib/assistant-runtime/answer-run";
+import { closeAnswer, fromLog, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
   resolveAssistantMcpPolicy,
@@ -513,17 +513,19 @@ async function recoverTurnTerminal(runId: string): Promise<RecoveredTerminal> {
 /** Best-effort conversation reconstruction for a continuation send: for each
  *  prior assistant turn (newest-bounded), read its user_message +
  *  final_message frames from the durable log. Turns whose streams have been
- *  trimmed/expired are skipped — degradation is documented tool behavior. */
+ *  trimmed/expired are skipped — degradation is documented tool behavior.
+ *  All turns are read at the same time, each with a limit of its own: one that fails or
+ *  is late leaves out only itself (cinatra#7964). */
 async function reconstructThreadMessages(
   turns: AssistantTurn[],
 ): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
-  const messages: Array<{ role: "user" | "assistant"; content: string }> = [];
   const assistantTurns = turns
     .filter((t) => t.role === "assistant" && t.runId)
     .slice(-TURN_TEXT_RECOVERY_LIMIT);
-  for (const turn of assistantTurns) {
+  const read = assistantTurns.map(async (turn) => {
+    const messages: Array<{ role: "user" | "assistant"; content: string }> = [];
     try {
-      const entries = await readRecentRunEventsReverse(turn.runId as string, 50);
+      const entries = await fromLog(readRecentRunEventsReverse(turn.runId as string, 50));
       let userMessage: string | null = null;
       let finalMessage: string | null = null;
       for (const { event } of entries) {
@@ -540,8 +542,9 @@ async function reconstructThreadMessages(
     } catch (err) {
       sanitize(`reconstructThreadMessages(${turn.id})`, err, "");
     }
-  }
-  return messages;
+    return messages;
+  });
+  return (await Promise.all(read)).flat();
 }
 
 // ── assistant_send ───────────────────────────────────────────────────────────
@@ -616,11 +619,10 @@ async function handleSend(input: unknown) {
   let turnPromise: Promise<TurnOutcome>;
   try {
     touchAssistantThread(thread.id);
-    const inTime = patience();
 
     // Durable trail: the user message opens the run's event stream.
     try {
-      await inTime(xaddRunEvent(runId, { channel: EVENT_CHANNEL, type: "user_message", content: message }));
+      await fromLog(xaddRunEvent(runId, { channel: EVENT_CHANNEL, type: "user_message", content: message }));
     } catch (err) {
       sanitize("xadd user_message", err, ""); // stream is best-effort; the turn proceeds
     }
@@ -630,7 +632,7 @@ async function handleSend(input: unknown) {
     // this answer is among them as long as the conversation is the one that was claimed.
     const turns = continued ? listAssistantTurns(thread.id) : [];
     const history = turns.some((turn) => turn.id === turnId)
-      ? await inTime(reconstructThreadMessages(turns.filter((turn) => turn.id !== turnId)))
+      ? await reconstructThreadMessages(turns.filter((turn) => turn.id !== turnId))
       : [];
 
     // Drive the turn. driveTurn OWNS all terminal persistence (turn row + event
@@ -803,9 +805,8 @@ async function finalizeTurn(
   const isError = "error" in terminal;
   const closed = await closeAnswer({ runId, reason: isError ? "error" : "done", content: null });
   keeping.stop();
-  const inTime = patience();
   try {
-    await inTime(xaddRunEvent(
+    await fromLog(xaddRunEvent(
       runId,
       isError || !closed
         ? { channel: EVENT_CHANNEL, type: "turn_error", message: isError ? terminal.error : NOT_COMPLETE }
@@ -815,12 +816,8 @@ async function finalizeTurn(
     sanitize(`finalizeTurn(${runId}) stream`, err, "");
   }
   // Independent of the terminal XADD: a failed frame write must not leave the
-  // stream (which carries the user prompt) unexpired (codex round-0 #4).
-  try {
-    await inTime(expireRunStream(runId));
-  } catch (err) {
-    sanitize(`finalizeTurn(${runId}) expire`, err, "");
-  }
+  // stream (which carries the user prompt) unexpired (codex round-0 #4). Nobody needs the reply.
+  void expireRunStream(runId).catch((err) => sanitize(`finalizeTurn(${runId}) expire`, err, ""));
   return closed;
 }
 
