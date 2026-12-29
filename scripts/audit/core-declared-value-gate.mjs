@@ -23,7 +23,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 3;
+const STAGE = 4;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -130,18 +130,23 @@ export async function scan(root, entries = []) {
 
 /** Every place where an id stands as a whole word. Each id is searched by
  * itself, so a match never hides one that starts inside it. A place inside a
- * longer one is dropped. Places that only overlap both count. */
-function wordPlaces(text, ids) {
+ * longer one is dropped. Places that only overlap both count. `part` says on which sides of
+ * the text a substitution stands. An id that touches one, or stands a point away from it, is not a
+ * whole word: the value may go on there. */
+function wordPlaces(text, ids, part) {
   const left = /(?<![\p{L}\p{Nd}_-]|[\p{L}\p{Nd}]\.)/uy;
   const right = /(?![\p{L}\p{Nd}_-]|\.[\p{L}\p{Nd}])/uy;
   const holds = (pattern, at) => {
     pattern.lastIndex = at;
     return pattern.test(text);
   };
+  const touches = (between) => between === "" || between === ".";
+  const continued = (from, to) => (part?.before && touches(text.slice(0, from))) || (part?.after && touches(text.slice(to)));
   const places = [];
   for (const value of ids) {
     for (let index = text.indexOf(value); index !== -1; index = text.indexOf(value, index + 1)) {
-      if (holds(left, index) && holds(right, index + value.length)) places.push({ value, index });
+      const end = index + value.length;
+      if (holds(left, index) && holds(right, end) && !continued(index, end)) places.push({ value, index });
     }
   }
   places.sort((a, b) => a.index - b.index || b.value.length - a.value.length);
@@ -166,10 +171,12 @@ function modelReader(models, entries) {
   return function* (file, pieces) {
     const recorded = extra.get(file);
     const ids = recorded ? words([...models.keys(), ...recorded]) : declared;
-    for (const { value, line, multiline, written } of pieces) {
+    for (const { value, line, multiline, written, part } of pieces) {
       const trimmed = value.trim();
       const lineAt = (i) => multiline ? line + value.slice(0, i).split(/\r\n?|\n/).length - 1 : line;
-      if (!written) {
+      if (part) {
+        for (const place of written ? wordPlaces(value, ids, part) : []) yield { value: place.value, line: lineAt(place.index) };
+      } else if (!written) {
         // A tagged template not written as it reads counts only as its whole text, untrimmed.
         if (models.has(value) || recorded?.has(value)) yield { value, line };
       } else if ((models.has(trimmed) || recorded?.has(trimmed)) && plain.test(trimmed)) {
@@ -221,12 +228,13 @@ function scanFiles(root, entries, declared) {
       add("model id", file, value, line, models.get(value));
     }
     if (file.endsWith(".json")) continue;
-    for (const { value, line } of pieces) {
+    const whole = pieces.filter((piece) => !piece.part);
+    for (const { value, line } of whole) {
       if (!jobs.has(value)) add("skill name", file, value, line, skills.get(value));
       for (const match of matchingPersonas(value)) add("persona", file, match, line, declared.personas.get(match));
     }
     for (const { value, owners } of tools.get(file) ?? []) {
-      add("tool prefix", file, value, pieces.find((t) => t.value === value)?.line ?? 1, owners);
+      add("tool prefix", file, value, whole.find((t) => t.value === value)?.line ?? 1, owners);
     }
     tools.delete(file);
   }
