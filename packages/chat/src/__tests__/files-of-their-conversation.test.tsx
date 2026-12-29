@@ -87,18 +87,13 @@ type Expected = ReturnType<typeof message>;
 /** The turns carried these histories and no others: one turn for each message that was sent. */
 const expectAsked = (...histories: Expected[][]) => expect(turns).toEqual(histories);
 /**
- * The turns and the saves carried these histories. In the saves a message keeps its id,
- * and two messages have two. Only the last history of a conversation may be saved again.
+ * The turns and the saves carried these histories, in this order. In the saves a message has
+ * an id and keeps it, and two messages have two. A save may only repeat the one directly before it.
  */
 function expectSaid(...histories: Expected[][]) {
   expectAsked(...histories);
-  const last = new Map<string, string>();
-  const changes = saves.filter((history) => {
-    const [thread, now] = [history[0]?.thread ?? "", JSON.stringify(history)];
-    const again = last.get(thread) === now;
-    last.set(thread, now);
-    return !again;
-  });
+  for (const line of saves.flat()) expect(line.id).toEqual(expect.stringMatching(/\S/));
+  const changes = saves.filter((history, at) => at === 0 || JSON.stringify(history) !== JSON.stringify(saves[at - 1]));
   // The page makes the ids. Here each one is the number of its message.
   const ids = [...new Set(changes.flat().map((line) => line.id))];
   const messages = [...new Set(histories.flat())];
