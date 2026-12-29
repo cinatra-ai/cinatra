@@ -246,6 +246,9 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(park.mock.calls[0]![0]).toMatchObject({
       toolName: name, args: { id: "acr_1" }, surface: "chat", userId: "user-1", orgId: "org-1",
     });
+    // What the confirmation is checked against: without them every confirmed call is refused.
+    expect(park.mock.calls[0]![0].declaredOutward).toEqual({ subject: null });
+    expect(park.mock.calls[0]![0].owner).toBeTruthy();
     expect(result.content?.[0]?.text).toMatch(new RegExp(`^pending_confirmation: .*pending call ${parkedId} `));
     expect(result.isError).toBeUndefined();
 
@@ -527,6 +530,8 @@ describe("a ctx.mcp.registerTool registration's outward declaration rides the re
     expect(handled).toEqual([]);
     expect(park).toHaveBeenCalledTimes(1);
     expect(park.mock.calls[0]![0].args).toEqual(parked);
+    expect(park.mock.calls[0]![0].declaredOutward).toEqual({ subject: null });
+    expect(park.mock.calls[0]![0].owner).toMatchObject({ packageName: REGISTERED_PACKAGE, version: REGISTERED_VERSION });
   });
 
   it("plans `outward: {}` as outward and answers a call on a run's frame with the named reason, without invoking the handler", async () => {

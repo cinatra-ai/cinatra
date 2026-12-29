@@ -318,6 +318,31 @@ describe("a held chat call, end to end in one process", () => {
     __resetHostSelfPrimitiveHandlers();
   });
 
+  // A parked call is kept as JSON: what JSON would change is not parked.
+  it.each([
+    ["a date", new Date(0)],
+    ["a set", new Set(["a"])],
+    ["bytes", new Uint8Array([1])],
+    ["a number that is none", Number.NaN],
+    ["a function", () => 1],
+    ["a list with a gap", [1, undefined]],
+    ["a date inside a list in an object", { list: [{ at: new Date(0) }] }],
+  ])("parks and runs nothing when an argument is %s", async (_label, value) => {
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_1", value })))
+      .rejects.toThrow(/could not be prepared \(arguments_unreadable\)/);
+    expect(hoisted.parks).toHaveLength(0);
+    expect(hoisted.runs).toBe(0);
+  });
+
+  it("parks arguments that JSON keeps, a property without a value being as absent", async () => {
+    const shared = { a: null };
+    const args = { requestId: "acr_1", none: undefined, list: [shared, shared, -1.5, true], bare: Object.create(null) };
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", args))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    expect(hoisted.parks).toHaveLength(1);
+  });
+
   it("holds the call, runs it once after the confirmation, and holds an identical later call again", async () => {
     const args = { requestId: "acr_1", packageName: "@acme/agent" };
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", args))).rejects.toThrow(

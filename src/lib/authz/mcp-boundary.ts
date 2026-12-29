@@ -497,6 +497,27 @@ export function isHeldOutwardChatCall(req: McpBoundaryRequest): boolean {
   return ctx.delegatedRestricted === true && ctx.delegatedActor?.delegation === "chat";
 }
 
+/**
+ * Is the value one that JSON keeps as it is? A parked call is stored as JSON and run from what was stored, so a
+ * date, a set, bytes or a number that is none would reach the tool changed. A property without a value counts as
+ * absent. `within` holds the objects around the value, so that a circle ends.
+ */
+function keptByJson(value: unknown, within = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object" || within.has(value)) return false;
+  // A plain object's prototype is the last one of the chain, in whichever realm it was made.
+  const prototype = Array.isArray(value) ? null : Object.getPrototypeOf(value);
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return false;
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") return false;
+  within.add(value);
+  const kept = Array.isArray(value)
+    ? Array.from(value).every((item) => keptByJson(item, within))
+    : Object.values(value).every((item) => item === undefined || keptByJson(item, within));
+  within.delete(value);
+  return kept;
+}
+
 async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundaryDecision> {
   const record = argumentsRecord(req.toolArguments);
 
@@ -517,7 +538,7 @@ async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundary
   const owner = req.heldCallOwner;
   const userId = req.ctx?.userId;
   const orgId = req.ctx?.orgId;
-  if (!record) return refuse("arguments_unreadable");
+  if (!record || !keptByJson(record)) return refuse("arguments_unreadable");
   if (!owner || !userId || !orgId) return refuse("caller_or_owner_unresolved");
   try {
     const parked = await parkPendingToolCall({

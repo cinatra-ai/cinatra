@@ -582,6 +582,7 @@ describe("decidePendingCall on a parked tool call", () => {
     ["a refusal object", { error: { code: "LIMIT", message: "too many" } }, "LIMIT", "too many"],
     ["an Error object", { error: new Error("no quota") }, "tool_refused", "no quota"],
     ["ok: false", { ok: false, code: "TURN_FAILED", message: "no turn" }, "TURN_FAILED", "no turn"],
+    ["success: false", { success: false, message: "not installed" }, "tool_refused", "not installed"],
     ["a refusal inside a whole tool result", { content: [], structuredContent: { code: "x_y", error: "no" } }, "x_y", "no"],
     ["a code that is no code", { code: "two words", error: "no" }, "tool_refused", "no"],
     ["a code that has a meaning of its own here", { code: "execution_interrupted", error: "no" }, "tool_refused", "no"],

@@ -293,8 +293,8 @@ function refusalCode(code: unknown): string {
 /**
  * cinatra#6324 — what a confirmed plain tool call's ANSWER means. A tool may
  * return its refusal instead of throwing it: an answer marked `isError`, or one
- * that carries `error` or says `ok: false`, did not do what was confirmed and is
- * recorded as failed, with the code it names. An answer that carries
+ * that carries `error` or says `ok: false` or `success: false`, did not do what was
+ * confirmed and is recorded as failed, with the code it names. An answer that carries
  * `buildError` saved the work and did not publish it: failed too, under a code
  * that says so. Some handlers return a whole tool result as their answer, so
  * its `structuredContent` is read as well.
@@ -313,7 +313,7 @@ export function readToolAnswer(answer: unknown, isError = false, words?: string)
     },
   });
   for (const layer of [outer, inner]) {
-    if (!layer || !(reportsError(layer.error) || layer.ok === false)) continue;
+    if (!layer || !(reportsError(layer.error) || layer.ok === false || layer.success === false)) continue;
     const error = asObject(layer.error);
     return refused(
       refusalCode(layer.code ?? error?.code),
