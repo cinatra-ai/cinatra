@@ -234,6 +234,7 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
     await expect(
       syncAgentConfigurationNeedsNotifications({
         userId: "user-a",
+        organizationId: "org-1",
         gatedAgents: [],
       }),
     ).resolves.toBeUndefined();
@@ -245,6 +246,7 @@ describe("syncAgentConfigurationNeedsNotifications — the async clear", () => {
   it("no userId → no read, no clear, no create", async () => {
     await syncAgentConfigurationNeedsNotifications({
       userId: null,
+      organizationId: "org-1",
       gatedAgents: [gated("@cinatra-ai/sales-agent", "Sales Agent")],
     });
 

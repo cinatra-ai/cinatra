@@ -14,6 +14,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
+import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 type Saved = { connectionId: string; providerConfigKey: string; userId: string };
@@ -68,7 +69,8 @@ vi.mock("@/lib/database-metadata", async (importOriginal) => ({
 const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb = typeof dbUrl === "string" && dbUrl.length > 0 && !isPlaceholderDbUrl(dbUrl);
-const LINKEDIN = "@cinatra-ai/linkedin-connector";
+// Core reads this account itself, under the package its catalog names for the slug.
+const LINKEDIN = getConnectorDescriptorBySlug("linkedin-connector")?.packageId ?? "";
 
 const orgs: string[] = [];
 const people: string[] = [];
