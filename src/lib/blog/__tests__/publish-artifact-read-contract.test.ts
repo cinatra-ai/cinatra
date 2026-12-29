@@ -1,10 +1,10 @@
 /**
  * What is left of the blog's publish side in core: the schemas of the one
- * remaining tool, the writer of a post body and the reader of a post image.
+ * remaining tool, the reader of a post image.
  *
  *   pnpm exec vitest run src/lib/blog/__tests__/publish-artifact-read-contract.test.ts
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 
@@ -25,16 +25,23 @@ describe("the blog tools' schema module is gone with the last blog tool (cinatra
   });
 });
 
-describe("host-side reader helpers exist and have the documented `liveOnly: true` default", () => {
-  // The reader helpers are server-only modules. We import via a path
+describe("the host-side image reader stays; what had no caller is gone", () => {
+  // The reader helper is a server-only module. We import via a path
   // import to verify the exports + types without running the full Next.js
   // runtime; the reader behavior itself is exercised by the image-reader
   // path which uses the same shape.
-  it("the post-body materializer keeps its writer; its reader had no caller left and is gone", async () => {
-    const module = await import("@/lib/blog-post-artifact-materializer");
-    // red-first-expect: to deeply equal [ 'materializeBlogPostBodyArtifact' ]
-    expect(Object.keys(module)).toEqual(["materializeBlogPostBodyArtifact"]);
-    expect(typeof module.materializeBlogPostBodyArtifact).toBe("function");
+  // cinatra#4862: the last road to the post tool was the last caller of core's
+  // blog domain, so what only it kept alive is gone too.
+  it.each([
+    "../../blog-post-artifact-materializer.ts",
+    "../generation.ts",
+    "../application/use-cases.ts",
+    "../integration/blog-content-adapters.ts",
+    "../ports/blog-content.ts",
+    "../index.ts",
+  ])("core no longer has %s", (name) => {
+    // red-first-expect: expected true to be false
+    expect(existsSync(fileURLToPath(new URL(name, import.meta.url)))).toBe(false);
   });
 
   // cinatra#4865: the idea-summary materializer (the dormant writer went in
@@ -52,13 +59,10 @@ describe("host-side reader helpers exist and have the documented `liveOnly: true
   });
 
   // cinatra#4862: the blog plugin definition (src/lib/blog/plugin/definition)
-  // had no importer and is deleted; its barrel export went with it.
-  it("the src/lib/blog/plugin/definition module is gone and not re-exported", () => {
+  // had no importer and is deleted.
+  it("the src/lib/blog/plugin/definition module is gone", () => {
     const path = fileURLToPath(new URL("../plugin/definition.ts", import.meta.url));
     expect(existsSync(path)).toBe(false);
-    const indexPath = fileURLToPath(new URL("../index.ts", import.meta.url));
-    const indexText = readFileSync(indexPath, "utf8");
-    expect(indexText.includes("contentBlogPlugin")).toBe(false);
   });
 
   it("readBlogImageArtifactBytes is exported; WP image upload still flows through it", async () => {

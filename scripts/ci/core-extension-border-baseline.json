@@ -620,18 +620,13 @@
       "key": "src/lib/blog",
       "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
       "files": {
-        "src/lib/blog/application/use-cases.ts": 163,
-        "src/lib/blog/generation.ts": 233,
-        "src/lib/blog/index.ts": 10,
         "src/lib/blog/integration/asset-blog-backfill.ts": 261,
         "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/blog-content-adapters.ts": 115,
         "src/lib/blog/integration/module.ts": 11,
         "src/lib/blog/integration/register-object-types.ts": 200,
         "src/lib/blog/mcp/handlers.ts": 5,
         "src/lib/blog/mcp/registry.ts": 5,
-        "src/lib/blog/ports/blog-content.ts": 118,
-        "src/lib/blog/store.ts": 1287,
+        "src/lib/blog/store.ts": 929,
         "src/lib/blog/wordpress.ts": 458
       }
     },
@@ -1702,11 +1697,6 @@
     },
     {
       "rule": "role-named-after-pack",
-      "key": "src/lib/blog-post-artifact-materializer.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
-      "reason": "Core finds the package that stores a blog post by this role. cinatra#4865 removes the uses in core and with them the role."
-    },
-    {
-      "rule": "role-named-after-pack",
       "key": "src/lib/extension-roles.ts::artifact-blog-post-body (@cinatra-ai/blog-post-artifact)",
       "reason": "The list of optional roles holds the role of a blog post. cinatra#4865 removes the uses in core and with them the role."
     },
@@ -2167,32 +2157,12 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export deleteWordPressDraft carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/generation.ts::export refreshWordPressDraftStatus carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Publishing to one blog system in core's blog domain. It stood in core when this rule landed (cinatra#7325). cinatra#4863 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export BlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export deleteWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export updateWordPressDraftReference carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
     },
     {
@@ -6727,32 +6697,12 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export startLinkedInDraftCreation carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/generation.ts::export stopLinkedInDraftGeneration carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export BlogPostLinkedInDraftState carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/blog/store.ts::export getDefaultBlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateBlogPostLinkedInDraftGenerationState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export updateLinkedInDraftReference carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {

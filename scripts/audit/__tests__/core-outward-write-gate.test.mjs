@@ -36,7 +36,6 @@ const WRITERS = {
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
   publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  deleteWordPressDraft: "src/lib/blog/generation.ts",
 };
 const CONTRACTS = {
   EmailConnector: `${SDK}/email-connector-contract.ts`,
