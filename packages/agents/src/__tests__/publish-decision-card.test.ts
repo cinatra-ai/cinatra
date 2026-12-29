@@ -11,6 +11,7 @@ import {
   PUBLISH_ROW_COLUMNS_MAX,
   PUBLISH_ROWS_MAX,
   declaredPublishRowsFor,
+  parsePublishDecisionDecideOutcome,
   publishDecisionCardRows,
   publishRowKind,
   type PublishRowDeclaration,
@@ -20,6 +21,10 @@ import {
 import { parsePublishDecisionCardState } from "../publish-decision-card-transport";
 
 const COMMON = { runId: "run-1", agentName: "Launch writer", rows: [{ label: "Title", value: "Autumn launch" }] };
+
+it("accepts reread as a decide outcome", () => {
+  expect(parsePublishDecisionDecideOutcome({ outcome: "reread" })).toBe("reread");
+});
 
 describe("parsePublishDecisionCardState", () => {
   it.each<PublishDecisionCardState>([

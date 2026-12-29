@@ -24,6 +24,8 @@ const decisions = vi.hoisted(() => ({ readLatestDecisionForRun: vi.fn() }));
 vi.mock("../publish-decision-store", () => decisions);
 
 const access = vi.hoisted(() => ({
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN: "publish_decision_items_not_shown",
+  PUBLISH_REVIEW_NOT_APPROVED: "publish_review_not_approved",
   enforcePublishDecisionAccess: vi.fn(),
   releasedPublishAwaitsResume: vi.fn(),
   widgetReaderMayDecidePublish: vi.fn(),
@@ -500,7 +502,7 @@ describe("a decision's rows are the ones its template declared at the park (revi
 
 // cinatra#4758: THE CARD'S ANSWER. Allow and Do not allow take the existing decision roads (approvePublishDecision and
 // declinePublishDecision, which check run.execute then run.approveHitl and write the one guarded decision); the site
-// widget's answer takes their widget-reader twins. The card is told only: decided, no longer open, or failed.
+// widget's answer takes their widget-reader twins. The card is told to read again if Allow could not show the items or resumed nothing.
 describe("the card's answer (cinatra#4758)", () => {
   type Decide = (input: { runId: string; decisionId: string; answer: "approve" | "decline"; note?: string | null }, who: typeof WHO) => Promise<string>;
   const decideFor = (name: string): Decide => {
@@ -542,9 +544,18 @@ describe("the card's answer (cinatra#4758)", () => {
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "decline", note: "" }, WHO)).toBe("not_open");
     access.approvePublishDecision.mockResolvedValue({ ok: false, code: "publish_decision_not_open", currentStatus: "declined" });
     expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", note: "" }, WHO)).toBe("not_open");
-    // An Allow that met a run no longer waiting at this decision (another Allow released it) resumed nothing.
-    access.approvePublishDecision.mockResolvedValue({ ok: true, resumed: false });
-    expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve", note: "" }, WHO)).toBe("not_open");
+  });
+
+  it.each([
+    [{ ok: false, code: "publish_decision_items_not_shown" }, "reread"],
+    [{ ok: false, code: "publish_review_not_approved" }, "failed"],
+    [{ ok: true, resumed: false }, "reread"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: "parked" }, "reread"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: "released" }, "not_open"],
+    [{ ok: false, code: "publish_decision_not_open", currentStatus: null }, "not_open"],
+  ] as const)("Allow maps %o to %s", async (answer, outcome) => {
+    access.approvePublishDecision.mockResolvedValue(answer);
+    expect(await decideFor("decidePublishDecisionCardForActor")({ runId: "run-1", decisionId: "d1", answer: "approve" }, WHO)).toBe(outcome);
   });
 
   it("a reader who may view but not decide is refused by the road's own access check: failed, nothing else told", async () => {
