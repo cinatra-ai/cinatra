@@ -10,7 +10,7 @@ import type { ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-
 
 import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { ScheduleProposalCardBody } from "../schedule-proposal-card";
-import { readSupportedTimezones } from "../trigger-timezone";
+import { readSupportedTimezones, resolveTimezoneField } from "../trigger-timezone";
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class {
@@ -103,9 +103,12 @@ describe("the Timezone field of the schedule card", () => {
     },
   );
 
-  // red-first-pin: the Timezone field of the schedule card offers only names the platform takes, each once (#6981)
-  it("offers only names the platform takes, each once (#6981)", () => {
-    const zones = readSupportedTimezones()!;
+  it("offers only names the platform takes, each once, also when the schedule names no zone (#6981)", () => {
+    const zones = resolveTimezoneField({
+      bound: "Nowhere/Nowhen",
+      supported: readSupportedTimezones(),
+    }).options;
+    expect(zones).toContain("Europe/Berlin");
     expect(new Set(zones).size).toBe(zones.length);
     for (const zone of zones) {
       expect(() => new Intl.DateTimeFormat("en-US", { timeZone: zone }), zone).not.toThrow();
@@ -120,7 +123,28 @@ describe("the Timezone field of the schedule card", () => {
     await waitFor(() => expect(confirmed.length + decided.length).toBe(1));
     // Confirmed as proposed: nothing was changed, so no new schedule is sent.
     expect(confirmed).toEqual([]);
-    expect(JSON.stringify(decided)).toContain("confirm");
+    expect(decided).toEqual([["confirm"]]);
+  });
+
+  it.each([["schedule", ONCE], ["recurring", WEEKLY]] as const)(
+    "shows a zone that is none on the %s row and does not offer it (#6981)",
+    async (row, schedule) => {
+      const { container } = draw({ ...schedule, timezone: "Nowhere/Nowhen" });
+      const input = field(container, row);
+      expect(input.value).toBe("Nowhere/Nowhen");
+      fireEvent.input(input, { inputType: "insertText", target: { value: "Nowhere" } });
+      await screen.findByText("No time zone matches that search.");
+      expect(screen.queryAllByRole("option")).toEqual([]);
+    },
+  );
+
+  it("still shows a zone that is none when the platform gives no list (#6981)", () => {
+    vi.stubGlobal("Intl", Object.create(Intl, { supportedValuesOf: { value: undefined } }));
+    const { container } = draw({ ...ONCE, timezone: "Nowhere/Nowhen" });
+    expect(field(container, "schedule").textContent).toBe("Nowhere/Nowhen");
+    expect(
+      resolveTimezoneField({ bound: "Nowhere/Nowhen", supported: readSupportedTimezones() }).options,
+    ).toEqual([]);
   });
 
   it("is closed for a reader who may not act (#6981)", () => {

@@ -12,11 +12,15 @@
  * The invariant belongs in ONE place, not re-argued at each call site:
  *
  *   THE VALUE HANDED TO THE CONTROL IS ALWAYS A MEMBER OF THE OPTION LIST
- *   RENDERED BENEATH IT.
+ *   RENDERED BENEATH IT, UNLESS IT IS NO TIME ZONE AT ALL.
+ *
+ * A bound value the platform does not take is still shown in the closed field,
+ * so a person sees what the schedule says, but it is not offered as a choice
+ * (cinatra#6981).
  *
  * This module states it. The value is the first non-blank of the bound value,
  * the browser's zone and the last-resort zone; the option list is the platform's
- * set with that value guaranteed present. A list that could not be read is
+ * set with that value, when it is a zone, guaranteed present. A list that could not be read is
  * carried out as `degraded` so the render can SAY so — the old fallback was
  * silent, and the only visible symptom was a blank control.
  *
@@ -45,9 +49,9 @@ export const TIMEZONE_DEGRADED_NOTE =
   "This browser did not offer its time-zone list. Only the current zone is available.";
 
 export interface TimezoneFieldResolution {
-  /** The value bound to the control. Never blank, always in `options`. */
+  /** The value bound to the control. Never blank; in `options` when it is a zone. */
   value: string;
-  /** The options rendered beneath it. Sorted, de-duplicated, contains `value`. */
+  /** The options rendered beneath it. Sorted, de-duplicated, zones only. */
   options: string[];
   /** True when the platform's zone list could not be read. */
   degraded: boolean;
@@ -79,8 +83,11 @@ export function resolveTimezoneField(input: {
   const degraded = input.supported === null || offered.length === 0;
 
   // The value joins the list rather than the list being trusted to hold it:
-  // that is the invariant, stated as construction rather than as a check.
-  const options = [...new Set([...offered, value])].sort();
+  // that is the invariant, stated as construction rather than as a check. A
+  // word that is no zone does not join: nobody may pick it.
+  const options = [
+    ...new Set(isTakenByPlatform(value) ? [...offered, value] : offered),
+  ].sort();
 
   return {
     value,

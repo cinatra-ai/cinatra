@@ -11,7 +11,8 @@
  * render the product ships rather than a copy of it.
  *
  * What it draws is decided by `resolveTimezoneField` (see `./trigger-timezone`),
- * which hands over a value that is always a member of its own option list:
+ * which hands over a value that is a member of its own option list whenever it
+ * is a time zone; one that is not is shown in the closed field and not offered:
  *
  *  - past the drawing's "~8" size rule for the select family, the type-to-filter
  *    Combobox, where "the current value carries an indigo check";
@@ -101,7 +102,8 @@ export function TimezoneField({
       ) : (
         <Select disabled={disabled} value={field.value} onValueChange={onValueChange}>
           <SelectTrigger {...named} className={className}>
-            <SelectValue placeholder={TIMEZONE_PLACEHOLDER} />
+            {/* Its own text, so a value that is not offered is still shown. */}
+            <SelectValue placeholder={TIMEZONE_PLACEHOLDER}>{field.value}</SelectValue>
           </SelectTrigger>
           <BoundedSelectContent>
             {field.options.map((tz) => (
