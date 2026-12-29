@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
 /**
- * The /notifications toolbar's segmented filter keeps its one outer border
- * (cinatra#4288).
+ * The filter of the /notifications toolbar is the stock ToggleGroup: separate
+ * pills with no outer border and no hairlines (cinatra#4288, whose rule the
+ * drawing of the Toolbar has since changed for this screen). Only the
+ * connection filter of the connectors screen is joined.
  *
  *   pnpm exec vitest run --config vitest.config.ts --no-coverage src/app/notifications/__tests__/notifications-toolbar-segmented-border-4288.test.tsx
  *
- * The drawing says a control inside a toolbar drops its own border, and it says
- * a segmented button group shares one outer border with hairlines between the
- * segments. The design ruling on #4288 settles which sentence wins: a segmented
- * group inside a toolbar keeps its one outer border. This test mounts the real
- * <NotificationsFeed>, finds the filter group inside its toolbar, and reads the
- * border classes on the rendered group element. Tailwind is not compiled under
- * jsdom, so the rendered class list is the reading: it is what survives
- * `cn()`/tailwind-merge and reaches the DOM.
+ * This test mounts the real <NotificationsFeed>, finds the filter group inside
+ * its toolbar, and reads the classes on the rendered group. Tailwind is not
+ * compiled under jsdom, so the class list that reaches the DOM is the reading.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
@@ -82,19 +79,18 @@ function renderGroup(): { group: HTMLElement; toolbar: HTMLElement } {
   return { group, toolbar };
 }
 
-describe("cinatra#4288 — /notifications: a segmented group inside a toolbar keeps its one outer border", () => {
+describe("cinatra#4288 — /notifications: the filter group has separate pills", () => {
   it("renders the filter group inside the Notifications toolbar", () => {
     const { toolbar } = renderGroup();
     expect(toolbar.getAttribute("aria-label")).toBe("Notifications toolbar");
   });
 
-  it("the rendered group carries the one outer hairline border (border + border-line, 2xl radius)", () => {
+  it("the rendered group has no border and no hairline between its pills", () => {
     const { group } = renderGroup();
     const classes = group.className.split(/\s+/);
-    expect(classes).toContain("border");
-    expect(classes).toContain("border-line");
-    expect(classes).toContain("rounded-2xl");
-    expect(classes).not.toContain("border-0");
-    expect(classes).not.toContain("border-none");
+    expect(classes).not.toContain("border");
+    expect(classes).not.toContain("border-line");
+    expect(group.className).not.toContain("border-l");
+    expect(group.dataset.spacing).toBe("1");
   });
 });

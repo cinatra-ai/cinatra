@@ -43,16 +43,19 @@ it("draws the rail and switches the count ground with the filter", async () => {
   check(screen.getByLabelText("Mark all read"), "h-[34px] rounded-2xl");
   expect(screen.getByLabelText("Mark all read").classList.contains("text-muted-foreground")).toBe(false);
   const group = screen.getByLabelText("Filter notifications");
-  check(group, "h-8 rounded-2xl border border-line bg-background");
+  // The stock ToggleGroup: separate pills 4px apart, no outer border, no hairlines.
+  expect(group.style.getPropertyValue("--gap")).toBe("1");
+  for (const joined of ["border", "bg-background", "overflow-hidden"]) expect(group.classList.contains(joined)).toBe(false);
+  expect(group.className).not.toContain("border-l");
   expect(group.children).toHaveLength(4);
   for (const item of group.children) {
-    check(item, "h-full gap-1.5 bg-transparent text-foreground data-[state=on]:bg-muted");
+    check(item, "h-8 px-2.5 gap-1 rounded-2xl bg-transparent text-foreground data-[state=on]:bg-background");
     expect(item.className).not.toContain("data-[state=on]:text-background");
   }
   const count = screen.getByText("2", { selector: "[data-slot=toggle-group-item] span" });
-  check(count, "font-sans text-xs bg-muted text-muted-foreground");
+  check(count, "h-5 px-2 rounded-2xl border border-border text-xs text-foreground");
   await act(async () => { fireEvent.click(count); });
-  check(count, "bg-background text-foreground");
+  check(count, "h-5 border-transparent bg-secondary text-secondary-foreground");
 });
 
 const shell = "rounded-card bg-surface-strong px-3.5 py-3 ring-1 ring-foreground/5 shadow-sm";
@@ -112,6 +115,11 @@ it("draws the empty state with the bell", () => {
 it("keeps the loading shapes aligned", () => {
   const { container } = render(<NotificationsListSkeleton />);
   check(container.querySelector("[data-state=loading]"), "rounded-2xl bg-muted");
+  const pills = container.querySelector("[data-state=loading] > div:not([data-slot])");
+  check(pills, "gap-1");
+  expect(pills!.classList.contains("border")).toBe(false);
+  expect(pills!.children).toHaveLength(4);
+  for (const pill of pills!.children) check(pill, "h-8 rounded-2xl bg-background");
   check(container.querySelector("[data-slot=feed-row-skeleton]"), shell);
   check(container.querySelector("[data-state=loading] > [data-slot=skeleton]"), "h-[34px] rounded-2xl bg-background");
 });
@@ -122,7 +130,7 @@ it("keeps the former controls scoped to retro", () => {
   expect(css).toContain('li:hover {\n  box-shadow: 0 2px 6px');
   for (const [id, declaration] of Object.entries({
     "notifications-filter-rail": "var(--toolbar)",
-    "notifications-filters": "var(--surface-muted)",
+    "notifications-filters": "border-left: 1px solid var(--line)",
     "notifications-list": "border-radius: 11px",
     "notifications-list-pager": "border-radius: 5px",
     "notifications-degraded": "var(--warning)",

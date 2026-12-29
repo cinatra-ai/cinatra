@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * Toolbar skeleton (§III). The toggle-group's four segments in the real
- * rail's chrome (the toolbar ground, a hairline-bordered segment cluster),
+ * rail's chrome (the toolbar ground, four pills 4px apart),
  * plus the trailing "Mark all read" placeholder, so the loading frame
  * occupies the same footprint as the resolved toolbar.
  */
@@ -35,9 +35,9 @@ export function NotificationsFilterRailSkeleton(): React.ReactElement {
       aria-busy="true"
       className="flex min-h-12 w-full items-center justify-between gap-3 rounded-2xl bg-muted p-[7px]"
     >
-      <div className="flex overflow-hidden rounded-2xl border border-line">
+      <div className="flex gap-1">
         {["w-10", "w-24", "w-16", "w-20"].map((w, i) => (
-          <Skeleton key={i} className={cn("h-[30px] rounded-none bg-background", w)} />
+          <Skeleton key={i} className={cn("h-8 bg-background", w)} />
         ))}
       </div>
       <Skeleton className="h-[34px] w-24 bg-background" />

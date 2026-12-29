@@ -5,59 +5,41 @@
  */
 import { expect, test } from "@playwright/test";
 
-// Default 2xl corner and two 1px hairlines around 30px segments.
-const SPEC_TOGGLE_RADIUS_PX = "18px";
-const SPEC_TOGGLE_HEIGHT_PX = 32;
-const SPEC_TOGGLE_ITEM_HEIGHT_PX = 30;
+// Stock pills: the 2xl corner on each, 32px high, 4px apart, no outer border.
+const SPEC_PILL_RADIUS_PX = "18px";
+const SPEC_PILL_HEIGHT_PX = 32;
+const SPEC_PILL_GAP_PX = 4;
 
 test.describe("§III — toolbar filter geometry", () => {
-  test("§III · the segmented filter renders the spec's 2xl radius on all four corners", async ({
-    page,
-  }) => {
-    // Deliberately NOT `gotoFeed` — this measures static geometry, which is
-    // final at first paint. The shared helper additionally waits for the
-    // toolbar to HYDRATE, a wait whose budget is the whole test timeout and
-    // which buys this assertion nothing.
+  test("§III · the filter renders four separate pills as drawn", async ({ page }) => {
+    // Deliberately NOT `gotoFeed`: this measures static geometry, which is
+    // final at first paint, so it does not wait for the toolbar to hydrate.
     await page.goto("/notifications", { waitUntil: "domcontentloaded" });
 
-    const toggle = page.locator('[data-conformance-id="notifications-filters"]');
-    await expect(toggle).toBeVisible({ timeout: 30_000 });
-    // The size whose primitive rule used to clobber the consumer override.
-    await expect(toggle).toHaveAttribute("data-size", "sm");
+    const group = page.locator('[data-conformance-id="notifications-filters"]');
+    await expect(group).toBeVisible({ timeout: 30_000 });
+    await expect(group).toHaveCSS("border-top-width", "0px");
 
-    for (const corner of [
-      "border-top-left-radius",
-      "border-top-right-radius",
-      "border-bottom-right-radius",
-      "border-bottom-left-radius",
-    ]) {
-      await expect(toggle).toHaveCSS(corner, SPEC_TOGGLE_RADIUS_PX);
-    }
-  });
-
-  test("§III · the segmented filter renders the drawn 32px, on 30px segments", async ({
-    page,
-  }) => {
-    await page.goto("/notifications", { waitUntil: "domcontentloaded" });
-
-    const toggle = page.locator('[data-conformance-id="notifications-filters"]');
-    await expect(toggle).toBeVisible({ timeout: 30_000 });
-    await expect(toggle).toHaveAttribute("data-size", "sm");
-
-    expect(
-      await toggle.evaluate((el) => el.getBoundingClientRect().height),
-    ).toBe(SPEC_TOGGLE_HEIGHT_PX);
-
-    const items = toggle.locator('[data-slot="toggle-group-item"]');
-    const count = await items.count();
-    // All · Needs action · Unread · In progress — this consumer has FOUR
-    // segments where /connectors has three, so it exercises the shared rule on
-    // a different item count.
-    expect(count).toBe(4);
-    for (let i = 0; i < count; i += 1) {
-      expect(
-        await items.nth(i).evaluate((el) => el.getBoundingClientRect().height),
-      ).toBe(SPEC_TOGGLE_ITEM_HEIGHT_PX);
+    const pills = group.locator('[data-slot="toggle-group-item"]');
+    // All, Needs action, Unread, In progress.
+    await expect(pills).toHaveCount(4);
+    const boxes = await pills.evaluateAll((els) =>
+      els.map((el) => {
+        const { left, right, height } = el.getBoundingClientRect();
+        return { left, right, height };
+      }),
+    );
+    for (const [i, box] of boxes.entries()) {
+      expect(box.height).toBe(SPEC_PILL_HEIGHT_PX);
+      if (i > 0) expect(box.left - boxes[i - 1]!.right).toBeCloseTo(SPEC_PILL_GAP_PX, 1);
+      for (const corner of [
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-right-radius",
+        "border-bottom-left-radius",
+      ]) {
+        await expect(pills.nth(i)).toHaveCSS(corner, SPEC_PILL_RADIUS_PX);
+      }
     }
   });
 });

@@ -2544,6 +2544,15 @@
 [data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > * {
   border-radius: 7px;
 }
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > div:not([data-slot]) {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+[data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] > div:not([data-slot]) > [data-slot="skeleton"] {
+  height: 30px;
+  border-radius: 0;
+}
 [data-theme="retro"] [data-conformance-id="notifications-filter-rail"][data-state="loading"] [data-slot="skeleton"] {
   background-color: var(--muted);
 }
@@ -2551,14 +2560,25 @@
   height: 30px;
 }
 [data-theme="retro"] [data-conformance-id="notifications-filters"] {
-  height: auto;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: 7px;
-  background-color: transparent;
 }
 [data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"] {
   height: 32px;
   padding-inline: 8px;
   gap: 4px;
+  border-radius: 0;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:first-child {
+  border-radius: 7px 0 0 7px;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:last-child {
+  border-radius: 0 7px 7px 0;
+}
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-slot="toggle-group-item"]:not(:first-child) {
+  border-left: 1px solid var(--line);
 }
 [data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="off"]:not(:hover) {
   background-color: var(--surface-muted);
@@ -2568,13 +2588,19 @@
   background-color: var(--foreground);
   color: var(--background);
 }
-[data-theme="retro"] [data-conformance-id="notifications-filters"] > button > span {
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > button > [data-slot="badge"][data-variant] {
+  height: auto;
   margin-left: 6px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: calc(infinity * 1px);
+  line-height: 1;
+  color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: var(--badge-text-xs);
   background-color: var(--surface-strong);
 }
-[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] > span {
+[data-theme="retro"] [data-conformance-id="notifications-filters"] > [data-state="on"] > [data-slot="badge"][data-variant] {
   background-color: color-mix(in oklab, var(--background) 20%, transparent);
   color: var(--background);
 }

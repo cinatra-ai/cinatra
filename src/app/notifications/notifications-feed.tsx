@@ -60,6 +60,7 @@ import {
   getNotificationRunReference,
 } from "@cinatra-ai/notifications/client";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   ApprovalPendingPill,
@@ -83,7 +84,7 @@ import { fetchFeedWindow } from "./feed-actions";
 import type { FeedWindowResult } from "./feed-window";
 import { ApprovalInlineActions } from "./approval-inline-actions";
 
-const FILTER_ITEM = "h-full gap-1.5 text-foreground group-data-[spacing=0]/toggle-group:px-[13px]";
+const FILTER_ITEM = "h-8 text-foreground data-[state=on]:bg-background";
 const NOTIFICATIONS_ENDPOINT = "/api/notifications";
 
 /** Optimistic-decision identity: the row key plus its concurrency `version`, so
@@ -369,12 +370,12 @@ export function NotificationsFeed({
           <SegmentedToggleGroup
             type="single"
             size="sm"
+            spacing={1}
             value={chip}
             onValueChange={(v) => v && handleChipChange(v as FilterChip)}
             aria-label="Filter notifications"
             data-conformance-id="notifications-filters"
             data-action="filter -> filtered"
-            className="h-8 overflow-hidden rounded-2xl border border-line bg-background [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
           >
             <ToggleGroupItem
               value="all"
@@ -505,16 +506,7 @@ export function NotificationsFeed({
 // ---------------------------------------------------------------------------
 function FilterCount({ value, active }: { value: number; active: boolean }): React.ReactElement | null {
   if (value <= 0) return null;
-  return (
-    <span
-      className={cn(
-        "rounded-full px-1.5 py-px font-sans text-xs leading-none",
-        active ? "bg-background text-foreground" : "bg-muted text-muted-foreground",
-      )}
-    >
-      {value}
-    </span>
-  );
+  return <Badge variant={active ? "secondary" : "outline"}>{value}</Badge>;
 }
 
 // ---------------------------------------------------------------------------
