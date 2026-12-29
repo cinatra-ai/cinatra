@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.24.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.25.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -195,6 +195,14 @@ The ABI is semantic-versioned independently of the npm package version (see
   (`dashboard` is the only kind today). Only the package that owns the type may
   declare it. A kind the host does not know is refused at install, and older
   hosts refuse the field (cinatra#8061).
+- **`2.25.0`** — added optional `settings` and `secrets` ports to
+  `ExtensionDevSetupContext`. They serve the install owner's organization
+  (cinatra#5574). When the hook returns a status or throws, both ports close in
+  that same step. If it returns a promise, they close in the host's first step
+  after it settles. The host waits for calls already started to finish. Both
+  ports refuse every later call. A hook that never answers keeps its ports.
+  The host prints text from `log` and the hook's status as written, so keep
+  secrets out of both.
 
 ### ABI-evolution policy
 

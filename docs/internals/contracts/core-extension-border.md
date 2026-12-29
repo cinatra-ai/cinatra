@@ -2049,13 +2049,20 @@ It is also read inside a nested object, an array, a condition (`a ? b : c`, `a &
 `a ?? b`), and a function, method or getter that returns it. Of `a && b` only `b` is read, because a
 picture on the left is only the condition there.
 
-A name is followed to its declaration in the same file (stage 2), so `{ twenty: TwentyLogo }` is a finding
-when `TwentyLogo` is a picture. How the name is spelled decides nothing. TypeScript's own checker finds the
-declaration in the scopes of the file. Two kinds are followed: a `const`, whose value is read, and a function
-declaration, of which it is read what it returns.
+A name and a property are followed to what they stand for, so `{ twenty: TwentyLogo }` and
+`{ icon: domainIcons.desk }` are findings when `TwentyLogo` and the member `desk` are pictures. How a name is
+spelled decides nothing. TypeScript's own checker finds the declaration in the scopes of the file:
 
-Not followed: a parameter, a `let` or `var`, a caught error, a destructured name, a class, a namespace
-import (`import * as`), and an import from any other module.
+| Written form | Followed |
+| --- | --- |
+| A `const` | yes, to its value |
+| A function declaration | yes, to what it returns |
+| An import from another product file, through the path alias and from a workspace package too | yes, to what that file exports |
+| A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
+| A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
+| A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
+| A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
+| An import from a file outside the product code, a test or a generated file | no |
 
 What passes on purpose:
 
@@ -2076,24 +2083,26 @@ the name of an outside system that no pinned connector declares as one of the na
 
 Stated costs: the icon of a share network written as JSX beside `linkedin` is refused as well, because the
 check cannot tell the network from the connector. So is an icon beside `Google` on a button to sign in:
-that is the display name of a pinned connector. A component or a function of the file that returns JSX is
+that is the display name of a pinned connector. A component or a function of core that returns JSX is
 refused beside a name whatever it draws, a whole page too, and so is a constant that holds a picture
 somewhere inside.
 
-Not read (next stage):
+Not read (next stage), because product code uses these forms today:
 
-- A picture or a component imported from another file of the repository or from any other package
-  (`{ linkedin: LinkedInLogo }`). A mark from a brand icon package is refused by `brand-icon-import-in-core`.
-- A mark held as text: path data (`"M4.98 3.5…"`, as core holds its share networks) or the source of an
-  SVG (`"<svg …>"`).
-- A picture that a call returns (`memo(…)`, `createElement(…)`, `createLucideIcon(…)`) or that is reached through a property
-  (`marks.linkedin`).
-- A display name compared in a condition or a `switch` that returns a picture (the short names there are
-  read by the vendor short-name rules).
-- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
-- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A picture that a call returns: `createLucideIcon(…)`, `createElement(…)`.
+- Path data as text (`"M4.98 3.5…"`), as core holds its share networks.
 - A name and a picture side by side as the properties of one JSX element (`<Tile name="LinkedIn" logo="/x.svg" />`).
-- An image file or a hand-drawn mark in core with no extension's name beside it.
+- A display name compared in a condition that gives a picture (the short names there are read by the
+  vendor short-name rules).
+
+Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
+
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `memo(…)` or `new URL(…)`.
+- The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
+- A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
+- A `switch` on a display name that returns a picture.
+- An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
+- An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
 
 ### `vendor-provider-name-in-core` (cinatra#4517)
 

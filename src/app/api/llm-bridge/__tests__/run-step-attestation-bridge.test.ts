@@ -131,6 +131,11 @@ const {
 }));
 
 vi.mock("server-only", () => ({}));
+// cinatra#8217: this file has no database; the entries are read and name no agent.
+vi.mock("@/lib/extension-capability-ownership-grants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-capability-ownership-grants")>()),
+  listRecordedRelayAgentPackages: async () => new Set<string>(),
+}));
 vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: openModelStepAnswerMock }));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
