@@ -991,14 +991,17 @@ export function closeBundledExtensionIdentity(packageName: string): void {
 }
 
 /**
- * Whether nothing but a package's image copy ran in this process: no load of an
- * install of it was tried, and nothing of it was taken down, since the start. What is
- * registered under the package name is then the image copy's. After any such
- * event the answer stays no until a restart. It speaks of this process only: the
+ * Whether a package's image copy is what serves it in this process: the copy
+ * registered and started without a failure, and since then no load of an install
+ * of it was tried and nothing of it was taken down. What is registered under the
+ * package name is then the image copy's. No after any such event until a restart,
+ * and no where the loader gave the copy no identity at the start: the image
+ * recorded no digest that fits it (every dev boot), another install existed, or
+ * the install records could not be read. It speaks of this process only: the
  * install records say whether an install exists.
  */
-export function onlyImageCopyRanHere(packageName: string): boolean {
-  return !loadedIdentities.bundledClosed.has(packageName);
+export function imageCopyIsInService(packageName: string): boolean {
+  return loadedIdentities.bundled.has(packageName);
 }
 
 /**

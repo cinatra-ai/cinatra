@@ -88,6 +88,8 @@ vi.mock("@/lib/connector-access-config-host", () => ({
 import {
   __resetCapabilityRegistry,
   closeBundledExtensionIdentity,
+  mintLoadedExtensionIdentity,
+  promoteBundledExtensionIdentity,
   registerCapabilityProvider,
 } from "@/lib/extension-capabilities-registry";
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
@@ -171,21 +173,27 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 let count = 0;
-/** A connector whose own answer is the opposite of its built-in one. */
-function connector(builtIn: boolean, rows: Row[]) {
+/** A connector whose own answer is the opposite of its built-in one. Its image's copy started in full. */
+function connector(builtIn: boolean, rows: Row[], started = true) {
   const name = `@example-vendor/sample-${++count}-connector`;
   state.catalog.length = 0; // one card on the page
   addCatalog(name, builtIn);
   state.rows.set(name, rows.map((row) => ({ ...row, packageName: name })));
   const own = answers(!builtIn);
   registerAnswer(name, own);
+  // What the loader records once the copy registered and started without a failure.
+  if (started) {
+    promoteBundledExtensionIdentity(
+      mintLoadedExtensionIdentity({ packageName: name, version: "1.0.0", installId: "image-row", digest: "d1" }),
+    );
+  }
   return { name, own };
 }
 
 /** The card reads the built-in answer, whatever it is, and the connector's own one is never asked. */
-async function expectBuiltIn(rows: Row[], before: (name: string) => void = () => {}): Promise<void> {
+async function expectBuiltIn(rows: Row[], before: (name: string) => void = () => {}, started = true): Promise<void> {
   for (const builtIn of [true, false]) {
-    const { name, own } = connector(builtIn, rows);
+    const { name, own } = connector(builtIn, rows, started);
     before(name);
     expect(await card(name)).toMatchObject({ connected: builtIn });
     expect(own.read).not.toHaveBeenCalled();
@@ -218,6 +226,8 @@ describe("the card asks the connector's own answer where the image's copy is its
     const failing: Array<[unknown, string]> = [
       [{ read: async () => { throw new RangeError("the-secret-value"); } }, "RangeError"],
       [{ read: async () => { throw "the-secret-value"; } }, "string"],
+      [{ read: async () => { throw Object.assign(new Error("x"), { name: "the-secret-value" }); } }, "Error"],
+      [{ read: async () => { throw Object.assign(new TypeError("x"), { name: "the-secret-value" }); } }, "TypeError"],
       [{ get read() { throw new Error("the-secret-value"); } }, "Error"],
       [{}, "TypeError"],
       [undefined, "TypeError"],
@@ -263,6 +273,11 @@ describe("the card keeps the built-in answer in every other case (cinatra#4518)"
     await expectBuiltIn([{ ...IMAGE_ROW, source: null }]);
   });
 
+  // red-first-pin: when the image's copy registered its answer but did not start in full
+  it("when the image's copy registered its answer but did not start in full", async () => {
+    await expectBuiltIn([IMAGE_ROW], () => {}, false);
+  });
+
   // red-first-pin: while a removed installation can still be registered
   it("while a removed installation can still be registered", async () => {
     // Its row is archived or deleted already; what it registered is not taken down yet.
@@ -280,11 +295,15 @@ describe("the card keeps the built-in answer in every other case (cinatra#4518)"
 
   it("when the installations cannot be read, and logs no message", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const names: string[] = [];
     await expectBuiltIn([IMAGE_ROW], (name) => {
+      names.push(name);
       state.unreadable.add(name);
     });
-    expect(warn.mock.calls.map(([, , ...rest]) => rest)).toEqual(
-      Array(2).fill(["its installations could not be read, so its own answer is not asked", "Error"]),
+    expect(warn.mock.calls).toEqual(
+      names.map((name) => [
+        '[connector-readiness] "%s": %s (%s)', name, "its installations could not be read, so its own answer is not asked", "Error",
+      ]),
     );
   });
 

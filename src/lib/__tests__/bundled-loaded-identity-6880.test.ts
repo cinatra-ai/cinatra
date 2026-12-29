@@ -335,6 +335,36 @@ describe("an outward tool of a connector that is part of the image", () => {
   });
 });
 
+describe("whether the image's copy is what serves its package (cinatra#4518)", () => {
+  const fails = () => { throw new Error("failed"); };
+
+  it("says yes after a clean start, and no once an install is tried or anything is taken down", async () => {
+    for (const event of [
+      () => installThrough("2.0.0", { register: registers("other_tool") }),
+      () => installThrough("2.0.0", { register: fails }),
+      () => teardownExtensionCapabilities(PACKAGE),
+    ]) {
+      identities.__resetCapabilityRegistry();
+      imageRecords();
+      expect(identities.imageCopyIsInService(PACKAGE)).toBe(false);
+      await loadStaticBundleExtensions();
+      expect(identities.imageCopyIsInService(PACKAGE)).toBe(true);
+      await event();
+      expect(identities.imageCopyIsInService(PACKAGE)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["its start failed after it had registered", () => { imageRecords(); h.bootstrap = fails; }],
+    ["its registration failed", () => { imageRecords(); h.register = fails; }],
+    ["the image recorded no digest", () => undefined],
+  ])("says no when %s", async (_label, arrange) => {
+    arrange();
+    await loadStaticBundleExtensions();
+    expect(identities.imageCopyIsInService(PACKAGE)).toBe(false);
+  });
+});
+
 // The image ships 1.4.0; the default install is 2.0.0 and does not register the tool, so the image's registration stays
 // listed; an install of 1.4.0 is loaded beside the default and registers the same tool with other markings.
 describe("the image's copy beside an install of the same version", () => {
