@@ -121,16 +121,13 @@ describe("retain → commit → serve (positive path)", () => {
   });
 });
 
-describe("who answers a capability for a version", () => {
-  it("cannot be changed through a record that a lookup handed out", () => {
-    retainAndCommit(PKG, V);
-    const lookup = () => {
-      const served = resolveVersionKeyedCapabilityProviders(PKG, V, "sib-cap");
-      if (served.kind !== "serve") throw new Error(served.message);
-      return served.value[0]!;
-    };
-    expect(() => Object.assign(lookup(), { packageName: "@other/pack", impl: {} })).toThrow(TypeError);
-    expect(lookup()).toEqual({ packageName: PKG, impl: { hi: true } });
+describe("the readiness answer of a version", () => {
+  it("is not served to an extension, also not to one that is bound to this version", () => {
+    const sink = beginVersionKeyedRegistration(PKG, V);
+    sink.retainCapabilityProvider("connector-readiness", { packageName: PKG, impl: { read: async () => ({ connected: true }) } });
+    sink.commit();
+    const served = resolveVersionKeyedCapabilityProviders(PKG, V, "connector-readiness");
+    expect(served).toMatchObject({ kind: "refuse", code: "NO_SUCH_HANDLER" });
   });
 });
 

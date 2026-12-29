@@ -309,8 +309,7 @@ export function substituteEdgeBoundCapabilityProviders(
       return served.value as CapabilityProvider[];
     }
     if (served.code === "NO_SUCH_HANDLER") {
-      // The pinned version genuinely registered no provider for this
-      // capability — the target contributes nothing (never the default's).
+      // The pinned version serves no provider for this capability — the target contributes nothing (never the default's).
       return null;
     }
     throw new EdgeBoundCapabilityRefusal(

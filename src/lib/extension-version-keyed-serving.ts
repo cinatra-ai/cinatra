@@ -1,5 +1,7 @@
 import "server-only";
 
+import { types } from "node:util";
+
 // VERSION-KEYED SERVING REGISTRY — positive non-agent edge-bound serving
 // (cinatra#1392 Gap 1, follow-up slice of #1040).
 //
@@ -78,6 +80,9 @@ export type RetainedVersionKeyedObjectType = { typeId: string; ioSpec?: unknown;
 /** A version-keyed named ui action. */
 export type RetainedVersionKeyedUiAction = { id: string; handler: (input: unknown) => Promise<unknown> };
 
+/** Asks a version whether it is ready for a person. The answer is unchecked, and the call may throw. */
+export type VersionKeyedReadiness = (ctx: { userId: string | null }) => unknown;
+
 type VersionKeyedEntry = {
   /** The identity the entry was begun under (for whole-registry listings). */
   packageName: string;
@@ -89,6 +94,8 @@ type VersionKeyedEntry = {
   // capability -> packageName -> provider), so a single version registers 0-or-1
   // provider per capability — a POINT lookup, not a growable list.
   capabilityProviders: Map<string, RetainedVersionKeyedCapabilityProvider>;
+  /** This version's own readiness answer. Kept apart: only core reads it. */
+  readiness?: VersionKeyedReadiness;
   objectTypes: Map<string, RetainedVersionKeyedObjectType>;
   uiSetupSurfaces: unknown[];
   uiSettingsSurfaces: unknown[];
@@ -140,6 +147,29 @@ function newEntry(packageName: string, version: string): VersionKeyedEntry {
     uiSettingsSurfaces: [],
     uiActions: [],
   };
+}
+
+/** Something that was expected here and is a promise is not awaited; it may fail later without an unhandled error. */
+export function ignoreLateFailure(value: unknown): void {
+  if (!types.isPromise(value)) return;
+  try {
+    Promise.prototype.then.call(value, undefined, () => undefined);
+  } catch {
+    // This promise takes no handler.
+  }
+}
+
+/** The answer as it is registered: `read` is taken now, and a wrong form fails when it is asked. */
+function readinessOf(impl: unknown): VersionKeyedReadiness {
+  let read: unknown;
+  ignoreLateFailure(impl);
+  try {
+    read = (impl as { read?: unknown }).read;
+    ignoreLateFailure(read);
+  } catch {
+    // Without `read` the call below fails.
+  }
+  return (ctx) => Reflect.apply(read as VersionKeyedReadiness, impl, [ctx]);
 }
 
 /**
@@ -237,9 +267,11 @@ export function beginVersionKeyedRegistration(
             `with no capability id`,
         );
       }
-      // A copy that cannot be changed: a lookup hands this record out, also to
-      // other extensions, and it says who answers for the version.
-      entry.capabilityProviders.set(capability, Object.freeze({ ...provider }));
+      if (capability === "connector-readiness") {
+        entry.readiness = readinessOf(provider.impl);
+        return;
+      }
+      entry.capabilityProviders.set(capability, provider);
     },
     retainObjectType: (descriptor) => {
       if (descriptor == null || typeof descriptor !== "object") {
@@ -445,19 +477,24 @@ export function resolveVersionKeyedCapabilityProviders(
   if (!provider) {
     return refuse(
       "NO_SUCH_HANDLER",
-      `version-keyed serving refused — ${packageName}@${version} registered no provider for ` +
+      `version-keyed serving refused — ${packageName}@${version} serves no provider for ` +
         `capability "${capability}"`,
     );
   }
   return { kind: "serve", value: [provider] };
 }
 
-/** Whether any servable non-default version of the package registered a provider for the capability. */
-export function hasVersionKeyedCapabilityProvider(packageName: string, capability: string): boolean {
-  for (const entry of registry.values()) {
-    if (entry.servable && entry.packageName === packageName && entry.capabilityProviders.has(capability)) return true;
+/**
+ * The readiness answers of a package's servable non-default versions, by
+ * version. `resolveVersionKeyedCapabilityProviders` does not serve them, so no
+ * extension gets hold of the answer of another one.
+ */
+export function readVersionKeyedReadiness(packageName: string): Map<string, VersionKeyedReadiness> {
+  const answers = new Map<string, VersionKeyedReadiness>();
+  for (const { servable, readiness, ...entry } of registry.values()) {
+    if (servable && readiness && entry.packageName === packageName) answers.set(entry.version, readiness);
   }
-  return false;
+  return answers;
 }
 
 /** Serve a non-default version's object type by id, fail-closed (refuses an unregistered id). */

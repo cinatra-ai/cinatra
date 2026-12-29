@@ -17,24 +17,23 @@ import "server-only";
 // An answer that fails or is malformed reads "not connected". The log names the
 // package only: what a connector throws may carry a secret.
 
-import type { ConnectorReadinessProvider } from "@cinatra-ai/sdk-extensions";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { ConnectorReadiness } from "@/lib/connectors-registry.server";
 import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution";
 import {
-  hasVersionKeyedCapabilityProvider,
-  resolveVersionKeyedCapabilityProviders,
+  ignoreLateFailure,
+  readVersionKeyedReadiness,
+  type VersionKeyedReadiness,
 } from "@/lib/extension-version-keyed-serving";
-
-const CAPABILITY = "connector-readiness";
 
 /** The answer of the version this person uses, when that is not the default one. */
 async function ownAnswerOfVersion(
   packageId: string,
   actor: ActorContext | null | undefined,
-): Promise<ConnectorReadinessProvider | null> {
+): Promise<VersionKeyedReadiness | null> {
   // Without a version that registered an answer the installations are not read.
-  if (!hasVersionKeyedCapabilityProvider(packageId, CAPABILITY)) return null;
+  const answers = readVersionKeyedReadiness(packageId);
+  if (answers.size === 0) return null;
   let install: Awaited<ReturnType<typeof resolveActiveInstallForActor>>;
   try {
     install = await resolveActiveInstallForActor(packageId, actor);
@@ -42,9 +41,8 @@ async function ownAnswerOfVersion(
     console.warn('[connector-readiness] "%s": its installations could not be read, so its own answer is not asked', packageId);
     return null;
   }
-  if (!install || install.isDefault) return null;
-  const served = resolveVersionKeyedCapabilityProviders(packageId, install.version, CAPABILITY);
-  return served.kind === "serve" ? (served.value[0]?.impl as ConnectorReadinessProvider) : null;
+  if (!install?.version || install.isDefault) return null;
+  return answers.get(install.version) ?? null;
 }
 
 export async function readConnectorReadiness(
@@ -55,8 +53,11 @@ export async function readConnectorReadiness(
   const own = await ownAnswerOfVersion(packageId, ctx.actor);
   if (own === null) return builtIn();
   try {
-    const answer: unknown = await own.read({ userId: ctx.userId });
-    const { connected, connectedLabel } = answer as { connected: unknown; connectedLabel?: unknown };
+    const answer = (await own({ userId: ctx.userId })) as { connected: unknown; connectedLabel?: unknown };
+    const connected = answer.connected;
+    ignoreLateFailure(connected);
+    const connectedLabel = answer.connectedLabel;
+    ignoreLateFailure(connectedLabel);
     if (typeof connected === "boolean" && (connectedLabel === undefined || typeof connectedLabel === "string")) {
       return { connected, connectedLabel };
     }

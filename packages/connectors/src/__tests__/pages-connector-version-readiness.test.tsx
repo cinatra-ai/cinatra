@@ -3,7 +3,7 @@
  * when the person uses a version of it that is not the default one, and shows
  * the built-in answer in every other case. The real page, the real pick of the
  * installation and the real registries run; the stored installations and the
- * connectors are made up. In each case the connector's own answer is the
+ * connectors are made up. Where the connector answers, its answer is the
  * opposite of the built-in one, so the card tells which one was read.
  *
  * The cases that hold before this change too:
@@ -143,11 +143,15 @@ function installed(...rows: Array<{ org: string; version: string; isDefault: boo
 /** An answer that is recorded when it is asked. */
 const answers = (value: unknown) => ({ read: vi.fn(async () => value) });
 
+function versionRegisters(version: string, impl: unknown, packageName = NAME): void {
+  const sink = beginVersionKeyedRegistration(packageName, version);
+  sink.retainCapabilityProvider(CAPABILITY, { packageName, impl });
+  sink.commit();
+}
+
 function versionAnswers(version: string, value: unknown) {
   const impl = answers(value);
-  const sink = beginVersionKeyedRegistration(NAME, version);
-  sink.retainCapabilityProvider(CAPABILITY, { packageName: NAME, impl });
-  sink.commit();
+  versionRegisters(version, impl);
   return impl;
 }
 
@@ -219,6 +223,74 @@ describe("a version that is not the default one answers itself", () => {
   });
 });
 
+describe("what a version registered", () => {
+  it("answers as it was registered, also when the object is changed afterwards", async () => {
+    catalogConnector(false);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const impl = {
+      connected: true,
+      async read() {
+        return { connected: this.connected };
+      },
+    };
+    versionRegisters("2.0.0", impl);
+    const later = vi.fn(async () => ({ connected: false }));
+    impl.read = later;
+    expect(await card()).toMatchObject({ connected: true });
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it.each(["in the catalog", "not in the catalog"])(
+    "reads not connected when it has no usable form, and logs the package only, for a connector %s",
+    async (place) => {
+      if (place === "in the catalog") catalogConnector(true);
+      else state.runtimeOnly.push(NAME);
+      installed({ org: "org-1", version: "2.0.0", isDefault: false });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const fails = () => {
+        throw new Error("the-secret-value");
+      };
+      const forms = [undefined, null, {}, { read: "yes" }, { then: fails }, { get read() { return fails(); } }];
+      for (const impl of forms) {
+        versionRegisters("2.0.0", impl);
+        expect(await card()).toMatchObject({ connected: false });
+      }
+      const line = ['[connector-readiness] "%s": its own answer failed, so it reads not connected', NAME];
+      expect(warn.mock.calls).toEqual(forms.map(() => line));
+      expect(error).not.toHaveBeenCalled();
+      error.mockRestore();
+    },
+  );
+});
+
+describe("a promise where a value is expected", () => {
+  it.each<[string, (promise: unknown) => unknown]>([
+    ["as what is registered", (promise) => promise],
+    ["as its function", (promise) => ({ read: promise })],
+    ["as whether it is connected", (promise) => ({ read: async () => ({ connected: promise }) })],
+    ["as the label", (promise) => ({ read: async () => ({ connected: true, connectedLabel: promise }) })],
+  ])("reads not connected and may fail later, %s", async (_where, impl) => {
+    catalogConnector(true);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      let fail: (reason: Error) => void = () => undefined;
+      const pending = new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+      versionRegisters("2.0.0", impl(pending));
+      expect(await card()).toMatchObject({ connected: false });
+      fail(new Error("the-secret-value"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(unhandled).toEqual([]);
+  });
+});
+
 describe("in every other case the built-in answer is shown", () => {
   it("the default version keeps the built-in answer", async () => {
     catalogConnector(false);
@@ -255,8 +327,11 @@ describe("in every other case the built-in answer is shown", () => {
     catalogConnector(true);
     installed({ org: "org-1", version: "2.0.0", isDefault: false });
     const other = versionAnswers("3.0.0", { connected: false });
+    const otherPackage = answers({ connected: false });
+    versionRegisters("2.0.0", otherPackage, `${NAME}-two`);
     expect(await card()).toMatchObject({ connected: true });
     expect(other.read).not.toHaveBeenCalled();
+    expect(otherPackage.read).not.toHaveBeenCalled();
   });
 
   it("a version whose registration did not finish keeps the built-in answer", async () => {
