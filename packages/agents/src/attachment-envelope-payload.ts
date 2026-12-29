@@ -22,7 +22,7 @@
  *      helper that wraps this transform).
  */
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { withFilesJoined } from "./wayflow-user-response-envelope";
 
 export function pickLegacyResumeText(payload: Record<string, unknown>): string {
   const ur = typeof payload.userResponse === "string" ? payload.userResponse : "";
@@ -38,6 +38,6 @@ export function applyAttachmentEnvelope(
 ): Record<string, unknown> {
   if (attachments.length === 0) return payload;
   const existing = pickLegacyResumeText(payload);
-  const wrapped = wrapUserResponseWithAttachments(existing, attachments);
-  return { ...payload, userResponse: wrapped.userResponse };
+  const own = typeof payload.userResponse === "string" && payload.userResponse.trim().length > 0;
+  return withFilesJoined(payload, existing, attachments, own ? "own" : "added");
 }

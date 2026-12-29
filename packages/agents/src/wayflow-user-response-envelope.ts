@@ -58,6 +58,8 @@ export type WrappedUserResponse =
 export function wrapUserResponseWithAttachments(
   payloadText: string,
   attachments?: ReadonlyArray<LlmAttachmentRef> | null,
+  /** `holdsFiles`: the words are an envelope that was made here, so a file joins it. */
+  options: { holdsFiles?: boolean } = {},
 ): WrappedUserResponse {
   if (!attachments || attachments.length === 0) {
     // Back-compat invariant: NO attachments ⇒ the exact `payloadText` is
@@ -79,8 +81,9 @@ export function wrapUserResponseWithAttachments(
   // the STRICT variant that mirrors bridge `.strict()` rejection.
   //
   // Words that hold their files already are not wrapped a second time: they stay
-  // the words, and a file they do not hold yet joins theirs (cinatra#7570).
-  const read = tryParseWrappedUserResponse(payloadText);
+  // the words, and a file they do not hold yet joins theirs (cinatra#7570). Only
+  // the caller knows that they do: an answer's own fields may look like an envelope.
+  const read = options.holdsFiles ? tryParseWrappedUserResponse(payloadText) : null;
   const held = read !== null && read.attachments.length > 0 ? read : null;
   const valid: LlmAttachmentRef[] = [];
   for (const r of [...(held?.attachments ?? []), ...attachments]) {
@@ -97,6 +100,37 @@ export function wrapUserResponseWithAttachments(
     wrapped: true,
     userResponse: JSON.stringify({ text: held === null ? payloadText : held.text, attachments: valid }),
   };
+}
+
+/** Key of a gate answer whose `userResponse` was wrapped with files here. */
+export const FILES_JOINED_KEY = "userResponseFiles";
+
+/**
+ * Whose words the envelope in `userResponse` holds: the answer's own `userResponse`
+ * ("own"), or words that were put there to carry the files ("added"); null when the
+ * `userResponse` was not wrapped here. The mark names the text it was made for.
+ */
+export function filesJoinedMark(sent: Record<string, unknown>): "own" | "added" | null {
+  const mark = sent[FILES_JOINED_KEY] as { words?: unknown; envelope?: unknown } | null | undefined;
+  if (!mark || mark.envelope !== sent.userResponse) return null;
+  return mark.words === "own" || mark.words === "added" ? mark.words : null;
+}
+
+/**
+ * A gate answer with the files joined to its `userResponse`, marked with whose words
+ * they joined. No files: the answer as it is.
+ */
+export function withFilesJoined<T extends Record<string, unknown>>(
+  sent: T,
+  words: string,
+  attachments: ReadonlyArray<LlmAttachmentRef>,
+  whose: "own" | "added",
+): T | Record<string, unknown> {
+  if (attachments.length === 0) return sent;
+  const held = words === sent.userResponse ? filesJoinedMark(sent) : null;
+  const { wrapped, userResponse } = wrapUserResponseWithAttachments(words, attachments, { holdsFiles: held !== null });
+  if (!wrapped) return { ...sent, userResponse };
+  return { ...sent, userResponse, [FILES_JOINED_KEY]: { words: held ?? whose, envelope: userResponse } };
 }
 
 const ORIGIN_KINDS = new Set<LlmAttachmentRef["originKind"]>([

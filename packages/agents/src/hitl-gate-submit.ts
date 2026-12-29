@@ -28,7 +28,12 @@ import { hasSetupFormBinding } from "./field-renderer-registry";
 import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import {
+  FILES_JOINED_KEY,
+  filesJoinedMark,
+  tryParseWrappedUserResponse,
+  withFilesJoined,
+} from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -543,20 +548,16 @@ export function buildChatGateSubmitPayload(args: {
         ? value
         : { approved: true },
   );
-  const wrapped = wrapUserResponseWithAttachments(
-    legacyUserResponseText,
-    pendingAttachments,
-  );
   return {
-    payload: {
+    payload: withFilesJoined({
       ...buffered,
       ...obj,
       approved: true,
       approvedAt: args.now ?? new Date().toISOString(),
       // WayFlow resume-text contract — without userResponse the server
       // forwards only "[Approved by operator]" to the flow.
-      userResponse: wrapped.userResponse,
-    },
+      userResponse: legacyUserResponseText,
+    }, legacyUserResponseText, pendingAttachments ?? [], "own"),
     payloadFieldName: undefined,
   };
 }
@@ -619,8 +620,7 @@ export function applyAttachmentEnvelopeUserResponseOnly(
     typeof payload.userResponse === "string"
       ? (payload.userResponse as string)
       : "[Approved by operator]";
-  const wrapped = wrapUserResponseWithAttachments(existing, attachments);
-  return { ...payload, userResponse: wrapped.userResponse };
+  return withFilesJoined(payload, existing, attachments, typeof payload.userResponse === "string" ? "own" : "added");
 }
 
 // ---------------------------------------------------------------------------
@@ -1648,15 +1648,15 @@ export function carryGateAnswer(args: {
   const { reviewTaskId, schema, payload, attachments = [] } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
-  const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
-    attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
+  const attach = (sent: Record<string, unknown>, words: string, whose: "own" | "added" = "own") =>
+    withFilesJoined(sent, words, attachments, whose);
   const spoken = isText(given.userResponse) ? given.userResponse : isText(given.approvalNote) ? given.approvalNote.trim() : null;
   if (spoken !== null) {
     const isAgain = ownValue(given, "choiceRetryRecord") !== undefined;
-    return isAgain || attachments.length === 0 ? payload : attach(given, spoken);
+    return isAgain || attachments.length === 0 ? payload : attach(given, spoken, isText(given.userResponse) ? "own" : "added");
   }
   // No words: the payload as it is, or, with files, the approval the server would send in their place.
-  const withoutWords = () => (attachments.length === 0 ? payload : attach(given, APPROVAL_MARKER));
+  const withoutWords = () => (attachments.length === 0 ? payload : attach(given, APPROVAL_MARKER, "added"));
   if (asksForOneValue(schema) || declaresNoField(schema)) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload)) return withoutWords();
     if (holdsNonFiniteNumber(payload)) return payload;
@@ -1725,7 +1725,7 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
   if (!reading.fields.some(isAsked)) return values;
   if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
-  return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
+  return withFilesJoined({ ...given, userResponse: "{}" }, "{}", envelope?.attachments ?? [], "own");
 }
 
 // ---------------------------------------------------------------------------
@@ -1764,13 +1764,15 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
   const sent = own("userResponse");
   // Files that joined an answer are read past: what is recorded is what its words say. An answer whose words
-  // record nothing is kept as it was sent, words and files.
-  const wrapped = typeof sent === "string" ? tryParseWrappedUserResponse(sent) : null;
-  const filed = wrapped !== null && wrapped.attachments.length > 0 ? wrapped : null;
-  // Words that were taken from the approval note are no `userResponse` of the answer.
-  const note = own("approvalNote");
-  const userResponseRaw = filed === null ? sent : typeof note === "string" && filed.text === note.trim() ? undefined : filed.text;
+  // record nothing is kept as it was sent, words and files. Only an envelope that was made here is read past, and
+  // words that were put there to carry the files are no `userResponse` of the answer.
+  const mark = filesJoinedMark(valuesObj);
+  const filed = mark !== null && typeof sent === "string" ? tryParseWrappedUserResponse(sent) : null;
+  const userResponseRaw = filed === null ? sent : mark === "own" ? filed.text : undefined;
   const asSent = () => (filed === null ? null : (JSON.parse(sent as string) as Record<string, unknown>));
+  const { userResponse: _u, [FILES_JOINED_KEY]: _m, ...rest } = valuesObj;
+  void _u;
+  void _m;
   if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
     const fieldName = own("userResponseFieldName");
     if (
@@ -1795,12 +1797,8 @@ export function readWayflowSubmittedValues(values: unknown): Record<string, unkn
       }
       return asSent();
     } catch {
-      const { userResponse: _u, ...rest } = valuesObj;
-      void _u;
       return Object.keys(rest).length > 0 ? rest : asSent();
     }
   }
-  const { userResponse: _u, ...rest } = valuesObj;
-  void _u;
   return Object.keys(rest).length > 0 ? rest : asSent();
 }
