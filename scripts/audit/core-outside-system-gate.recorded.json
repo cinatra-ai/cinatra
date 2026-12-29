@@ -64,13 +64,7 @@
       "issue": "cinatra#4520"
     }
   ],
-  "fixed-outside-host-in-script": [
-    {
-      "file": "scripts/vendor-anthropic-skills.mjs",
-      "name": "url",
-      "issue": "cinatra#5320"
-    }
-  ],
+  "fixed-outside-host-in-script": [],
   "fixed-outside-host-in-shell-script": [
     { "file": "scripts/ci/works-after/graphiti.sh", "name": "api.openai.com", "issue": "cinatra#5114" },
     { "file": "scripts/wordpress-entrypoint.sh", "name": "github.com", "issue": "cinatra#5374" },
@@ -82,11 +76,6 @@
       "file": "packages/llm/src/tools/anthropic-custom-skills-client.ts",
       "name": "ANTHROPIC_API_BASE",
       "issue": "cinatra#5117"
-    },
-    {
-      "file": "packages/metric-cost-api/src/litellm-sync.ts",
-      "name": "LITELLM_PRICES_URL",
-      "issue": "cinatra#5066"
     },
     {
       "file": "src/app/configuration/mcp/llm-access/test/route.ts",

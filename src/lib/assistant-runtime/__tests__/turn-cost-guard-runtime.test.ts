@@ -23,10 +23,10 @@
 //
 // The `stream` mock is a faithful stand-in for the shipped adapters' step
 // loop: it runs up to `maxSteps` rounds, fires the same callbacks in the same
-// order, and — like every shipped adapter — stops when its `signal` aborts.
-// Both shipped abort behaviors are exercised: reporting through `onError` and
-// then RESOLVING (what the OpenAI adapter does), and breaking the loop
-// silently.
+// order and stops when its `signal` aborts. Both abort behaviors are exercised:
+// reporting through `onError` and then RESOLVING, and breaking the loop
+// silently. A third mode ignores the signal, as an adapter does that does not
+// pass it on while it streams (cinatra#7836).
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
@@ -35,6 +35,17 @@ import type { RunWindowMessage } from "@cinatra-ai/agents/run-window-conversatio
 // Keep the runtime and window real; replace authorization/storage ports for the
 // stored-exchange boundary case. This suite never contacts a running instance.
 const windowRows: RunWindowMessage[] = [];
+/** Lets a test hold a turn of the box where it reads the exchange. */
+let beforeHistory: () => Promise<void> = async () => {};
+/** Lets a test act while the runtime stores the record of the delivered skills. */
+let whileRecording: () => Promise<void> = async () => {};
+vi.mock("@/lib/agent-run-skills-used", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agent-run-skills-used")>()),
+  recordTurnSkillDelivery: async () => {
+    await whileRecording();
+    return 0;
+  },
+}));
 // The provider connectors declare their skill delivery transport (cinatra#5112).
 // No connector is activated here, so the shell provider's declaration is stated:
 // without one a provider takes the inline transport.
@@ -82,7 +93,10 @@ vi.mock("@cinatra-ai/agents/run-window-conversation-store", () => ({
     windowRows.push(row);
     return row;
   },
-  readRunWindowMessages: async () => [...windowRows],
+  readRunWindowMessages: async () => {
+    await beforeHistory();
+    return [...windowRows];
+  },
 }));
 
 let capturedStreamInput: Record<string, unknown> | null = null;
@@ -91,13 +105,19 @@ let stepScript: (step: number) => {
   toolCall?: { id?: string; name: string; arguments: unknown };
   toolResult?: { id?: string; name: string; result: string };
   text?: string;
+  /** Called when the adapter reads on after this step's text. */
+  readOn?: () => void;
   /** Report this through `onError`, then stop the loop (adapters resolve). */
   error?: unknown;
+  /** The adapter reads on after the reported `error` instead. */
+  goesOn?: boolean;
   /** THROW this out of `stream()` right after this step's `onStepEnd`. */
   throwAfterStepEnd?: unknown;
+  /** Tools core runs after the step, one after another (cinatra#7836). */
+  coreTools?: Array<{ name: string; run: () => Promise<string> }>;
 } = () => ({});
 /** How the mocked adapter reacts once its signal aborts. */
-let onAbort: "report-then-resolve" | "break-silently" = "report-then-resolve";
+let onAbort: "report-then-resolve" | "break-silently" | "ignore" = "report-then-resolve";
 /** Provider steps the mocked adapter actually ran for the last turn. */
 let stepsRun = 0;
 
@@ -167,17 +187,19 @@ vi.mock("@cinatra-ai/llm", () => ({
       }
     };
     for (let step = 0; step < maxSteps; step++) {
-      if (signal?.aborted) {
+      if (signal?.aborted && onAbort !== "ignore") {
         reportAbort();
         return;
       }
-      stepsRun += 1;
       (input.onStepStart as (s: number) => void)(step + 1);
+      // An adapter sends its request after this callback.
+      stepsRun += 1;
       const scripted = stepScript(step);
       if (scripted.text) (input.onTextDelta as (d: string) => void)(scripted.text);
+      scripted.readOn?.();
       if (scripted.error !== undefined) {
         (input.onError as (e: unknown) => void)(scripted.error);
-        return;
+        if (!scripted.goesOn) return;
       }
       if (scripted.toolCall) (input.onToolCall as (c: unknown) => void)(scripted.toolCall);
       if (scripted.toolResult) (input.onToolResult as (r: unknown) => void)(scripted.toolResult);
@@ -186,8 +208,13 @@ vi.mock("@cinatra-ai/llm", () => ({
       // taken its verdict. Models adapter teardown blowing up in the same
       // window as the abort.
       if (scripted.throwAfterStepEnd !== undefined) throw scripted.throwAfterStepEnd;
+      for (const tool of scripted.coreTools ?? []) {
+        (input.onToolCall as (c: unknown) => void)({ id: tool.name, name: tool.name, arguments: {} });
+        const result = await tool.run();
+        (input.onToolResult as (r: unknown) => void)({ id: tool.name, name: tool.name, result });
+      }
       // No tool call this step ⇒ the turn is finished, exactly as adapters do.
-      if (!scripted.toolCall) break;
+      if (!scripted.toolCall && !scripted.coreTools) break;
     }
   }),
 }));
@@ -230,6 +257,8 @@ function terminalFrames(send: ReturnType<typeof vi.fn>) {
 
 beforeEach(() => {
   windowRows.length = 0;
+  beforeHistory = async () => {};
+  whileRecording = async () => {};
   capturedStreamInput = null;
   stepsRun = 0;
   stepScript = () => ({});
@@ -531,5 +560,174 @@ describe("cinatra#3728 — model words cannot declare platform tool loss", () =>
     ]);
     expect(windowRows.at(-1)?.text).toBe(answer);
     expect(out.entries.at(-1)?.text).not.toContain(RUN_WINDOW_TOOL_LESS_NOTICE);
+  });
+});
+
+describe("cinatra#7836 — a stop ends the answer with every provider", () => {
+  const TURN_KEY = "message-key-1";
+  const say = async (turnKey = TURN_KEY, prompt = "Change the schedule") => {
+    const { runWindowTurn } = await import("@/lib/lifecycle/run-window-turn");
+    return runWindowTurn({ runId: "run-claim", surface: "run-page", prompt, turnKey });
+  };
+  /** What each press of the stop replied. The runtime catches what fails inside a
+   *  turn, so a test reads this after the turn and not while it runs. */
+  const replies: unknown[] = [];
+  const pressStop = async () => {
+    const { stopRunWindowTurn } = await import("@/lib/lifecycle/run-window-turn");
+    replies.push(await stopRunWindowTurn({ runId: "run-claim", turnKey: TURN_KEY }));
+  };
+  const exchange = () => windowRows.map((row) => [row.role, row.text]);
+
+  beforeEach(() => {
+    // The adapter never looks at the signal. The runtime has to end the turn.
+    onAbort = "ignore";
+    replies.length = 0;
+  });
+
+  it("a stop while a tool runs lets that tool finish, and no further tool and no further step start", async () => {
+    const ran: string[] = [];
+    stepScript = () => ({
+      coreTools: [
+        { name: "change_schedule", run: async () => { await pressStop(); ran.push("first tool finished"); return "ok"; } },
+        { name: "send_mail", run: async () => { ran.push("second tool started"); return "ok"; } },
+      ],
+    });
+    const out = await say();
+    expect(replies).toEqual([true]);
+    expect(ran).toEqual(["first tool finished"]);
+    expect(stepsRun).toBe(1);
+    // The screen is told to read its state again.
+    expect(out.stopped).toBe(true);
+    expect(exchange()).toEqual([["user", "Change the schedule"], ["assistant", "The answer was stopped."]]);
+  });
+
+  it("the text written before the stop stays, and nothing is added after it", async () => {
+    stepScript = (step) => step === 0
+      ? { text: "I am looking.", coreTools: [{ name: "read", run: async () => { await pressStop(); return "ok"; } }] }
+      : { text: " Here is more." };
+    expect((await say()).stopped).toBe(true);
+    expect(replies).toEqual([true]);
+    expect(stepsRun).toBe(1);
+    expect(exchange()).toEqual([["user", "Change the schedule"], ["assistant", "I am looking."]]);
+  });
+
+  it("text that arrives after a stop ends the read of the stream", async () => {
+    const caller = new AbortController();
+    const sent: unknown[] = [];
+    // Leaving the callback is what ends the read; dropping the text would read on.
+    const readOn = vi.fn();
+    stepScript = () => {
+      caller.abort(new Error("stopped"));
+      return { text: "too late", readOn };
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(
+      (event, data) => void (event === "text" && sent.push(data)), { stopSignal: caller.signal },
+    ));
+    expect(sent).toEqual([]);
+    expect(stepsRun).toBe(1);
+    expect(readOn).not.toHaveBeenCalled();
+  });
+
+  it("a tool the provider already ran is still reported after a stop", async () => {
+    const caller = new AbortController();
+    const send = vi.fn();
+    stepScript = () => {
+      caller.abort(new Error("stopped"));
+      const call = { id: "1", name: "agent_run_start", serverLabel: "cinatra" };
+      return { toolCall: { ...call, arguments: {} }, toolResult: { ...call, result: "started" } };
+    };
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send, { stopSignal: caller.signal }));
+    expect(send.mock.calls.filter(([event]) => event === "tool_result")).toHaveLength(1);
+    expect(stepsRun).toBe(1);
+  });
+
+  it("a message sent twice: a stop also reaches the copy that still prepares its answer", async () => {
+    const held = Promise.withResolvers<void>();
+    const goOn = Promise.withResolvers<void>();
+    const ran: string[] = [];
+    let second: ReturnType<typeof say> | undefined;
+    stepScript = () => ({
+      coreTools: [{ name: "read", run: async () => {
+        ran.push("read");
+        if (second) return "ok";
+        let once = true;
+        beforeHistory = async () => {
+          if (!once) return;
+          once = false;
+          held.resolve();
+          await goOn.promise;
+        };
+        second = say();
+        await held.promise;
+        await pressStop();
+        return "ok";
+      } }],
+    });
+    expect((await say()).stopped).toBe(true);
+    // The first copy has ended; only now the second one goes on.
+    goOn.resolve();
+    expect((await second!).stopped).toBe(true);
+    expect(replies).toEqual([true]);
+    expect(ran).toEqual(["read"]);
+  });
+
+  it("a stop with no running answer says so, and is not kept for a later one", async () => {
+    await pressStop();
+    expect(replies).toEqual([false]);
+    stepScript = () => ({ text: "Hello" });
+    expect((await say()).stopped).toBe(false);
+    expect(exchange().at(-1)).toEqual(["assistant", "Hello"]);
+  });
+
+  it("a stop that comes after the last word finds no answer to stop", async () => {
+    // The answer is stored, and the box reads the exchange again.
+    beforeHistory = async () => {
+      if (windowRows.at(-1)?.role === "assistant") await pressStop();
+    };
+    stepScript = () => ({ text: "Done." });
+    expect((await say()).stopped).toBe(false);
+    expect(replies).toEqual([false]);
+    expect(exchange().at(-1)).toEqual(["assistant", "Done."]);
+  });
+
+  it.each([
+    ["has finished", {}],
+    ["has failed", { error: new Error("the provider failed") }],
+    ["was broken off", { throwAfterStepEnd: new Error("the provider failed") }],
+  ])("a stop finds no answer to stop once it %s, while its record is still being stored", async (_label, end) => {
+    whileRecording = pressStop;
+    stepScript = () => ({ text: "Done.", ...end });
+    expect((await say()).stopped).toBe(false);
+    expect(replies).toEqual([false]);
+    expect(exchange().at(-1)).toEqual(["assistant", "Done."]);
+  });
+
+  it("a stop still reaches an answer that goes on after its provider reported a failure", async () => {
+    const ran: string[] = [];
+    stepScript = () => ({
+      error: new Error("the provider failed"),
+      goesOn: true,
+      coreTools: [
+        { name: "read", run: async () => { await pressStop(); return "ok"; } },
+        { name: "send_mail", run: async () => { ran.push("second tool started"); return "ok"; } },
+      ],
+    });
+    expect((await say()).stopped).toBe(true);
+    expect(replies).toEqual([true]);
+    expect(ran).toEqual([]);
+    expect(stepsRun).toBe(1);
+  });
+
+  it("only the named answer is stopped, and the next message gets its answer", async () => {
+    stepScript = () => ({ coreTools: [{ name: "read", run: async () => { await pressStop(); return "ok"; } }] });
+    expect((await say()).stopped).toBe(true);
+    expect(replies).toEqual([true]);
+    stepScript = () => ({ text: "Here I am." });
+    const next = await say("message-key-2", "Are you there?");
+    expect(next.stopped).toBe(false);
+    expect(exchange().slice(2)).toEqual([["user", "Are you there?"], ["assistant", "Here I am."]]);
+    // The same name again is a new answer too: an ended turn leaves no stop behind.
+    expect((await say()).stopped).toBe(false);
+    expect(replies).toEqual([true]);
   });
 });
