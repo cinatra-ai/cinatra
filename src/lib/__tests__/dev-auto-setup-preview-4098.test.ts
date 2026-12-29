@@ -299,6 +299,7 @@ describe("dev setup ports", () => {
 
   const ended = `${FAKE_PACKAGE}: dev setup hook has ended`;
 
+  // red-first-expect: settings.compareAndSet is not a function
   it("a hook changes a setting only if it is unchanged, for the install owner and until it has ended", async () => {
     const key = `ext:${FAKE_PACKAGE}:org-1:url`;
     runDevSetup.mockImplementationOnce(async (ctx) => {
