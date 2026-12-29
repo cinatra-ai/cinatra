@@ -247,7 +247,7 @@ describe("the stopped-orchestrator resume and a publish decision", () => {
     storeMock.readAgentRunById.mockResolvedValue({
       id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-a", status: "stopped", a2aContextId: "ctx-1",
     });
-    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@cinatra-ai/web-research-agent" });
+    storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@example/topic-study-agent" });
     decisions.readLatestDecisionForRun.mockResolvedValue(null);
   });
 

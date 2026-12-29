@@ -431,7 +431,7 @@ it("refuses an undeclared visible input before ZIP import writes or materializes
   const input = { title: "postId", type: "string" };
   const oas = JSON.stringify({
     ...JSON.parse(OAS), id: "fixture", inputs: [input],
-    metadata: { cinatra: { packageName: "@cinatra-ai/wordpress-agent" } },
+    metadata: { cinatra: { packageName: "@example/site-notes-agent" } },
     start_node: { $component_ref: "start" },
     $referenced_components: { start: { component_type: "StartNode", id: "start", inputs: [input] } },
   });
