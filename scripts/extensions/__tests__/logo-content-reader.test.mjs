@@ -1,12 +1,14 @@
 // The strict pass over the file of a declared logo (cinatra#8023): what it reads, what it refuses and
 // with which sentence. The XML reading of jsdom is the judge: a text that the pass accepts is valid XML.
+import { isUtf8 } from "node:buffer";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
-import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import * as content from "../../../packages/extensions/check/src/logo-content.mjs";
+import { checkManifest } from "../lib/conformance-rules.mjs";
 import { resolveDeclaredLogoInPackage } from "../lib/declared-logo.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -32,6 +34,8 @@ const ACCEPTED = [
   ["a title with a written &", svg(`<title>Salt &amp; Pepper</title>${PATH}`)],
   ["a title outside ASCII", svg(`<title>Étoile 星</title><g id="étoile">${PATH}</g>`)],
   ["single quotes, line ends and spaces in a tag", svg("<path\n  fill = '#123456'\n  d=\"M0 0h8v8z\"\n/>")],
+  ["the declaration of the prefix that XML gives itself", svg(PATH, ' xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:space="preserve"')],
+  ["a prefix that starts like xml", svg(PATH, ' xmlns:xmlmade="http://made.example/up"')],
   ["an end tag with a space", svg(`<g>${PATH}</g >`)],
 ];
 
@@ -59,6 +63,8 @@ const REFUSED = [
   ["another xmlns further in", svg('<g xmlns=""/>'), `Line 1: xmlns has to be "${SVG}"`],
   ["a prefix without an address", svg(PATH, ' xmlns:made=""'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["a prefix that XML keeps for itself", svg(PATH, ' xmlns:xml="http://made.example/up"'), 'Line 1: "xmlns:xml" may not stand in a logo'],
+  ["the prefix xmlns", svg(PATH, ' xmlns:xmlns="http://made.example/up"'), 'Line 1: "xmlns:xmlns" may not stand in a logo'],
+  ["the address of the prefix xml under another name", svg(PATH, ' xmlns:made="http://www.w3.org/XML/1998/namespace"'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["an address that XML keeps for itself", svg(PATH, ' xmlns:made="http://www.w3.org/2000/xmlns/"'), 'Line 1: "xmlns:made" may not stand in a logo'],
   ["another encoding", `<?xml version="1.0" encoding="ISO-8859-1"?>${svg()}`, "Line 1: the XML line has to be"],
   ["an XML line in capitals", `<?XML VERSION="1.0"?>${svg()}`, "Line 1: the XML line has to be"],
@@ -73,6 +79,10 @@ const REFUSED = [
   ["a sign that XML does not know", svg("<title>a\u0001b</title>"), "Line 1: the file holds a control character"],
   ["a numbered character", svg("<title>&#65;</title>"), "Line 1: write the character itself instead of a reference"],
   ["a numbered & sign", svg("<title>A &#38; B</title>"), "for a sign of the markup &amp;, &lt;, &gt; or &quot;"],
+  ["a bare & behind a written one", svg("<title>A &amp; B & C</title>"), 'Line 1: write "&" as "&amp;"'],
+  ["a bare & behind a written one in an attribute", svg('<g id="a &lt; b & c"/>'), 'Line 1: write "&" as "&amp;"'],
+  ["a bare & before a named character", svg("<title>A & B&nbsp;C</title>"), 'Line 1: write "&" as "&amp;"'],
+  ["a fault in a file with the line ends of an old Mac", svg("<title>a\rb\r\nc & d</title>"), 'Line 3: write "&" as "&amp;"'],
   ["a reference in written quotes", svg('<path fill="url(&quot;#g&quot;)"/>'), 'Line 1: write url(#id) without quotes in the attribute "fill"'],
   ["a file in UTF-16", Buffer.from(`\uFEFF${svg()}`, "utf16le").toString("utf8"), "Line 1: the file is not saved as UTF-8. Save it as UTF-8"],
   ["empty lines before a fault", `\n\n${svg("<title>a & b</title>")}`, 'Line 3: write "&" as "&amp;"'],
@@ -135,6 +145,8 @@ describe("the strict pass", () => {
     expect(problem(text)).toContain(sentence);
   });
 
+  it.each([[null], [undefined], [7]])("refuses %s, which is no file", (value) => expect(content.sanitizeSvgToDataUri(value)).toBeNull());
+
   it("the hint of the check carries the sentence and stays a hint", () => {
     const files = { "package.json": JSON.stringify({ name: "@example-org/made-up-connector", version: "0.1.0", cinatra: { kind: "connector", logo: "./logo.svg" } }), "logo.svg": svg("<title>Salt & Pepper</title>") };
     const { findings } = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) })));
@@ -151,6 +163,51 @@ describe("the strict pass", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the bytes of a file, on every road that reads them", () => {
+  const PKG = { name: "@example-org/made-up-connector", version: "0.1.0", cinatra: { kind: "connector", logo: "./logo.svg" } };
+  const titled = (...middle) => Buffer.concat([Buffer.from(`<svg xmlns="${SVG}"><title>a`), Buffer.from(middle), Buffer.from("b</title></svg>")]);
+  const NOT_UTF8 = "The file is not saved as UTF-8. Save it as UTF-8.";
+  const hintOf = (findings) => findings.find((f) => f.rule === "manifest.logo-not-shown")?.detail ?? null;
+  /** What each road says of a logo with these bytes; null is a logo that is shown. */
+  const roads = (bytes) => {
+    const dir = mkdtempSync(join(tmpdir(), "logo-content-reader-"));
+    try {
+      writeFileSync(join(dir, "logo.svg"), bytes);
+      writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+      return {
+        list: hintOf(checkExtensionFiles([{ path: "package.json", bytes: Buffer.from(JSON.stringify(PKG)) }, { path: "logo.svg", bytes: new Uint8Array(bytes) }]).findings),
+        folder: hintOf(checkManifest(dir, PKG, builtInRules())),
+        host: resolveDeclaredLogoInPackage(dir, "./logo.svg").error,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.each([
+    ["a lone byte", titled(0xff)],
+    ["a letter saved as Latin-1", titled(0xe9)],
+    ["a letter that is cut off", titled(0xc3)],
+    ["a sign written too long", titled(0xc0, 0xa0)],
+    ["half of a pair", titled(0xed, 0xa0, 0x80)],
+    ["UTF-16", Buffer.from(`\uFEFF${svg()}`, "utf16le")],
+  ])("%s is not UTF-8: refused with that sentence", (_, bytes) => {
+    const said = expect.stringContaining(NOT_UTF8);
+    expect(roads(bytes)).toEqual({ list: said, folder: said, host: said });
+  });
+
+  it.each([
+    ["letters outside ASCII", titled(...Buffer.from("é星😀"))],
+    ["the replacement sign that an author wrote", titled(...Buffer.from("\uFFFD"))],
+    ["a byte order mark", Buffer.from(`\uFEFF${svg()}`)],
+  ])("%s: shown", (_, bytes) => expect(roads(bytes)).toEqual({ list: null, folder: null, host: null }));
+
+  it("the bytes of the picture are the bytes of the file", () => {
+    const bytes = titled(...Buffer.from("é星\uFFFD"));
+    expect(content.sanitizeSvgToDataUri(bytes)).toBe(`data:image/svg+xml;base64,${bytes.toString("base64")}`);
   });
 });
 
@@ -195,6 +252,20 @@ describe("made-up texts, the same in every run", () => {
     // Both sides have to be met often, or the test says nothing.
     expect(accepted).toBeGreaterThan(500);
     expect(broken).toBeGreaterThan(1000);
+  });
+
+  it("whatever bytes the pass accepts are UTF-8", () => {
+    const { below } = maker(255);
+    const good = Buffer.from(svg("<title>é星😀 plan</title>"));
+    let accepted = 0;
+    for (let n = 0; n < 3000; n++) {
+      const bytes = Buffer.from(good);
+      bytes[good.indexOf("é") + below(12)] = below(256);
+      if (content.sanitizeSvgToDataUri(bytes) === null) continue;
+      accepted++;
+      expect(isUtf8(bytes), bytes.toString("hex")).toBe(true);
+    }
+    expect(accepted).toBeGreaterThan(100);
   });
 
   it("a document put together by the rules is accepted", () => {

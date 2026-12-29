@@ -3687,7 +3687,7 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
     });
   } else {
-    const problem = logoProblem(tree.readText(rel));
+    const problem = logoProblem(tree.readBytes(rel));
     if (problem !== null) findings.push({
       rule: "manifest.logo-not-shown",
       file: rel,

@@ -84,7 +84,7 @@ export function resolveDeclaredLogoInPackage(packageRoot, logoRel) {
     // untrusted, so an oversize file is never loaded and a pipe never opened.
     const stat = statSync(realAbs);
     if (!stat.isFile()) throw new Error("not a regular file");
-    svg = stat.size > MAX_LOGO_BYTES ? null : readFileSync(realAbs, "utf8");
+    svg = stat.size > MAX_LOGO_BYTES ? null : readFileSync(realAbs);
   } catch {
     return { dataUri: null, error: `cinatra.logo "${rel}" could not be read` };
   }

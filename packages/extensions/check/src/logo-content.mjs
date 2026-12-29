@@ -25,6 +25,7 @@ const ALLOWED_SVG_ATTRS = new Set([
   "aria-label", "focusable",
 ]);
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 const XML_LINE =
   /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[Uu][Tt][Ff]-8"|'[Uu][Tt][Ff]-8'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
@@ -40,7 +41,7 @@ const NOT_A_REFERENCE = /&(?!(?:amp|lt|gt|quot|apos);)/;
 /** What is wrong with the `&` signs of a text or a value, or null. */
 function referenceProblem(text) {
   if (!NOT_A_REFERENCE.test(text)) return null;
-  return /&(?:#\w+|[a-z]\w*);/i.test(text) ? "write the character itself instead of a reference such as &#65; or &nbsp;, and for a sign of the markup &amp;, &lt;, &gt; or &quot;" : 'write "&" as "&amp;"';
+  return /^&(?:#\w+|[a-z]\w*);/i.test(text.slice(text.search(NOT_A_REFERENCE))) ? "write the character itself instead of a reference such as &#65; or &nbsp;, and for a sign of the markup &amp;, &lt;, &gt; or &quot;" : 'write "&" as "&amp;"';
 }
 
 /** A name that is not in its list: the way to write it, when only the letters differ. */
@@ -51,7 +52,9 @@ function attributeProblem(name, value) {
   if (name === "xmlns") return value === SVG_NAMESPACE ? null : `xmlns has to be "${SVG_NAMESPACE}"`;
   if (name.startsWith("xmlns:")) {
     // A second namespace declares a name for its author only: no element and no attribute may use it.
-    const allowed = /^xmlns:(?!xml)[a-z_][\w.-]*$/i.test(name) && value !== "" && !/^http:\/\/www\.w3\.org\/(?:XML\/1998\/namespace|2000\/xmlns\/)$/.test(value);
+    // XML ties `xml` to its own address, and nothing else may name that address or `xmlns`.
+    const hasOwnAddress = (name === "xmlns:xml") === (value === XML_NAMESPACE) && name !== "xmlns:xmlns" && !["", "http://www.w3.org/2000/xmlns/"].includes(value);
+    const allowed = hasOwnAddress && /^xmlns:[A-Za-z_][\w.-]*$/.test(name);
     return allowed ? referenceProblem(value) : `"${name}" may not stand in a logo with this value. Remove it`;
   }
   if (name !== "xml:space" && !ALLOWED_SVG_ATTRS.has(name)) {
@@ -67,9 +70,25 @@ function attributeProblem(name, value) {
   return referenceProblem(value);
 }
 
-/** Why the host does not show this logo, as a sentence for its author, or null when it does. */
-export function logoProblem(svg) {
-  if (typeof svg !== "string" || Buffer.byteLength(svg, "utf8") > MAX_LOGO_BYTES) return `The file is larger than ${MAX_LOGO_BYTES} bytes, or holds no text.`;
+/** The text of a logo, given as text or as the bytes of its file; null when the bytes are not UTF-8. */
+function textOf(logo) {
+  if (typeof logo === "string") return logo;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(logo);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why the host does not show this logo, as a sentence for its author, or null when it does. A reader
+ * of a file gives its bytes: a decoder that repairs them would hide that the file is broken.
+ */
+export function logoProblem(logo) {
+  const size = typeof logo === "string" ? Buffer.byteLength(logo) : (logo?.byteLength ?? Infinity);
+  if (size > MAX_LOGO_BYTES) return `The file is larger than ${MAX_LOGO_BYTES} bytes, or was not read.`;
+  const svg = textOf(logo);
+  if (svg === null) return "The file is not saved as UTF-8. Save it as UTF-8.";
   const s = svg.trim();
   const above = svg.length - svg.trimStart().length;
   let at = 0;
@@ -80,7 +99,7 @@ export function logoProblem(svg) {
     if (found) at = piece.lastIndex;
     return found;
   };
-  const inLine = (problem) => `Line ${svg.slice(0, above + from).split("\n").length}: ${problem}.`;
+  const inLine = (problem) => `Line ${svg.slice(0, above + from).split(/\r\n?|\n/).length}: ${problem}.`;
   const strange = s.search(NOT_XML);
   if (strange >= 0) {
     from = strange;
@@ -146,10 +165,10 @@ export function logoProblem(svg) {
   return hasRoot ? null : "The file holds no <svg> element.";
 }
 
-/** The logo as a bounded inline data URI, as it is written without the white space around it, or null when it has a problem. */
-export function sanitizeSvgToDataUri(svg) {
-  if (logoProblem(svg) !== null) return null;
-  return `data:image/svg+xml;base64,${Buffer.from(svg.trim(), "utf8").toString("base64")}`;
+/** The logo, given as `logoProblem` takes it, as a bounded inline data URI, as it is written without the white space around it, or null when it has a problem. */
+export function sanitizeSvgToDataUri(logo) {
+  if (logoProblem(logo) !== null) return null;
+  return `data:image/svg+xml;base64,${Buffer.from(textOf(logo).trim(), "utf8").toString("base64")}`;
 }
 
 /** What a logo file must be, in the words an author reads. */
