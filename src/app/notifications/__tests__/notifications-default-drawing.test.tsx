@@ -100,6 +100,16 @@ it("draws both cards, their glyphs and the envelope", () => {
   }
 });
 
+it("gives the actions of an approval a line of their own when they do not fit beside its text", () => {
+  render(<NotificationsFeed initialWindow={feed} />);
+  for (const title of ["Request", "Publish"]) {
+    const card = screen.getByText(title).closest("li")!;
+    check(card, "flex flex-wrap items-center");
+    // The text keeps a readable width, and all the space that is left when both fit.
+    check(screen.getByText(title).parentElement!.parentElement, "min-w-0 grow basis-48");
+  }
+});
+
 it("uses the shared small decision buttons", () => {
   render(<NotificationsFeed initialWindow={feed} />);
   const base = "h-7 px-3 text-sm font-medium rounded-2xl";

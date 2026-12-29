@@ -820,7 +820,7 @@ function ApprovalCard({
     ? repairAttemptsText(approval.repairStuck.attempts)
     : "";
   return (
-    <li data-conformance-id="approval-row" className={CARD_SHELL}>
+    <li data-conformance-id="approval-row" className={cn(CARD_SHELL, "flex-wrap")}>
       {/* Href-less approvals OPT OUT of the whole card — inline decide only
           (§II species exemption). */}
       {approval.href ? (
@@ -843,8 +843,9 @@ function ApprovalCard({
       {/* No z-10 here: unlike the trailing decide slot, this block has no
           independently-clickable content of its own, so it must stay BELOW
           the stretched overlay (never occlude the href species' whole-card
-          click). */}
-      <div className="min-w-0 flex-1">
+          click). Its basis is the width it needs to stay readable: when the
+          trailing slot does not fit beside it, that slot takes the next line. */}
+      <div className="min-w-0 grow basis-48">
         <div className="flex flex-wrap items-center gap-2">
           <span data-slot="feed-title" className="font-sans text-sm font-medium text-foreground">
             {approval.title}
