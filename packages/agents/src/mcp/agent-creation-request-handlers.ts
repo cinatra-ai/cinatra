@@ -1750,7 +1750,7 @@ export async function handleAgentCreationRequestWithdraw(req: PrimitiveReq): Pro
     id: cur.id,
     orgId,
     authorId: userId,
-    expectedSnapshotHash: cur.snapshotHash,
+    expectedUpdatedAt: cur.updatedAt,
     audit: {
       organizationId: orgId,
       actorPrincipalId: userId,

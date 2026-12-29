@@ -1182,27 +1182,31 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
     }
   }, 120_000);
 
-  it("a proposal that was rejected, edited and filed again is not closed by a withdrawal of the version read before", async () => {
+  it.each([
+    ["the same content", {}],
+    ["another text", { skillMd: "Another text." }],
+  ])("a proposal that was rejected and filed again with %s is not closed by a withdrawal of the filing read before", async (_what, edit) => {
     const store = await import("@/lib/agent-creation-requests-store");
     const proposal = await propose(`uat6427-${randomUUID().slice(0, 8)}`, "0.1.0");
-    const { proposalSnapshot } = store.readAgentCreationRequestById(proposal.id, ORG_ID)!;
+    const read = store.readAgentCreationRequestById(proposal.id, ORG_ID)!;
     store.decideAgentCreationRequestCas({
       id: proposal.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "reject", expectedSnapshotHash: proposal.snapshotHash,
     });
     const again = store.editRejectedRequest({
-      id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, newSnapshot: { ...proposalSnapshot, skillMd: "Another text." },
+      id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, newSnapshot: { ...read.proposalSnapshot, ...edit },
     });
-    expect(again.snapshotHash).not.toBe(proposal.snapshotHash);
+    expect(again.status).toBe("proposed");
+    expect(again.snapshotHash === proposal.snapshotHash).toBe(Object.keys(edit).length === 0);
 
-    const withdraw = (expectedSnapshotHash: string) =>
+    const withdraw = (expectedUpdatedAt: string) =>
       store.withdrawAgentCreationRequestCas({
-        id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, expectedSnapshotHash,
+        id: proposal.id, orgId: ORG_ID, authorId: AUTHOR_ID, expectedUpdatedAt,
         audit: { resourceType: "agent_creation_request", resourceId: proposal.id, operation: "withdraw", metadata: { packageName: proposal.packageName } },
       });
-    expect(withdraw(proposal.snapshotHash)).toBeNull();
+    expect(withdraw(read.updatedAt)).toBeNull();
     expect(await stored(proposal.id)).toMatchObject({ status: "proposed" });
     expect(await records(proposal)).toEqual([]);
-    expect(withdraw(again.snapshotHash)?.status).toBe("withdrawn");
+    expect(withdraw(again.updatedAt)?.status).toBe("withdrawn");
   }, 120_000);
 
   it("the migration lets a table made before it take `withdrawn`, twice without harm, and its way back keeps the row", async () => {

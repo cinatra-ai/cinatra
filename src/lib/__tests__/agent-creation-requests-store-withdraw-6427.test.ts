@@ -88,7 +88,7 @@ describe("withdrawAgentCreationRequestCas", () => {
       { rows: [dbRow({ status: "withdrawn", decided_at: "2026-12-22T12:00:00.000Z" })], rowCount: 1 },
     ];
     expect(withdrawAgentCreationRequestCas, "the store exports it").toBeTypeOf("function");
-    const row = withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-author", expectedSnapshotHash: "hash-read", audit: AUDIT });
+    const row = withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-author", expectedUpdatedAt: "2026-12-22T11:00:00.000Z", audit: AUDIT });
 
     expect(row?.status).toBe("withdrawn");
     expect(row?.decidedBy).toBeNull();
@@ -102,7 +102,7 @@ describe("withdrawAgentCreationRequestCas", () => {
       /^WITH withdrawn AS \( UPDATE "cinatra_test"\."agent_creation_request" SET status = 'withdrawn', decided_by = NULL, /,
     );
     expect(filled).toContain(
-      "WHERE id = <req-1> AND org_id = <org-1> AND author_id = <user-author> AND status = 'proposed' AND snapshot_hash = <hash-read> RETURNING id )",
+      "WHERE id = <req-1> AND org_id = <org-1> AND author_id = <user-author> AND status = 'proposed' AND date_trunc('milliseconds', updated_at) = <2026-12-22T11:00:00.000Z>::timestamptz RETURNING id )",
     );
     const insert = /INSERT INTO "cinatra_test"\."audit_events" \(([^)]*)\) SELECT (.*) WHERE EXISTS \(SELECT 1 FROM withdrawn\)$/.exec(
       text.replace(/\s+/g, " "),
@@ -128,14 +128,14 @@ describe("withdrawAgentCreationRequestCas", () => {
     });
   });
 
-  it("another member's call, a row that already left proposed, or another snapshot does not land", () => {
+  it("another member's call, a row that already left proposed, or one that was filed again does not land", () => {
     cannedResults = [{ rows: [], rowCount: 0 }];
     expect(withdrawAgentCreationRequestCas, "the store exports it").toBeTypeOf("function");
     expect(
-      withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-other", expectedSnapshotHash: "hash-read", audit: AUDIT }),
+      withdrawAgentCreationRequestCas({ id: "req-1", orgId: "org-1", authorId: "user-other", expectedUpdatedAt: "2026-12-22T11:00:00.000Z", audit: AUDIT }),
     ).toBeNull();
     expect(capturedQueries).toHaveLength(1);
-    expect(capturedQueries[0]!.values.slice(-4)).toEqual(["req-1", "org-1", "user-other", "hash-read"]);
+    expect(capturedQueries[0]!.values.slice(-4)).toEqual(["req-1", "org-1", "user-other", "2026-12-22T11:00:00.000Z"]);
   });
 });
 

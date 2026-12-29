@@ -29,9 +29,9 @@ const storeMock = vi.hoisted(() => {
           .filter((r) => !q.authorId || r.authorId === q.authorId)
           .slice(0, q.limit ?? 200),
     ),
-    withdrawAgentCreationRequestCas: vi.fn((q: { id: string; orgId: string; authorId: string; expectedSnapshotHash: string }) => {
+    withdrawAgentCreationRequestCas: vi.fn((q: { id: string; orgId: string; authorId: string; expectedUpdatedAt: string }) => {
       const r = h.rows.find((x) => x.id === q.id && x.orgId === q.orgId);
-      if (!r || r.authorId !== q.authorId || r.status !== "proposed" || r.snapshotHash !== q.expectedSnapshotHash) return null;
+      if (!r || r.authorId !== q.authorId || r.status !== "proposed" || r.updatedAt !== q.expectedUpdatedAt) return null;
       r.status = "withdrawn";
       return r;
     }),
@@ -218,6 +218,7 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
       reviewReport: { ok: true, findings: [], blockers: [] },
       publishResult: null,
       createdAt: "2020-01-01T00:00:00.000Z",
+      updatedAt: "2020-01-01T00:00:00.000Z",
       ...fields,
     });
     reviewMock.handleAgentCreationReview.mockImplementation(async () => ({ blockers: [], warnings: [], suggestions: [], findings: [] }));
@@ -261,6 +262,8 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
 
     const filed = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, otherMember))) as Answer;
     expect(filed.code).toBeUndefined();
+    expect(filed.structuredContent?.request?.id).toBe("req-new");
+    expect(storeMock.createAgentCreationRequest).toHaveBeenCalledTimes(1);
   });
 
   it("a withdrawn proposal cannot be approved, and nothing is installed or recorded for it", async () => {
@@ -319,16 +322,16 @@ describe("cinatra#6427 — an author withdraws an open agent proposal", () => {
     expect(out.error).toMatch(/approved/);
   });
 
-  it("the withdrawal is of the version that was read: one filed again meanwhile stays open, and the answer says so", async () => {
-    h.rows = [row({ id: "req-a", snapshotHash: "hash-read" })];
+  it("the withdrawal is of the filing that was read: the same content filed again meanwhile stays open, and the answer says so", async () => {
+    h.rows = [row({ id: "req-a" })];
     const land = storeMock.withdrawAgentCreationRequestCas.getMockImplementation()!;
     storeMock.withdrawAgentCreationRequestCas.mockImplementationOnce((q) => {
-      // Rejected, edited and filed again between the read and the write.
-      h.rows[0]!.snapshotHash = "hash-filed-again";
+      // Rejected and filed again, unchanged, between the read and the write.
+      h.rows[0]!.updatedAt = "2020-01-02T00:00:00.000Z";
       return land(q);
     });
     const out = (await handleAgentCreationRequestWithdraw(call("agent_creation_request_withdraw", { id: "req-a" }, author))) as Answer;
-    expect(storeMock.withdrawAgentCreationRequestCas).toHaveBeenCalledWith(expect.objectContaining({ expectedSnapshotHash: "hash-read" }));
+    expect(storeMock.withdrawAgentCreationRequestCas).toHaveBeenCalledWith(expect.objectContaining({ expectedUpdatedAt: "2020-01-01T00:00:00.000Z" }));
     expect(h.rows[0]!.status).toBe("proposed");
     expect(out.code).toBe("proposal_changed");
     expect(out.error).toMatch(/changed/);
