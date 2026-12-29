@@ -723,7 +723,8 @@ export async function buildLlmMcpServerToolForAgentRun(
  * First-party extensions ship a toolbox module recorded in the generated
  * manifest loader map (resolved by slug, no package named here); extensions
  * WITHOUT a first-party builder resolve through the `external_mcp_servers`
- * registry by slug (id → label fallback; its use is decided for the person and
+ * registry by slug (id → label fallback; only a server registered for the whole
+ * installation, as in every list for a model; its use is decided for the person and
  * the organization of the call, and without them it is refused) — unless the
  * caller opted out of registry injection (`skipRegistryFallback`).
  *
@@ -751,7 +752,7 @@ async function buildToolboxToolsForSlug(
       );
     }
     if (skipRegistryFallback) return [];
-    const registryTool = await buildSingleExternalMcpTool(slug, connectionCall);
+    const registryTool = await buildSingleExternalMcpTool(slug, connectionCall, true);
     if (registryTool) return [{ tool: registryTool, origin: "byo" }];
     console.warn(
       `[mcp-access] external-MCP toolbox extension "${slug}" has no first-party builder and no external_mcp_servers row this call may use — injecting nothing for it`,

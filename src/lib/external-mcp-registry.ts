@@ -1121,7 +1121,7 @@ export async function buildRegisteredExternalMcpServerTools(call?: ConnectionCal
   try {
     const askedBy = call ?? (await callOfActorFrame());
     const tools = await Promise.all(
-      listEnabledGlobalExternalMcpServers().map((row) => buildToolOfServer(row.id, askedBy, true)),
+      listEnabledGlobalExternalMcpServers().map((row) => buildSingleExternalMcpTool(row.id, askedBy, true)),
     );
     return tools.filter((tool) => tool !== null);
   } catch (err) {
@@ -1145,8 +1145,10 @@ async function callOfActorFrame(): Promise<ConnectionCall> {
 }
 
 /**
- * Build a single LlmMcpServerTool for the registered server that an agent
- * names by its id or its label: exact id match, then exact label match.
+ * Build a single LlmMcpServerTool for the registered server that is named by its
+ * id or its label: exact id match, then exact label match. An agent may name any
+ * server. For a list that is offered to a model (`forAll`), only one that is
+ * registered for the whole installation counts, also when its use is decided.
  *
  * Its use is decided for the call (cinatra#7169, `decideExternalMcpServerUse`):
  * for the `call` that is given, otherwise for the person and the organization of
@@ -1157,21 +1159,13 @@ async function callOfActorFrame(): Promise<ConnectionCall> {
  * cannot be read, or when it cannot be offered to a provider: the agent then works
  * without this one server.
  */
-export function buildSingleExternalMcpTool(
+export async function buildSingleExternalMcpTool(
   idOrLabel: string,
   call?: ConnectionCall,
-): Promise<LlmMcpServerTool | null> {
-  return buildToolOfServer(idOrLabel, call, false);
-}
-
-/** `forAll`: only when the server is still registered for the whole installation. */
-async function buildToolOfServer(
-  idOrLabel: string,
-  call: ConnectionCall | undefined,
-  forAll: boolean,
+  forAll = false,
 ): Promise<LlmMcpServerTool | null> {
   try {
-    const allRows = listExternalMcpServers();
+    const allRows = forAll ? listEnabledGlobalExternalMcpServers() : listExternalMcpServers();
     const byId = allRows.find((r) => r.id === idOrLabel);
     const named = byId ?? allRows.find((r) => r.label === idOrLabel);
     if (!named) return null;

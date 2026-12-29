@@ -3,6 +3,7 @@
  * of the servers that the caller may use (cinatra#7169).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 
 const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => ({
@@ -11,6 +12,7 @@ const authSessionMock = vi.hoisted(() => ({
   })),
   isPlatformAdmin: vi.fn(() => false),
   requireAuthSession: vi.fn(),
+  resolveOrgRoleForUser: vi.fn(async (): Promise<string | undefined> => "member"),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -105,5 +107,33 @@ describe("agent_compile reads the outside tools for its caller", () => {
     });
     expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ ...call, authSource: "mcp" }]]);
     expect(compileWorkflow.mock.calls[0]?.[1]).toContain("outside_tool");
+  });
+
+  it("goes on without an organization when the one of the session is refused", async () => {
+    // red-first-expect: to deeply equal
+    authSessionMock.resolveOrgRoleForUser.mockResolvedValueOnce(undefined);
+    await agentCompile({
+      primitiveName: "agent_compile", input: { sourceNl: "Say hello." }, mode: "deterministic",
+      actor: { actorType: "human", source: "mcp", userId: "person-1" },
+    });
+    expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ userId: "person-1", organizationId: null, authSource: "mcp" }]]);
+    expect(compileWorkflow).toHaveBeenCalledOnce();
+  });
+
+  const own = { userId: "person-1", orgId: "org-1" };
+  const run = { ...own, delegation: "agent_run", runId: "run-1", platformRole: "member" };
+  it.each<[string, Partial<McpRequestContext>, string, string | null]>([
+    ["the person whose own call it is", { ...own, userIsCaller: true }, "model", "person-1"],
+    ["the person who delegated the run", { ...own, userIsCaller: true, runId: "run-1", delegatedActor: run as never }, "model", "person-1"],
+    ["nobody when the id of the call is another one's than the caller's", { ...own, userIsCaller: false }, "model", null],
+    ["nobody for an agent of another system", { ...own, a2aActorContext: { userId: "person-1" } as never }, "a2a", null],
+  ])("over the transport for %s", async (_whom, frame, actorType, userId) => {
+    // red-first-expect: to deeply equal
+    await mcpRequestContextStorage.run(frame as McpRequestContext, () => agentCompile({
+      primitiveName: "agent_compile", input: { sourceNl: "Say hello." }, mode: "agentic",
+      actor: { actorType, source: "agent", ...own },
+    }));
+    expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ userId, organizationId: "org-1", authSource: "mcp" }]]);
+    expect(compileWorkflow).toHaveBeenCalledOnce();
   });
 });

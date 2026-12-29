@@ -395,6 +395,20 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await nameServer(server.id)).toMatchObject(directly(server, key));
   });
 
+  it("a list takes the server registered for the whole installation, also beside a person's own one of the same name", async () => {
+    const label = `shared-name-${randomUUID()}`;
+    const own = await register(true, "organization", { allowedCatalogTools: null, scope: "user", userId: OWNER, label });
+    onTestFinished(() => deleteExternalMcpServer(own.server.id));
+    signIn(OWNER);
+    const listed = (name: string) => inFrame(() => buildSingleExternalMcpTool(name, undefined, true));
+    expect(await listed(label)).toBeNull();
+    expect(await listed(own.server.id)).toBeNull();
+    expect(await nameServer(label)).toMatchObject(directly(own.server, own.key));
+    const forAll = await register(true, "organization", { allowedCatalogTools: null, label });
+    onTestFinished(() => deleteExternalMcpServer(forAll.server.id));
+    expect(await listed(label)).toMatchObject(directly(forAll.server, forAll.key));
+  });
+
   it("a server whose saved key cannot be read is left out", async () => {
     const { server, connectionId, key } = await register(true, "organization", { allowedCatalogTools: null });
     onTestFinished(() => deleteExternalMcpServer(server.id));
