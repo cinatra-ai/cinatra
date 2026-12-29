@@ -25,7 +25,10 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
 }));
 
+/** One run of a handler. Two runs of the same handler are two calls. */
 type Call = { packageName: string; scope: unknown; handled?: boolean };
+/** One write or delete in the store of the connector rows, by the call that made it, or by no handler. */
+type Change = { change: string; by?: Call };
 /** One request of a save and what it left. Nothing is carried from one attempt to the next. */
 type Attempt = {
   status: number;
@@ -33,8 +36,8 @@ type Attempt = {
   calls: Call[];
   /** What the request did, in order: "write <row>", "delete <row>", "evict <site>". */
   log: string[];
-  /** Each write or delete of the key's own row, by the handler that made it, or "no handler". */
-  writers: string[];
+  /** Every change of a row, whichever connector's row it is. */
+  changes: Change[];
   /** What the site's cached probe says after the request; `STALE` stood there before it. */
   verdict: string;
   /** The connection service's records of the key, and the key's own row. */
@@ -55,6 +58,8 @@ const packs: Array<{ name: string; sha: string }> = pinnedPacks(root);
 const missing = pinnedExtensionsNotOnDisk(root, packs.map((pack) => pack.name));
 const incomplete = missing.length > 0;
 const connectionId = "saved-connection";
+/** The row in which the connection service keeps its records. It is the only row written without a handler. */
+const SERVICE_ROW = "nango_connections";
 const siteUrl = "https://site.example";
 /** The verdict from before the save, and the one that a new probe of the site gives. */
 const STALE = "auth_error";
@@ -156,17 +161,18 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       stored(rows.get(String(id))) ?? (fallback && typeof fallback === "object"
         ? { ...stored(fallback), loggingEnabled: false } : fallback));
     let log: string[] = [];
-    const inHandler = new AsyncLocalStorage<string>();
-    let writers: Array<{ id: string; by: string }> = [];
-    const wrote = (id: unknown) => writers.push({ id: String(id), by: inHandler.getStore() ?? "no handler" });
+    let changes: Change[] = [];
+    const inCall = new AsyncLocalStorage<Call>();
+    const changed = (change: string) => {
+      log.push(change);
+      changes.push({ change, by: inCall.getStore() });
+    };
     vi.spyOn(host, "write").mockImplementation((id, row) => {
-      log.push(`write ${String(id)}`);
-      wrote(id);
+      changed(`write ${String(id)}`);
       return rows.set(String(id), stored(row));
     });
     vi.spyOn(host, "delete").mockImplementation((id) => {
-      log.push(`delete ${String(id)}`);
-      wrote(id);
+      changed(`delete ${String(id)}`);
       return rows.delete(String(id));
     });
     const [sites] = resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.wordpressMcp).filter((p) => p.packageName === "@cinatra-ai/host");
@@ -185,7 +191,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       vi.spyOn(handler, "materialize").mockImplementation(async (input) => {
         const call: Call = { packageName, scope: input.scope };
         calls.push(call);
-        const answer = await inHandler.run(packageName, () => materialize(input));
+        const answer = await inCall.run(call, () => materialize(input));
         call.handled = answer?.handled;
         return answer;
       });
@@ -206,6 +212,10 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         for (const offered of ["BASIC", "OAUTH2"]) {
           kind = offered;
           rows.clear();
+          // Every other connector with a handler has a saved row of its own, which this save is to leave alone.
+          for (const [other, { list }] of Object.entries(SHARED_BINDING)) {
+            if (other !== key) rows.set(other, { [list]: [{ id: "other-connection" }] });
+          }
           calls = [];
           log = [];
           // The site refused the last credential, and the real cache keeps that verdict. From here on it accepts.
@@ -214,7 +224,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
           expect(await probe()).toBe(STALE);
           siteStatus = 200;
           expect(await probe()).toBe(STALE);
-          writers = [];
+          changes = [];
           const request = new Request("https://app.example/api/nango/connections/save", {
             method: "POST",
             body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
@@ -226,7 +236,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
             body: result.body as Attempt["body"],
             calls,
             log: [...log],
-            writers: writers.filter(({ id }) => id === key).map(({ by }) => by),
+            changes: [...changes],
             verdict: await probe(),
             records: system.listSavedNangoConnections(key),
             row: stored(rows.get(key)),
@@ -306,19 +316,25 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     }
   });
 
-  it("writes the key's row only on the successful request of a shared save, from its one handler, and binds the connection there", () => {
+  it("changes no connector's row but the key's own, only on the successful request of a shared save, from the one call that takes it, and binds the connection there", () => {
     expect(shared().map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
     for (const { save, attempt, name } of each(accepted())) {
-      const rowLog = attempt.log.filter((entry) => entry === `write ${save.key}` || entry === `delete ${save.key}`);
+      const outside = attempt.changes.filter(({ by }) => !by).map(({ change }) => change);
+      expect.soft(outside.filter((change) => change !== `write ${SERVICE_ROW}`), name).toEqual([]);
+      const inCalls = attempt.changes.filter(({ by }) => by);
       const target = SHARED_BINDING[save.key];
       if (save.scope !== "app" || !succeeded(attempt) || !target) {
-        expect.soft(rowLog, name).toEqual([]);
+        expect.soft(inCalls, name).toEqual([]);
         continue;
       }
-      expect.soft(rowLog, name).toContain(`write ${save.key}`);
-      // A handler that writes the row and then says it did not take the save is a second writer too.
-      const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
-      expect.soft([...new Set(attempt.writers)], name).toEqual(took);
+      expect.soft(inCalls.map(({ change }) => change), name).toContain(`write ${save.key}`);
+      const others = inCalls.filter(({ change }) => change !== `write ${save.key}` && change !== `delete ${save.key}`);
+      expect.soft(others, name).toEqual([]);
+      // A call that writes the row and then says it did not take the save is a second writer,
+      // also when it is another run of the same handler.
+      const took = attempt.calls.filter((call) => call.handled === true);
+      expect.soft(took, name).toHaveLength(1);
+      expect.soft(inCalls.filter(({ by }) => by !== took[0]), name).toEqual([]);
       expect.soft((attempt.row as Record<string, unknown> | undefined)?.[target.list], name).toEqual(
         expect.arrayContaining([expect.objectContaining(target.binding(save.providerConfigKey))]),
       );
