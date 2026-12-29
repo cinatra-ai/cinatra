@@ -23,9 +23,10 @@ const held = (runId: string, lease: string, over: Record<string, unknown> = {}) 
 const nobody = [none, none, { rows: [{ turn_id: null, run_id: null }], rowCount: 1 }];
 const inserted = [none, { rows: [{ id: "x" }], rowCount: 1 }, none];
 
-const claim = () => {
+const claim = (signal?: AbortSignal) => {
   expect(claimAnswer, "the claim exists").toBeTypeOf("function");
   return claimAnswer({
+    signal,
     threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null, orgId: null, assistantUserId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", slot: "conversation",
   });
 };
@@ -106,15 +107,67 @@ describe("the claim of an answer", () => {
     runPostgresQueriesAsync.mockImplementation(async ({ queries }: { queries: unknown[] }) =>
       queries.length === 1 ? [{ rows: [{ lease, alive: false }], rowCount: 1 }] : held("r-old", lease as string, { same_message }));
     const asked = claim();
-    expect(await after(29_000, asked)).toBe("waits");
+    expect(await after(28_900, asked)).toBe("waits");
     expect(await after(1_500, asked)).toMatchObject(result);
   });
 
   it("comes to an end when it finds neither a place nor the answer that has it", async () => {
     runPostgresQueriesAsync.mockResolvedValue(nobody);
     const asked = claim().catch((err: Error) => err.message);
-    expect(await after(29_000, asked as never)).toBe("waits");
+    expect(await after(28_900, asked as never)).toBe("waits");
     expect(await after(1_500, asked as never)).toMatch(/no end/);
+  });
+
+  describe("when the database takes a question and does not reply", () => {
+    /** The answers that the database has. */
+    const stored = new Set<string>();
+    type Statements = { queries: Array<{ text: string; values: unknown[] }> };
+    /** Its reply comes after `ms`, and only then it has written an answer that found its place. */
+    const replies = (ms: number, result: unknown[]) => async ({ queries }: Statements) => {
+      if (queries[0]!.text.startsWith("DELETE")) return void (queries[0]!.values[0] as string[]).forEach((id) => stored.delete(id));
+      await new Promise((resolve) => { setTimeout(resolve, ms); });
+      if (result === inserted) stored.add(queries[1]!.values[0] as string);
+      return result;
+    };
+    const same = { same_message: true };
+    beforeEach(() => stored.clear());
+
+    it.each<[string, () => void]>([
+      ["from the first look on", () => { runPostgresQueriesAsync.mockImplementation(replies(75_000, inserted)); }],
+      ["to a later look", () => {
+        runPostgresQueriesAsync
+          .mockImplementationOnce(replies(9_000, held("r-1", "10:00:20"))).mockImplementationOnce(replies(9_000, nobody))
+          .mockImplementation(replies(75_000, inserted));
+      }],
+      ["to its first word as a reader", () => {
+        runPostgresQueriesAsync.mockImplementationOnce(replies(9_000, held("r-1", "10:00:20", same))).mockReturnValue(new Promise(() => {}));
+      }],
+    ])("fails after thirty seconds, and leaves no answer behind that nobody runs: %s", async (_when, database) => {
+      database();
+      const asked = claim().then(() => "a result", (err: Error) => err.message);
+      expect(await after(29_900, asked as never)).toBe("waits");
+      expect(await after(200, asked as never)).toMatch(/did not reply/);
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect([...stored]).toEqual([]);
+    });
+
+    it("leaves no answer behind either when its page goes away meanwhile", async () => {
+      const page = new AbortController();
+      runPostgresQueriesAsync.mockImplementation(replies(5_000, inserted));
+      const asked = claim(page.signal);
+      await vi.advanceTimersByTimeAsync(1_000);
+      page.abort();
+      // The answer that this look wrote is run.
+      expect(await after(4_100, asked)).toEqual({ kind: "started", runId: expect.any(String), turnId: [...stored][0] });
+      // A look that wrote nothing ends the claim.
+      runPostgresQueriesAsync.mockImplementation(replies(5_000, held("r-1", "10:00:20")));
+      const later = new AbortController();
+      const refused = claim(later.signal).catch((err: Error) => err.name);
+      await vi.advanceTimersByTimeAsync(1_000);
+      later.abort();
+      expect(await after(4_300, refused as never)).toBe("AbortError");
+      expect(stored.size).toBe(1);
+    });
   });
 
   it("hands on a failure of the database", async () => {

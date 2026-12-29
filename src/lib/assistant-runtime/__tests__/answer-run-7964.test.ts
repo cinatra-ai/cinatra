@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn(), hasEnded: vi.fn(), readAgain: vi.fn(), stopReading: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
-vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
+  ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
+}));
 vi.mock("@cinatra-ai/a2a", () => log);
 // The fake clock of the tests does not reach the promise timers of node.
 vi.mock("node:timers/promises", () => {

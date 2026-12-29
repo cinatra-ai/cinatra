@@ -3,7 +3,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ claimAnswer: vi.fn(), checkAnswer: vi.fn(), endAnswer: vi.fn() }));
-vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store }));
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
+  ANSWER_RENEW_MS: 3_000, CONVERSATION_SLOT: "conversation", ...store,
+}));
 vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(async () => "1-0"), expireRunStream: vi.fn(async () => {}) }));
 
 vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({

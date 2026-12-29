@@ -36,6 +36,7 @@ import {
   hasEnded,
   readAgain,
   stopReading,
+  within,
 } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
@@ -57,22 +58,6 @@ const CLOSE_MS = 20_000;
 const CLOSE_TRY_MS = 6_000;
 /** The pause after a try without a reply. */
 const CLOSE_AGAIN_MS = 1_000;
-
-/** What `work` gives, or an error after `ms`: a database or a log can take a question and
- *  never reply. */
-async function within<Result>(ms: number, work: Promise<Result>, who: string): Promise<Result> {
-  const late = new AbortController();
-  try {
-    return await Promise.race([
-      work,
-      delay(ms, undefined, { ref: false, signal: late.signal }).then(() => {
-        throw new Error(`${who} did not reply`);
-      }),
-    ]);
-  } finally {
-    late.abort();
-  }
-}
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
  *  `beforeTool` is asked before a tool starts (see `keepAnswer`). */

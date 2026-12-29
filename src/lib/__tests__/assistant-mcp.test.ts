@@ -85,7 +85,8 @@ vi.mock("node:timers/promises", () => {
   return { setTimeout: wait, default: { setTimeout: wait } };
 });
 // cinatra#7964: the claim and the end of the answer.
-vi.mock("@/lib/assistant-answer-store", () => ({
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
   ANSWER_RENEW_MS: 3_000,
   CONVERSATION_SLOT: "conversation",
   claimAnswer: mocks.claimAnswer,

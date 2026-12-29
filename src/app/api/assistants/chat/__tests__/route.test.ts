@@ -95,7 +95,8 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
 // cinatra#7964: the run of an answer claims its place and writes its end here.
-vi.mock("@/lib/assistant-answer-store", () => ({
+vi.mock("@/lib/assistant-answer-store", async (importOriginal) => ({
+  within: (await importOriginal<typeof import("@/lib/assistant-answer-store")>()).within,
   ANSWER_RENEW_MS: 3_000,
   CONVERSATION_SLOT: "conversation",
   claimAnswer: (...a: unknown[]) => claimAnswer(...a),

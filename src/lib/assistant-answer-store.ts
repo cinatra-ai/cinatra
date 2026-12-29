@@ -58,6 +58,8 @@ const READER_MS = 10_000;
 /** How long a claim waits at most. An answer whose server says nothing has lost its place
  *  before that. */
 const CLAIM_MS = 30_000;
+/** Its last look at the database has at least this time for its reply. */
+const LAST_LOOK_MS = 1_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -87,6 +89,22 @@ const isChecked = (thread: string, checked: string, askedBy: string) => `id = ${
       @> jsonb_strip_nulls(${checked}::jsonb)
   AND (owner_user_id = ${askedBy} OR (owner_user_id, team_id)
       IS NOT DISTINCT FROM (${checked}::jsonb->>'ownerUserId', ${checked}::jsonb->>'teamId'))`;
+
+/** What `work` gives, or an error after `ms`: a database or a log can take a question and
+ *  never reply. */
+export async function within<Result>(ms: number, work: Promise<Result>, who: string): Promise<Result> {
+  const late = new AbortController();
+  try {
+    return await Promise.race([
+      work,
+      delay(ms, undefined, { ref: false, signal: late.signal }).then(() => {
+        throw new Error(`${who} did not reply`);
+      }),
+    ]);
+  } finally {
+    late.abort();
+  }
+}
 
 export type AnswerRequest = {
   threadId: string;
@@ -236,12 +254,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
  * The same message asked again waits for a sign of life in the same way, and counts as a
  * reader from its first look on. So the answer cannot lose its place meanwhile.
  *
- * It ends after {@link CLAIM_MS} whatever the other row says. When the database gives no
- * reply, it can have written the answer all the same, and nobody runs that one. So the claim
- * takes it back: the message is asked again at once, and its question stands there once.
+ * It ends after {@link CLAIM_MS}, whatever the other row says and also when the database
+ * says nothing. Without a reply the database can have written the answer all the same, or
+ * can still do it, and nobody runs that one. So the claim takes it back as soon as its
+ * statements are over: the message can be asked again, and its question stands there once.
  */
 export async function claimAnswer(
-  /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
+  /** `signal` ends the wait (it throws) when nobody waits for the claim any more. It does
+   *  not cut off a look: an answer that this one started has to be run. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
@@ -249,23 +269,27 @@ export async function claimAnswer(
   const run = (statements: typeof queries) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: statements });
   const from = performance.now();
+  /** The rest of the time, for the next question. */
+  const rest = () => CLAIM_MS - (performance.now() - from);
   let alive = false;
   let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
     // No transaction: see buildAnswerClaim.
-    const found = read(await run(queries).catch((error: unknown) => {
-      void run([undo]).catch(() => {}); // Else it ends with its lease.
+    const look = run(queries);
+    const found = read(await within(rest(), look, "the database").catch((error: unknown) => {
+      // After the look, not before: a late one still writes. Else the answer ends with its lease.
+      void look.catch(() => {}).then(() => run([undo])).catch(() => {});
       throw error;
     }));
     if (found?.kind === "started" || found?.kind === "gone") return found;
-    if (performance.now() - from >= CLAIM_MS) {
+    if (rest() < LAST_LOOK_MS + RETRY_MS) {
       if (!found) throw new Error("The claim of an answer came to no end.");
       const { runId, turnId } = found;
       return found.sameMessage ? { kind: "joined", runId, turnId, reader } : { kind: "taken", runId };
     }
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
-      const running = await readAgain(found.runId, reader);
+      const running = await within(rest(), readAgain(found.runId, reader), "the database");
       if (running === null) continue; // It ended since: look again at once.
       seen = { runId: found.runId, lease: running.lease };
     } else if (found) {
