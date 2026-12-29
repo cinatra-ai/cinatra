@@ -153,7 +153,7 @@ const title = extract("title", { title: '.text | split("\\n")[0]' });
 const lines = extract("lines", { lines: '[.text | split("\\n")[] | {text: .}]' });
 /** A second item with a review, an approved address and a read of its own. */
 const second = [node("InputMessageNode", "review2", { message: "?", metadata: review.metadata }), node("PluginTemplateNode", "wrap2", { template: STEP.template }), extract("check2", { artifactId: REVIEWED }), call("read2", "artifact_content_read")];
-const SECOND = ADDRESS.map((edge) => edge.replace(/\b(review|wrap|check|read)\./g, (_all, id) => `${id}2.`));
+const SECOND = ["start.secondTargets > review2.targets", ...ADDRESS.map((edge) => edge.replace(/\b(review|wrap|check|read)\./g, (_all, id) => `${id}2.`).replace("start.", "start.second_"))];
 /** A row of `length` templates, each of which takes the one before it in two inputs. */
 const chain = (length) => Array.from({ length }, (_none, n) => node("PluginTemplateNode", `t${n}`, { template: "{{ a }} {{ b }}" }));
 const chained = (length) => Array.from({ length }, (_none, n) => ["a", "b"].map((input) => `${n ? `t${n - 1}.output` : "read.text"} > t${n}.${input}`)).flat();
