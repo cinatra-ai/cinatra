@@ -14,6 +14,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, expect, it, describe, vi } from "vitest";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
 const queued = vi.hoisted(() => [] as string[]);
 vi.mock("next/headers", () => ({
@@ -33,7 +34,19 @@ const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 if (process.env.CINATRA_LIFECYCLE_MOMENT_REALDB === "1" && !HAS_DB && process.env.X2928_ALLOW_SKIP !== "1") {
   throw new Error("test:lifecycle-moment needs SUPABASE_DB_URL");
 }
-const SCHEMA = (process.env.SUPABASE_SCHEMA ?? "cinatra_x2928").replaceAll('"', '""');
+/**
+ * The throwaway schema of this tier (vitest/integration/2928.config.ts), and the only one this
+ * file drops: the name stands here and never comes from the environment.
+ */
+const SCHEMA = "cinatra_x2928";
+/** The product code writes to the schema of the environment. Any other one may hold real data. */
+function refuseAnyOtherSchema(bound: string | undefined): void {
+  if (bound === SCHEMA) return;
+  throw new Error(
+    `This test drops the schema it works in. It runs only with SUPABASE_SCHEMA=${SCHEMA} (pnpm test:lifecycle-moment), not with ${bound ?? "none set"}.`,
+  );
+}
+if (HAS_DB) refuseAnyOtherSchema(process.env.SUPABASE_SCHEMA);
 const RUNS = `"${SCHEMA}"."agent_runs"`;
 const ORG = "org-tool-route-7660";
 const PERSON = "person-tool-route-7660";
@@ -147,6 +160,10 @@ const removePeople = async () => {
   await db.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 };
 
+it.each([undefined, "", "cinatra", "cinatra_x2928_other"])("refuses to run with the schema %j", (bound) => {
+  expect(() => refuseAnyOtherSchema(bound)).toThrow("It runs only with SUPABASE_SCHEMA=cinatra_x2928");
+});
+
 describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)", () => {
   beforeAll(async () => {
     await new Promise<void>((ready) => runtime.listen(0, "127.0.0.1", ready));
@@ -154,7 +171,7 @@ describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)"
     db = new Client({ connectionString: DB_URL });
     await db.connect();
     await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
-    for (const statement of buildCreateStoreSchemaQueries(SCHEMA)) await db.query(statement.text);
+    await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA));
     await removePeople();
     await db.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [ORG]);
     await db.query(

@@ -133,6 +133,7 @@ const START_PLACES: Record<string, StartPlace> = {
 };
 
 describe("the run-producer inventory", () => {
+  // red-first-pin: says for every producer where the start place comes from, or names it as open
   it("says for every producer where the start place comes from, or names it as open", () => {
     expect(Object.keys(START_PLACES).sort()).toEqual(RUN_PRODUCERS.map((p) => p.key).sort());
     for (const [key, place] of Object.entries(START_PLACES)) {
