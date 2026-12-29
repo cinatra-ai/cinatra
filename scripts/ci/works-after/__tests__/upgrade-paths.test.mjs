@@ -236,12 +236,12 @@ test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any muta
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "12.0", "--backup-dir", dir],
     { UPGRADE_MARIADB_ROOT_PASSWORD: "x", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(mdb, 3, /matrix refuses wordpress-mariadb: 11\.4 -> 12\.0/, "mariadb 11.4->12.0 must refuse");
+  assertRefused(mdb, 3, /"reason": "explicitly-unsupported"[\s\S]*matrix refuses wordpress-mariadb: 11\.4 -> 12\.0/, "mariadb 11.4->12.0 must refuse");
   const rds = runBash(
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "8", "--to", "7", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(rds, 3, /matrix refuses platform-redis: 8 -> 7/, "redis 8->7 downgrade must refuse");
+  assertRefused(rds, 3, /"reason": "explicitly-unsupported"[\s\S]*matrix refuses platform-redis: 8 -> 7/, "redis 8->7 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -319,7 +319,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "18", "--to", "17", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(down, 3, /matrix refuses platform-postgres: 18 -> 17/, "postgres 18->17 downgrade must refuse");
+  assertRefused(down, 3, /"reason": "unsupported"[\s\S]*matrix refuses platform-postgres: 18 -> 17/, "postgres 18->17 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -563,7 +563,7 @@ test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "2026.05", "--to", "5.26", "--backup-dir", dir],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(down, 3, /matrix refuses neo4j: 2026\.05 -> 5\.26/, "neo4j 2026.05->5.26 downgrade must refuse");
+  assertRefused(down, 3, /"reason": "unsupported"[\s\S]*matrix refuses neo4j: 2026\.05 -> 5\.26/, "neo4j 2026.05->5.26 downgrade must refuse");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 

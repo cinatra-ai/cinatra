@@ -99,9 +99,10 @@ fail() { echo "${_WA_RED}ERROR: $*${_WA_RST}" >&2; dump_diag; exit 1; }
 # service, a matrix skew, a missing volume or a full disk, and 5 and 4 are also
 # the exits for any real failure before and after the commit. So each refusal
 # below is held to the text of its own reason too.
-expect_reason() {
-  # expect_reason <file> <text> <case>
-  grep -qF -- "$2" "$1" || { cat "$1" >&2; fail "$3 ended for another reason than '$2' (output above)."; }
+expect_refusal() {
+  # expect_refusal <exit-code> <wanted-code> <output-file> <text> <case>
+  [ "$1" -eq "$2" ] || { cat "$3" >&2; fail "$5 exited $1, expected $2 (output above)."; }
+  grep -qF -- "$4" "$3" || { cat "$3" >&2; fail "$5 ended for another reason than '$4' (output above)."; }
 }
 
 ledger_field() {
@@ -176,11 +177,9 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 # ── 0. fail-closed negatives (no containers) ─────────────────────────────────
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
 rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" 2>&1 || rc=$?
-[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."
-expect_reason "${WORK}/downgrade.out" '"reason": "explicitly-unsupported"' "platform-redis 8 -> 7 (downgrade)"
+expect_refusal "$rc" 3 "${WORK}/downgrade.out" '"reason": "explicitly-unsupported"' "platform-redis 8 -> 7 (downgrade)"
 rc=0; node "$RESOLVE" platform-redis 8 9 >"${WORK}/unlisted.out" 2>&1 || rc=$?
-[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."
-expect_reason "${WORK}/unlisted.out" '"reason": "unsupported"' "platform-redis 8 -> 9 (unlisted)"
+expect_refusal "$rc" 3 "${WORK}/unlisted.out" '"reason": "unsupported"' "platform-redis 8 -> 9 (unlisted)"
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
 
@@ -191,8 +190,8 @@ rc=0
 UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
   --service platform-redis --volume "does-not-exist-${RUN_ID}" \
   --from 8 --to 9 --backup-dir "$BACKUPS" >/dev/null 2>"${WORK}/path-unlisted.err" || rc=$?
-[ "$rc" -eq 3 ] || fail "unlisted hop through the path exited ${rc}, expected fail-closed 3."
-expect_reason "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 9" "the unlisted hop through the path"
+expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 9" "the unlisted hop through the path"
+expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" '"reason": "unsupported"' "the unlisted hop through the path"
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
@@ -211,8 +210,7 @@ node "$LEDGER_MJS" begin --file "${WORK}/pending.json" --service "$SERVICE" \
   --image "redis:${REDIS_TO_TAG}" --volume-name "$VOL1" \
   --volume-created-at "$(docker volume inspect -f '{{.CreatedAt}}' "$VOL1")" >/dev/null
 rc=0; run_path "$VOL1" "${WORK}/pending.json" 2>"${WORK}/begin.err" || rc=$?
-[ "$rc" -eq 3 ] || fail "a begin refusal surfaced as exit ${rc}, expected fail-closed 3 (never a fake rollback)."
-expect_reason "${WORK}/begin.err" "a pending migration journal already exists" "the begin refusal"
+expect_refusal "$rc" 3 "${WORK}/begin.err" "a pending migration journal already exists" "the begin refusal"
 [ "$(ledger_field "${WORK}/pending.json" 'l.pending && l.pending.service')" = "platform-redis" ] \
   || fail "the pre-existing pending journal must remain exactly as found after a begin refusal."
 
@@ -220,8 +218,7 @@ expect_reason "${WORK}/begin.err" "a pending migration journal already exists" "
 wa_info "failure injection: UPGRADE_INJECT_FAILURE=post-verify must roll back"
 PRE_DIGEST="$(wa_volume_digest "$VOL1")"
 rc=0; run_path "$VOL1" "$LEDGER1" UPGRADE_INJECT_FAILURE=post-verify 2>"${WORK}/post-verify.err" || rc=$?
-[ "$rc" -eq 5 ] || fail "injected post-verify failure exited ${rc}, expected pre-commit abort 5."
-expect_reason "${WORK}/post-verify.err" "INJECTED FAILURE at 'post-verify'" "the pre-commit abort"
+expect_refusal "$rc" 5 "${WORK}/post-verify.err" "INJECTED FAILURE at 'post-verify'" "the pre-commit abort"
 POST_DIGEST="$(wa_volume_digest "$VOL1")"
 [ "$PRE_DIGEST" = "$POST_DIGEST" ] \
   || fail "the source volume's COLD content digest changed across the injected failure (${PRE_DIGEST} -> ${POST_DIGEST}) — the original was touched pre-commit."
@@ -247,8 +244,7 @@ wa_info "upgrade verified: data + AOF survived onto ${REDIS_TO_TAG}; ledger comm
 wa_info "interrupted: UPGRADE_INJECT_FAILURE=cutover-verify must retain the pending journal"
 seed_fixture "$VOL2" "$LEDGER2"
 rc=0; run_path "$VOL2" "$LEDGER2" UPGRADE_INJECT_FAILURE=cutover-verify 2>"${WORK}/cutover-verify.err" || rc=$?
-[ "$rc" -eq 4 ] || fail "injected cutover-verify failure exited ${rc}, expected post-commit interruption 4."
-expect_reason "${WORK}/cutover-verify.err" "INJECTED FAILURE at 'cutover-verify'" "the post-commit interruption"
+expect_refusal "$rc" 4 "${WORK}/cutover-verify.err" "INJECTED FAILURE at 'cutover-verify'" "the post-commit interruption"
 [ "$(ledger_field "$LEDGER2" 'l.pending && l.pending.service')" = "platform-redis" ] \
   || fail "an interrupted migration must RETAIN its pending ledger journal (fail-closed evidence)."
 [ "$(ledger_field "$LEDGER2" 'l.pending.target.image')" = "redis:${REDIS_TO_TAG}" ] \
