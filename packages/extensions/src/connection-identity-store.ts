@@ -151,19 +151,6 @@ export async function listNangoConnectionsByConnector(
 }
 
 /**
- * Is any live identity row registered under this key, in whichever organization?
- * Says nothing about who may use it.
- */
-export async function hasLiveConnectionIdentity(connectorKey: string): Promise<boolean> {
-  const pool = await getPool();
-  const result = await pool.query(
-    `SELECT 1 FROM ${TABLE} WHERE connector_key = $1 AND deleted_at IS NULL LIMIT 1`,
-    [connectorKey],
-  );
-  return result.rows.length > 0;
-}
-
-/**
  * Live identity rows feeding the `/connectors` SCOPE FILTER (cinatra#953 W3):
  * the rows whose grants may narrow the actor's card set — the actor's active
  * org's rows plus the actor's OWN rows. FAIL-CLOSED for null-org rows

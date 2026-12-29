@@ -2,14 +2,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 const metadata = new Map<string, string>();
 const keys = new Map<string, () => Promise<string | null>>();
-const connected = new Set<string>();
+/** The stored list of saved connections, by connection key. */
+let stored: unknown;
 let packageName: string | null = "package";
 let records = [["first"]];
 vi.mock("@cinatra-ai/sdk-extensions/llm-provider-contract", () => ({
   buildKnownDefaultCapableProviders: () => ["first", "second", "other"],
-}));
-vi.mock("@/lib/database-metadata", () => ({
-  readRawMetadataStringInternal: (name: string) => metadata.get(name) ?? null,
 }));
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: (id: string) => keys.has(id) ? { getConfiguredAPIKey: keys.get(id) } : null,
@@ -19,8 +17,10 @@ vi.mock("@/lib/static-bundle-lifecycle", () => ({
   readInstalledConnector: async () => records,
   declaredConnectionKeys: (keys: string[]) => keys,
 }));
-vi.mock("@/lib/connection-credential-resolver", () => ({
-  hasConnection: async (id: string) => connected.has(id),
+// The stored list is read by core's own reader, from the settings row that the test holds.
+vi.mock("@/lib/database-metadata", () => ({
+  readRawMetadataStringInternal: (name: string) => metadata.get(name) ?? null,
+  readConnectorConfigurationForPreflight: async (name: string) => name === "nango_connections" ? { connections: stored } : undefined,
 }));
 
 // red-first-expect: Cannot find module '/src/lib/knowledge-graph-indexer-key'
@@ -34,7 +34,7 @@ const committed = "connector_config:llm_default_provider";
 afterEach(() => {
   keys.clear();
   metadata.clear();
-  connected.clear();
+  stored = undefined;
   packageName = "package";
   records = [["first"]];
   vi.useRealTimers();
@@ -56,7 +56,7 @@ it("uses the first available key and distinguishes missing connections from unre
   await expect(readIndexerKey()).rejects.toThrow(failed);
   keys.set("first", async () => null);
   expect((await readIndexerKey()).state).toBe("absent");
-  connected.add("first");
+  stored = { first: [{ connectionId: "one" }] };
   await expect(readIndexerKey()).rejects.toThrow(failed);
   keys.set("first", async () => { throw Error(key); });
   await expect(readIndexerKey()).rejects.toThrow(failed);
@@ -64,7 +64,8 @@ it("uses the first available key and distinguishes missing connections from unre
   await expect(readIndexerKey()).rejects.toThrow(failed);
   keys.set("first", async () => null);
   await expect(readIndexerKey()).rejects.toThrow(failed);
-  connected.delete("first");
+  // The saved record is gone, as after a disconnect. A registration that is left does not count.
+  stored = { first: [] };
   expect((await readIndexerKey()).provider).toBe("second");
   keys.set("first", async () => key);
   expect((await readIndexerKey()).provider).toBe("first");
@@ -89,7 +90,18 @@ it("asks for the connection under every key the connector declares", async () =>
   keys.set("second", async () => key);
   records = [["first", "also first"]];
   expect((await readIndexerKey()).provider).toBe("second");
-  connected.add("also first");
+  stored = { first: [], "also first": [{ connectionId: "one" }] };
+  await expect(readIndexerKey()).rejects.toThrow(failed);
+});
+
+it.each([
+  ["the list", "damaged"], ["the list", []], ["the list", null],
+  ["the records of a key", { first: "damaged" }], ["the records of a key", { first: null }], ["the records of a key", { first: {} }],
+])("ends the search when %s cannot be read: %j", async (_, value) => {
+  keys.set("first", async () => null);
+  keys.set("second", async () => key);
+  expect((await readIndexerKey()).provider).toBe("second");
+  stored = value;
   await expect(readIndexerKey()).rejects.toThrow(failed);
 });
 

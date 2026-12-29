@@ -20,17 +20,20 @@ async function answered<T>(answer: Promise<T>): Promise<T> {
   }
 }
 
-// A connector can answer null for a key it could not read. The connection tells the
-// difference: a disconnect removes it. Throws when the connection keys are not known.
+// A connector can answer null for a key it could not read. The saved record of the connection
+// tells the difference: a disconnect removes it, and a registration without one is no connection.
+// Throws when the connection keys are not known or the records cannot be read.
 async function isConnected(provider: string): Promise<boolean> {
   const packageName = getLlmProviderSurfacePackageName(provider);
   if (!packageName) throw new Error();
   const { declaredConnectionKeys, readInstalledConnector } = await import("@/lib/static-bundle-lifecycle");
   const declared = (await readInstalledConnector(packageName)).map(declaredConnectionKeys);
   if (!declared.length || declared.some((keys) => !keys.length)) throw new Error();
-  const { hasConnection } = await import("@/lib/connection-credential-resolver");
-  for (const key of declared.flat()) if (await hasConnection(key)) return true;
-  return false;
+  const { readStoredConnectionRecords } = await import("@/lib/connection-use-gate");
+  const stored = (await readStoredConnectionRecords()) ?? {};
+  const records = declared.flat().map((key) => (Object.hasOwn(stored, key) ? stored[key] : []));
+  if (!records.every(Array.isArray)) throw new Error();
+  return records.some((list) => list.length > 0);
 }
 
 // The cause stays out: an error of a connector or of the database can repeat what it read.
