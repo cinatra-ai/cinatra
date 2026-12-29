@@ -4,7 +4,15 @@ import type { McpRequestContext, McpRuntimeToolServer } from "@cinatra-ai/mcp-se
 // `projects_get` asks for the grant that the project page asks for. Reads are in
 // memory, both decisions are the real ones. The project is cy's, in studio.
 const world = vi.hoisted(() => ({ grants: vi.fn(), teams: vi.fn(), project: null as object | null }));
-vi.mock("@/lib/auth-session", async (original) => ({ ...(await original<object>()), getAuthSession: async () => null }));
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...(await original<object>()),
+  getAuthSession: async () => null,
+  // A personal call takes its role and its teams from this reader, a run its teams from the one below.
+  resolveActorGrantsForUserInOrg: async (user: string, org: string) => ({
+    teamIds: ((await world.teams(user, org)) as { id: string }[]).map((team) => team.id),
+    orgRole: user === "eve" ? "org_admin" : "member",
+  }),
+}));
 vi.mock("@/lib/projects-store-dao", async (original) => ({ ...(await original<object>()), readProjectById: async () => world.project }));
 vi.mock("@/lib/project-co-owners-store", async (original) => ({ ...(await original<object>()), readProjectCoOwners: async () => [] }));
 vi.mock("@/lib/authz/role-grant-store", async (original) => ({ ...(await original<object>()), resolveEffectiveRoleNamesForUser: async () => [] }));
@@ -52,7 +60,7 @@ describe.each(callers)("%s", (_name, userId, frame) => {
     world.grants.mockResolvedValue([{ projectId: "project", effectiveRole: "read", accessSource: "user" }]);
     expect(await read(userId, frame)).toBe("project");
     expect(world.teams).toHaveBeenCalledWith(userId, "studio");
-    expect(world.grants).toHaveBeenLastCalledWith(userId, "studio", { teamIds: ["art"] });
+    expect(world.grants).toHaveBeenLastCalledWith(userId, "studio", expect.objectContaining({ teamIds: ["art"] }));
   });
 
   it.each(["private", "discoverable"])("does not find a %s project without a grant on it", async (visibility) => {
@@ -91,6 +99,9 @@ describe.each(calls)("%s whose grants cannot be read", (_call, frame) => {
 it("a run reads the project that its limit names, and no other", async () => {
   const limit = (id: string): Ceiling => [...studio, { tier: "project", id }];
   expect(await read("bea", run("bea", limit("project")))).toBe("project");
+  // With a grant on both, only the limit can refuse.
+  world.grants.mockResolvedValue(["project", "another"].map((projectId) => ({ projectId, effectiveRole: "read", accessSource: "user" })));
+  expect(await read("bea", run("bea", studio))).toBe("project");
   await expect(read("bea", run("bea", limit("another")))).rejects.toMatchObject(hidden);
 });
 
