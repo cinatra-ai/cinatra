@@ -120,7 +120,77 @@ export type PendingToolCallOwner = {
   packageName: string;
   version: string;
   name: string;
+  /** The install id and digest of the verified install whose code the handler
+   * is, as the host's loader reads them from the install row: the same after a
+   * restart. Absent for a tool of the host and for a load with no verified
+   * install. */
+  installId?: string;
+  digest?: string;
+  /** The registry entry the handler was read from. Never stored; see
+   * `registrationMarkOf`. */
+  registration?: object;
 };
+
+/** The owner a held call is parked, confirmed and released with, read from the
+ * planned dispatch target of its registration (cinatra#6324). The one builder:
+ * a copy of single fields would lose the loaded identity. */
+export function pendingToolCallOwner(
+  target: {
+    kind: string;
+    packageName: string;
+    version: string;
+    name?: string;
+    loadedIdentity?: unknown;
+    registration?: unknown;
+  },
+  toolName: string,
+): PendingToolCallOwner {
+  const { installId, digest } = (target.loadedIdentity ?? {}) as { installId?: unknown; digest?: unknown };
+  const registration = target.registration;
+  return {
+    kind: target.kind,
+    packageName: target.packageName,
+    version: target.version,
+    name: target.name ?? toolName,
+    ...(typeof installId === "string" && typeof digest === "string" ? { installId, digest } : {}),
+    ...(typeof registration === "object" && registration !== null ? { registration } : {}),
+  };
+}
+
+// A load with no verified install (a development load) has no identity that
+// says the same thing after a restart. The row of its held chat call keeps the mark of the registry entry it was held
+// against: drawn once per entry object, in this process only. After a restart,
+// or for a replaced handler, the mark differs and the call is refused. Held on
+// the global object: the park and the confirmation can run in different copies
+// of this module.
+const REGISTRATION_MARKS_KEY = Symbol.for("@cinatra-ai/host:tool-registration-marks/v1");
+const registrationMarks: WeakMap<object, string> = ((
+  globalThis as unknown as { [REGISTRATION_MARKS_KEY]?: WeakMap<object, string> }
+)[REGISTRATION_MARKS_KEY] ??= new WeakMap<object, string>());
+
+// A tool of the host has no identity that follows its code: the version it is
+// planned against does not change with a release. Its held chat call keeps the
+// mark of this process, so a later process refuses it. On the global object for
+// the same reason as above.
+const HOST_TOOL_MARK_KEY = Symbol.for("@cinatra-ai/host:core-tool-process-mark/v1");
+const hostToolMark: string = ((
+  globalThis as unknown as { [HOST_TOOL_MARK_KEY]?: string }
+)[HOST_TOOL_MARK_KEY] ??= randomUUID());
+
+/** The mark a plain tool call binds to: of this process for a tool of the host,
+ * of the registry entry for a load with no verified install; null for a verified
+ * install, whose identity is stored as it is. */
+export function registrationMarkOf(owner: PendingToolCallOwner): string | null {
+  if (owner.kind === "host") return hostToolMark;
+  const { registration, installId } = owner;
+  if (!registration || installId !== undefined) return null;
+  let mark = registrationMarks.get(registration);
+  if (mark === undefined) {
+    mark = randomUUID();
+    registrationMarks.set(registration, mark);
+  }
+  return mark;
+}
 
 export type ConnectorInstanceConfirmationPolicyMode = "default" | "disabled";
 
@@ -163,6 +233,8 @@ export type ConnectorInstancePendingCallRecord = {
   updatedAt: string;
   /** Which run, AI step, visit of that step and attempt a held run call belongs to; absent on every other row. */
   run?: RunCallVisit;
+  /** `registrationMarkOf` the owner a chat tool call was held against. */
+  registrationMark?: string | null;
 };
 
 /** Where a held call of an agent run belongs (cinatra#6468): one visit of one AI
@@ -306,7 +378,14 @@ export function computeOutwardToolFingerprint(input: { name: string; declaredOut
  * owner or another version of it at resume refuses `target_changed`. */
 export function computeOutwardTargetFingerprint(owner: PendingToolCallOwner): string {
   const canonical = JSON.stringify(
-    canonicalize({ kind: owner.kind, packageName: owner.packageName, version: owner.version, name: owner.name }),
+    canonicalize({
+      kind: owner.kind,
+      packageName: owner.packageName,
+      version: owner.version,
+      name: owner.name,
+      // Another install, or other bytes under the same version, is another target.
+      ...(owner.installId !== undefined ? { installId: owner.installId, digest: owner.digest } : {}),
+    }),
   );
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -461,11 +540,13 @@ const PENDING_CALL_COLUMNS = `id, connector_key, instance_id, server_id, tool_na
       derived_class, surface, user_id, org_id, primitive_name, intent, causation,
       context, status, failure_code, result_summary, decided_by, decided_at,
       consumed_at, executing_deadline, executed_at, expires_at, created_at, updated_at,
-      call_kind, run_id, run_step_id, run_step_call_id, run_attempt_id, run_generation`;
+      call_kind, run_id, run_step_id, run_step_call_id, run_attempt_id, run_generation,
+      registration_mark`;
 
 type PendingCallRow = {
   id: string;
   call_kind?: string | null;
+  registration_mark?: string | null;
   connector_key: string;
   instance_id: string;
   server_id: string;
@@ -536,6 +617,7 @@ function rowToPendingCallRecord(row: PendingCallRow): ConnectorInstancePendingCa
     // Only the exact `tool` reads as a tool call; anything else is the connector
     // call every row was before cinatra#6324.
     callKind: row.call_kind === "tool" ? "tool" : "connector_instance",
+    registrationMark: row.registration_mark ?? null,
     connectorKey: row.connector_key,
     instanceId: row.instance_id,
     serverId: row.server_id,
@@ -783,6 +865,7 @@ export async function parkPendingToolCall(
       intent: input.intent ?? null,
       causation: input.causation ?? null,
       contextText: input.context ? JSON.stringify(input.context) : null,
+      registrationMark: registrationMarkOf(input.owner),
     },
     deps,
   );
@@ -810,6 +893,7 @@ type PreparedParkRow = {
   intent: string | null;
   causation: string | null;
   contextText: string | null;
+  registrationMark?: string | null;
 };
 
 /** The park transaction shared by both kinds of chat call (see `parkPendingCall`).
@@ -839,6 +923,17 @@ async function parkPreparedRow(
   ] as const;
 
   const result = await transaction(async (tx) => {
+    // cinatra#6324: a tool call's replacement below reaches the rows of every
+    // owner and version of this call, which the cap key does not cover. Parks of
+    // one call are serialized by what they share. Only a tool park takes this
+    // lock, and always before the cap key, so no two parks wait for each other.
+    if (input.callKind === "tool") {
+      await tx(
+        `SELECT pg_advisory_xact_lock(hashtextextended('tool-call:' || $1 || ':' || $2 || ':' || $3 || ':' || $4 || ':' || $5, 0))`,
+        [input.orgId, input.userId, input.surface, input.toolName, argsHash],
+      );
+    }
+
     // (1) Serialize the whole park section per (org, user, connector, instance,
     // tool) — the cap key. hashtextextended over the concatenated key.
     await tx(
@@ -858,6 +953,24 @@ async function parkPreparedRow(
       dedupKey,
     );
     await auditFlips(audit, flipped);
+
+    // cinatra#6324: a pending tool call made against another registration (a
+    // restart, a reinstall, a replaced handler, another version or owner of the
+    // tool) could only be refused at its confirm, so it is not a duplicate of
+    // this one and gives way to it.
+    if (input.callKind === "tool") {
+      const replaced = await tx<FlippedRow>(
+        `UPDATE ${pendingCallTable}
+          SET status = 'expired', args = NULL, updated_at = now()
+        WHERE org_id = $1 AND user_id = $5 AND surface = $6 AND tool_name = $7 AND args_hash = $8
+          AND call_kind = 'tool' AND run_id IS NULL AND status = 'pending'
+          AND (connector_key, instance_id, server_id, tool_fingerprint, target_fingerprint, registration_mark)
+            IS DISTINCT FROM ($2::text, $3::text, $4::text, $9::text, $10::text, $11::text)
+        RETURNING id, connector_key, instance_id, status, failure_code`,
+        [...dedupKey, toolFingerprint, targetFingerprint, input.registrationMark ?? null],
+      );
+      await auditFlips(audit, replaced);
+    }
 
     // (3) EXACT-DUP COLLAPSE FIRST: a live duplicate returns its
     // id and BYPASSES the cap — a retry at cap must collapse, never refuse.
@@ -896,12 +1009,12 @@ async function parkPreparedRow(
          id, connector_key, instance_id, server_id, tool_name,
          args, args_hash, args_bytes, args_preview, tool_fingerprint, target_fingerprint,
          derived_class, surface, user_id, org_id, primitive_name, intent, causation,
-         context, status, expires_at, created_at, updated_at, call_kind
+         context, status, expires_at, created_at, updated_at, call_kind, registration_mark
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6::jsonb, $7, $8, $9, $10, $11,
          $12, $13, $14, $15, $16, $17, $18,
-         $19::jsonb, 'pending', now() + make_interval(secs => $20), now(), now(), $21
+         $19::jsonb, 'pending', now() + make_interval(secs => $20), now(), now(), $21, $22
        )
        ON CONFLICT (org_id, connector_key, instance_id, server_id, user_id, surface, tool_name, args_hash)
          WHERE status = 'pending'
@@ -929,6 +1042,7 @@ async function parkPreparedRow(
         input.contextText,
         EXPIRY_SECONDS,
         input.callKind,
+        input.registrationMark ?? null,
       ],
     );
     if (inserted[0]) {
@@ -1426,12 +1540,23 @@ export async function setConfirmationPolicy(
 // A chat call of a tool whose registration declares an outward effect is held
 // in the pending-call record until the person confirms it. On the confirmation
 // the resume executor runs the PARKED arguments itself, inside
-// `runWithOutwardHoldRelease`. The hold asks `takeOutwardHoldRelease` before it
-// parks a call: the answer is the released pending-call id for exactly the
-// released tool with exactly the released arguments, the first time only, and
-// null for every other call — another tool, changed arguments, a second call,
-// or any call outside the executor's scope. A null answer parks the call again,
-// so a change of arguments needs a new confirmation.
+// `runWithOutwardHoldRelease`. The boundary asks `takeOutwardHoldRelease`
+// before it decides a call of the released tool.
+//
+// The release is BOUND TO A REGISTRATION: the owner and outward declaration the
+// call was parked against (the park's fingerprints) and the registration
+// generation the executor read when it checked them. The executor's identity
+// check and the run are two reads of the host's primitive map, so an activation
+// between them could otherwise run a replacement registration (another owner,
+// another declaration, or none) under the old confirmation. The boundary passes
+// the registration the call is ABOUT TO RUN (read from the same map entry as the
+// handler); a mismatch refuses the call and uses the release up.
+//
+// Exactly the released tool with exactly the released arguments on the bound
+// registration is let through, the first time only. Another tool, or the same
+// tool with changed arguments, is not this release's call: it is decided (and,
+// when outward in a chat request, parked) as any other call, so a change of
+// arguments needs a new confirmation.
 //
 // The release lives in its own async scope, never on the MCP request frame, so
 // no caller-built frame can carry one. Kept in this store module (already
@@ -1442,36 +1567,106 @@ type ReleaseState = {
   readonly pendingCallId: string;
   readonly toolName: string;
   readonly argsHash: string;
+  readonly toolFingerprint: string;
+  readonly targetFingerprint: string;
+  /** The registration generation the executor read; null when its reading named none. */
+  readonly generation: number | null;
+  /** The caller's release object, marked when the boundary refused its call. */
+  readonly source: object;
   used: boolean;
 };
 
 const releaseStorage = new AsyncLocalStorage<ReleaseState>();
+const refusedReleases = new WeakSet<object>();
+
+/** True once the boundary refused the released call because its registration
+ * changed (`registration_changed`), for the release object given to
+ * `runWithOutwardHoldRelease`. */
+export function wasOutwardHoldReleaseRefused(release: object): boolean {
+  return refusedReleases.has(release);
+}
+
+/** Mark the release in scope as refused: its call was stopped after the release
+ * was taken, before anything ran. */
+export function markOutwardHoldReleaseRefused(): void {
+  const state = releaseStorage.getStore();
+  if (state) refusedReleases.add(state.source);
+}
 
 /** Run `fn` with the release of one confirmed pending call in scope. */
 export function runWithOutwardHoldRelease<T>(
-  release: { pendingCallId: string; toolName: string; args: Record<string, unknown> },
+  release: {
+    pendingCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    /** The park's fingerprints (`computeOutwardToolFingerprint` / `computeOutwardTargetFingerprint`). */
+    toolFingerprint: string;
+    targetFingerprint: string;
+    /** The registration generation the executor's identity check read. */
+    generation?: number | null;
+  },
   fn: () => Promise<T>,
 ): Promise<T> {
   const state: ReleaseState = {
     pendingCallId: release.pendingCallId,
     toolName: release.toolName,
     argsHash: computeArgsDigest(release.args).hash,
+    toolFingerprint: release.toolFingerprint,
+    targetFingerprint: release.targetFingerprint,
+    generation: typeof release.generation === "number" ? release.generation : null,
+    source: release,
     used: false,
   };
   return releaseStorage.run(state, fn);
 }
 
+/** The registration a call of the released tool is about to run. */
+export type OutwardHoldRegistration = {
+  owner: PendingToolCallOwner | null;
+  declaredOutward: unknown;
+  generation?: number | null;
+};
+
+export type OutwardHoldReleaseTake =
+  /** No unused release in scope for this tool, or another call on the bound registration. */
+  | { kind: "none" }
+  /** This is the released call on the bound registration: let it through. */
+  | { kind: "released"; pendingCallId: string }
+  /** The released tool is on another registration: refuse the call (the release is used up). */
+  | { kind: "registration_changed"; pendingCallId: string };
+
 /**
- * Use up the release in scope for this call. Returns the released pending-call
- * id when the call is exactly the released one and the release is unused;
- * otherwise null.
+ * Use up the release in scope for this call. The registration is compared
+ * first: `registration_changed` (and the release is used up) when the released
+ * tool is on another registration, whatever the arguments are, because another
+ * registration may read them differently. On the bound registration,
+ * `released` when the arguments are exactly the released ones; otherwise
+ * `none`.
  */
-export function takeOutwardHoldRelease(toolName: string, args: unknown): string | null {
+export function takeOutwardHoldRelease(
+  toolName: string,
+  args: unknown,
+  registration: OutwardHoldRegistration,
+): OutwardHoldReleaseTake {
   const state = releaseStorage.getStore();
-  if (!state || state.used || state.toolName !== toolName) return null;
+  if (!state || state.used || state.toolName !== toolName) return { kind: "none" };
+  const owner = registration.owner;
+  const declared = registration.declaredOutward;
+  const sameRegistration =
+    owner !== null &&
+    declared !== null &&
+    declared !== undefined &&
+    computeOutwardTargetFingerprint(owner) === state.targetFingerprint &&
+    computeOutwardToolFingerprint({ name: toolName, declaredOutward: declared }) === state.toolFingerprint &&
+    (state.generation === null || registration.generation === state.generation);
+  if (!sameRegistration) {
+    state.used = true;
+    refusedReleases.add(state.source);
+    return { kind: "registration_changed", pendingCallId: state.pendingCallId };
+  }
   const record =
     args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
-  if (!record || computeArgsDigest(record).hash !== state.argsHash) return null;
+  if (!record || computeArgsDigest(record).hash !== state.argsHash) return { kind: "none" };
   state.used = true;
-  return state.pendingCallId;
+  return { kind: "released", pendingCallId: state.pendingCallId };
 }

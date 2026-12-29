@@ -47,6 +47,8 @@ import { InvokerError } from "@/lib/connector-instance-mcp-transport";
 import {
   CONFIRMATION_POLICY_VERSION,
   computeOutwardTargetFingerprint,
+  registrationMarkOf,
+  pendingToolCallOwner,
   computeOutwardToolFingerprint,
   computeTargetFingerprint,
   computeToolFingerprint,
@@ -59,6 +61,7 @@ import {
   type PendingCallStatus,
   type PendingCallStoreDeps,
   runWithOutwardHoldRelease,
+  wasOutwardHoldReleaseRefused,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
@@ -160,7 +163,7 @@ export type PendingCallExecutorDeps = {
     surface: string;
     session: PendingCallDecisionSession;
     actor: ActorContext;
-  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null>;
+  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; generation?: number } | null>;
   invokeTool?: (input: {
     toolName: string;
     args: Record<string, unknown>;
@@ -237,6 +240,104 @@ export function buildResultSummary(result: unknown): { ok: true; resultPreview: 
       ? (result as Record<string, unknown>)
       : { value: result };
   return { ok: true, resultPreview: redactArgsPreview(record, RESULT_PREVIEW_MAX_BYTES) };
+}
+
+/** Byte bound of the refusal text kept in `result_summary` (cinatra#6324). */
+export const REFUSAL_TEXT_MAX_BYTES = 1024;
+/** Failure code of an answer that saved the work and could not publish it. */
+export const SAVED_NOT_PUBLISHED_CODE = "saved_not_published";
+
+/** What `result_summary` keeps of a confirmed tool call that did not succeed. */
+export type RefusalSummary = { ok: false; refusal?: string; resultPreview?: string };
+
+type ToolCallOutcome = {
+  status: "executed" | "failed";
+  failureCode?: string;
+  resultSummary?: { ok: true; resultPreview: string } | RefusalSummary;
+  toctou?: boolean;
+};
+
+const asObject = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/** What the record says of a run that threw: the error's own words reach no model. */
+const THREW_TEXT = "The tool stopped with an error and gave no answer.";
+
+const wordsOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
+
+/** True when an answer's error field reports something: an empty object or list
+ * reports no error. */
+const reportsError = (value: unknown): boolean =>
+  Boolean(value) && (typeof value !== "object" || value instanceof Error || Object.keys(value as object).length > 0);
+
+function boundedRefusal(text: string): string {
+  const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  if (Buffer.byteLength(line, "utf8") <= REFUSAL_TEXT_MAX_BYTES) return line;
+  // The mark of the cut is inside the bound too.
+  const kept = Buffer.from(line, "utf8").subarray(0, REFUSAL_TEXT_MAX_BYTES - Buffer.byteLength("…"));
+  return `${kept.toString("utf8").replace(/\uFFFD$/, "")}…`;
+}
+
+/** The codes every reader of the row takes as a statement of the executor:
+ * `execution_interrupted` says the outcome is unknown, `saved_not_published`
+ * that the work was saved. A tool cannot answer with either. */
+const EXECUTOR_CODES = new Set(["execution_interrupted", SAVED_NOT_PUBLISHED_CODE]);
+
+/** The tool's own refusal code when it is a plain code, else `tool_refused`. */
+function refusalCode(code: unknown): string {
+  return typeof code === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(code) && !EXECUTOR_CODES.has(code)
+    ? code
+    : "tool_refused";
+}
+
+/**
+ * cinatra#6324 — what a confirmed plain tool call's ANSWER means. A tool may
+ * return its refusal instead of throwing it: an answer marked `isError`, or one
+ * that carries `error` or says `ok: false` or `success: false`, did not do what was
+ * confirmed and is recorded as failed, with the code it names. An answer that carries
+ * `buildError` saved the work and did not publish it: failed too, under a code
+ * that says so. Some handlers return a whole tool result as their answer, so
+ * its `structuredContent` is read as well.
+ */
+export function readToolAnswer(answer: unknown, isError = false, words?: string): ToolCallOutcome {
+  const outer = asObject(answer);
+  const inner = asObject(outer?.structuredContent);
+  const resultSummary = buildResultSummary(answer);
+  const refused = (code: string, text: string | null): ToolCallOutcome => ({
+    status: "failed",
+    failureCode: code,
+    resultSummary: {
+      ok: false,
+      ...(text ? { refusal: boundedRefusal(text) } : {}),
+      resultPreview: resultSummary.resultPreview,
+    },
+  });
+  for (const layer of [outer, inner]) {
+    if (!layer || !(reportsError(layer.error) || layer.ok === false || layer.success === false)) continue;
+    const error = asObject(layer.error);
+    return refused(
+      refusalCode(layer.code ?? error?.code),
+      wordsOf(layer.error) ?? wordsOf(error?.message) ?? wordsOf(layer.message) ?? wordsOf(layer.reason) ?? words ?? null,
+    );
+  }
+  if (isError || outer?.isError === true) {
+    const content = Array.isArray(outer?.content) ? (outer.content as unknown[]) : [];
+    const text = content.map((part) => wordsOf(asObject(part)?.text)).find((words) => words !== null);
+    return refused(refusalCode(outer?.code ?? inner?.code), wordsOf(answer) ?? wordsOf(outer?.message) ?? text ?? words ?? null);
+  }
+  for (const layer of [outer, inner]) {
+    if (!layer || !reportsError(layer.buildError)) continue;
+    const error = asObject(layer.buildError);
+    return refused(SAVED_NOT_PUBLISHED_CODE, wordsOf(layer.buildError) ?? wordsOf(error?.error) ?? wordsOf(error?.message));
+  }
+  return { status: "executed", resultSummary };
+}
+
+/** A tool's answer marked `isError`, carried from the default run to its record. */
+class ToolErrorAnswer extends Error {
+  constructor(readonly answer: unknown, readonly words?: string) {
+    super("the tool answered with an error");
+  }
 }
 
 function decidedFromRow(
@@ -469,6 +570,9 @@ async function executeConfirmedCall(
   };
   const primitiveName = row.primitiveName ?? `${row.connectorKey}_site_tool_call`;
 
+  // Once the call is under way, a failure here is one of keeping its outcome:
+  // the record must say that the outcome is unknown, never that nothing ran.
+  let called = false;
   try {
     // §4.2 step 5a — execution-TARGET consent binding: pre-resolve through the
     // SAME resolver the invoke uses, stored serverId passed verbatim; a
@@ -535,6 +639,7 @@ async function executeConfirmedCall(
     // wire), under the executor-owned deadline. On deadline the row
     // terminalizes INDETERMINATE and the still-pending wire promise upgrades
     // it to the real outcome when it settles (store late-upgrade CAS).
+    called = true;
     const invokePromise = d.invoke(
       {
         connectorKey: row.connectorKey,
@@ -612,11 +717,12 @@ async function executeConfirmedCall(
 
     const err = raced.err;
     const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    return await failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
-    // write, resolver crash) terminalizes fail-closed — the wire was never
-    // reached past the CAS except through the guarded race above.
+    // write, resolver crash) terminalizes fail-closed. After the call started,
+    // it is the keeping of its outcome that failed.
+    if (called) return failTerminal("execution_interrupted", false);
     const code = err instanceof InvokerError ? err.code : "error";
     return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
   }
@@ -641,10 +747,10 @@ async function executeConfirmedToolCall(
 ): Promise<PendingCallDecisionResult> {
   const { row, session } = ctx;
   const startedAt = Date.now();
-  const record = (status: "executed" | "failed", extra: { failureCode?: string; resultSummary?: unknown; toctou?: boolean }) =>
-    recordAndAuditOutcome(d, row, session, { status, ...extra, durationMs: Date.now() - startedAt });
+  const record = (outcome: ToolCallOutcome) =>
+    recordAndAuditOutcome(d, row, session, { ...outcome, durationMs: Date.now() - startedAt });
   const failTerminal = async (failureCode: string, toctou: boolean): Promise<PendingCallDecisionResult> => {
-    const recorded = await record("failed", { failureCode, toctou });
+    const recorded = await record({ status: "failed", failureCode, toctou });
     return recorded
       ? decidedFromRow(recorded, false)
       : { outcome: "decided", id: row.id, status: "failed", alreadyDecided: false, failureCode, resultSummary: null };
@@ -665,10 +771,16 @@ async function executeConfirmedToolCall(
   if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
 
+  // As for a connector call: once the tool was called, its outcome is unknown
+  // when keeping it fails.
+  let called = false;
   try {
     const current = await readToolIdentity(frame);
     if (!current) return failTerminal("tool_not_found", true);
-    if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
+    if (
+      computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint ||
+      registrationMarkOf(current.owner) !== (row.registrationMark ?? null)
+    ) {
       return failTerminal("target_changed", true);
     }
     if (
@@ -680,11 +792,33 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
-    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
-    ).then(
-      (result) => ({ ok: true as const, result }),
-      (err: unknown) => ({ ok: false as const, err }),
+    // The release is bound to the registration parked and checked here (the
+    // park's fingerprints and the generation of the map just read): if the
+    // activation changes before the run, the run reads another registration
+    // and the boundary refuses it, so the replacement never runs under this
+    // confirmation.
+    const release = {
+      pendingCallId: row.id,
+      toolName: row.toolName,
+      args,
+      toolFingerprint: row.toolFingerprint,
+      targetFingerprint: row.targetFingerprint,
+      generation: current.generation ?? null,
+    };
+    called = true;
+    const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
+      (answer) => readToolAnswer(answer),
+      (err: unknown): ToolCallOutcome => {
+        if (err instanceof ToolErrorAnswer) return readToolAnswer(err.answer, true, err.words);
+        // The boundary refused the run: the registration changed after the check
+        // above (nothing ran).
+        if (wasOutwardHoldReleaseRefused(release)) return { status: "failed", failureCode: "tool_changed", toctou: true };
+        // Anything else that was thrown may hold internals: it stays in the
+        // server log, and the record says one fixed sentence. The tool may have
+        // acted before it threw, so the outcome is unknown.
+        console.error("[pending-call-executor] the confirmed tool call threw", row.id, err);
+        return { status: "failed", failureCode: "execution_interrupted", resultSummary: { ok: false, refusal: THREW_TEXT } };
+      },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const TIMED_OUT = Symbol("pending-tool-call-execute-timeout");
@@ -700,22 +834,19 @@ async function executeConfirmedToolCall(
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
-          await (outcome.ok
-            ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+          await record(outcome);
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal("error", false);
-    const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
+    const recorded = await record(raced);
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
-    return failTerminal("error", false);
+    return failTerminal(called ? "execution_interrupted" : "error", false);
   }
 }
 
@@ -772,13 +903,22 @@ async function inFrame<T>(input: HeldToolCallFrameInput, fn: () => Promise<T>): 
 async function readPlannedToolIdentity(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string },
-): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null> {
+): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; generation: number } | null> {
   return inFrame(input, async () => {
     const plan = await host.readCallerBoundToolPlan(input.toolName);
     if (!plan) return null;
-    const { kind, packageName, version, name } = plan.dispatchTarget;
-    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward };
+    const owner = pendingToolCallOwner(plan.dispatchTarget, input.toolName);
+    return { owner, declaredOutward: plan.declaredOutward, generation: plan.generation };
   });
+}
+
+/** The object that a tool wrote into its words, else the words. */
+function parsedOrWords(words: string): unknown {
+  try {
+    return JSON.parse(words);
+  } catch {
+    return words;
+  }
 }
 
 /** Run the confirmed call with its parked arguments. */
@@ -786,5 +926,23 @@ async function invokeHeldToolCall(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string; args: Record<string, unknown> },
 ): Promise<unknown> {
-  return inFrame(input, async () => host.callHostPrimitive(input.toolName, input.args, { actor: input.actor }));
+  return inFrame(input, async () => {
+    let isError = false;
+    let answer: unknown;
+    let words: string | undefined;
+    try {
+      answer = await host.callHostPrimitive(input.toolName, input.args, {
+        actor: input.actor,
+        onErrorAnswer: (said) => { isError = true; words = said || undefined; },
+      });
+    } catch (err) {
+      // An answer marked `isError` in words only arrives as a thrown error
+      // with those words (cinatra#7117): it is read as the answer it was.
+      if (!isError || !(err instanceof Error)) throw err;
+      // An answer that says nothing is thrown with a sentence of the host, which is none of the tool's words.
+      answer = words === undefined ? {} : parsedOrWords(words);
+    }
+    if (isError) throw new ToolErrorAnswer(answer, words);
+    return answer;
+  });
 }

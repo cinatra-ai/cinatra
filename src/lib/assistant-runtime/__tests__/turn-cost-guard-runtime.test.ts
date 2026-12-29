@@ -122,14 +122,10 @@ let onAbort: "report-then-resolve" | "break-silently" | "ignore" = "report-then-
 let stepsRun = 0;
 
 const SYSTEM_BODY = "SYSTEM_PROMPT_BODY";
-const CONFIRMATION_POLICY = "\n\nCONFIRMATION_POLICY";
 
 vi.mock("@/lib/register-host-connector-services", () => ({}));
 vi.mock("@/app/api/chat/chat-user-context", () => ({
   buildChatUserContextSections: vi.fn(async () => []),
-}));
-vi.mock("@/app/api/chat/extension-confirmation", () => ({
-  buildExtensionImplementationConfirmationPolicy: () => CONFIRMATION_POLICY,
 }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
   createDeterministicSkillsClient: () => ({
@@ -483,13 +479,14 @@ describe("cinatra#2580 — the request envelope is unchanged", () => {
     const system = capturedStreamInput!.system as string;
     expect(system.startsWith(SYSTEM_BODY)).toBe(true);
     expect(system).toContain("\n\nUser context:\n");
-    // cinatra#2771 lever 2 — the confirmation policy moved from LAST into the
-    // stable head, ahead of the volatile user context. Same fragments, new
-    // order, so the head is reusable across turns.
-    expect(system).toContain(CONFIRMATION_POLICY);
-    expect(system.indexOf(CONFIRMATION_POLICY)).toBeLessThan(
+    // cinatra#2771 lever 2 — the volatile user context follows the stable head
+    // (persona, skills, instance identity), so the head is reusable across turns.
+    expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(
       system.indexOf("\n\nUser context:\n"),
     );
+    // cinatra#6324: no confirm-before-build policy text; the server holds an
+    // outward call instead.
+    expect(system).not.toContain("Extension implementation confirmation policy");
 
     const tools = capturedStreamInput!.tools as Array<Record<string, unknown>>;
     expect(tools).toHaveLength(3);

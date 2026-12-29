@@ -434,7 +434,15 @@ export type CapturedHostPrimitive = {
   planned: PlannedPrimitive;
   /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
   inputSchema?: unknown;
+  /** The registration gave no input schema, and `inputSchema` is the one the host serves in its place (cinatra#6324). */
+  takesNoArguments?: true;
 };
+
+/**
+ * cinatra#6324: marks a replayed config whose registration gave no input schema. The replay serves the host's own
+ * schema in its place; a chat call of such a tool still parks with no arguments. The tool server reads the mark too.
+ */
+const NO_INPUT_SCHEMA = Symbol.for("@cinatra-ai/host:no-input-schema/v1");
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -498,6 +506,7 @@ export function buildReplayedExtensionToolConfig(
     description: registration.description ?? name,
     // Standard Schema (zod) — the MCP SDK validates against `~standard`.
     inputSchema: (registration.inputSchema as z.ZodTypeAny) ?? z.object({}).passthrough(),
+    ...((registration.inputSchema ?? null) === null ? { [NO_INPUT_SCHEMA]: true } : {}),
     delegatedChat: registration.delegatedChat,
     // The registration's outward declaration (cinatra#3745), written only when
     // the registration states one and copied as it stands: the choke point's
@@ -596,7 +605,8 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
+      const takesNoArguments = (config as { [NO_INPUT_SCHEMA]?: true } | null | undefined)?.[NO_INPUT_SCHEMA];
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), ...(takesNoArguments ? { takesNoArguments } : {}) });
       return undefined as never;
     },
     registerResource: () => undefined as never,
