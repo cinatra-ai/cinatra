@@ -116,15 +116,16 @@ function readNames(repoRoot) {
 /** Where one of these names stands in the files of core: as a name in the code or as a whole text in quotes. By `<name> in <file>`, the lines. */
 const placeOf = (name, file) => `${name} in ${file}`;
 const isWritten = (names) => (n) => (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && names.has(n.text);
-function readPlaces(files, names, isLeftOut = () => false) {
+function readPlaces(files, names, leftOutIn = () => () => false) {
   const places = new Map();
   const isPlace = isWritten(names);
   for (const { file, text, parse } of files) {
     // A name can be written with an escape, so a text that has one is read too.
     if (!names.size || (!/\\[ux]/.test(text) && ![...names].some((name) => text.includes(name)))) continue;
     const sf = parse();
+    const isLeftOut = leftOutIn(sf, file);
     const visit = (node) => {
-      if (isPlace(node) && !isLeftOut(node.text, file)) {
+      if (isPlace(node) && !isLeftOut(node)) {
         const key = placeOf(node.text, file);
         places.set(key, [...(places.get(key) ?? []), sf.getLineAndCharacterOfPosition(node.getStart()).line + 1]);
       }
@@ -135,26 +136,130 @@ function readPlaces(files, names, isLeftOut = () => false) {
   return places;
 }
 
+/** The declarations that a name in one file stands for, by the scopes of the language. No other file is looked at. */
+function declarationsIn(sf) {
+  const host = {
+    getSourceFile: (name) => (name === sf.fileName ? sf : undefined), fileExists: (name) => name === sf.fileName, readFile: () => undefined, writeFile: () => {},
+    getDefaultLibFileName: () => "lib.d.ts", getCurrentDirectory: () => "", getCanonicalFileName: (name) => name, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n",
+  };
+  const checker = ts.createProgram([sf.fileName], { noLib: true, noResolve: true, allowJs: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest }, host).getTypeChecker();
+  return (n) => {
+    const listed = ts.isExportSpecifier(n) ? n : ts.isExportSpecifier(n.parent) ? n.parent : undefined;
+    const symbol = listed ? checker.getExportSpecifierLocalTargetSymbol(listed) : ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n);
+    return symbol?.declarations ?? [];
+  };
+}
+
+/** What stands in a type only never runs. */
+const isType = (n) => (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || (ts.isImportDeclaration(n) && Boolean(n.importClause?.isTypeOnly)) || (ts.isExportDeclaration(n) && n.isTypeOnly) || ((ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) && n.isTypeOnly);
+/** The value without brackets, a cast or an assertion around it. */
+const bare = (n) => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n) ? bare(n.expression) : n);
+const isMemberAccess = (n) => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
+const contains = (node, test) => test(node) || Boolean(ts.forEachChild(node, (n) => contains(n, test)));
+/** The names in a declaration: its own, or each one that it takes out of a value. */
+const namesOf = (d) => (ts.isIdentifier(d.name) ? [d] : d.name.elements.filter((e) => ts.isBindingElement(e)).flatMap(namesOf));
+
 /** The names that a file exports and whose code uses one of these functions, in itself or through a helper of the file. */
 function exportedWays(sf, functions) {
-  const isExported = (n) => (ts.getCombinedModifierFlags(n) & (ts.ModifierFlags.Export | ts.ModifierFlags.Default)) === ts.ModifierFlags.Export;
-  const declared = sf.statements
-    .flatMap((s) => (ts.isVariableStatement(s) ? [...s.declarationList.declarations] : ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) ? [s] : []))
-    .filter((d) => d.name && ts.isIdentifier(d.name));
-  const contains = (node, test) => test(node) || Boolean(ts.forEachChild(node, (n) => contains(n, test)));
-  const reached = new Set(declared.filter((d) => contains(d, isWritten(functions))).map((d) => d.name.text));
-  // The name of a member or of a field is no use of the helper.
-  const isMember = (n) => (ts.isPropertyAccessExpression(n.parent) || ts.isPropertyAssignment(n.parent)) && n.parent.name === n;
-  const usesHelper = (n) => ts.isIdentifier(n) && reached.has(n.text) && !isMember(n);
+  const declarationsOf = declarationsIn(sf);
+  const declared = sf.statements.flatMap((s) => (ts.isVariableStatement(s) ? s.declarationList.declarations.flatMap(namesOf) : (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name ? [s] : []));
+  const isUse = isWritten(functions);
+  const reached = new Set();
+  const open = new Set(); // what is being read, so that two that name each other end
+
+  // What is given to a name, or to a member of it, after its declaration.
+  const given = [];
+  const findGiven = (n) => {
+    if (ts.isBinaryExpression(n) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(n.operatorToken.kind)) {
+      let to = bare(n.left);
+      while (isMemberAccess(to)) to = bare(to.expression);
+      if (ts.isIdentifier(to)) given.push({ to: declarationsOf(to), value: n.right });
+    }
+    ts.forEachChild(n, findGiven);
+  };
+  findGiven(sf);
+
+  /** The member of that name in the object that is written in this file; undefined when it cannot be told apart. */
+  const memberOf = (value, name) => {
+    const object = value && writtenValue(value);
+    if (name === undefined || !object || !ts.isObjectLiteralExpression(object) || object.properties.some(ts.isSpreadAssignment) || contains(object, (n) => n.kind === ts.SyntaxKind.ThisKeyword)) return undefined;
+    const found = object.properties.filter((p) => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) && p.name.text === name);
+    return found.length === 1 ? found[0] : undefined;
+  };
+  /** The value that a name or a member has where it is declared; undefined when it gets another one later. */
+  const writtenValue = (node) => {
+    const value = bare(node);
+    if (!ts.isIdentifier(value) && !isMemberAccess(value)) return value;
+    if (open.has(value)) return undefined;
+    open.add(value);
+    const from = ts.isIdentifier(value) ? declarationsOf(value)[0] : memberOf(value.expression, memberName(value));
+    const isPlain = from && !given.some(({ to }) => to.includes(from)) && ((ts.isVariableDeclaration(from) && ts.isIdentifier(from.name)) || ts.isPropertyAssignment(from));
+    const result = isPlain && from.initializer ? writtenValue(from.initializer) : undefined;
+    open.delete(value);
+    return result;
+  };
+  const memberReaches = (member) => {
+    if (open.has(member)) return false;
+    open.add(member);
+    const result = ts.isShorthandPropertyAssignment(member) ? reaches(member.name) : isUse(member.name) || reaches(ts.isPropertyAssignment(member) ? member.initializer : member);
+    open.delete(member);
+    return result;
+  };
+  /** Whether a name that is taken out of a value reaches a use: through its own member when that is written here, or else through the whole value. */
+  const takenReaches = (element) => {
+    if (element.initializer && reaches(element.initializer)) return true;
+    const path = [];
+    let top = element;
+    for (; ts.isBindingElement(top); top = top.parent.parent) path.unshift(top.dotDotDotToken || ts.isArrayBindingPattern(top.parent) ? undefined : (top.propertyName ?? top.name).text);
+    if (path.some((name) => functions.has(name))) return true;
+    if (!ts.isVariableDeclaration(top) || !top.initializer) return false;
+    let member;
+    let value = top.initializer;
+    for (const name of path) {
+      member = memberOf(value, name);
+      if (!member) return reaches(top.initializer);
+      value = ts.isPropertyAssignment(member) ? member.initializer : ts.isShorthandPropertyAssignment(member) ? member.name : undefined;
+    }
+    return memberReaches(member);
+  };
+  function reaches(node) {
+    if (isType(node)) return false;
+    if (isUse(node)) return true;
+    if (ts.isIdentifier(node)) return declarationsOf(node).some((d) => reached.has(d));
+    if (isMemberAccess(node)) {
+      if (functions.has(memberName(node))) return true;
+      const member = memberOf(node.expression, memberName(node));
+      if (member) return memberReaches(member);
+      return reaches(node.expression) || (ts.isElementAccessExpression(node) && reaches(node.argumentExpression));
+    }
+    if (ts.isVariableDeclaration(node) && !ts.isIdentifier(node.name)) return namesOf(node).some(takenReaches);
+    if (ts.isPropertyAssignment(node)) return memberReaches(node);
+    return Boolean(ts.forEachChild(node, reaches));
+  }
+
   for (let before = -1; before !== reached.size; ) {
     before = reached.size;
-    for (const d of declared) if (contains(d, usesHelper)) reached.add(d.name.text);
+    for (const d of declared) if (ts.isBindingElement(d) ? takenReaches(d) : reaches(d)) reached.add(d);
+    for (const { to, value } of given) if (to.some((d) => declared.includes(d)) && reaches(value)) for (const d of to) reached.add(d);
   }
-  const inLists = sf.statements.flatMap((s) => (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause) ? [...s.exportClause.elements] : []));
+
+  const isExported = (n) => (ts.getCombinedModifierFlags(n) & (ts.ModifierFlags.Export | ts.ModifierFlags.Default)) === ts.ModifierFlags.Export;
+  const inLists = sf.statements.flatMap((s) => (ts.isExportDeclaration(s) && !s.isTypeOnly && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause) ? [...s.exportClause.elements] : []));
   return [
-    ...declared.filter((d) => isExported(d) && reached.has(d.name.text)).map((d) => d.name.text),
-    ...inLists.filter((e) => reached.has((e.propertyName ?? e.name).text) && e.name.text !== "default").map((e) => e.name.text),
+    ...declared.filter((d) => isExported(d) && reached.has(d)).map((d) => d.name.text),
+    ...inLists.filter((e) => !e.isTypeOnly && e.name.text !== "default" && declarationsOf(e).some((d) => reached.has(d))).map((e) => e.name.text),
   ];
+}
+
+/** What is no place in a file where a way in is looked for: the name in a type only, and a name that this file declares itself. */
+function notReached(sf) {
+  const declarationsOf = declarationsIn(sf);
+  const isOwn = (d) => ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isPropertyAssignment(d) || ts.isMethodDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name));
+  return (node) => {
+    for (let n = node; n; n = n.parent) if (isType(n)) return true;
+    const at = ts.isIdentifier(node) ? declarationsOf(node) : [];
+    return at.length > 0 && at.every(isOwn);
+  };
 }
 
 /** Where core uses one of these functions, and where it reaches one through a file that uses it. */
@@ -168,7 +273,11 @@ function readUses(repoRoot, functions) {
   for (const { file, parse } of files.filter((f) => [...functions].some((name) => uses.has(placeOf(name, f.file))))) {
     for (const name of exportedWays(parse(), functions)) if (!functions.has(name)) ways.set(name, new Set(ways.get(name)).add(file));
   }
-  return { uses, through: readPlaces(files, new Set(ways.keys()), (name, file) => ways.get(name).has(file)) };
+  const through = readPlaces(files, new Set(ways.keys()), (sf, file) => {
+    const isLeftOut = notReached(sf);
+    return (node) => ways.get(node.text).has(file) || isLeftOut(node);
+  });
+  return { uses, through };
 }
 /** The recorded places of a list, by the same line, each with its number. */
 const recordedPlaces = (list) => new Map(list.flatMap((e) => Object.entries(e.functions).map(([name, n]) => [placeOf(name, e.file), n])));

@@ -61,11 +61,19 @@ page with the form of a server action:
 
 5. In each file with a use, the names of the functions, classes and constants at its top
    level that it exports and whose code holds the use, in itself or through helpers at the
-   top level of the same file. `export` before the declaration and `export { x }`,
-   `export { x as y }` are read. A type, and a function of that file that does not reach
-   the use, is none. Then, in the files of point 4, every place where such a name stands,
-   as a name or as a whole text in quotes; an import counts too. The file that exports the
-   name is left out.
+   top level of the same file. `export` before the declaration (`export const { x } = …`
+   too), `export { x }` and `export { x as y }` are read. A name means what the scopes of
+   the language say, so a parameter with the name of a helper is not the helper. A helper
+   can be a member of an object (`handlers.send()`), be taken out of one
+   (`const { send } = handlers`) or get its value later (`send = …`). When the object is
+   written in the file, only the member that is named counts; an object that is handed on,
+   spread, changed later or that uses `this`, a class, a list and what a call returns count
+   as a whole. What stands in a type only, a type and a type-only export are none.
+
+   Then, in the files of point 4, every place where such a name stands, as a name or as a
+   whole text in quotes; an import counts too. Left out are the file that exports the name,
+   a type-only import and every other type, and a name that the file declares itself as a
+   function, class, constant, parameter, field or type.
 
 `through` lists these places in the same form and under the same rules as `uses`. The
 name is compared, not the file it is imported from.
@@ -141,8 +149,8 @@ for themselves.
 - Which files and pages of core use a function in `stays`.
 - A page that reaches a function in `leaving` over more than one file: a page that draws a
   recorded component, such as the button with the form of a server action.
-- What a file with a use exports as its default, by `export =` or by a pattern
-  (`export const { x } = …`).
+- What a file with a use exports as its default or by `export =`.
+- A helper that gets its value inside another call, such as `Object.assign(handlers, …)`.
 - A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is

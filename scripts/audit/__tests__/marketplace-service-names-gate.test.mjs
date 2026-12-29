@@ -503,6 +503,8 @@ describe("where core uses a function that has to leave", () => {
 describe("where core reaches such a function through a file that uses it", () => {
   const ACTIONS = "src/app/configuration/submissions/actions.ts";
   const PAGE = "src/app/configuration/approvals/page.tsx";
+  const HANDLERS = "const handlers = { send: () => client.approve({}), load: () => 1 };\n";
+  const SEND = "async function send() { await client.approve({}); }\n";
   const ACTION = 'export async function approveAction(data) {\n  await client.approve({ id: data.get("id") });\n}\n';
   const page = (line, from = "approveAction") => `import { ${from} } from "../submissions/actions";\nexport default function Page() {\n  ${line}\n}\n`;
   const FORM = "return <form action={approveAction} />;";
@@ -536,6 +538,26 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["a function that is exported under another name", "async function send() { await client.approve({}); }\nexport { send as approveAction };\n"],
     ["a function that calls a helper of its file", "async function send() { await client.approve({}); }\nexport async function approveAction() { await send(); }\n"],
     ["a function that calls it over two helpers", "export async function approveAction() { await second(); }\nconst second = async () => first();\nconst first = async () => client.approve({});\n"],
+    ["a helper taken out of an object", `${HANDLERS}const { send } = handlers;\nexport function approveAction() { return send(); }\n`],
+    ["a helper taken out of an object under another name", `${HANDLERS}const { send: go } = handlers;\nexport const approveAction = () => go();\n`],
+    ["a helper taken out of an object inside the function", `${HANDLERS}export function approveAction() { const { send } = handlers; return send(); }\n`],
+    ["a helper taken out of an object in an object", "const all = { admin: { send: () => client.approve({}) } };\nconst { admin: { send } } = all;\nexport const approveAction = () => send();\n"],
+    ["a member of an object", `${HANDLERS}export function approveAction() { return handlers.send(); }\n`],
+    ["a member by its name in quotes", `${HANDLERS}export function approveAction() { return handlers["send"](); }\n`],
+    ["the whole object handed on", `${HANDLERS}export const approveAction = () => runAll(handlers);\n`],
+    ["the rest of an object", `${HANDLERS}const { load, ...others } = handlers;\nexport const approveAction = () => others.send();\n`],
+    ["an object with a type of its own", "const handlers: Handlers = { send: () => client.approve({}), load: () => 1 };\nexport const approveAction = () => handlers.send();\n"],
+    ["an object that holds a helper by its name", "const send = () => client.approve({});\nconst handlers = { send } as const;\nexport const approveAction = () => handlers.send();\n"],
+    ["a helper taken out of what a call returns", "const { send } = createHandlers(() => client.approve({}));\nexport const approveAction = () => send();\n"],
+    ["a helper taken out of a list", "const [send] = [() => client.approve({})];\nexport const approveAction = () => send();\n"],
+    ["the function taken out of the client", "const { approve: send } = client;\nexport const approveAction = () => send({});\n"],
+    ["a helper that gets its value later", "let send;\nsend = () => client.approve({});\nexport const approveAction = () => send();\n"],
+    ["a member that is added later", "const handlers = {};\nhandlers.send = () => client.approve({});\nexport const approveAction = () => handlers.send();\n"],
+    ["a member that is replaced later", "const handlers = { send: null };\nhandlers.send = () => client.approve({});\nexport const approveAction = () => handlers.send();\n"],
+    ["a member that calls another by this", "const handlers = { send() { return client.approve({}); }, load() { return this.send(); } };\nexport const approveAction = () => handlers.load();\n"],
+    ["an object that is spread into another", `${HANDLERS}const all = { ...handlers, more: 1 };\nexport const approveAction = () => all.send();\n`],
+    ["an export that is taken out of an object", "export const { approveAction } = { approveAction: () => client.approve({}) };\n"],
+    ["a helper whose name an inner function also uses", "const send = () => client.approve({});\nexport function approveAction() { const log = (send) => send; log(1); return send(); }\n"],
   ])("the use is reached through %s", async (_, actions) => {
     expect(await at(page(FORM), { actions })).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, lines 1, 3 (0 recorded)`] });
   });
@@ -544,8 +566,40 @@ describe("where core reaches such a function through a file that uses it", () =>
     ["another function of that file", "export async function approveAction() { return 1; }\nexport async function other() { await client.approve({}); }\n"],
     ["a function whose member has the name of a helper", "async function send() { await client.approve({}); }\nexport const other = send;\nexport async function approveAction() { await mail.send({ send: 1 }); }\n"],
     ["a type of that file", "export interface approveAction { approve(): void }\n"],
+    ["a function whose parameter has the name of a helper", `${SEND}export function approveAction(send) { send(); }\n`],
+    ["a function whose parameter is taken out of an object under that name", `${SEND}export function approveAction({ send }) { send(); }\n`],
+    ["a function with a constant of that name", `${SEND}export function approveAction() { const send = () => 1; return send(); }\n`],
+    ["a function with a function of that name", `${SEND}export function approveAction() { return send(); function send() { return 1; } }\n`],
+    ["a function that catches an error of that name", `${SEND}export function approveAction() { try { load(); } catch (send) { log(send); } }\n`],
+    ["a function with a loop over that name", `${SEND}export function approveAction() { for (const send of list) log(send); }\n`],
+    ["a function that names a helper in a type only", `${SEND}export function approveAction(answer: Awaited<ReturnType<typeof send>>) { return answer; }\n`],
+    ["another member of the object", `${HANDLERS}export const approveAction = () => handlers.load();\n`],
+    ["another member of the object taken out of it", `${HANDLERS}const { load } = handlers;\nexport const approveAction = () => load();\n`],
+    ["another member taken out inside the function", `${HANDLERS}export function approveAction() { const { load } = handlers; return load(); }\n`],
+    ["another function taken out of the client", "const { approve, submit } = client;\nexport const approveAction = () => submit({});\n"],
+    ["values that name each other", SEND + "const a = b.x;\nconst b = a;\nconst { c } = a;\nexport const approveAction = () => a.x + b.c + c;\n"],
+    ["a type-only export", "class Approval { run() { return client.approve({}); } }\nexport type { Approval as approveAction };\n"],
+    ["a type-only export in a list", "class Approval { run() { return client.approve({}); } }\nexport { type Approval as approveAction };\n"],
   ])("a page passes with %s", async (_, actions) => {
     expect(await at(page(FORM), { actions })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each([
+    ["imports its type only", 'import type { approveAction } from "../submissions/actions";\nexport const run = (action: typeof approveAction) => action;\n'],
+    ["imports its type in a list", 'import { type approveAction } from "../submissions/actions";\n'],
+    ["passes its type on", 'export type { approveAction } from "../submissions/actions";\n'],
+    ["asks its type at the place", 'export type Answer = ReturnType<typeof import("../submissions/actions").approveAction>;\n'],
+    ["has a function of its own of that name", "function approveAction() { return 1; }\nexport const Page = () => <form action={approveAction} />;\n"],
+    ["has a function of its own of that name and exports it in a list", "function approveAction() { return 1; }\nexport { approveAction };\n"],
+    ["has a field of its own of that name", "const texts = { approveAction: 1 };\nexport const text = texts.approveAction;\n"],
+    ["has a constant of its own of that name", "const approveAction = () => 1;\nexport const Page = () => <form action={approveAction} />;\n"],
+  ])("a page passes when it %s", async (_, text) => {
+    expect(await at(text)).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a page fails when it takes the name out of the file at run time", async () => {
+    const text = 'export async function run(data) {\n  const { approveAction } = await import("../submissions/actions");\n  await approveAction(data);\n}\n';
+    expect(await at(text)).toMatchObject({ ok: false, findings: [`+ approveAction in ${PAGE}, lines 2, 3 (0 recorded)`] });
   });
 
   it("a page passes with the name in a comment, in a longer name and in a longer text", async () => {
