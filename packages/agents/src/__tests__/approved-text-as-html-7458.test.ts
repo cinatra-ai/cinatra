@@ -82,6 +82,8 @@ describe("the HTML of the approved text", () => {
     ["other line ends and white space between blocks", "one\ntwo\n\nthree", "\r\n<p>one\r\ntwo</p>\r\n\r\n  <p> three </p>\r\n"],
     ["a loose list with or without paragraphs", "- a\n\n- b", "<ul><li>a</li><li><p>b</p></li></ul>"],
     ["a tight list with paragraphs", "- a\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>"],
+    ["a paragraph in front of a list inside an item", "- a\n  - b", "<ul>\n<li><p>a</p>\n<ul><li>b</li></ul></li></ul>"],
+    ["a tab and line ends inside a tag", "[a](/b)", '<p\n><a\thref="/b"\n>a</a\n></p>'],
     ["a list that starts at one", "1. a", '<ol start="1"><li>a</li></ol>'],
     ["a hard line break", "a  \nb", "<p>a<br>b</p>"],
     ["characters written as references", "“a” < b & c 'd' \"e\"", "<p>&#8220;a&#x201d; &lt; b &amp; c &#39;d&apos; &quot;e&quot;</p>"],
@@ -165,7 +167,7 @@ describe("the HTML of the approved text", () => {
     ["list items joined", "- a\n- b", "<ul><li>a</li><li>b</li></ul>", "<ul><li>a b</li></ul>"],
     ["a reference read as text", "&copy;", "<p>&copy;</p>", "<p>&amp;copy;</p>"],
     ["a sign that a browser reads as a reference", "a &copy b", "<p>a &amp;copy b</p>", "<p>a &copy b</p>"],
-    ["a control character as a reference", "a \u0001b", "<p>a \u0001b</p>", "<p>a &#1;b</p>"],
+    ["a control character as a reference", "a \\&#1;b", "<p>a &amp;#1;b</p>", "<p>a &#1;b</p>"],
     ["an address with a backslash", "[a](https://example.com/b\\\\c)", "<p>a</p>", '<p><a href="https://example.com/b\\c">a</a></p>'],
     ["text read as a reference", "\\&copy;", "<p>&amp;copy;</p>", "<p>&copy;</p>"],
   ])("is refused with %s", (_name, text, right, wrong) => {
@@ -223,6 +225,37 @@ describe("the HTML of the approved text", () => {
     expect(serve(text, wrong)).toBe(NOT_SHOWN);
   });
 
+  // Only the white space of HTML parts a tag name from what follows: with any other sign a browser reads another name,
+  // and the element stays open over words that the person did not approve for it.
+  it.each(["\u00a0", "\u000b", "\u2003", "\u2028", "\ufeff"])("is refused with the sign %j inside a tag", (sign) => {
+    expect(serve("[a](/b) other", `<p><a href="/b">a</a${sign}> other</p>`)).toBe(NOT_SHOWN);
+    expect(serve("[a](/b) other", `<p><a${sign}href="/b">a</a> other</p>`)).toBe(NOT_SHOWN);
+  });
+
+  it.each([
+    ["a paragraph that ends inside a word", "- **a**b", "<ul><li><p><strong>a</strong></p>b</li></ul>"],
+    ["a paragraph that ends before more words", "- a *b*", "<ul><li><p>a </p><em>b</em></li></ul>"],
+    ["elements that cross", "- a *b*", "<ul><li><p>a <em>b</p></em></li></ul>"],
+    ["a list inside a paragraph", "- a\n  - b", "<ul><li><p>a<ul><li>b</li></ul></p></li></ul>"],
+    ["an end tag of an element that has none", "a", "<p>a</br></p>"],
+    ["end tags in the wrong order", "*a*", "<p><em>a</p></em>"],
+  ])("is refused with %s", (_name, text, html) => {
+    expect(serve(text, html)).toBe(NOT_SHOWN);
+  });
+
+  // The unreadable character stands in one part; the value is the one that leaves that part out or shows it as words.
+  it.each([
+    ["the address of a link", "[a](/b&#1;)", "<p>a</p>"],
+    ["the address of a picture", "![a](/b&#1;.png)", "<p>a</p>"],
+    ["the title of a link with an address that is not allowed", "[a](data:x 'c &#1;')", "<p>a</p>"],
+    ["the title of a picture that is not drawn", "![a](data:x 'c &#1;')", "<p>a</p>"],
+    ["code, as it is", "`a\u0001`", "<p><code>a\u0001</code></p>"],
+    ["a code block, as it is", "```\na\u0007\n```", "<pre><code>a\u0007\n</code></pre>"],
+    ["the words, as it is", "a\u0000b", "<p>a\ufffdb</p>"],
+  ])("is refused for a character that no page can show in %s", (_name, text, html) => {
+    expect(serve(text, html)).toBe(NOT_SHOWN);
+  });
+
   it("is refused for a text with a character that no page can show, in any part", () => {
     for (const text of ["a &#1; b", "[a](/b 'c &#1;')", "![a &#1;](/b.png)"]) {
       for (const sign of ["&#1;", "&amp;#1;", ""]) {
@@ -246,15 +279,28 @@ describe("the HTML of the approved text", () => {
     expect(serve(text, html)).toBe(NOT_SHOWN);
   });
 
-  it("is read in time that grows with the length only", () => {
-    const words = "<p " + " ".repeat(200_000);
-    const start = Date.now();
-    expect(serve("a", words)).toBe(NOT_SHOWN);
-    expect(serve("a", "<p" + ' a="b"'.repeat(40_000))).toBe(NOT_SHOWN);
-    expect(serve("a", "<".repeat(200_000))).toBe(NOT_SHOWN);
-    const text = Array.from({ length: 5_000 }, (_, i) => `word ${i} *and* more`);
-    const html = text.map((line) => `<p>${line.replace("*and*", "<em>and</em>")}</p>`).join("\n");
-    expect(serve(text.join("\n\n"), html)).toBe(html);
-    expect(Date.now() - start).toBeLessThan(10_000);
-  });
+  // Eight times the length may cost about eight times the time. Work that grows with the square costs sixty-four times.
+  const page = (n: number) => {
+    const lines = Array.from({ length: n }, (_, i) => `word ${i} *and* https://example.com/${i} more`);
+    return [lines.join("\n\n"), lines.map((line) => `<p>${line.replace("*and*", "<em>and</em>")}</p>`).join("\n")] as const;
+  };
+  it.each([
+    ["white space in a tag", 25_000, (n: number) => ["a", "<p " + " ".repeat(n * 8)] as const],
+    ["many attributes", 5_000, (n: number) => ["a", "<p" + ' a="b"'.repeat(n)] as const],
+    ["many signs that open no tag", 25_000, (n: number) => ["a", "<".repeat(n * 8)] as const],
+    ["many paragraphs", 5_000, (n: number) => ["a", "<p>" + "a</p><p>".repeat(n)] as const],
+    ["a long page with addresses as text", 500, page],
+  ])("is read in time that grows with the length only: %s", (_name, size, make) => {
+    const time = (n: number) => {
+      const [text, html] = make(n);
+      return Math.min(...[0, 1, 2].map(() => {
+        const start = performance.now();
+        serve(text, html);
+        return performance.now() - start;
+      }));
+    };
+    time(size);
+    const small = Math.max(time(size), 2);
+    expect(time(size * 8)).toBeLessThan(small * 24);
+  }, 60_000);
 });

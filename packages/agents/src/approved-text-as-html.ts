@@ -5,19 +5,25 @@
 //
 // Both sides become one list of elements and texts, and both may hold only the elements, attributes and addresses that
 // `partsOf` allows: no script, style, frame, form, comment, event attribute or script address. They must be written in the
-// strict form of `TOKEN`; a tag that is written in another way is refused, not repaired.
+// strict form of `TOKEN` with every element closed where it was opened; anything a browser would repair is refused.
+// A character that no page can show refuses the whole, wherever it stands.
 import { Marked, type Token, type Tokens } from "marked";
 
-/** A tag with lower-case names and double-quoted attributes, or text without a `<`. */
-const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z]+="[^"<]*")*)\s*\/?>|[^<]+/y;
+/** A tag with lower-case names and double-quoted attributes, or text without a `<`. Inside a tag only the white space of
+ *  HTML parts the names: any other sign belongs to a name for a browser. */
+const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:[ \t\n\f]+[a-z]+="[^"<]*")*)[ \t\n\f]*\/?>|[^<]+/y;
 const ATTRIBUTE = /([a-z]+)="([^"<]*)"/g;
 const BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "br",
   "table", "thead", "tbody", "tr", "th", "td"]);
 /** The elements beside `BLOCKS`, and the attributes that an element may have. */
 const INLINE = new Set(["a", "img", "em", "strong", "del", "code"]);
+/** The elements that have no end tag. */
+const VOID = new Set(["br", "hr", "img"]);
 const ATTRIBUTES: Record<string, string[]> = { a: ["href", "title"], img: ["alt", "src", "title"], ol: ["start"] };
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cs}]/u;
+/** A character that no page can show: a control character other than white space, or half of a pair. */
+const UNSHOWN = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f\p{Cs}]/u;
 
 const escaped = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -55,6 +61,7 @@ function partsOf(html: string): Part[] | null {
     if (isText(last)) last.text += text;
     else parts.push({ text });
   };
+  const open: string[] = [];
   let preformatted = 0;
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < html.length) {
@@ -70,10 +77,13 @@ function partsOf(html: string): Part[] | null {
     if (!BLOCKS.has(tag) && !INLINE.has(tag)) return null;
     if (tag === "pre") preformatted += slash ? -1 : 1;
     if (slash) {
-      if (written) return null;
+      if (written || open.pop() !== tag) return null;
       parts.push({ close: tag });
       continue;
     }
+    // A browser ends a paragraph in front of a block, so no block stands inside one.
+    if (BLOCKS.has(tag) && tag !== "br" && open.includes("p")) return null;
+    if (!VOID.has(tag)) open.push(tag);
     const attributes: Record<string, string> = Object.create(null);
     for (const [, name, value] of written!.matchAll(ATTRIBUTE)) {
       const text = oneSpelling(value!);
@@ -85,7 +95,7 @@ function partsOf(html: string): Part[] | null {
     if (tag === "ol" && attributes.start === "1") delete attributes.start;
     parts.push({ open: tag, attributes: Object.fromEntries(Object.entries(attributes).sort(([a], [b]) => a < b ? -1 : 1)) });
   }
-  return withoutLayout(parts);
+  return open.length ? null : withoutLayout(parts);
 }
 
 /** The address that a page makes a link of when the words stand alone: a web or mail address written as such. */
@@ -119,11 +129,22 @@ function readAsText(approved: Part[], value: Part[]): Part[] {
   return out;
 }
 
-/** Drops what a page does not show: white space beside a block, and the paragraph that opens a list item. */
+/** Whether the paragraph that ends at `end` is all of the words of its list item: the item ends behind it, or a block
+ *  follows. Where words or an inline element follow, the end of the paragraph parts them and is kept. */
+function endsTheWords(parts: Part[], end: number): boolean {
+  let next = end + 1;
+  const between = parts[next];
+  if (isText(between) && /^[ \t\n\f]*$/.test(between.text)) next += 1;
+  const part = parts[next];
+  if (part === undefined || isText(part)) return false;
+  return "close" in part ? part.close === "li" : part.open !== "br" && BLOCKS.has(part.open);
+}
+
+/** Drops what a page does not show: white space beside a block, and the paragraph around the words that open a list item. */
 function withoutLayout(parts: Part[]): Part[] {
   const out: Part[] = [];
+  const dropped = new Set<number>();
   let preformatted = false;
-  let opening = false;
   parts.forEach((part, i) => {
     if (isText(part)) {
       let { text } = part;
@@ -138,10 +159,13 @@ function withoutLayout(parts: Part[]): Part[] {
     if (tagOf(part) === "pre") preformatted = "open" in part;
     if ("open" in part && part.open === "p" && !Object.keys(part.attributes).length) {
       const before = out.at(-1);
-      if (before && "open" in before && before.open === "li") { opening = true; return; }
+      if (before && "open" in before && before.open === "li") {
+        let end = i + 1;
+        while (tagOf(parts[end]) !== "p") end += 1;
+        if (endsTheWords(parts, end)) { dropped.add(end); return; }
+      }
     }
-    if (opening && "close" in part && part.close === "p") { opening = false; return; }
-    out.push(part);
+    if (!dropped.has(i)) out.push(part);
   });
   return out;
 }
@@ -162,6 +186,7 @@ function plainHtml(markdown: string): string | null {
     if (text === null) readable = false;
     return text ?? "";
   };
+  // Read before an address is judged, so a part that is then left out was read too.
   const titled = (title?: string | null) => title ? ` title="${shown(title)}"` : "";
   /** The words of a picture's text: no element, and a tag or code in it stands as it is written. */
   const wordsOf = (tokens: Token[]): string => tokens.map((token) => {
@@ -185,13 +210,15 @@ function plainHtml(markdown: string): string | null {
       },
       link({ href, title, tokens }: Tokens.Link) {
         const words = this.parser.parseInline(tokens);
-        const to = address(href);
-        return to === null ? words : `<a href="${to}"${titled(title)}>${words}</a>`;
+        const named = titled(title);
+        const to = address(shown(href));
+        return to === null ? words : `<a href="${to}"${named}>${words}</a>`;
       },
       image({ href, title, text, tokens }: Tokens.Image) {
         const words = tokens ? wordsOf(tokens) : escaped(text);
-        const from = address(href);
-        return from === null ? words : `<img src="${from}" alt="${words}"${titled(title)}>`;
+        const named = titled(title);
+        const from = address(shown(href));
+        return from === null ? words : `<img src="${from}" alt="${words}"${named}>`;
       },
     },
   });
@@ -201,7 +228,7 @@ function plainHtml(markdown: string): string | null {
 
 /** Whether `html` shows exactly the words, elements and addresses of the Markdown text, in the same order. */
 export function isHtmlOfMarkdown(markdown: string, html: string): boolean {
-  if (!html.includes("<")) return false;
+  if (!html.includes("<") || UNSHOWN.test(html) || UNSHOWN.test(markdown)) return false;
   const value = partsOf(html.replace(/\r\n?/g, "\n"));
   if (!value?.length) return false;
   const expected = plainHtml(markdown);
