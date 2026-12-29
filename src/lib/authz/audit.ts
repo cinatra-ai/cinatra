@@ -457,9 +457,9 @@ export async function logAuditEventStrict(
 //
 // The two are then one: no change without its record, and no record of a change
 // that did not land. `when` names a CTE of that statement that returns a row
-// when the change landed; the record is inserted only then. The result is the
-// INSERT that ends the statement, so the statement's row count is 1 exactly
-// when both were written. Its values are $1 to $17; the caller's come after.
+// when the change landed; the record is inserted only then. The caller reads how
+// many rows this INSERT wrote: a trigger can drop the record without an error.
+// Its values are $1 to $17; the caller's come after.
 // ---------------------------------------------------------------------------
 
 export function auditEventInsertQuery(

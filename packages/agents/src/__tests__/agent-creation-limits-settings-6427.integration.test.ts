@@ -179,6 +179,33 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     expect(await records()).toEqual([]);
   });
 
+  it("limits whose record is dropped without an error are not saved, and the save is tried once", async () => {
+    const before = JSON.stringify({ allowSelfApproval: true });
+    await storeSetting(before);
+    // The sequence counts the tries: it keeps its value through a rollback.
+    await pg(`CREATE SEQUENCE cinatra.uat6427_tries`);
+    await pg(`CREATE FUNCTION cinatra.uat6427_drop() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN PERFORM nextval('cinatra.uat6427_tries'); RETURN NULL; END $$`);
+    await pg(`CREATE TRIGGER uat6427_drop BEFORE INSERT ON cinatra.audit_events FOR EACH ROW
+      WHEN (NEW.resource_type = 'agent_creation_limits') EXECUTE FUNCTION cinatra.uat6427_drop()`);
+    try {
+      const answer = await save();
+      expect(await stored()).toBe(before);
+      expect(answer).toEqual({
+        ok: false,
+        error: 'Nothing was saved: The record of the change of "agent_creation" was not written.',
+      });
+      expect(await pg(`SELECT last_value::int AS tries, is_called FROM cinatra.uat6427_tries`)).toEqual([
+        { tries: 1, is_called: true },
+      ]);
+    } finally {
+      await pg(`DROP TRIGGER uat6427_drop ON cinatra.audit_events`);
+      await pg(`DROP FUNCTION cinatra.uat6427_drop()`);
+      await pg(`DROP SEQUENCE cinatra.uat6427_tries`);
+    }
+    expect(await records()).toEqual([]);
+  });
+
   it("a save whose answer is lost does not say that nothing was saved", async () => {
     await storeSetting("{}");
     // The connection ends while the record is written: this process cannot know what the database kept.

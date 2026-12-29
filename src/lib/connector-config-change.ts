@@ -7,6 +7,12 @@ import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 /** Concurrent changes of one setting retry their compare-and-swap this often. */
 const CONNECTOR_CONFIG_CHANGE_ATTEMPTS = 8;
 
+/**
+ * A text that is no number: the statement casts it to one when the record of a
+ * change is missing, which is how plain SQL fails and is rolled back.
+ */
+const NOT_RECORDED = "cinatra: change without its record";
+
 /** The answer to a write was lost: the database may have kept the change or not. */
 export class ConnectorConfigChangeUnknownError extends Error {}
 
@@ -59,8 +65,10 @@ export function readStoredConnectorConfig(connectorId: string): Record<string, u
  * as it is stored now, past this process's cache, and answers the new value;
  * the swap lands only when the row still holds what `change` was given, so a
  * change another process made meanwhile is kept and `change` is asked again.
- * `record` builds the INSERT that ends the statement (`auditEventInsertQuery`);
- * its text reads the name it is given and its values come first.
+ * `record` builds the INSERT of the record (`auditEventInsertQuery`), without a
+ * RETURNING; its text reads the name it is given and its values come first. When
+ * the setting changed and the INSERT wrote no row, the statement fails, so the
+ * database takes the change back, and it is not tried again.
  *
  * Throws `ConnectorConfigChangeUnknownError` when the answer to the write is
  * lost; every other error means that nothing was changed.
@@ -89,7 +97,7 @@ export function changeConnectorConfigWithRecord(
     const { value, record } = change(parseStored(connectorId, raw));
     const insert = record("changed");
     const n = insert.values.length;
-    let result: { rowCount?: number | null } | undefined;
+    let result: { rows: Array<Record<string, unknown>> } | undefined;
     try {
       [result] = runPostgresQueriesSync({
         connectionString: getPostgresConnectionString(),
@@ -97,18 +105,28 @@ export function changeConnectorConfigWithRecord(
           {
             text: `WITH changed AS (
   UPDATE ${table} SET value = $${n + 1} WHERE key = $${n + 2} AND value = $${n + 3} RETURNING key
+), recorded AS (
+${insert.text}
+  RETURNING 1
+), written AS (
+  SELECT (SELECT count(*) FROM changed) AS changes, (SELECT count(*) FROM recorded) AS records
 )
-${insert.text}`,
+SELECT CASE WHEN changes = records THEN records::integer
+            ELSE ('${NOT_RECORDED} ' || records)::integer END AS written
+  FROM written`,
             values: [...insert.values, JSON.stringify(value), cacheKey, raw],
           },
         ],
       });
     } catch (error) {
+      if (error instanceof Error && error.message.includes(NOT_RECORDED)) {
+        throw new Error(`The record of the change of "${connectorId}" was not written.`, { cause: error });
+      }
       if (refusedByDatabase(error)) throw error;
       forgetCachedConnectorConfig(connectorId);
       throw new ConnectorConfigChangeUnknownError(`The answer to the change of "${connectorId}" was lost.`, { cause: error });
     }
-    if ((result?.rowCount ?? 0) === 1) {
+    if (result?.rows[0]?.written === 1) {
       forgetCachedConnectorConfig(connectorId);
       return;
     }
