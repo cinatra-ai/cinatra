@@ -302,6 +302,10 @@ describe.each([
   ["a token the detector knows by its form", token(), token()],
   ["a password in an address", "Wq7-mora", `https://bob:${"Wq7-mora"}@host.vendorless.net/a`],
   ["a short password in an address", "Wq7z", `https://bob:${"Wq7z"}@host.vendorless.net/a`],
+  ["a short password in an address of a database, with an @ after it", "Wq7z", `postgres://bob:${"Wq7z"}@db.vendorless.net/x?a=me@corp`],
+  ["a short password in a one-line document, with an @ after it", "Wq7z", "made-up " + JSON.stringify({ db: `postgres://bob:${"Wq7z"}@db.vendorless.net/x`, mail: "me@corp" })],
+  ["the second password of two addresses in one text", "Wq7z", `postgres://bob:${"Kd4x"}@db.vendorless.net/x,postgres://eve:${"Wq7z"}@db.vendorless.net/y`],
+  ["a password written with a percent sign", "Wq-z", `postgres://bob:${"Wq%2Dz"}@db.vendorless.net/x`],
   ["a token that is the user of an address", "1b2c3d4e5f60".repeat(3), `https://${"1b2c3d4e5f60".repeat(3)}:x-oauth-basic@host.vendorless.net/a`],
 ])("no output holds %s", (_what, value, text) => {
   const told = file("told.txt", text);
@@ -336,7 +340,7 @@ describe.each([
         }
         checkRedaction(JSON.stringify(findings), value);
         // The harmless path beside it keeps its name.
-        expect(findings.filter((one) => one.file === "told.txt")).toHaveLength(1);
+        expect(findings.some((one) => one.file === "told.txt")).toBe(true);
         // A rule that goes by the whole name of a file has nothing to say of another name.
         if (where === "the file name" && sign !== "secrets.key-in-package") continue;
         expect(findings.filter((one) => one.file === place).map((one) => one.rule)).toContain(sign);

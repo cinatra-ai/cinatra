@@ -81,15 +81,20 @@ const detect = async (filePath, content) => (await lintSource({
   options: { config, maskSecrets: true, noPhysicFilePath: true },
 })).messages;
 
-// The secret parts of a reported text: all of it, or of an address the user and
-// the password before its host. A short user name is no secret.
+// The secret parts of a reported text: all of it, or of the addresses in it the
+// password and a long user name, by the borders the detector sets. A password
+// is looked for as it is written and with its percent signs read.
 function secretParts(match) {
-  const login = /^(?:[a-z][a-z0-9+.-]*:)+\/\/(.*)@/is.exec(match)?.[1];
-  if (login === undefined) return [match].filter(Boolean);
-  const colon = login.indexOf(":");
-  if (colon < 0) return [login];
-  const user = login.slice(0, colon);
-  return [login.slice(colon + 1), ...(user.length < PIECE ? [] : [user])].filter(Boolean);
+  const logins = [...match.matchAll(/(?::\/\/([^:/\s]*)|,([^:/\s,]*)):([^@/\s]*)@/g)];
+  if (logins.length === 0) return [match].filter(Boolean);
+  return logins.flatMap(([, first, further, password]) => {
+    const user = first ?? further;
+    let read = password;
+    try {
+      read = decodeURIComponent(password);
+    } catch {}
+    return [password, read, ...(user.length < PIECE ? [] : [user])];
+  }).filter(Boolean);
 }
 
 // A path holds a value when it holds this many of its characters in a row, or
