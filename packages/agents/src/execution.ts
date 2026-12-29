@@ -1608,6 +1608,31 @@ export async function recoverProducedReviewHold(args: {
 }
 
 /**
+ * Tells the run's log that the run failed. A run without this end shows as running on every later page load.
+ *
+ * cinatra#6469: on a first dispatch (`attemptGeneration`) a run that a retry has set back since is told nothing, also
+ * when this worker has just written the failure: a retry can start the run again before the announcement. The generation
+ * is read right before it. A run that cannot be read is told, unless `whenUnreadable` is false. Never throws.
+ */
+async function announceFailedEnd(args: {
+  runId: string;
+  error: string;
+  attemptGeneration?: number;
+  whenUnreadable?: boolean;
+}): Promise<void> {
+  const { runId, error, attemptGeneration, whenUnreadable = true } = args;
+  if (attemptGeneration !== undefined) {
+    const now = await readAgentRunById(runId).catch(() => null);
+    if (now ? (now.resetGeneration ?? 0) !== attemptGeneration : !whenUnreadable) return;
+  }
+  try {
+    await publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: error, timestamp: Date.now() } as never);
+  } catch {
+    /* best effort, as every publish: the log changes nothing about the run's own row */
+  }
+}
+
+/**
  * Land a WayFlow DISPATCH failure — the transport never delivered the task, or
  * `handleWayflowTaskState` itself threw — asking the review question first.
  *
@@ -1644,34 +1669,17 @@ export async function failRunOnWayflowDispatchError(args: {
   ) {
     return;
   }
+  let written = true;
   try {
     await transitionRunStatus(runId, "running", "failed", { error: runError, ...fence }, authority);
   } catch (e) {
     if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
-    // The run left `running` meanwhile. A run at this generation (a stopped one) still gets the end of its log below.
-    if (attemptGeneration !== undefined) {
-      const now = await readAgentRunById(runId).catch(() => null);
-      if (!now || (now.resetGeneration ?? 0) !== attemptGeneration) return;
-    }
+    // The run left `running` meanwhile. A run at this generation (a stopped one) still gets the end of its log.
+    written = false;
   }
-  // Terminal-consistency for the durable AG-UI log (cinatra#809):
-  // RUN_STARTED was already published before sendTask, so a dispatch
-  // failure must also publish RUN_ERROR — otherwise the log ends on
-  // RUN_STARTED and every later page load replays the run into a phantom
-  // "running" state. Best-effort like every publish.
-  try {
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: runError,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
-  } catch {
-    /* best-effort: an event log that throws synchronously changes nothing about the landed end */
-  }
+  // Terminal-consistency for the durable AG-UI log (cinatra#809): RUN_STARTED was published before sendTask, so a
+  // failed dispatch publishes RUN_ERROR as well.
+  await announceFailedEnd({ runId, error: runError, ...fence, whenUnreadable: written });
 }
 
 export async function finalizeExternalA2ARun(args: {
@@ -2543,15 +2551,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     ) {
       return;
     }
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: error,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
+    await announceFailedEnd({ runId, error, attemptGeneration });
     // Defense-in-depth same-status short-circuit (failed -> failed is also
     // not in LEGAL_TRANSITIONS, though no real call path should hit this).
     if (fromStatus === "failed") {
@@ -4062,15 +4062,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     if (!failedTransitioned) return;
     // Mirror the WayFlow `failed` branch's operator-visible signal so the live
     // run panel shows the reason, not a spinner that silently stops.
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: error,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
+    await announceFailedEnd({ runId, error, attemptGeneration });
     return;
   }
 

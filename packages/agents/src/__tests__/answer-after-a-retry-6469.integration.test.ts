@@ -18,8 +18,32 @@ vi.mock("../agent-run-serde", async (orig) => ({
   assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
 }));
 
-/** Runs once while an answer is being handled, right after it was bound to the run. */
-const h = vi.hoisted(() => ({ meanwhile: null as null | (() => Promise<void>) }));
+const h = vi.hoisted(() => ({
+  /** Runs once while an answer is being handled, right after it was bound to the run. */
+  meanwhile: null as null | (() => Promise<void>),
+  /** Runs once right after the run's failure was written, before the move returns. */
+  afterFailure: null as null | (() => Promise<void>),
+  /** The runs whose log was told that they failed. */
+  toldFailed: [] as string[],
+}));
+vi.mock("../run-wait-notifier", async (orig) => {
+  const actual = await orig<typeof import("../run-wait-notifier")>();
+  return {
+    ...actual,
+    dispatchRunWaitTransition: vi.fn(async (args: Parameters<typeof actual.dispatchRunWaitTransition>[0]) => {
+      await actual.dispatchRunWaitTransition(args);
+      const step = args.to === "failed" ? h.afterFailure : null;
+      if (step) h.afterFailure = null;
+      await step?.();
+    }),
+  };
+});
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
+  ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
+  publishAgUiEvent: vi.fn(async (runId: string, event: { type: string }) => {
+    if (event.type === "RUN_ERROR") h.toldFailed.push(runId);
+  }),
+}));
 vi.mock("../step-snapshots", async (orig) => ({
   ...(await orig<typeof import("../step-snapshots")>()),
   persistStepSnapshots: vi.fn(async () => {
@@ -87,7 +111,7 @@ async function stateOf(runId: string) {
 
 /** A retry: the failed attempt is set back and the run is started again. */
 async function setBack({ run }: Job) {
-  await move(run.id, "running", "failed", { error: "The attempt timed out." });
+  if ((await store.readAgentRunById(run.id))!.status === "running") await move(run.id, "running", "failed", { error: "The attempt timed out." });
   await move(run.id, "failed", "pending_input", { resetGeneration: run.resetGeneration ?? 0 });
 }
 const RETRIED: Array<[string, (job: Job) => Promise<void>]> = [
@@ -138,6 +162,7 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
       const before = await stateOf(job.run.id);
       await answer(job, taskOf(state));
       expect(await stateOf(job.run.id)).toEqual(before);
+      expect(h.toldFailed).not.toContain(job.run.id);
     });
 
     it("changes nothing when the send itself failed", async () => {
@@ -148,6 +173,18 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
         runId: job.run.id, orgId: ORG, runError: "The send timed out.", authority: AUTHORITY,
         attemptGeneration: job.attemptGeneration });
       expect(await stateOf(job.run.id)).toEqual(before);
+      expect(h.toldFailed).not.toContain(job.run.id);
+    });
+
+    it("is not told of a failed send whose failure was written right before the retry", async () => {
+      const job = await startedRun();
+      h.afterFailure = () => retry(job);
+      await execution.failRunOnWayflowDispatchError({
+        runId: job.run.id, orgId: ORG, runError: "The send timed out.", authority: AUTHORITY,
+        attemptGeneration: job.attemptGeneration });
+      expect(h.afterFailure).toBeNull();
+      expect((await stateOf(job.run.id)).row).toMatchObject({ reset_generation: 1 });
+      expect(h.toldFailed).not.toContain(job.run.id);
     });
   });
 
@@ -157,6 +194,7 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
     await answer(job, taskOf(state));
     expect(h.meanwhile).toBeNull();
     expect((await stateOf(job.run.id)).row).toMatchObject({ status: "running", reset_generation: 1, execution_leg_ended_at: null });
+    expect(h.toldFailed).not.toContain(job.run.id);
   });
 
   describe("when no retry has set the run back", () => {
@@ -167,6 +205,7 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
       const { row } = await stateOf(job.run.id);
       expect(row).toMatchObject({ status: "failed", a2a_task_id: task.id, a2a_context_id: task.contextId });
       expect(row.execution_leg_ended_at).not.toBeNull();
+      expect(h.toldFailed.filter((id) => id === job.run.id)).toHaveLength(1);
     });
 
     it("ends the run when the send itself failed", async () => {
@@ -175,6 +214,7 @@ describe.skipIf(!HAS_DB)("the answer to a first dispatch (cinatra#6469)", () => 
         runId: job.run.id, orgId: ORG, runError: "The send timed out.", authority: AUTHORITY,
         attemptGeneration: job.attemptGeneration });
       expect((await stateOf(job.run.id)).row).toMatchObject({ status: "failed", error: "The send timed out." });
+      expect(h.toldFailed.filter((id) => id === job.run.id)).toHaveLength(1);
     });
 
     it("is applied to a run that was stopped and resumed meanwhile: it goes on in the same conversation", async () => {

@@ -902,6 +902,16 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     storeMock.bindRunStepToolPolicy.mockResolvedValue(undefined);
   });
 
+  it.each([["still belongs to the attempt", 2, 1], ["belongs to the attempt before a retry", 3, 0]])(
+    "a failed answer after a waived review is told when it %s", async (_what, resetGeneration, times) => {
+      const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+      storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("failed"),
+        authority: { orgId: "org-1" } as never, attemptGeneration: 2, claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } });
+      expect(vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => (event as { type: string }).type)).toEqual(Array(times).fill("RUN_ERROR"));
+    });
+
   it.each(["input-required", "completed", "failed"])("writes nothing: %s", async (state) => {
     const { persistStepSnapshots } = await import("../step-snapshots");
     const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
@@ -924,21 +934,50 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     expect(moves().find(([, from, to]) => from === "running" && to === "failed")![3]).toMatchObject({ attemptGeneration: 2 });
   });
 
-  it("the end of a failed send is announced to the run that sent, a stopped one included, and never after a retry", async () => {
+  /** What the log is told when the run reads as `now` once the failure was `written`, or lost to another writer. */
+  const failedSend = async (now: { status: string; resetGeneration: number } | "unreadable", written: boolean) => {
     const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-    const announced = async (now: { status: string; resetGeneration: number }) => {
-      vi.mocked(publishAgUiEvent).mockClear();
-      storeMock.readAgentRunById.mockResolvedValue(makeRun(now));
-      if (now.status !== "running" || now.resetGeneration !== 2) {
-        storeMock.transitionRunStatus.mockRejectedValueOnce(new storeMock.RunTransitionError({ code: "stale_from_status" }));
-      }
-      await failRunOnWayflowDispatchError({
-        runId: RUN_ID, orgId: "org-1", runError: "The send timed out.", authority: { orgId: "org-1" } as never, attemptGeneration: 2 });
-      return vi.mocked(publishAgUiEvent).mock.calls.length;
-    };
-    expect(await announced({ status: "running", resetGeneration: 2 })).toBe(1);
-    expect(await announced({ status: "stopped", resetGeneration: 2 })).toBe(1);
-    expect(await announced({ status: "running", resetGeneration: 3 })).toBe(0);
-    for (const [, from, to, patch] of moves()) expect([from, to, patch]).toEqual(["running", "failed", { error: "The send timed out.", attemptGeneration: 2 }]);
+    vi.mocked(publishAgUiEvent).mockClear();
+    if (now === "unreadable") storeMock.readAgentRunById.mockRejectedValue(new Error("no database"));
+    else storeMock.readAgentRunById.mockResolvedValue(makeRun(now));
+    if (!written) storeMock.transitionRunStatus.mockRejectedValueOnce(new storeMock.RunTransitionError({ code: "stale_from_status" }));
+    await failRunOnWayflowDispatchError({
+      runId: RUN_ID, orgId: "org-1", runError: "The send timed out.", authority: { orgId: "org-1" } as never, attemptGeneration: 2 });
+    expect(moves()).toEqual([[RUN_ID, "running", "failed", { error: "The send timed out.", attemptGeneration: 2 }, { orgId: "org-1" }]]);
+    return vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => (event as { type: string }).type);
+  };
+
+  it.each([
+    ["it failed", { status: "failed", resetGeneration: 2 }, true, ["RUN_ERROR"]],
+    ["it was stopped", { status: "stopped", resetGeneration: 2 }, false, ["RUN_ERROR"]],
+    ["a retry set it back before the failure was written", { status: "running", resetGeneration: 3 }, false, []],
+    ["a retry set it back right after the failure was written", { status: "running", resetGeneration: 3 }, true, []],
+    ["it cannot be read, and the failure was written", "unreadable", true, ["RUN_ERROR"]],
+    ["it cannot be read, and the failure was not written", "unreadable", false, []],
+  ] as const)("the end of a failed send, when %s", async (_what, now, written, told) => {
+    expect(await failedSend(now, written)).toEqual(told);
   });
+
+  // A review that the policy of the organization waives goes on in the same handler, at the gate it has claimed.
+  const waived = { claimedGate: { a2aTaskId: "task-gate", executionAttemptId: "att-1" } };
+  it.each([
+    ["when no retry set the run back", 2, 1, {}],
+    ["when no retry set the run back, after a waived review", 2, 1, waived],
+    ["not when a retry set the run back right after it", 3, 0, {}],
+    ["not when a retry set the run back right after it, after a waived review", 3, 0, waived],
+  ])(
+    "a result that cannot be filed fails the run, and its log is told: %s", async (_what, resetGeneration, times, gate) => {
+      const { materializeRunArtifacts } = await import("@/lib/artifacts/run-artifact-materializer");
+      const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+      vi.mocked(materializeRunArtifacts).mockResolvedValueOnce([
+        { ok: false, outputId: "report", nodeId: null, extension: null, error: "made-up failure" }] as never);
+      storeMock.transitionRunStatus.mockImplementationOnce(async () => {
+        storeMock.readAgentRunById.mockResolvedValue(makeRun({ resetGeneration }));
+      });
+      await handleFirstDispatchTaskState({
+        runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered("completed"),
+        authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 2, ...gate });
+      expect(moves().map(([, from, to]) => [from, to])).toEqual([["running", "failed"]]);
+      expect(vi.mocked(publishAgUiEvent).mock.calls.filter(([, event]) => (event as { type: string }).type === "RUN_ERROR")).toHaveLength(times);
+    });
 });
