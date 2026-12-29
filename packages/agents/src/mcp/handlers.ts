@@ -455,9 +455,8 @@ async function resolveOrgIdFromSession(
  * is no organization. A refused one is none either.
  */
 async function organizationNamedByCall(actor: PrimitiveRequest["actor"] | undefined): Promise<string | null> {
-  const frame = mcpRequestContextStorage.getStore();
-  const mayBeFilledIn = frame !== undefined && process.env.A2A_DEV_BYPASS === "true";
-  const orgId = mayBeFilledIn ? frame.delegatedActor?.orgId : (actor as { orgId?: string | null } | undefined)?.orgId;
+  const filledIn = mcpRequestContextStorage.getStore()?.orgIsFilledIn === true;
+  const orgId = filledIn ? null : (actor as { orgId?: string | null } | undefined)?.orgId;
   return (await resolveOrgIdFromSession({ ...actor, orgId }, false).catch(() => null)) ?? null;
 }
 

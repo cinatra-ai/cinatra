@@ -516,6 +516,19 @@ export function resolvedUserIsCaller(input: {
   return bearerSignatureVerified && decodeBearerSub(authHeader) === resolvedUserId;
 }
 
+/**
+ * Whether the resolved organization is one that a development installation filled in,
+ * and not the caller's: the first administrator's, or the oldest one where neither a
+ * delegation nor a session nor a verified token gave one (`composedOrgId`).
+ */
+export function resolvedOrgIsFilledIn(input: {
+  resolvedOrgId: string | null;
+  composedOrgId: string | null;
+  trustedDevAdminUserId: string | null;
+}): boolean {
+  return Boolean(input.resolvedOrgId) && (input.trustedDevAdminUserId !== null || !input.composedOrgId);
+}
+
 // ---------------------------------------------------------------------------
 // resolveOrgRoleFromMembership
 //

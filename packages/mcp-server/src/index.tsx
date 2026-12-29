@@ -57,7 +57,7 @@ import { McpConsentScreen } from "./components/mcp-consent-screen";
 import { writeMcpServerLogFile } from "@/lib/mcp-logging";
 import { betterAuthPool } from "@/lib/better-auth-db";
 import { readServiceAccountByClientId } from "./service-accounts";
-import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedUserIsCaller } from "./actor-identity";
+import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedOrgIsFilledIn, resolvedUserIsCaller } from "./actor-identity";
 import {
   unavailableDelegatedChatAdmissionSnapshot,
   type DelegatedChatAdmissionSnapshot,
@@ -1107,6 +1107,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
         authHeader,
         bearerSignatureVerified,
       }),
+      orgIsFilledIn: resolvedOrgIsFilledIn({ resolvedOrgId, composedOrgId, trustedDevAdminUserId }),
       orgRole: resolvedOrgRole,
       // delegated-chat allowlist is keyed on the CHAT delegation type only.
       // agent-run delegated tokens are unrestricted at registration time

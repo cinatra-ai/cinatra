@@ -237,6 +237,11 @@ export type McpRequestContext = {
    */
   userIsCaller?: boolean;
   /**
+   * True when `orgId` above is not the caller's: a development installation
+   * filled it in, because the call names no organization.
+   */
+  orgIsFilledIn?: boolean;
+  /**
    * The caller's role in the active organization (`orgId` above), resolved
    * ONCE at transport context-build time from the better-auth membership row
    * for the (resolved orgId, resolved userId) pair — owner → `"org_owner"`,

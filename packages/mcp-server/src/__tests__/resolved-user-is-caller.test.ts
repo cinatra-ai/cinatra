@@ -48,3 +48,25 @@ describe("resolvedUserIsCaller", () => {
     expect(mount.includes("userIsCaller: resolvedUserIsCaller({")).toBe(true);
   });
 });
+
+describe("resolvedOrgIsFilledIn", () => {
+  const filledIn = (over: Partial<Parameters<typeof identity.resolvedOrgIsFilledIn>[0]>) =>
+    identity.resolvedOrgIsFilledIn({ resolvedOrgId: "org-1", composedOrgId: "org-1", trustedDevAdminUserId: null, ...over });
+
+  // red-first-expect: is not a function
+  it("the organization of the caller is not, one of the development fallbacks is", () => {
+    // A delegation, a session or a verified token gave it.
+    expect(filledIn({})).toBe(false);
+    // The oldest organization, where the call gave none.
+    expect(filledIn({ composedOrgId: null })).toBe(true);
+    // The one of the first administrator.
+    expect(filledIn({ trustedDevAdminUserId: "user-admin" })).toBe(true);
+    expect(filledIn({ resolvedOrgId: null, composedOrgId: null })).toBe(false);
+  });
+
+  it("the request store carries the answer", () => {
+    const mount = readFileSync(new URL("../index.tsx", import.meta.url), "utf8");
+    // red-first-expect: expected false to be true
+    expect(mount.includes("orgIsFilledIn: resolvedOrgIsFilledIn({ resolvedOrgId, composedOrgId, trustedDevAdminUserId })")).toBe(true);
+  });
+});

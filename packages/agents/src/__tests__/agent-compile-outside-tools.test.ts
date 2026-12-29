@@ -137,7 +137,7 @@ describe("agent_compile reads the outside tools for its caller", () => {
     expect(asked()).toEqual([null]);
 
     // The transport filled one in: for a chat without one, and for a session without one.
-    const filled = { userId: "person-1", orgId: "org-oldest", userIsCaller: true };
+    const filled = { userId: "person-1", orgId: "org-oldest", userIsCaller: true, orgIsFilledIn: true };
     const over = (frame: object) => mcpRequestContextStorage.run({ ...filled, ...frame } as McpRequestContext, () => compile({ orgId: "org-oldest" }));
     const chat = { delegation: "chat", userId: "person-1", platformRole: "member" };
     authSessionMock.getAuthSession.mockResolvedValueOnce(null);
@@ -146,11 +146,15 @@ describe("agent_compile reads the outside tools for its caller", () => {
     await over({});
     expect(asked()).toEqual([null, null]);
 
-    // One that the call names stays.
+    // One that the call names stays: in process, for a chat, and for a verified token. The session is not asked.
+    const named = { userId: "person-1", orgId: "org-2", userIsCaller: true, orgIsFilledIn: false };
     await compile({ orgId: "org-2" });
-    await over({ delegatedActor: { ...chat, orgId: "org-2" } });
+    for (const frame of [{ ...named, delegatedActor: { ...chat, orgId: "org-2" } }, named]) {
+      await mcpRequestContextStorage.run(frame as McpRequestContext, () => compile({ orgId: "org-2" }));
+    }
+    // So does the one of the session, where the transport filled one in.
     await over({});
-    expect(asked()).toEqual(["org-2", "org-2", "org-1"]);
+    expect(asked()).toEqual(["org-2", "org-2", "org-2", "org-1"]);
     expect(storeMock.resolveDefaultOrgId).not.toHaveBeenCalled();
   });
 

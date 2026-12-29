@@ -534,6 +534,8 @@ describe("per-server budget against an unresponsive peer", () => {
     const blackHole = http.createServer(() => {
       /* accept the connection, never answer */
     });
+    let connections = 0;
+    blackHole.on("connection", () => { connections += 1; });
     await new Promise<void>((resolve) => blackHole.listen(0, "127.0.0.1", resolve));
     const { port } = blackHole.address() as AddressInfo;
 
@@ -559,6 +561,7 @@ describe("per-server budget against an unresponsive peer", () => {
 
     // Contract preserved: never throws, degrades to an empty list.
     expect(names).toEqual([]);
+    expect(connections, "the peer was reached").toBeGreaterThan(0);
     // Budget honoured. Generous upper bound so this measures the budget rather
     // than runner contention, but far below the 60s SDK default the inert
     // `requestInit.signal` would have left in place.

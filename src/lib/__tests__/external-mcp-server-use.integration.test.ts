@@ -385,6 +385,15 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await compileFor(OWNER, OWN), "registered for one person by now").toEqual([]);
   });
 
+  it("the registrations are listed once for all servers of an agent, also when the kept list runs out meanwhile", async () => {
+    const servers = [await register(true, "organization"), await register(true, "organization")];
+    onTestFinished(() => servers.forEach(({ server }) => deleteExternalMcpServer(server.id)));
+    const slots = globalThis as unknown as Record<string, unknown>;
+    h.beforeKey = async () => { slots.__cinatraExternalMcpServerCache = null; };
+    expect(await compileFor(MEMBER, OWN)).toEqual(servers.map(({ server, key }) => `${server.serverUrl} Bearer ${key}`));
+    expect(slots.__cinatraExternalMcpServerCache, "listed again").toBeNull();
+  });
+
   it("binds the key to the registration that was decided", async () => {
     const { server, key } = await register(true, "organization");
     onTestFinished(() => deleteExternalMcpServer(server.id));
