@@ -1927,17 +1927,27 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
 
 // cinatra#7807; the statements run against a real database in
 // chat-thread-container-binding.integration.test.ts.
+// cinatra#7807; the statement runs against a real database in personal-chat-writes-7807.integration.test.ts.
+it("a rename asks for the person's right in its own statement", () => {
+  // red-first-expect: Cannot read properties of undefined
+  runPostgresQueriesSync.mockClear();
+  renameAssistantThread({ threadId: "t1", title: "after", actorUserId: "user-1", isPlatformAdmin: false });
+  expect(runPostgresQueriesSync).toHaveBeenCalledOnce();
+  const { queries } = runPostgresQueriesSync.mock.calls[0][0] as { queries: { text: string; values: unknown[] }[] };
+  expect(queries.map((q) => q.values)).toEqual([["t1", "after", "user-1", false]]);
+  expect(queries[0].text.replace(/\s+/g, " ")).toMatch(/^UPDATE "[^"]+"\."assistant_threads" AS at SET title = \$2 WHERE at\.id = \$1 AND \(at\.owner_user_id = \$3 OR /);
+});
+
 describe("a write on a chat holds only while it is still whose it was when it was checked", () => {
   const checked = { ownerUserId: "user-1", teamId: null };
   it.each([
-    ["a rename", () => renameAssistantThread("t1", "after", checked), "after", /^UPDATE "[^"]+"\."assistant_threads" SET title = \$4 WHERE CHECKED$/],
     ["a pause", () => setAssistantThreadPauseParticipant("t1", "cinatra", true, checked), "cinatra",
       /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) INSERT INTO "[^"]+"\."assistant_thread_pause_state" \(thread_id, participant_id\) SELECT thread\.id, \$4::text FROM thread ON CONFLICT [^;]*DO NOTHING$/],
     ["a resume", () => setAssistantThreadPauseParticipant("t1", "cinatra", false, checked), "cinatra",
       /^WITH thread AS \(SELECT id FROM "[^"]+"\."assistant_threads" WHERE CHECKED FOR UPDATE\) DELETE FROM "[^"]+"\."assistant_thread_pause_state" AS ps USING thread WHERE ps\.thread_id = thread\.id AND ps\.participant_id = \$4$/],
   ])("%s asks for the owner and the team in its own statement", (_what, write, value, statement) => {
     // red-first-expect: is not a function
-    renameAssistantThread("t0", "x", checked);
+    setAssistantThreadPauseParticipant("t0", "x", true, checked);
     runPostgresQueriesSync.mockClear();
     write();
     expect(runPostgresQueriesSync).toHaveBeenCalledOnce();

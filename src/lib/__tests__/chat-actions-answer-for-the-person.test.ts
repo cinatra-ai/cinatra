@@ -78,9 +78,8 @@ vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
 import * as actions from "../../../packages/chat/src/actions";
 
 type Action = (...args: unknown[]) => Promise<unknown>;
-/** Renaming, pausing and ending a pause: the call, and what it writes. */
-const CHANGES: Record<string, { name: string; args: (id: string) => unknown[]; write: "rename" | "pause"; values: unknown[] }> = {
-  "a rename": { name: "renameChatThread", args: (id) => [id, "after"], write: "rename", values: ["after"] },
+/** Pausing and ending a pause: the call, and what it writes. */
+const CHANGES: Record<string, { name: string; args: (id: string) => unknown[]; write: "pause"; values: unknown[] }> = {
   "a pause": { name: "setAssistantPauseState", args: (id) => [id, "cinatra", true], write: "pause", values: ["cinatra", true] },
   "the end of a pause": { name: "setAssistantPauseState", args: (id) => [id, "helper", false], write: "pause", values: ["helper", false] },
 };
@@ -166,12 +165,13 @@ beforeEach(() => {
 
 it("names every action that the file exports", () => {
   // red-first-expect: to deeply equal
-  expect(Object.keys(actions).sort()).toEqual([...new Set(CALLS.map(([, name]) => name)), ...Object.keys(FOR_A_PERSON)].sort());
+  expect(Object.keys(actions).sort()).toEqual([...new Set(CALLS.map(([, name]) => name)), "renameChatThread", ...Object.keys(FOR_A_PERSON)].sort());
 });
 
 describe("without a signed-in person", () => {
   it.each([
     ...CALLS.map(([title, name, args]) => [title, name, args(MINE)] as const),
+    ["a rename", "renameChatThread", [MINE, "after"]] as const,
     ...Object.entries(FOR_A_PERSON).map(([name, args]) => [name, name, args] as const),
   ])(
     "%s answers nothing and reads nothing",
@@ -263,6 +263,13 @@ describe("a chat that this person may use", () => {
     // One read, of this chat: what it answered is what was checked.
     expect(stored).toHaveBeenCalledExactlyOnceWith(id);
     expectOneWrite(write, id, ...values, checked);
+  });
+
+  it.each([false, true])("a rename hands the write the signed-in person (platform administrator: %s)", async (admin) => {
+    // red-first-expect: to be called once with arguments
+    reads.isPlatformAdmin.mockReturnValue(admin);
+    await run("renameChatThread", [MINE, "after"]);
+    expectOneWrite("rename", { threadId: MINE, title: "after", actorUserId: "user-1", isPlatformAdmin: admin });
   });
 
   it("deleteChatThread deletes exactly the person's own chat", async () => {

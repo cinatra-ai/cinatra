@@ -1482,8 +1482,8 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
-    // cinatra#7807: the rename. Title only, and only while the thread is whose it was
-    // when the caller checked it. Same family, axis and exemption as its siblings.
+    // cinatra#7807: the rename. Title only; the person's right to the thread is in
+    // the statement itself. Same family, axis and exemption as its siblings.
     module: "src/lib/assistant-thread-store.ts",
     exportName: "renameAssistantThread",
     capability: "content.write",

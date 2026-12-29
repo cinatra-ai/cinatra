@@ -61,9 +61,9 @@ export type TeamSummary = { id: string; name: string; orgName: string };
 /**
  * The owner and the team of a stored chat that the signed-in person may use, by the
  * rule of the route that reads a chat; null for every other chat and for one that is
- * not stored, so both get the same answer. An action on a chat asks this first, and
- * its write counts only while the chat still has this owner and this team. Deleting
- * has a rule of its own (cinatra#7807).
+ * not stored, so both get the same answer. A pause asks this first, and its write
+ * counts only while the chat still has this owner and this team. A rename holds its
+ * rule in its own statement, and deleting has a rule of its own (cinatra#7807).
  */
 async function chatOfThisPerson(threadId: string): Promise<ThreadOwnership | null> {
   const session = await requireAuthSession();
@@ -238,10 +238,16 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
-  const checked = await chatOfThisPerson(threadId);
-  // The title alone is written. A rename is not conversational activity, so the chat
-  // keeps its place in the activity-sorted sidebar (#283).
-  if (checked) renameAssistantThread(threadId, newTitle, checked);
+  const session = await requireAuthSession();
+  // The title alone is written, and the statement itself holds the person's right to
+  // the chat. A rename is not conversational activity, so the chat keeps its place in
+  // the activity-sorted sidebar (#283).
+  renameAssistantThread({
+    threadId,
+    title: newTitle,
+    actorUserId: session.user.id,
+    isPlatformAdmin: isPlatformAdmin(session),
+  });
 }
 
 /**

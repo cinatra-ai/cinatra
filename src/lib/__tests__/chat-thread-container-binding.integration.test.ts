@@ -661,7 +661,7 @@ describeDb("cinatra#7807 — a write on a chat counts while it is still whose it
       expect(participants(untouched)).toEqual(["cinatra", "helper"]);
       expect(store.listPausedParticipants(id)).toEqual(["cinatra", "helper"]);
 
-      store.renameAssistantThread(id, "after", whose);
+      expect(store.renameAssistantThread({ threadId: id, title: "after", actorUserId: whose.ownerUserId ?? STRANGER.userId, isPlatformAdmin: true })).toBe(true);
       const renamed = { ...before, thread: { ...before.thread, title: "after" } };
       expect(await stateOf(id)).toEqual(renamed);
       store.setAssistantThreadPauseParticipant(id, "cinatra", false, whose);
@@ -680,7 +680,6 @@ describeDb("cinatra#7807 — a write on a chat counts while it is still whose it
       const id = await chatOf(stored);
       store.setAssistantThreadPauseParticipant(id, "held", true, stored);
       const [before, count] = [await stateOf(id), await pauses()];
-      store.renameAssistantThread(id, "after", checked);
       store.setAssistantThreadPauseParticipant(id, "cinatra", true, checked);
       store.setAssistantThreadPauseParticipant(id, "held", false, checked);
       expect(await stateOf(id)).toEqual(before);
@@ -688,7 +687,6 @@ describeDb("cinatra#7807 — a write on a chat counts while it is still whose it
       expect(await pauses()).toBe(count);
     }
     const [absent, count] = [randomUUID(), await pauses()];
-    store.renameAssistantThread(absent, "after", mine);
     store.setAssistantThreadPauseParticipant(absent, "cinatra", true, mine);
     expect(await stateOf(absent)).toEqual({ thread: undefined, turns: [], paused: [] });
     expect(await pauses()).toBe(count);

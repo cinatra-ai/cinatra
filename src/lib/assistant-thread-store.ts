@@ -332,8 +332,8 @@ function nonUuidUniqueTail(rawId: string): string {
 }
 
 /** True when a sync-runner error is a container slug-uniqueness violation (the
- *  index the allocator retries against). The sync worker surfaces the pg error
- *  as a plain message string (no `.code`), so match the constraint name. */
+ *  index the allocator retries against). The constraint name is what tells this
+ *  violation from another one, so it is matched in the message. */
 export function isContainerSlugUniqueViolation(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return (
@@ -1663,20 +1663,39 @@ export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
  *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
 const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
 
-/** Give a thread another title. The title alone is written: not the messages, and not
- *  updated_at, so a rename never moves the thread in the sidebar (#283). */
-export function renameAssistantThread(threadId: string, title: string, checked: ThreadOwnership): void {
+/** Give a thread another title (cinatra#7807). One statement: the rule a save
+ *  follows stands in its WHERE clause, and the membership it may rest on is
+ *  locked by that same clause, so it is the one of the team the written row has.
+ *  Nothing but the title is written — not the messages, and not updated_at, so a
+ *  rename never moves the thread in the activity-sorted sidebar (#283). False
+ *  when no row was changed: the chat is absent or not this person's to rename. */
+export function renameAssistantThread(input: {
+  threadId: string;
+  title: string;
+  actorUserId: string;
+  isPlatformAdmin: boolean;
+}): boolean {
   ensurePostgresSchema();
   const schema = schemaIdent();
-  runPostgresQueriesSync({
+  const [renamed] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `UPDATE "${schema}"."assistant_threads" SET title = $4 WHERE ${STILL_AS_CHECKED}`,
-        values: [threadId, checked.ownerUserId, checked.teamId, title],
+        text: `UPDATE "${schema}"."assistant_threads" AS at SET title = $2
+               WHERE at.id = $1
+                 AND (at.owner_user_id = $3
+                      OR (at.owner_user_id IS NULL
+                          AND (at.team_id IS NULL
+                               OR $4::boolean
+                               OR EXISTS (SELECT 1 FROM public."team" t
+                                          JOIN public."member" m ON m."organizationId" = t."organizationId"
+                                          WHERE t.id = at.team_id AND m."userId" = $3
+                                          FOR SHARE OF t, m))))`,
+        values: [input.threadId, input.title, input.actorUserId, input.isPlatformAdmin],
       },
     ],
   });
+  return (renamed?.rowCount ?? 0) > 0;
 }
 
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),
