@@ -1487,11 +1487,6 @@
     ],
     [
       "exports",
-      "src/lib/dashboards/portlet-actions.ts",
-      "loadWordpressInstanceOptions"
-    ],
-    [
-      "exports",
       "src/lib/dashboards/ref-swap-primitives.ts",
       "getRefSwapPrimitive"
     ],
