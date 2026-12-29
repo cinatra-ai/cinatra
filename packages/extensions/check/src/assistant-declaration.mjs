@@ -113,7 +113,8 @@ export function validateAssistantConfig(parsed, packageName) {
     }
   }
   // cinatra#1927: the generic protection domain is a known top-level sibling.
-  errors.push(...validateProtectionDeclaration(parsed));
+  // One at a time: a very long list spread into a call overflows the stack.
+  for (const error of validateProtectionDeclaration(parsed)) errors.push(error);
   if (!("assistant" in parsed) || parsed.assistant === undefined) return errors;
   const block = parsed.assistant;
   if (!isObj(block)) {

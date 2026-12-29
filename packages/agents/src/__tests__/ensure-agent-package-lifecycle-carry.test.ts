@@ -25,13 +25,13 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const AGENT_JSON_PATH = "/agents/cinatra-ai/wordpress-agent/cinatra/oas.json";
+const AGENT_JSON_PATH = "/agents/example/site-editor-agent/cinatra/oas.json";
 
 const OAS_CONTENT = JSON.stringify({
   agentspec_version: "26.1.0",
   component_type: "Flow",
   name: "WordPress Agent",
-  metadata: { cinatra: { packageName: "@cinatra-ai/wordpress-agent" } },
+  metadata: { cinatra: { packageName: "@example/site-editor-agent" } },
 });
 
 /** The sibling manifest shape of a repair-capable CMS producer — a generic
@@ -39,7 +39,7 @@ const OAS_CONTENT = JSON.stringify({
  * alongside the contract fields the synthesis already carried. The test
  * mocks the file read; it compares this fixture with no agent's manifest. */
 const PKG_WITH_LIFECYCLE = JSON.stringify({
-  name: "@cinatra-ai/wordpress-agent",
+  name: "@example/site-editor-agent",
   version: "0.1.6",
   description: "produces WordPress content",
   license: "Apache-2.0",
@@ -53,7 +53,7 @@ const PKG_WITH_LIFECYCLE = JSON.stringify({
 
 /** The same manifest with NO lifecycle block — the back-compat control. */
 const PKG_WITHOUT_LIFECYCLE = JSON.stringify({
-  name: "@cinatra-ai/wordpress-agent",
+  name: "@example/site-editor-agent",
   version: "0.1.6",
   description: "produces WordPress content",
   license: "Apache-2.0",
@@ -187,7 +187,7 @@ describe("cinatra#2044 GAP 2 — ensureAgentPackageFromGitFile carries cinatra.l
     // rejects arrays at the persistence hop too — this keeps the two ends agreeing
     // rather than relying on the downstream normalizer alone.
     PKG_CONTENT = JSON.stringify({
-      name: "@cinatra-ai/wordpress-agent",
+      name: "@example/site-editor-agent",
       version: "0.1.6",
       license: "Apache-2.0",
       cinatra: { type: "flow", lifecycle: [{ repairCapable: true }] },
@@ -246,7 +246,7 @@ describe("cinatra#2044 GAP 2 — the sibling manifest is resolved per supported 
   it("CANONICAL layout: the PARENT package.json's lifecycle is still carried", async () => {
     // The mirror control — only the one-level-up path exists.
     MANIFEST_PATHS = {
-      "/agents/cinatra-ai/wordpress-agent/package.json": PKG_WITH_LIFECYCLE,
+      "/agents/example/site-editor-agent/package.json": PKG_WITH_LIFECYCLE,
     };
     const cinatra = await synthesizedCinatraBlock(AGENT_JSON_PATH);
     expect(cinatra?.lifecycle).toEqual({ repairCapable: true });
@@ -255,8 +255,8 @@ describe("cinatra#2044 GAP 2 — the sibling manifest is resolved per supported 
   it("CANONICAL layout: a decoy package.json inside cinatra/ does NOT shadow the parent", async () => {
     // The mirror decoy — an adjacent manifest beside `cinatra/oas.json`.
     MANIFEST_PATHS = {
-      "/agents/cinatra-ai/wordpress-agent/cinatra/package.json": DECOY_PKG,
-      "/agents/cinatra-ai/wordpress-agent/package.json": PKG_WITH_LIFECYCLE,
+      "/agents/example/site-editor-agent/cinatra/package.json": DECOY_PKG,
+      "/agents/example/site-editor-agent/package.json": PKG_WITH_LIFECYCLE,
     };
     const cinatra = await synthesizedCinatraBlock(AGENT_JSON_PATH);
     expect(cinatra?.lifecycle).toEqual({ repairCapable: true });
@@ -437,9 +437,9 @@ describe("cinatra#2044 GAP 2 — an ABSENT sibling manifest never clears an inst
       packageVersion: "0.1.5",
     });
     await ensureAgentPackage({
-      packageName: "@cinatra-ai/wordpress-agent",
+      packageName: "@example/site-editor-agent",
       packageVersion: "0.1.6",
-      zipFileName: "wordpress-agent.zip",
+      zipFileName: "site-editor-agent.zip",
     });
     const options = importAgentTemplateCoreMock.mock.calls[0]![2] as {
       lifecycleDeclarationAuthoritative?: boolean;
@@ -457,9 +457,9 @@ describe("cinatra#2044 GAP 2 — an ABSENT sibling manifest never clears an inst
       packageVersion: "0.1.5",
     });
     await ensureAgentPackage({
-      packageName: "@cinatra-ai/wordpress-agent",
+      packageName: "@example/site-editor-agent",
       packageVersion: "0.1.6",
-      zipFileName: "wordpress-agent.zip",
+      zipFileName: "site-editor-agent.zip",
     });
     const options = importAgentTemplateCoreMock.mock.calls[0]![2] as {
       lifecycleDeclarationAuthoritative?: boolean;
@@ -480,9 +480,9 @@ describe("cinatra#2044 GAP 2 — an ABSENT sibling manifest never clears an inst
       packageVersion: "0.1.5",
     });
     await ensureAgentPackage({
-      packageName: "@cinatra-ai/wordpress-agent",
+      packageName: "@example/site-editor-agent",
       packageVersion: "0.1.6",
-      zipFileName: "wordpress-agent.zip",
+      zipFileName: "site-editor-agent.zip",
     });
     const options = importAgentTemplateCoreMock.mock.calls[0]![2] as {
       lifecycleDeclarationAuthoritative?: boolean;

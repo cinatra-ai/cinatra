@@ -132,7 +132,11 @@ async function save(runId: string, selection: string[]): Promise<void> {
 async function tool(name: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> {
   const handlers = createAgentBuilderPrimitiveHandlers() as unknown as Record<string, (request: unknown) => Promise<unknown>>;
   const answer = (await handlers[name]!({
-    primitiveName: name, mode: "deterministic", input, actor: { actorType: "human", source: "ui", userId: signedIn.id },
+    primitiveName: name, mode: "deterministic", input,
+    actor: {
+      actorType: "human", source: "ui", userId: signedIn.id,
+      orgWriteAuthority: { orgId: PEOPLE[signedIn.id]!.org, can: () => true },
+    },
   })) as Record<string, unknown>;
   if (answer.error === undefined) return answer;
   expect(["Run access denied.", `Run not found: ${String(input.runId)}`]).toContain(answer.error);

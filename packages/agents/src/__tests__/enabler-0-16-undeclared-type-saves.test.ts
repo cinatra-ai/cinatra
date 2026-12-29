@@ -42,7 +42,7 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
   it("flags a save to the dynamic namespace with the named reason", () => {
     const findings = scanOasForUndeclaredTypeSaves(
       oasSaving("@dynamic/types:blog-pipeline-selected-idea"),
-      { produces: ["@cinatra-ai/blog-post-artifact"] },
+      { produces: ["@example/field-note-artifact"] },
     );
     expect(findings).toHaveLength(1);
     expect(findings[0]!.code).toBe("OAS-RUNTIME-013");
@@ -53,7 +53,7 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
   it("flags a save to a type the agent neither declares nor depends on", () => {
     const findings = scanOasForUndeclaredTypeSaves(
       oasSaving("@cinatra-ai/linkedin-artifact:post"),
-      { produces: ["@cinatra-ai/blog-post-artifact"], dependsOn: [] },
+      { produces: ["@example/field-note-artifact"], dependsOn: [] },
     );
     expect(findings).toHaveLength(1);
     expect(findings[0]!.message).toContain("@cinatra-ai/linkedin-artifact");
@@ -61,17 +61,17 @@ describe("0.16 — the compiler flags a step that saves an undeclared type", () 
 
   it("passes a save to a type the agent declares it produces", () => {
     expect(
-      scanOasForUndeclaredTypeSaves(oasSaving("@cinatra-ai/blog-post-artifact:post"), {
-        produces: ["@cinatra-ai/blog-post-artifact"],
+      scanOasForUndeclaredTypeSaves(oasSaving("@example/field-note-artifact:post"), {
+        produces: ["@example/field-note-artifact"],
       }),
     ).toEqual([]);
   });
 
   it("passes a save to a type the agent depends on", () => {
     expect(
-      scanOasForUndeclaredTypeSaves(oasSaving("@cinatra-ai/blog-idea-artifact:idea"), {
+      scanOasForUndeclaredTypeSaves(oasSaving("@example/topic-idea-artifact:idea"), {
         produces: [],
-        dependsOn: ["@cinatra-ai/blog-idea-artifact"],
+        dependsOn: ["@example/topic-idea-artifact"],
       }),
     ).toEqual([]);
   });
@@ -112,17 +112,17 @@ describe("0.16 — the definer comes from the registration when a resolver names
   it("passes a save whose OWNER the resolver names, though the id's namespace does not match", () => {
     expect(
       scanOasForUndeclaredTypeSaves(oasSaving("@cinatra-ai/linkedin:post-draft"), {
-        produces: ["@cinatra-ai/linkedin-artifacts"],
+        produces: ["@example/social-note-artifacts"],
         dependsOn: [],
         resolveTypeOwner: (typeId) =>
-          typeId === "@cinatra-ai/linkedin:post-draft" ? "@cinatra-ai/linkedin-artifacts" : null,
+          typeId === "@cinatra-ai/linkedin:post-draft" ? "@example/social-note-artifacts" : null,
       }),
     ).toEqual([]);
   });
 
   it("keeps today's id-namespace reading when no resolver is supplied", () => {
     const findings = scanOasForUndeclaredTypeSaves(oasSaving("@cinatra-ai/linkedin:post-draft"), {
-      produces: ["@cinatra-ai/linkedin-artifacts"],
+      produces: ["@example/social-note-artifacts"],
       dependsOn: [],
     });
     expect(findings).toHaveLength(1);

@@ -66,7 +66,7 @@ if (
 }
 
 const RUN_ID = "3a0c5d7e-1b2f-4c6d-8e9f-3062a1b2c3d4";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 /** Where the run stands, as its row and its authority both say. */
 const run = vi.hoisted(() => ({ started: false, cookieReads: 0 }));

@@ -94,7 +94,7 @@ describe("readAgentsForSkillMatching", () => {
         id: "tpl-email-outreach",
         name: "Email Outreach Agent",
         description: "Drafts cold emails to leads.",
-        packageName: "@cinatra-ai/email-outreach-agent",
+        packageName: "@example/outreach-agent",
         status: "active",
       },
       {
@@ -111,8 +111,8 @@ describe("readAgentsForSkillMatching", () => {
     expect(result).toHaveLength(2);
     const packageIds = result.map((r) => r.packageId).sort();
     expect(packageIds).toEqual([
-      "@cinatra-ai/email-outreach-agent",
       "@cinatra-ai/web-scrape-agent",
+      "@example/outreach-agent",
     ]);
   });
 
@@ -156,18 +156,18 @@ describe("readAgentsForSkillMatching", () => {
         id: "tpl-x",
         name: "Email Outreach Agent",
         description: "Drafts cold emails.",
-        packageName: "@cinatra-ai/email-outreach-agent",
+        packageName: "@example/outreach-agent",
         status: "active",
       },
     ]);
 
     const [agent] = await readAgentsForSkillMatching();
-    expect(agent.id).toBe("email-outreach-agent");
-    expect(agent.identifier).toBe("email-outreach-agent");
-    expect(agent.packageId).toBe("@cinatra-ai/email-outreach-agent");
+    expect(agent.id).toBe("outreach-agent");
+    expect(agent.identifier).toBe("outreach-agent");
+    expect(agent.packageId).toBe("@example/outreach-agent");
     expect(agent.humanReadableName).toBe("Email Outreach Agent");
     expect(agent.description).toBe("Drafts cold emails.");
-    expect(agent.keywords).toContain("email-outreach-agent");
+    expect(agent.keywords).toContain("outreach-agent");
     expect(agent.keywords).toContain("Email Outreach Agent");
     expect(agent.frontmatter).toEqual({});
     expect(agent.content).toBe("");

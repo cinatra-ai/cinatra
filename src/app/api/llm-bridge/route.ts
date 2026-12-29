@@ -1,10 +1,12 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
+import { openModelStepAnswer } from "@cinatra-ai/a2a";
+import { filedAnswerOutputs, rememberFiledAnswer, verifyRunExecutedSource, readCurrentRunStepToolPolicy, readTrustedOptionalStepToolLimit } from "@cinatra-ai/agents/store";
 import type { StepToolReading } from "@cinatra-ai/agents/store";
+import { keepRunModel, readRunModel } from "@cinatra-ai/agents/run-model-store";
 import "server-only";
 
 import * as path from "node:path";
-import { existsSync, realpathSync, readdirSync, statSync } from "node:fs";
+import { existsSync, realpathSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { NextResponse } from "next/server";
@@ -15,11 +17,13 @@ import {
   resolveProviderAdapter,
   createLocalSkillShellTool,
   deliverInjectedSkillsInline,
-  readPinnedSkillBody,
+  readPinnedSkillRevision,
+  readSkillReferenceFile,
   buildLlmMcpServerToolForAgentRun,
   buildLlmMcpServerTool,
   PreferredProviderUnavailableError,
   type LlmTool,
+  type PinnedSkillRevision,
   type SkillExposureEntry,
 } from "@cinatra-ai/llm";
 import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
@@ -40,6 +44,7 @@ import {
   type SkillKind,
 } from "@/lib/agent-run-skills-used";
 import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 import {
   resolveInjectedSkillSet,
   injectedPersonalDelta,
@@ -92,7 +97,7 @@ import {
 // attachments degrade to the Decision-A manifest (turn proceeds).
 import { buildBridgeAttachmentResolverPorts } from "./attachment-resolver-ports";
 import { parseUserEnvelope, UserEnvelopeParseError } from "./user-envelope";
-import { isPlainSchema, readOpenOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
+import { isPlainSchema, readMediaAnswer, readOpenOutputs, requiredOutputMismatch, requiresOutputs, STEP_OUTPUT_MISMATCH, systemWithOpenOutputs } from "./_open-outputs";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import { verifyLangGraphBridgeToken } from "@/lib/a2a-auth";
 import {
@@ -593,19 +598,21 @@ function ownSkillIds(catalogSkillId: string | null, derivedSkillId: string): str
 }
 
 /**
- * The SKILL.md text of the revision the run chose for the agent's own skill, or
- * null when it chose none. The route delivers that skill itself and excludes it
+ * The revision (SKILL.md text and files) the run chose for the agent's own skill,
+ * or null when it chose none. The route delivers that skill itself and excludes it
  * from the injected set, so the choice has to be kept here (cinatra#6534). A
  * chosen revision that cannot be read throws, as it does for an injected skill.
  */
-async function readChosenOwnSkillBody(
+async function readChosenOwnSkill(
   run: { id: string } | null,
   skillIds: readonly string[],
-): Promise<string | null> {
+): Promise<PinnedSkillRevision | null> {
   if (!run) return null;
   const chosen = await runSelectedSkills({ runId: run.id });
   const pick = chosen.find((ref) => skillIds.includes(ref.skillId));
-  return pick ? readPinnedSkillBody(pick.skillId, pick.revisionId) : null;
+  return pick
+    ? readPinnedSkillRevision(pick.skillId, pick.revisionId, readRevisionBundleFromDatabase)
+    : null;
 }
 
 /** The agent's own skill as the media road carries it. */
@@ -690,7 +697,7 @@ async function resolveBridgeSkillContent(
     catalogSkillId = matched.catalogSkillId;
   }
   const skillIds = ownSkillIds(catalogSkillId, bridgeSkillIdentity(edge, resolvedPath).skillId);
-  const chosenBody = await readChosenOwnSkillBody(run, skillIds);
+  const chosen = await readChosenOwnSkill(run, skillIds);
 
   // Read the router + its ONE-HOP references. cinatra#2091 S4: the media branch
   // is the ONE place a skill reaches an INLINE-mechanism provider (Gemini) as
@@ -701,7 +708,7 @@ async function resolveBridgeSkillContent(
   // budget, whole-skill drop on overflow), so the two inline paths cannot drift.
   let routerBody: string;
   try {
-    routerBody = chosenBody ?? (await readFile(resolvedPath, "utf8"));
+    routerBody = chosen?.body ?? (await readFile(resolvedPath, "utf8"));
   } catch {
     return undelivered;
   }
@@ -710,29 +717,13 @@ async function resolveBridgeSkillContent(
   const references: Array<{ path: string; content: string }> = [];
   let oversized = false;
   for (const relativePath of extractOneHopReferences(routerBody)) {
-    // Containment on the FULLY RESOLVED path: a symlink anywhere in the chain
-    // (including a symlinked `references/` directory) is caught.
-    try {
-      const containedIn = realpathSync(skillDir);
-      const absolute = realpathSync(path.resolve(containedIn, relativePath));
-      const relative = path.relative(containedIn, absolute);
-      if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-        continue;
-      }
-      const stat = statSync(absolute);
-      if (!stat.isFile()) continue;
-      // SIZE-CHECK BEFORE READ: a reference bigger than the whole request
-      // budget can never be inlined, so it is never pulled into memory just to
-      // be discarded — it marks the skill oversized and the planner drops it.
-      if (stat.size > budgetBytes) {
-        oversized = true;
-        continue;
-      }
-      references.push({ path: relativePath, content: await readFile(absolute, "utf8") });
-    } catch {
-      // Named-but-absent / unreadable: the router still ships without it.
-      continue;
-    }
+    // The delivery's own reference read: the chosen revision's stored file, else
+    // the installed one (contained, and size-checked before it is read). A
+    // named-but-absent file is skipped; one over the whole budget marks the skill
+    // oversized and the planner drops it.
+    const read = await readSkillReferenceFile(chosen ?? skillDir, relativePath, budgetBytes);
+    if (read.kind === "content") references.push({ path: relativePath, content: read.content });
+    else if (read.kind === "oversized") oversized = true;
   }
   const plan = planInlineExpansion({
     units: [
@@ -1212,10 +1203,10 @@ type DeclaredStepFailureBody = {
 /**
  * The ONE outcome rule for a model's answer, read at EVERY branch of this route
  * that calls a model (the text path and both media-input paths): the body of
- * the 422 STEP_DECLARED_FAILURE answer when the answer `text` is a JSON object
- * whose top-level `error` declares a failure the step does not list as
- * completed (readDeclaredStepFailure), else null and the branch answers as
- * before. Text that is not JSON (a transcript, prose) is never a declared
+ * the 422 STEP_DECLARED_FAILURE answer when `said`, the answer as parsed by the
+ * check of its outputs or else its text, is a JSON object whose top-level
+ * `error` declares a failure the step does not list as completed
+ * (readDeclaredStepFailure), else null and the branch answers as before. Text that is not JSON (a transcript, prose) is never a declared
  * failure. The log line names the bounded code and the caller's agent label,
  * each as one cut, JSON-escaped token (logToken). Neither the log line nor the
  * body names the model's message.
@@ -1225,15 +1216,17 @@ type DeclaredStepFailureBody = {
  * route is built at the place that returns it.
  */
 function declaredStepFailureBody(
-  text: string,
+  said: unknown,
   completedCodes: readonly string[] | undefined,
   agentLabel: string,
 ): DeclaredStepFailureBody | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
+  let parsed = said;
+  if (typeof said === "string") {
+    try {
+      parsed = JSON.parse(said);
+    } catch {
+      return null;
+    }
   }
   const declaredFailure = readDeclaredStepFailure(parsed, completedCodes);
   if (!declaredFailure) return null;
@@ -1249,6 +1242,25 @@ function declaredStepFailureBody(
     code: STEP_DECLARED_FAILURE,
     stepErrorCode: stepCodeText(declaredFailure.code),
   };
+}
+
+/** The body of the 422 answer that stops a step whose answer does not hold its declared outputs. */
+function outputMismatchBody(mismatch: string, agentLabel: string) {
+  console.warn(
+    `[llm-bridge] ${mismatch} (agent=${logToken(agentLabel, STEP_FAILURE_LOG_LABEL_MAX)}) ` +
+      `(422 ${STEP_OUTPUT_MISMATCH})`,
+  );
+  return {
+    error: "The step's answer does not hold its declared outputs",
+    code: STEP_OUTPUT_MISMATCH,
+    message: mismatch,
+  };
+}
+
+function warnOfRemovedFields(removed: readonly string[] | undefined): void {
+  if (removed?.length) {
+    console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
+  }
 }
 
 function toPersonalDelta(
@@ -1287,14 +1299,42 @@ function toPersonalDelta(
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
   verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
-): Promise<{ refused: Response; stepToolPolicy?: undefined } | { refused: null; stepToolPolicy: StepToolReading | undefined }> {
+  invocation: string | null | undefined,
+): Promise<{ refused: Response; stepToolPolicy?: undefined } |
+  { refused: null; stepToolPolicy: StepToolReading | undefined; filed?: FiledAnswer }> {
   if (!run) return { refused: null, stepToolPolicy: undefined };
   if (!verifiedExecutedSource) return { refused: null, stepToolPolicy: { kind: "declared", tools: [] } };
+  let source: string;
+  let stepToolPolicy: StepToolReading | undefined;
   try {
-    return { refused: null, stepToolPolicy: readTrustedOptionalStepToolLimit((await readCurrentRunStepToolPolicy(run.id,
-      run.orgId!, verifiedExecutedSource)).source, verifiedExecutedSource.stepId) };
+    ({ source } = await readCurrentRunStepToolPolicy(run.id, run.orgId!, verifiedExecutedSource));
+    stepToolPolicy = readTrustedOptionalStepToolLimit(source, verifiedExecutedSource.stepId);
   } catch {
     return { refused: NextResponse.json({ error: "Executing source could not be verified", code: "run_source_mismatch" }, { status: 403 }) };
+  }
+  if (!filedAnswerOutputs(source, verifiedExecutedSource.stepId).length) return { refused: null, stepToolPolicy };
+  if (!invocation) {
+    return { refused: NextResponse.json({ error: "The step's answer could not be prepared for filing", code: "filed_answer_unavailable" }, { status: 503 }) };
+  }
+  return { refused: null, stepToolPolicy, filed: { source, invocation } };
+}
+
+type FiledAnswer = { source: string; invocation: string };
+
+// cinatra#6472: an answer the run's flow hands to a filing step is recorded, so that step can file only it. What is
+// recorded is read back from the finished response, so it is what goes out. A record that cannot be written does not
+// fail this step: the filing step then finds none and is refused.
+async function recordFiledAnswer(
+  verifiedExecutedSource: VerifiedExecutedRunSource | undefined,
+  filed: FiledAnswer | undefined,
+  response: Response,
+): Promise<void> {
+  if (!verifiedExecutedSource || !filed) return;
+  try {
+    const { contextId, executionAttemptId, stepId } = verifiedExecutedSource;
+    await rememberFiledAnswer({ ...filed, contextId, executionAttemptId, stepId, answer: await response.clone().json() });
+  } catch {
+    console.warn("[llm-bridge] the answer of a model step could not be recorded for the step that files it");
   }
 }
 
@@ -1537,6 +1577,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }) ?? undefined)
       : undefined;
 
+  let filedInvocation: string | null | undefined;
   let verifiedExecutedSource: VerifiedExecutedRunSource | undefined;
   // cinatra#3745: the publish decision the call was made under, signed beside the source-bound pair (s3). A call that
   // takes a claim below must name it (cinatra#6042).
@@ -1552,6 +1593,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       declarationSourceSha256: req.headers.get(RUN_DECLARATION_SOURCE_HEADER) });
     try {
       if (!runFromToken || !sourceAttestation || !runFromToken.orgId || runFromContextId?.id !== runFromToken.id) throw new Error("source_binding_invalid");
+      // Open before the attempt check so it covers this wait. A delayed call can open last and
+      // clear a newer answer. If no record matches, filing is refused and the run must start again.
+      filedInvocation = await openModelStepAnswer(sourceAttestation.contextId, sourceAttestation.executionAttemptId,
+        sourceAttestation.stepId).catch(() => null);
       verifiedExecutedSource = await verifyRunExecutedSource(runFromToken.id, runFromToken.orgId, sourceAttestation);
       verifiedStepId = verifiedExecutedSource.stepId;
       // A call that names a publish decision must carry its valid signature over this same pair; else it is refused.
@@ -1626,6 +1671,19 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     );
   }
 
+  // cinatra#6978: a call that names no model runs on the model its run keeps for
+  // the provider that answers it. Asked for directly before the model is called,
+  // so a request that is refused before decides nothing. A call that names its
+  // own model, or that belongs to no run, never touches what a run keeps.
+  const namesModel = body.model_id !== undefined || body.cinatra_llm?.preferredModel !== undefined;
+  const modelOfRun = async (
+    provider: LlmProvider | null,
+    currentDefault: () => Promise<string>,
+  ): Promise<string | undefined> => {
+    if (namesModel || !runFromToken || provider === null) return undefined;
+    return keepRunModel(runFromToken.id, provider, currentDefault);
+  };
+
   // ---------------------------------------------------------------------------
   // Media-input dispatch (skill-aware, telemetry-emitting). Activates ONLY
   // when all four gates are true:
@@ -1644,6 +1702,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     body.cinatra_llm?.capabilityRequired === "media_input" &&
     canProviderSatisfyCapability(dispatch.effectiveProvider, "media_input") &&
     body.media !== undefined;
+
+  // A schema the step wrote itself wins, as in the flow loader.
+  const openOutputSchema =
+    !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
 
   if (wantsMediaInput && dispatch.kind === "dispatch" && body.media) {
     // SSRF defense-in-depth. Validate upfront before any LLM/fetch work
@@ -1700,6 +1762,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       ? null
       : await deliverInjectedSkillsInline({
           set: injectedSkills,
+          readSkillRevisionFiles: readRevisionBundleFromDatabase,
           budgetBytes: Math.max(
             0,
             resolveInlineSkillBudgetBytes(process.env) -
@@ -1714,9 +1777,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         invokedSkillIds: [],
         drops: [...injectedSkillDrops(injectedSkills), ...(injected?.dropped ?? [])],
       });
-    const combinedSystem = [ownSkill.content, body.system ?? "", injected?.systemContext ?? ""]
+    const mediaSystem = [ownSkill.content, body.system ?? "", injected?.systemContext ?? ""]
       .filter((s) => s && s.length > 0)
       .join("\n\n");
+    const combinedSystem = requiresOutputs(openOutputSchema) ? systemWithOpenOutputs(mediaSystem, openOutputSchema) : mediaSystem;
 
     const dispatchPreferredModel = dispatch.preferredModel;
     const dispatchRequestedProvider = dispatch.requestedProvider;
@@ -1741,25 +1805,32 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     if (isNativelyRead) {
       // Native-URL branch — the URL goes unread to the provider's text
       // adapter.generate path, which reads it itself.
-      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      const nativeUrlRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, filedInvocation);
       if (nativeUrlRead.refused) return nativeUrlRead.refused;
+      const nativeUrlRunModel = await modelOfRun(dispatch.effectiveProvider, async () => adapter.defaultModel);
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generate({
           system: combinedSystem,
           prompt: body.media!.url,
-          model: dispatchPreferredModel,
+          model: dispatchPreferredModel ?? nativeUrlRunModel,
           maxSteps: 1,
         }),
       );
       recordMediaSkillUse();
-      const nativeUrlText = result.text ?? "";
+      const nativeUrlAnswer = readMediaAnswer(result.text ?? "", body.output_schema, openOutputSchema);
       const nativeUrlFailure = declaredStepFailureBody(
-        nativeUrlText,
+        nativeUrlAnswer.said,
         body.completed_error_codes,
         mediaCallerLabel,
       );
       if (nativeUrlFailure) return NextResponse.json(nativeUrlFailure, { status: 422 });
-      return NextResponse.json({ text: nativeUrlText });
+      warnOfRemovedFields(nativeUrlAnswer.removed);
+      if (nativeUrlAnswer.mismatch) {
+        return NextResponse.json(outputMismatchBody(nativeUrlAnswer.mismatch, mediaCallerLabel), { status: 422 });
+      }
+      const response = NextResponse.json(nativeUrlAnswer.answer);
+      await recordFiledAnswer(verifiedExecutedSource, nativeUrlRead.filed, response);
+      return response;
     }
 
     // File branch — fetch + stream-count + upload + transcribe.
@@ -1863,7 +1934,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     }
     const filename =
       body.media.url.split("/").pop()?.split("?")[0] || "media-input";
-    const uploadRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+    const uploadRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, filedInvocation);
     if (uploadRead.refused) return uploadRead.refused;
     const fileRef = await adapter.uploadFile({
       content: streamResult.bytes,
@@ -1874,26 +1945,33 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     try {
       // fileRef.id is the provider's own file reference from uploadFile;
       // the same adapter's generateFromMediaFile accepts it as mediaFileUri.
-      const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource);
+      const fileRead = await readRunPolicyBeforeProvider(runFromToken, verifiedExecutedSource, filedInvocation);
       if (fileRead.refused) return fileRead.refused;
+      const fileRunModel = await modelOfRun(dispatch.effectiveProvider, async () => adapter.defaultModel);
       const result = await withUsageAttribution(mediaUsageAttribution, () =>
         adapter.generateFromMediaFile!({
           system: combinedSystem,
           mediaFileUri: fileRef.id,
           mimeType,
-          model: dispatchPreferredModel,
+          model: dispatchPreferredModel ?? fileRunModel,
           logLabel: mediaCallerLabel,
         }),
       );
       recordMediaSkillUse();
-      const fileText = result.text ?? "";
+      const fileAnswer = readMediaAnswer(result.text ?? "", body.output_schema, openOutputSchema);
       const fileFailure = declaredStepFailureBody(
-        fileText,
+        fileAnswer.said,
         body.completed_error_codes,
         mediaCallerLabel,
       );
       if (fileFailure) return NextResponse.json(fileFailure, { status: 422 });
-      return NextResponse.json({ text: fileText });
+      warnOfRemovedFields(fileAnswer.removed);
+      if (fileAnswer.mismatch) {
+        return NextResponse.json(outputMismatchBody(fileAnswer.mismatch, mediaCallerLabel), { status: 422 });
+      }
+      const response = NextResponse.json(fileAnswer.answer);
+      await recordFiledAnswer(verifiedExecutedSource, fileRead.filed, response);
+      return response;
     } finally {
       if (adapter.deleteFile) {
         adapter
@@ -2098,7 +2176,15 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         }
         const mountedSkillIds = ownSkillIds(matched.catalogSkillId, skillId);
         for (const id of mountedSkillIds) bridgeMountedSkillIds.add(id);
-        const chosenBody = await readChosenOwnSkillBody(runFromToken, mountedSkillIds);
+        let chosen: PinnedSkillRevision | null;
+        try {
+          chosen = await readChosenOwnSkill(runFromToken, mountedSkillIds);
+        } catch (err) {
+          // The step stops and says why, as an unreadable injected skill does below.
+          const detail = err instanceof Error ? err.message : "Internal server error";
+          console.error("[llm-bridge] the agent's own chosen skill cannot be delivered:", err);
+          return NextResponse.json({ error: "Internal server error", detail }, { status: 500 });
+        }
         extraTools.push(
           createLocalSkillShellTool({
             mountedSkills: [
@@ -2110,7 +2196,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
                 description: "Agent skill instructions",
                 sourcePath: mountedSourcePath,
                 directoryPath: mountedDirectoryPath,
-                ...(chosenBody !== null ? { pinnedBody: chosenBody } : {}),
+                ...(chosen !== null ? { pinned: chosen } : {}),
               },
             ],
           }),
@@ -2217,7 +2303,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // media roads above read it the same way before each of their provider
     // calls). A verified call keeps the default offer, except a model step
     // inside an optional step, which keeps its list (cinatra#6459).
-    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource);
+    const policyRead = await readRunPolicyBeforeProvider(runForPorts, verifiedExecutedSource, filedInvocation);
     if (policyRead.refused) return policyRead.refused;
     const stepToolPolicy = policyRead.stepToolPolicy;
     const dispatchOverrides =
@@ -2240,9 +2326,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       dispatch.kind === "dispatch"
         ? dispatch.effectiveProvider
         : resolvedRuntimeProvider;
-    // A schema the step wrote itself wins, as in the flow loader.
-    const openOutputSchema =
-      !body.output_schema && isPlainSchema(body.open_output_schema) ? body.open_output_schema : undefined;
     let result;
     try {
       // Partition the caller's `toolbox_ids` into MCP IDs vs built-in
@@ -2606,14 +2689,25 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         userId: runForPorts?.runBy,
         runId: runForPorts?.id,
       });
+      // cinatra#6978: the orchestration asks for the run's model once the adapter
+      // that makes the call is resolved.
+      const textRunModel =
+        namesModel || !runFromToken
+          ? undefined
+          : {
+              read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
+              keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
+            };
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
+        runModel: textRunModel,
         declaredToolboxIds: mcpToolboxIds,
         // The AUTHORITATIVE injected set (cinatra#2091 S4) — already ranked and
         // capped at 8 TOTAL including the personal delta. There is no
         // `skillIds` / `customSkillContent` channel any more.
         injectedSkills,
+        readSkillRevisionFiles: readRevisionBundleFromDatabase,
         // Structured drops back to this route so they reach the efficacy ledger
         // (no new payload field crosses the provider-adapter v1 ABI).
         onInjectionDrops: (drops) => {
@@ -2737,27 +2831,23 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       body.agent_id ?? "wayflow",
     );
     if (declaredFailure) return NextResponse.json(declaredFailure, { status: 422 });
-    if (openOutputs?.removed.length) {
-      console.warn(`[llm-bridge] left out fields no output declares, in ${logToken(openOutputs.removed.join(", "), STEP_FAILURE_LOG_LABEL_MAX)}`);
-    }
-    if (openOutputs?.mismatch) {
-      console.warn(
-        `[llm-bridge] ${openOutputs.mismatch} (agent=${logToken(body.agent_id ?? "wayflow", STEP_FAILURE_LOG_LABEL_MAX)}) ` +
-          `(422 ${STEP_OUTPUT_MISMATCH})`,
-      );
-      return NextResponse.json(
-        {
-          error: "The step's answer does not hold its declared outputs",
-          code: STEP_OUTPUT_MISMATCH,
-          message: openOutputs.mismatch,
-        },
-        { status: 422 },
-      );
-    }
-
+    warnOfRemovedFields(openOutputs?.removed);
+    // An answer that is no JSON goes out as text.
+    let parsed: unknown;
+    let prose = false;
     try {
-      const parsed = JSON.parse(text);
-      return NextResponse.json(
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { output: text };
+      prose = true;
+    }
+    const mismatch = openOutputs?.mismatch ?? requiredOutputMismatch(text, parsed, body.output_schema, prose);
+    if (mismatch) return NextResponse.json(outputMismatchBody(mismatch, body.agent_id ?? "wayflow"), { status: 422 });
+
+    // An answer that cannot be written as JSON again goes out as text.
+    let response: Response;
+    try {
+      response = NextResponse.json(
         skillSelection && parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? { ...parsed, skillSelection }
           : skillSelection
@@ -2765,10 +2855,12 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
             : parsed,
       );
     } catch {
-      return NextResponse.json(
+      response = NextResponse.json(
         skillSelection ? { output: text, skillSelection } : { output: text },
       );
     }
+    await recordFiledAnswer(verifiedExecutedSource, policyRead.filed, response);
+    return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Internal server error";
     const stack = err instanceof Error ? err.stack : undefined;

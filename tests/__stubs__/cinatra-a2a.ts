@@ -25,3 +25,5 @@ export type JSONRPCResponse = {
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
 };
+
+export async function openModelStepAnswer() { return "invocation"; }

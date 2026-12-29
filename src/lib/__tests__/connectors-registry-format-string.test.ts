@@ -31,7 +31,7 @@ describe("connectors-registry logging never builds a tainted format string", () 
       userId: "u-1",
     });
 
-    expect(state).toEqual({ connected: false });
+    expect(state).toEqual({ connected: false, unknown: true });
     expect(warn).toHaveBeenCalledTimes(1);
     const [format, ...args] = warn.mock.calls[0] as [string, ...unknown[]];
 

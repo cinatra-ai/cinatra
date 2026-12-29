@@ -1,5 +1,5 @@
 // cinatra#6323: the fixed rule check of the agent creation review runs through
-// the agent that claims the `agent-lint-policy` role. The generated role map
+// the agent that claims the `new-agent-rule-check` role. The generated role map
 // and reviewer list are replaced by made-up agents of scope example-org; core
 // names none of them. Also covers the dispatch-failure road of a declared
 // reviewer lane (cinatra#6314).
@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+
+import { forEachPinnedAgentFlow } from "../../../../scripts/audit/outward-tool-publishing-step-gate.mjs";
 
 const generated = vi.hoisted(() => ({
   roles: {} as Record<string, string>,
@@ -118,7 +120,7 @@ async function directBlockers(oas: unknown, packageJson?: unknown) {
 
 const blockersOf = (r: Review) => r.blockers.map((f) => [f.code, f.message]);
 const notDispatched = (r: Review) =>
-  r.warnings.filter((w) => w.code === "lint_policy_agent_not_dispatched");
+  r.warnings.filter((w) => w.code === "rule_check_agent_not_dispatched");
 
 // A one-step flow under review; `endOutput` adds an EndNode output nothing feeds.
 function candidateFlow(opts: { endOutput?: boolean } = {}) {
@@ -216,7 +218,7 @@ beforeEach(async () => {
   mockLlmTask.mockResolvedValue({ text: "[]" });
   generated.roles = {
     "agent-author": "@example-org/author-agent",
-    "agent-lint-policy": RULE_AGENT,
+    "new-agent-rule-check": RULE_AGENT,
   };
   generated.reviewers = [];
   flowRoot.dir = await mkdtemp(join(tmpdir(), "creation-review-rule-agent-"));
@@ -297,7 +299,7 @@ describe("agent_creation_review — the fixed rule check runs through the lint p
     );
     const declared = mergeRoleDeclarations([
       { packageName: "@example-org/author-agent", roles: ["agent-author"] },
-      { packageName: "@example-org/declaring-rule-agent", roles: ["agent-lint-policy"] },
+      { packageName: "@example-org/declaring-rule-agent", roles: ["new-agent-rule-check"] },
     ]) as { roles: Record<string, string>; errors: string[] };
     expect(declared.errors).toEqual([]);
     generated.roles = declared.roles;
@@ -349,12 +351,17 @@ describe("agent_creation_review — the fixed rule check runs through the lint p
   });
 
   it("finds the pinned lint policy agent by its declared role, and nothing warns", async () => {
-    // The generator's real role map, and the pinned extension tree (synced as
-    // CI does) standing in for the runtime mount it is materialised into.
+    // The generator's real role map, and the claimant's flow at its pinned
+    // commit, written into the runtime mount as it is materialised there.
     generated.roles = generated.realRoles;
-    flowRoot.mount = resolve(__dirname, "../../../../extensions");
-    const claimant = generated.realRoles["agent-lint-policy"];
+    const claimant = generated.realRoles["new-agent-rule-check"]!;
     expect(typeof claimant).toBe("string");
+    let pinned: unknown;
+    forEachPinnedAgentFlow(resolve(__dirname, "../../../.."), (name: string, flow: unknown) => {
+      if (name === claimant) pinned = flow;
+    });
+    expect(pinned, `${claimant} is a pinned agent with a flow`).toBeDefined();
+    await writeAgentFlow(claimant, pinned);
     const result = await review(candidateFlow());
     expect(result.ranPolicyAgent).toBe(claimant);
     expect(result.warnings).toEqual([]);
@@ -389,7 +396,7 @@ describe("agent_creation_review — the fixed rule check runs through the lint p
   });
 
   it("keeps the blockers and warns when no present agent claims the role", async () => {
-    delete generated.roles["agent-lint-policy"];
+    delete generated.roles["new-agent-rule-check"];
     const pkg = { name: "@example-org/made-up-agent", version: "0.0.1" };
     const result = await review(candidateFlow({ endOutput: true }), pkg);
     expect(result.ranPolicyAgent).toBeNull();
@@ -401,7 +408,7 @@ describe("agent_creation_review — the fixed rule check runs through the lint p
   it("warns, and still approves a clean flow, when the role's agent has no flow file", async () => {
     const result = await review(candidateFlow());
     expect(result.ranPolicyAgent).toBeNull();
-    expect(notDispatched(result).map((w) => w.source)).toEqual(["agent-lint-policy"]);
+    expect(notDispatched(result).map((w) => w.source)).toEqual(["rule-check"]);
     expect(result.ok).toBe(true);
   });
 
