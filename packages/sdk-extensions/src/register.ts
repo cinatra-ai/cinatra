@@ -110,9 +110,9 @@ import type { ExtensionHostContext } from "./host-context";
  *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
  * 2.26.0: removed the host service `@cinatra-ai/host:content-editor-dispatch` and
  *   its three types. A connector starts no content edit (cinatra#7789).
- * 2.33.0: added the optional `externalIds` on `CrmContact` and `CrmAccount`: the
+ * 2.32.0: added the optional `externalIds` on `CrmContact` and `CrmAccount`: the
  *   ids of the record in other systems, by source name (cinatra#5121). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.33.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.32.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
