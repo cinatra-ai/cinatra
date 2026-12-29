@@ -1115,7 +1115,7 @@ upstream; let the line settle"; the line settled at `19.1.1` and the hold was
 lifted — the hop is **APPLIED**, see §13.6.
 Image-side majors remain as recorded in §1: the profile-gated demo images
 (mariadb 12 and wordpress 7) are upstream-dictated and tracked, not led; the
-private network image of the WayFlow clone stays held on the upstream fix (§1); `php` 8.5 for the Drupal image is the one
+image that §1 holds on purpose stays held on its upstream fix; `php` 8.5 for the Drupal image is the one
 non-demo image major still open.
 
 ### 13.5 libnpmpublish 11 → 12 + pacote 21 → 22 — APPLIED (registry/publish path)

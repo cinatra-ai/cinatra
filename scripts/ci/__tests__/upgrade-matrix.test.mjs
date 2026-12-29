@@ -92,11 +92,16 @@ const servicesOf = (text) => Object.values(composeFile(text).services ?? {});
 // profiles, so they are read from the file itself.
 const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?.profiles ?? []).map(resolved);
 
+// A `$( )`, with up to two more pairs of brackets inside each other in it.
+const SUBSTITUTION = "\\$\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)";
+
 // A block of text that `cat` prints, and a message that one of the output commands
 // prints: its words in any quotes, and where they go if that is not the screen.
 const PRINTED_BLOCK = /^[ \t]*cat(?:[ \t]*>&2)?[ \t]*<<-?[ \t]*(["']?)(\w+)\1(?:[ \t]*>&2)?[ \t]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
-const MESSAGE =
-  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\((?:[^()\n]|\([^()\n]*\))*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
+const MESSAGE = new RegExp(
+  String.raw`(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\((?:[^()\n]|\([^()\n]*\))*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|${SUBSTITUTION}|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?`,
+  "gm",
+);
 
 // What the lines of a shell script do: without its comments, with continued
 // lines joined, and without the messages it prints. A command inside a message
@@ -108,13 +113,13 @@ const shellCommands = (text) =>
     .replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'|(^|\s)#.*/gm, (match, before) => (before === undefined ? match : before))
     .replace(/\\\n/g, " ")
     .replace(MESSAGE, (match, words, elsewhere) =>
-      elsewhere ? match : (words.match(/\$\([^)]*\)/g) ?? []).join(" "),
+      elsewhere ? match : (words.match(new RegExp(SUBSTITUTION, "g")) ?? []).join(" "),
     );
 
 // The words of a command, and what `printf` and `echo` make of them. `printf`
 // repeats its text until every word has its place (`%s`). A line break or a tab
 // can be written as `\n` or `\t`, and a comment in the text is none of its lines.
-const WORD = `(?:"(?:\\\\[\\s\\S]|[^"\\\\])*"|'[^']*'|[^\\s"'\\\\;&|<>()])+`;
+const WORD = `(?:${SUBSTITUTION}|"(?:${SUBSTITUTION}|\\\\[\\s\\S]|(?!${SUBSTITUTION})[^"\\\\])*"|'[^']*'|(?!${SUBSTITUTION})[^\\s"'\\\\;&|<>()])+`;
 const PRINT = new RegExp(`(?<![\\w-])(printf|echo)((?:[ \\t]+${WORD})+)`, "g");
 const printed = (command, rest) => {
   const words = rest.match(new RegExp(WORD, "g")).map((word) => word.replace(/"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'/g, (_match, double, single) => double ?? single));
@@ -131,23 +136,22 @@ const printed = (command, rest) => {
 const written = (commands) =>
   commands.replace(PRINT, (_match, command, rest) => `\n${printed(command, rest)}\n`).replace(/\\[nrt]/g, "\n");
 
+// The names in a list of profiles, with the default of a variable among them.
+const listed = (value) => value.replace(/\$\{\w+:?[-+=]/g, ",").split(/[^\w.-]+/).filter(Boolean);
+
 // A list of profiles or an app that comes from `$( )`: every text that the
 // commands in it can hand back is in the list.
-const SUBSTITUTION = "\\$\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)";
 const FROM_SUBSTITUTION = new RegExp(`((?:--profile[=\\s]+|\\bCOMPOSE_PROFILES\\+?=|\\bwait_for_app\\s+)[\\w.,:+=\${}"'-]*)(${SUBSTITUTION})`, "g");
 const handedBack = (commands) => {
   const next = commands.replace(FROM_SUBSTITUTION, (_match, before, inside) =>
-    `${before},${[...inside.matchAll(PRINT)].map((m) => printed(m[1], m[2]).trim().replace(/[^\w.-]+/g, ",")).join(",")},`,
+    `${before},${[...inside.matchAll(PRINT)].flatMap((m) => listed(printed(m[1], m[2]))).join(",")},`,
   );
   return next === commands ? commands : handedBack(next);
 };
 
-// The names in a list of profiles, with the default of a variable among them.
-const listed = (value) => value.replace(/\$\{\w+:?[-+=]/g, ",").split(/[^\w.-]+/).filter(Boolean);
-
 // The profiles a shell script starts and the apps it waits for, by whole name.
 const startedAndAwaited = (text) => {
-  const commands = written(handedBack(shellCommands(text)));
+  const commands = handedBack(written(handedBack(shellCommands(text))));
   return [
     ...[...commands.matchAll(/--profile[=\s]+([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
     ...[...commands.matchAll(/(?<!#[ \t]+)\bCOMPOSE_PROFILES\+?=([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
@@ -188,7 +192,7 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     expect(named.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
   });
 
-  it("the names and the images are read in every way a compose file writes them", () => {
+  it("the names and the images are read in the ways listed here", () => {
     const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
     expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
     expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "twentycrm/twenty:v3"]);
@@ -281,6 +285,12 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     ["handed back by an if", 'docker compose --profile "$(if [ "$DEMO" = 1 ]; then echo twenty; fi)" up -d\n'],
     ["handed back into a list", 'COMPOSE_PROFILES="$COMPOSE_PROFILES,$([ "$DEMO" = 1 ] && echo twenty)" docker compose up\n'],
     ["handed back as the app to wait for", 'wait_for_app "$([ "$DEMO" = 1 ] && echo Twenty)" "http://localhost" 300\n'],
+    ["handed back as the default of a variable", 'docker compose --profile "$(echo "${DEMO:-twenty}")" up -d\n'],
+    ["handed back as the default of an unset variable", 'docker compose --profile "$(echo "${DEMO-twenty}")" up -d\n'],
+    ["handed back through another command", "docker compose --profile \"$(printf '%s' \"${DEMO:-twenty}\" | tr '[:upper:]' '[:lower:]')\" up -d\n"],
+    ["handed back into a line that is written", "printf '\\nCOMPOSE_PROFILES=%s\\n' \"$([ \"$DEMO\" = 1 ] && echo twenty)\" >> .env\n"],
+    ["handed back into a written line without quotes", "printf 'COMPOSE_PROFILES=%s\\n' $([ \"$DEMO\" = 1 ] && echo twenty) >> .env\n"],
+    ["inside a message, behind another command", 'info "Started: $(docker compose -f $(ls compose.yml) --profile twenty up -d)"\n'],
     ["below a written comment", "printf '%s\\n' '# The demo apps.' 'COMPOSE_PROFILES=twenty' >> .env\n"],
   ])("a start next to a message is still read: %s", (_form, line) => {
     expect(startedAndAwaited(line).filter((name) => /^[a-z]+$/.test(name))).toEqual(["twenty"]);
