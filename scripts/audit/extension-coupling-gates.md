@@ -534,6 +534,16 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
      installation; no pinned package breaks it.
+   - The connector model rule (`connector.asks-model`, cinatra#7999,
+     `connectorModelFindings`): a connector asks no model unless its manifest
+     declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
+     package, in CI and at the installation, and reads there the ids of the two
+     host services that reach a model. Core's tests run it over all pinned
+     extensions together (`connectorModelFindingsTogether`) and read the
+     libraries and hosts too. The rule holds no name of a provider: the libraries
+     are what the declared providers list in `cinatra.serverExternalPackages` and
+     depend on, the hosts are the addresses in their code. The next stage and the limits stand at
+     the rule. No pinned package breaks it.
    - The assistant chat rule (`assistant.chat-port`, `assistant.chat-provider`,
      `assistant.chat-manifest-field`, cinatra#8000, `assistantChatFindings`, run by
      `checkMoreRoleRules`): what is the same for every assistant is built once, in
