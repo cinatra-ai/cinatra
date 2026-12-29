@@ -258,3 +258,39 @@ it("gives work that outlives an operation a turn of its own, after the lock is g
     "connect", "connect", "end", "late", "end",
   ]);
 });
+
+it.each([
+  { how: "both end well", parentFails: false, nestedFails: false },
+  { how: "the nested one fails", parentFails: false, nestedFails: true },
+  { how: "the outer one fails first", parentFails: true, nestedFails: false },
+])("keeps the lock until an operation started inside, which nobody waits for, has ended ($how)", async ({ parentFails, nestedFails }) => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  const goOn = Promise.withResolvers<void>();
+  const [outer, inner] = [new Error("outer failed"), new Error("inner failed")];
+  let nested: Promise<unknown> | undefined;
+  const operation = withGlobalExtensionLifecycleLock(async () => {
+    nested = withGlobalExtensionLifecycleLock(async () => {
+      await goOn.promise;
+      db.calls.push("nested writes");
+      // One more inside the first, started when the outer one has ended already.
+      void withGlobalExtensionLifecycleLock(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        db.calls.push("innermost writes");
+      });
+      if (nestedFails) throw inner;
+    }).catch((error: unknown) => error);
+    db.calls.push("outer ends");
+    if (parentFails) throw outer;
+  }).catch((error: unknown) => error);
+  const next = withGlobalExtensionLifecycleLock(async () => { db.calls.push("next"); });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(db.calls.at(-1)).toBe("outer ends");
+  goOn.resolve();
+  expect(await operation).toBe(parentFails ? outer : undefined);
+  expect(await nested).toBe(nestedFails ? inner : undefined);
+  await next;
+  expect(db.calls.filter((call) => /writes|ends|^end$|next/.test(call))).toEqual([
+    // The first "end" is the check of the second connection.
+    "end", "outer ends", "nested writes", "innermost writes", "end", "end", "next", "end",
+  ]);
+});

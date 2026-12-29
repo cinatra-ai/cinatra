@@ -52,7 +52,7 @@ function createLockState() {
     installLocks: new Map<string, Promise<void>>(),
     heldLocks: new AsyncLocalStorage<Set<string>>(),
     globalChain: Promise.resolve(),
-    globalHeld: new AsyncLocalStorage<{ active: boolean }>(),
+    globalHeld: new AsyncLocalStorage<{ active: boolean; nested: Set<Promise<unknown>> }>(),
   };
 }
 const shared = globalThis as typeof globalThis & { [lockKey]?: ReturnType<typeof createLockState> };
@@ -140,7 +140,16 @@ export async function withGlobalExtensionLifecycleLock<T>(
   fn: () => Promise<T>,
   waitMs = inBootPhase() ? BOOT_EXTENSION_WAIT_MS : 60_000,
 ): Promise<T> {
-  if (locks.globalHeld.getStore()?.active) return fn();
+  const held = locks.globalHeld.getStore();
+  if (held?.active) {
+    const work = (async () => fn())();
+    held.nested.add(work);
+    try {
+      return await work;
+    } finally {
+      held.nested.delete(work);
+    }
+  }
   const deadline = Date.now() + waitMs;
   const timeout = Object.assign(new Error("Another installation is running. Try again in a moment."), {
     code: "EXTENSION_CHANGE_IN_PROGRESS",
@@ -150,13 +159,16 @@ export async function withGlobalExtensionLifecycleLock<T>(
   const done = new Promise<void>((resolve) => { release = resolve; });
   // A cancelled waiter must still pass on its predecessor's turn.
   locks.globalChain = prev.then(() => done);
-  const scope = { active: true };
+  const scope = { active: true, nested: new Set<Promise<unknown>>() };
   try {
     await beforeDeadline(prev, deadline, timeout);
     return await withDatabaseLock(deadline, timeout, async () => {
       try {
         return await locks.globalHeld.run(scope, fn);
       } finally {
+        // An operation started inside this one shares its turn, also when nobody waits
+        // for it. The turn ends when all of them have ended; each reports its own error.
+        while (scope.nested.size > 0) await Promise.allSettled(scope.nested);
         // Work that outlives the operation has no turn any more, before the lock is given back.
         scope.active = false;
       }
