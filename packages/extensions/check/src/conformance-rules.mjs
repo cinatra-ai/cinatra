@@ -337,6 +337,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
+    "hygiene.published-file-unreadable",
   ],
 });
 
@@ -5238,13 +5239,19 @@ const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
 }));
 
+/** The name rules over `allRelFiles`. A file that `readText` cannot read is a finding, never left out. */
 export function checkHygiene(readText, allRelFiles) {
   const findings = [];
   for (const rel of allRelFiles) {
     let text;
     try {
       text = readText(rel);
-    } catch {
+    } catch (err) {
+      findings.push({
+        rule: "hygiene.published-file-unreadable",
+        file: rel,
+        detail: `cannot be read (${err?.code ?? "no error code"}), so it is not known whether it names a private repository or an internal host.`,
+      });
       continue;
     }
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {

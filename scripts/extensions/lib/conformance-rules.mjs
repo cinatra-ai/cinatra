@@ -542,8 +542,12 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
       maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
       windowsHide: true,
     });
-    const report = JSON.parse(out);
-    result = { files: (report[0]?.files ?? []).map((f) => f.path), error: null };
+    const listed = JSON.parse(out)?.[0]?.files;
+    // npm always publishes package.json, so an empty list is no list either.
+    if (!Array.isArray(listed) || listed.length === 0 || !listed.every((f) => typeof f?.path === "string" && f.path !== "")) {
+      throw new Error("the run ended well and its report holds no valid list of files");
+    }
+    result = { files: listed.map((f) => f.path), error: null };
   } catch (err) {
     result = { files: null, error: err instanceof Error ? err.message : String(err) };
   } finally {

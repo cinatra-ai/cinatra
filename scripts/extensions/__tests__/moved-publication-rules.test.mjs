@@ -15,7 +15,7 @@ it("finds the moved rules in the checkout after they leave the gate", () => {
   const kept = ruleNamesInCode(file, readFileSync(new URL("../conformance-gate.mjs", import.meta.url), "utf8"));
   for (const rule of [
     "packlist.pack-dry-run-failed", "packlist.forbidden-file", "packlist.no-files-allowlist",
-    "hygiene.private-repo-reference", "hygiene.internal-hostname-reference",
+    "hygiene.private-repo-reference", "hygiene.internal-hostname-reference", "hygiene.published-file-unreadable",
     "floor.connector-known-finding-cured", "floor.connector-known-finding-stale",
     "baseline.recorded-finding-gone",
   ]) {
@@ -78,6 +78,8 @@ it("accepts only the recorded item in the same file", async () => {
 
 // Reference from 7bc915253:scripts/extensions/conformance-gate.mjs.
 // Inject the old external inputs and wrap the fleet's inline stale finding.
+// Added since: the endings mts and cts of a test file, and the finding for a
+// published file that cannot be read.
 const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.env(\..+)?$|\.env$/, label: "an env file" },
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
@@ -141,7 +143,12 @@ function checkHygiene(readText, allRelFiles) {
     let text;
     try {
       text = readText(rel);
-    } catch {
+    } catch (err) {
+      findings.push({
+        rule: "hygiene.published-file-unreadable",
+        file: rel,
+        detail: `cannot be read (${err?.code ?? "no error code"}), so it is not known whether it names a private repository or an internal host.`,
+      });
       continue;
     }
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {

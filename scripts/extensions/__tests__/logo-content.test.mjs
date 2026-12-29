@@ -229,10 +229,10 @@ describe("no logo is refused for its content", () => {
   }, TIMEOUT);
 });
 
-/** Each road, over a package with `options` and a logo of `bytes` bytes: whether the file is opened, and what is found. */
+/** Each road, over a package with `options` and a logo: whether the file is opened, and what is found. The third value: this road also runs the name rules, which read every published file. */
 const ROADS = [
   ["the manifest rules over a folder", (root) => checkManifest(folderTree(root), manifestOf(root), builtInRules())],
-  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule)],
+  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule), true],
   ["the installation", installation],
 ];
 const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -244,17 +244,17 @@ async function overRoad(run, logo, options) {
   return { found, opens };
 }
 
-describe.each(ROADS)("%s", (_, run) => {
+describe.each(ROADS)("%s", (_, run, readsNames = false) => {
   it("opens a declared logo within the size", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: true }), TIMEOUT);
 
-  it("refuses a logo beyond the size and never opens it", async () => {
-    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: false });
+  it("refuses a logo beyond the size, and only the name rules open it", async () => {
+    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: readsNames });
   }, TIMEOUT);
 });
 
-// red-first-pin: no road opens a picture that no manifest names
-it("no road opens a picture that no manifest names", async () => {
-  for (const [name, run] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: false });
+// red-first-pin: only the name rules open a picture that no manifest names
+it("only the name rules open a picture that no manifest names", async () => {
+  for (const [name, run, readsNames = false] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: readsNames });
 }, TIMEOUT);
 
 describe("the rules over a list of files", () => {

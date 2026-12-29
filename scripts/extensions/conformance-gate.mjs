@@ -19,8 +19,10 @@
 // Private repository and internal host names are checked in every regular file
 // npm publishes that holds no zero byte (npm's list holds README.md and
 // package.json). A file with a zero byte is not read as text (a stated limit,
-// also for UTF-16 text). If npm's list is unavailable the name checks read
-// nothing, and the check fails the package (packlist.pack-dry-run-failed).
+// also for UTF-16 text). A listed file that cannot be read fails the package
+// (hygiene.published-file-unreadable). If npm's list is unavailable the name
+// checks read nothing, and the check fails the package
+// (packlist.pack-dry-run-failed).
 //
 // Exit codes (same convention as scripts/extension-ioc-gate.mjs in
 // cinatra-ai/ci): 0 = conform, 1 = finding(s), 2 = infra/usage error (a
@@ -1150,16 +1152,22 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   let packedList;
   const packlist = () => (packedList ??= resolvePacklist(packageDir));
   // What the name rules read: the regular files of npm's published list without
-  // a zero byte. Without the list they read nothing, and `checkPacklist` fails
-  // the package; the folder is not walked in its place.
-  const isTextFile = (rel) => {
-    try {
-      return isRegularFile(rel) && !readFileSync(join(packageDir, rel)).includes(0);
-    } catch {
-      return false;
+  // a zero byte, each read once. A file that cannot be read keeps its error, and
+  // `checkHygiene` reports it. Without the list they read nothing, and
+  // `checkPacklist` fails the package; the folder is not walked in its place.
+  const publishedTexts = () => {
+    const texts = new Map();
+    for (const rel of packlist().files ?? []) {
+      try {
+        if (!lstatSync(join(packageDir, rel)).isFile()) continue;
+        const bytes = readFileSync(join(packageDir, rel));
+        if (!bytes.includes(0)) texts.set(rel, () => bytes.toString("utf8"));
+      } catch (err) {
+        texts.set(rel, () => { throw err; });
+      }
     }
+    return texts;
   };
-  const hygieneScope = () => (packlist().files ?? []).filter(isTextFile);
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
@@ -1170,19 +1178,20 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     throw err;
   }
 
+  const texts = publishedTexts();
   const findings = [
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
     // gives no list, every file counts as published, as at install.
     ...fileNameCaseFindings(pkg, regularFiles, {
-      published: resolvePacklist(packageDir).files ?? regularFiles,
+      published: packlist().files ?? regularFiles,
       readme: true,
     }),
     ...checkImports(packageDir, pkg, rules, inScopeSource),
     ...checkManifest(packageDir, pkg, rules, { packlist }),
     ...checkCtxPorts(packageDir, rules, pkg),
     ...checkPacklist(pkg, packlist(), () => existsSync(join(packageDir, ".npmignore"))),
-    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope()),
+    ...checkHygiene((rel) => texts.get(rel)(), [...texts.keys()]),
     ...checkFsAndEnvBans(pkg, inScopeSource),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
