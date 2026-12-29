@@ -1005,7 +1005,10 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
     { how: "is skipped", id: "hot_skip", source: () => NEW_BOOTSTRAP_THROWS, manifest: { sdkAbiRange: "^99" } },
   ])("withdraws the secret declaration of a new version that $how", async ({ id, source, manifest }) => {
     const storeRoot = path.join(workDir, `store-declaration-${id}`);
-    const oldMat = await materialize(storeRoot, "v1", "old-bytes");
+    const oldMat = await materializeWithRegister(
+      storeRoot, "v1", `${id}-old`, "export function register() {}\n", undefined,
+      { secretSettingsFields: { [id]: ["ink"] } },
+    );
     const oldAnchor = trustAnchorFor(PKG, oldMat);
     currentAnchorResolver = oldAnchor as never;
     await activateInstalledPackageInProcess(PKG, null, { currentStoreDir: oldMat.storeDir, storeRoot });
@@ -1021,7 +1024,8 @@ export function destroy(ctx) { globalThis.__hotFixtureEvents.push("destroy:v2");
       discardNewStoreDir: () => removeStoreDir(newMat.storeDir),
     }, { storeRoot });
     expect(res.activated).toBe(false);
-    expect(secretFieldsFor(id)).toEqual([]);
+    // The new version's field is withdrawn; the old version keeps its own.
+    expect(secretFieldsFor(id)).toEqual(["ink"]);
   });
 
   // cinatra#6094: org A updates OLD → NEW through the pipeline, and NEW fails its
