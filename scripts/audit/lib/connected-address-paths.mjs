@@ -434,6 +434,13 @@ function bare(expr, unwrap) {
   }
 }
 
+/** The value itself for `Object.freeze(value)`. */
+function thawed(e, unwrap) {
+  const frozen = e && ts.isCallExpression(e) && nameOf(e.expression, unwrap) === "freeze" &&
+    e.expression.expression.getText() === "Object";
+  return frozen ? unwrap(e.arguments[0]) : e;
+}
+
 const textTests = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "replace", "replaceAll", "split", "startsWith"]);
 const regexTests = new Set(["match", "matchAll", "replace", "replaceAll", "search", "split"]);
 
@@ -461,7 +468,7 @@ function comparisons(n, unwrap, constantValue) {
   else if (textTests.has(method)) found.push([value, text(first, method === "startsWith")]);
   // ["/a", "/b"].includes(pathname)
   const receiver = unwrap(value);
-  const list = (receiver && constantValue(receiver)) ?? receiver;
+  const list = thawed((receiver && constantValue(receiver)) ?? receiver, unwrap);
   if ((method === "includes" || method === "indexOf") && list && ts.isArrayLiteralExpression(list)) {
     for (const element of list.elements) found.push([first, text(element)]);
   }
@@ -477,10 +484,12 @@ export const FILE_FOLDERS = new Set([
   "Applications", "Library", "Network", "System", "Users", "Volumes", "cores", "private",
   // The application's own container: `WORKDIR /app` in the Dockerfile, DEFAULT_EXTENSION_DATA_ROOT below `/data`.
   "app", "data",
+  // The sandbox containers: SANDBOX_WORKSPACE_DIR.
+  "workspace",
 ]);
 
 /** The path tables of one file: `[node, name, path]` for each path text in the object of a const. */
-function tablePaths(n, unwrap) {
+function tablePaths(n, unwrap, constantValue) {
   if (!ts.isVariableDeclaration(n) || !ts.isIdentifier(n.name) || !isConst(n)) return [];
   const found = [];
   const read = (expr) => {
@@ -489,15 +498,12 @@ function tablePaths(n, unwrap) {
       for (const p of e.properties) if (ts.isPropertyAssignment(p)) read(p.initializer);
       return;
     }
-    const text = writtenText(e, unwrap, () => undefined);
+    const text = writtenText(e, unwrap, constantValue);
     if (!text?.startsWith("/") || /\s/.test(text)) return;
     const path = pathname(text, false);
     if (path && !FILE_FOLDERS.has(segments(path)[0]) && segments(path).length > 1) found.push([e, n.name.text, path]);
   };
-  const init = unwrap(n.initializer);
-  const frozen = init && ts.isCallExpression(init) && nameOf(init.expression, unwrap) === "freeze" &&
-    init.expression.expression.getText() === "Object";
-  const table = frozen ? unwrap(init.arguments[0]) : init;
+  const table = thawed(unwrap(n.initializer), unwrap);
   if (table && ts.isObjectLiteralExpression(table)) read(table);
   return found;
 }
@@ -550,7 +556,7 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
             !isOrigin(value) && comparedAddress(value)) report(n, path);
       }
     }
-    for (const [text, name, path] of tablePaths(n, unwrap)) if (!serves(path, true)) report(text, path, name);
+    for (const [text, name, path] of tablePaths(n, unwrap, constantValue)) if (!serves(path, true)) report(text, path, name);
     // Find the end of the address first: the name of an address can be a constant with a text.
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {

@@ -26,7 +26,7 @@ its manifest and the issue that removes it. The record can only shrink.
 | File | Holds |
 |---|---|
 | `core-outside-system-gate.allow.json` | `dependencies`: a package mapped to a category. Each category is named and explained in `categories`. `first-party-endpoint-files` maps a file to its reason for the host and address rules. `project-tooling-calls` lists `{ file, name, reason }` for both script rules. `install-scripts` lists `{ manifest, script, text, starts, reason }`. |
-| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 4). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
+| `core-outside-system-gate.recorded.json` | `dependencies` holds `{ name, manifest, issue }`. `fixed-outside-host-in-call` holds `{ file, name, issue }`. `fixed-outside-host-in-call-stage` names the host rule stage (`HOST_RULE_STAGE`, now 3). `connected-address-path` holds `{ file, name, path, issue }`. `connected-address-path-stage` names the path rule stage (`PATH_RULE_STAGE`, now 6). `fixed-outside-host-in-script` and `fixed-outside-host-in-shell-script` each hold `{ file, name, issue }`. |
 
 The recorded dependencies today: none. A new one is not recorded; it fails.
 
@@ -205,14 +205,14 @@ Stage 6 also reads comparisons of an address with a path, in one file. An addres
 here is what the list above describes, and for a comparison also an address behind
 `href`, `toString()`, `toLowerCase()` or `toUpperCase()`, directly or through a
 name of the file. What starts with `//`, put together from its written parts,
-names a host and is no path. An empty text in front of an address or beside it
+names a host and is no path. An empty text literal in front of an address or beside it
 changes nothing.
 
 | Position | What the rule reads | Refused | Accepted |
 |---|---|---|---|
 | E | `===`, `!==`, `==`, `!=` with an address on one side and a text on the other. | `parseRoot(siteUrl).pathname === "/kites/view"` | `other.pathname === "/kites/view"` |
 | F | The text given to `startsWith`, `endsWith`, `includes`, `indexOf`, `lastIndexOf`, `split`, `replace` or `replaceAll` on an address. | `new URL(siteUrl).pathname.startsWith("/kites/")` | the same with `"/api/a2a"` |
-| G | Each text of an array, written there or kept in a `const`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
+| G | Each text of an array, written there or kept in a `const`, also as the argument of `Object.freeze`, whose `includes` or `indexOf` takes an address. | `["/kites/view"].includes(new URL(siteUrl).pathname)` | `["/api/a2a"].includes(new URL(siteUrl).pathname)` |
 | H | The text of a `case` in a `switch` over an address. | `switch (siteUrl) { case "/kites/view": }` | the same over `other` |
 | I | A regular expression used on an address (`test`, `exec`, `match`, `matchAll`, `search`, `replace`, `replaceAll`, `split`): written there, made with `RegExp` from a text, a template or a `+` chain, or kept in a `const`. | `/\/kites\/view$/.test(siteUrl)` | `siteUrl.replace(/\/+$/, "")` |
 
@@ -235,7 +235,8 @@ that is given an origin anywhere in the file counts as one.
 A URL counts as an address also when the file compares its `origin` for equality
 with the origin of an address, such as
 `if (pasted.origin !== new URL(siteUrl).origin)`; `pasted` is then read like the
-saved address in every rule of this section. The compared origin can stand under a
+saved address in every rule of this section. When the two origins are compared through
+`toString()`, `toLowerCase()` or `toUpperCase()`, comparisons read it so and joins do not. The compared origin can stand under a
 name of the file, as in `const incoming = pasted.origin` or
 `const { origin } = pasted`, and `raw` of `new URL(raw)` is read the same way.
 
@@ -267,8 +268,9 @@ or as the argument of `Object.freeze`. No address has to be near it.
 The top folders are those of the Filesystem Hierarchy Standard 3.0 (`/bin`, `/boot`,
 `/dev`, `/etc`, `/home`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/media`, `/mnt`, `/opt`, `/proc`,
 `/root`, `/run`, `/sbin`, `/srv`, `/sys`, `/tmp`, `/usr`, `/var`), those of macOS
-(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`) and the two
-of the application's own container (`/app`, `/data`). Upper and lower case count.
+(`/Applications`, `/Library`, `/Network`, `/System`, `/Users`, `/Volumes`, `/cores`, `/private`), the two
+of the application's own container (`/app`, `/data`) and the working folder of the sandbox
+containers (`/workspace`). Upper and lower case count.
 No recorded path starts with one of them.
 
 Every template is checked independently against A, even at the start of an excluded chain.
@@ -337,7 +339,7 @@ that core does not serve.
 - The contents of substitutions after the address in A, or in path templates in B and C.
 - `new globalThis.URL` or any constructor expression other than the identifier
   `URL`, and any first argument outside C's forms.
-- Paths in lists, in `new Map` or `new Set`, in an object literal that is passed
+- Without a comparison that takes an address, paths in lists. Paths in `new Map` or `new Set`, in an object literal that is passed
   to another call, returned or exported as default, and in a `let`, a `var`, a
   `using` declaration or a destructured declaration.
 - `Object.freeze` around an object literal that is a value inside the table.
@@ -347,7 +349,7 @@ that core does not serve.
 - Return values of functions other than the helpers above. The rule does not inspect
   a function's body to decide what its call returns.
 - A part of a helper result read with a dot, other than `origin` and `pathname`
-  (`parseRoot(siteUrl).root`), and text methods on an address other than `replace`,
+  (`parseRoot(siteUrl).root`), and in a join text methods on an address other than `replace`,
   `replaceAll`, `trim`, `trimEnd` and `slice`, such as `split` or `toLowerCase`.
 - Arguments of a method, of a constructor, of `call`, `apply` and `bind`, of a function
   called from another file, of a function handed to another call (`rows.map((base) => …)`)
@@ -360,6 +362,7 @@ that core does not serve.
   or `url.pathname = "/kites/view"`. A property with the name of an address still counts.
 - An address given by `?:`, `&&`, `await` or the right side of `??` and `||`.
 - A join made by a method, such as `concat` or `join`.
+- A list or a regular expression kept under a second name, and a spread element of a list.
 - Declarations in other files, a path in an imported constant included.
 - Address names outside the three listed above, such as those that a record type or a
   database table declares.
@@ -509,7 +512,7 @@ Special cases:
 
 - A base without `connected-address-path` allows its initial entries. The
   head must always have that array, even when empty. Its
-  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (4).
+  `connected-address-path-stage` must equal `PATH_RULE_STAGE` (6).
   A missing stage on the base means stage 1. When the base stage is lower,
   the guard prints one line and skips the path comparison for that run.
   At the same or a higher base stage, each new path entry fails.

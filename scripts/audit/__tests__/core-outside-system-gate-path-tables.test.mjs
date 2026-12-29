@@ -49,6 +49,8 @@ describe("path tables", () => {
     ["a query and a dot segment", 'const PAGES = { open: "/kites/./view?id=1#top" };', ["PAGES /kites/view"]],
     ["a path that leaves an operating system folder", 'const PAGES = { open: "/tmp/../kites/view" };', ["PAGES /kites/view"]],
     ["a new path below core's own", 'const PAGES = { open: "/api/kites" };', ["PAGES /api/kites"]],
+    ["paths made from a constant", 'const BASE = "/kites"; const PAGES = { open: `${BASE}/view`, add: BASE + "/add", all: VIEW }; const VIEW = "/yachts/open";',
+      ["PAGES /kites/view", "PAGES /kites/add", "PAGES /yachts/open"]],
     ["paths written in parts", 'const PAGES = { open: `/kites/${"view"}`, add: "/yachts" + "/open" };',
       ["PAGES /kites/view", "PAGES /yachts/open"]],
   ])("refuses %s", (_, source, found) => {
@@ -57,6 +59,7 @@ describe("path tables", () => {
 
   it.each([
     ["a served path", 'const PAGES = { open: "/api/flight" };'],
+    ["a path in a sandbox container", 'const ROOT = "/workspace"; const ENV = { home: `${ROOT}/home` };'],
     ["the beginning of a route", 'const PAGES = { base: "/api/data" , next: "/api/data/v1" };'],
     ["one segment", 'const PAGES = { open: "/kites", home: "/" };'],
     ["a text that is no path", 'const TEXT = { help: "/clear or /open/new", host: "//kites.example/view", rel: "kites/view" };'],

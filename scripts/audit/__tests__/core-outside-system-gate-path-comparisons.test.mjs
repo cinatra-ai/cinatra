@@ -29,8 +29,13 @@ function check(source) {
   }
 }
 
-const found = (result) =>
-  result.lines.join("\n").split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ src/read.ts"));
+/** The reported lines. The check passes exactly when it reports none. */
+const found = (result) => {
+  const text = result.lines.join("\n");
+  const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("+ src/read.ts"));
+  expect(result.ok, text).toBe(lines.length === 0);
+  return lines;
+};
 
 /** The paths the rule reports in one function that has the saved address `siteUrl`. */
 const paths = (body, outside = "") =>
@@ -236,6 +241,7 @@ describe("a text that is written in parts", () => {
     ["an empty text before the address in a template", 'return `${""}${siteUrl}/kites/view`;', "/kites/view"],
     ["an empty text before the address in a +", 'return "" + siteUrl + "/kites/view";', "/kites/view"],
     ["an empty text in the name of an address", 'const base = `${siteUrl}${""}`; return base + "/kites/view";', "/kites/view"],
+    ["a list frozen and kept in a const", 'const PAGES = Object.freeze(["/kites/view"]); return PAGES.includes(new URL(siteUrl).pathname);', "/kites/view"],
     ["an empty text added to the name of an address", 'const base = siteUrl + ""; return base + "/kites/view";', "/kites/view"],
   ])("a path of the connected system fails: %s", (_, body, path) => {
     expect(paths(body)).toEqual([path]);
