@@ -558,24 +558,25 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
 
 /** The package folder `pkgDir`, as the rules read a package. `packlist` hands
  *  down the published list of the caller's run; without it the tree asks npm
- *  once, for as long as the tree lives. */
-export function folderTree(pkgDir, packlist) {
+ *  once, for as long as the tree lives. `readBytes` hands down the caller's
+ *  reader of a file; without it the tree reads the folder. */
+export function folderTree(pkgDir, packlist, readBytes = (rel) => readFileSync(join(pkgDir, rel))) {
   let own;
   return {
     shippedBy: "`npm pack --dry-run`",
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
     size: (rel) => statSync(join(pkgDir, rel)).size,
-    readBytes: (rel) => readFileSync(join(pkgDir, rel)),
-    readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
+    readBytes,
+    readText: (rel) => readBytes(rel).toString("utf8"),
     locate: (raw) => placeInFolder(pkgDir, raw),
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
     packedFiles: () => (packlist ? packlist() : (own ??= resolvePacklist(pkgDir))),
   };
 }
 
-export function checkManifest(pkgDir, pkg, rules, { packlist, ...options } = {}) {
-  return checkManifestOfTree(folderTree(pkgDir, packlist), pkg, rules, options);
+export function checkManifest(pkgDir, pkg, rules, { packlist, readBytes, ...options } = {}) {
+  return checkManifestOfTree(folderTree(pkgDir, packlist, readBytes), pkg, rules, options);
 }
 
 export function checkDeclaredLogo(pkgDir, pkg, { packlist, ...options } = {}) {

@@ -155,11 +155,17 @@ function isShown(files) {
   expect({ dataUri, error }).toEqual({ dataUri: `data:image/svg+xml;base64,${Buffer.from(files[FILE].trim()).toString("base64")}`, error: null });
   return true;
 }
-/** Whether `run` opens the file of the logo in the folder `root`. */
-async function opensLogo(root, run) {
+/** How often `run` opens each file of the folder `root`, by its path in the folder. */
+async function opensOf(root, run) {
   const from = opened.length;
   await run(root);
-  return opened.slice(from).some((path) => path.endsWith(`${root.split("/").at(-1)}/${FILE}`));
+  const folder = `${root.split("/").at(-1)}/`;
+  const opens = {};
+  for (const path of opened.slice(from).filter((p) => p.includes(folder))) {
+    const rel = path.slice(path.indexOf(folder) + folder.length);
+    opens[rel] = (opens[rel] ?? 0) + 1;
+  }
+  return opens;
 }
 
 describe("the package of these tests", () => {
@@ -229,10 +235,10 @@ describe("no logo is refused for its content", () => {
   }, TIMEOUT);
 });
 
-/** Each road, over a package with `options` and a logo: whether the file is opened, and what is found. The third value: this road also runs the name rules, which read every published file. */
+/** Each road, over a package with `options` and a logo: how often the file is opened, and what is found. The third value: how often for the name rules, which read every published file; the other rules of that road take what they read. */
 const ROADS = [
   ["the manifest rules over a folder", (root) => checkManifest(folderTree(root), manifestOf(root), builtInRules())],
-  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule), true],
+  ["the repository check", (root) => Object.values(repository(root)).flat().filter((f) => f?.rule), 1],
   ["the installation", installation],
 ];
 const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -240,20 +246,30 @@ const manifestOf = (root) => JSON.parse(readFileSync(join(root, "package.json"),
 async function overRoad(run, logo, options) {
   const root = onDisk(packageOf(logo, options));
   let found;
-  const opens = await opensLogo(root, async () => (found = brief(await run(root))));
-  return { found, opens };
+  const opens = await opensOf(root, async () => (found = brief(await run(root))));
+  return { found, opens: opens[FILE] ?? 0 };
 }
 
-describe.each(ROADS)("%s", (_, run, readsNames = false) => {
-  it("opens a declared logo within the size", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: true }), TIMEOUT);
+describe.each(ROADS)("%s", (_, run, forNames = 0) => {
+  it("opens a declared logo within the size once", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: 1 }), TIMEOUT);
 
   it("refuses a logo beyond the size, and only the name rules open it", async () => {
-    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: readsNames });
+    expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: forNames });
   }, TIMEOUT);
 });
 
 it("only the name rules open a picture that no manifest names", async () => {
-  for (const [name, run, readsNames = false] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: readsNames });
+  for (const [name, run, forNames = 0] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: forNames });
+}, TIMEOUT);
+
+it("the repository check opens each published file of every kind once for all rules", async () => {
+  for (const kind of EXTENSION_KINDS) {
+    const files = packageOf(GOOD, { kind });
+    const { "package.json": manifest, ...opens } = await opensOf(onDisk(files), repository);
+    // The step before npm's run reads the manifest once more.
+    expect(manifest, kind).toBe(2);
+    expect(opens, kind).toEqual(Object.fromEntries(Object.keys(files).filter((rel) => rel !== "package.json").map((rel) => [rel, 1])));
+  }
 }, TIMEOUT);
 
 describe("the rules over a list of files", () => {

@@ -22,7 +22,13 @@
 // also for UTF-16 text). A listed file that cannot be read fails the package
 // (hygiene.published-file-unreadable). If npm's list is unavailable the name
 // checks read nothing, and the check fails the package
-// (packlist.pack-dry-run-failed).
+// (packlist.pack-dry-run-failed); every regular file then counts as published,
+// so one that cannot be read is reported too.
+//
+// A run opens each file of the package once and hands its content to every
+// rule (`packageReader`). A published file that cannot be read has that one
+// finding, and the rules still judge the rest. Another file that a rule needs
+// and that cannot be read ends the check (exit 2).
 //
 // Exit codes (same convention as scripts/extension-ioc-gate.mjs in
 // cinatra-ai/ci): 0 = conform, 1 = finding(s), 2 = infra/usage error (a
@@ -255,11 +261,9 @@ function scopedFiles(allRelFiles, pkg) {
   return allRelFiles.filter((f) => isInScope(f, pkg.files));
 }
 
-function readPackageJson(pkgDir) {
-  const p = join(pkgDir, "package.json");
-  if (!existsSync(p)) return null;
+function readPackageJson(pkgDir, open = (rel) => readFileSync(join(pkgDir, rel))) {
   try {
-    return JSON.parse(readFileSync(p, "utf8"));
+    return JSON.parse(open("package.json").toString("utf8"));
   } catch {
     return null;
   }
@@ -304,12 +308,12 @@ function subpathFor(specifier, pkgName) {
   return specifier.startsWith(prefix) ? `./${specifier.slice(prefix.length)}` : null;
 }
 
-function checkImports(pkgDir, pkg, rules, relFiles) {
+function checkImports(readText, pkg, rules, relFiles) {
   const findings = [];
   const ownName = pkg.name;
 
   for (const rel of relFiles) {
-    const text = stripComments(readFileSync(join(pkgDir, rel), "utf8"));
+    const text = stripComments(readText(rel));
     for (const spec of extractImportSpecifiers(text)) {
       if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
       if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
@@ -445,13 +449,13 @@ function resolveServerEntryFile(pkgDir, pkg) {
  */
 const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
 
-function checkCtxPorts(pkgDir, rules, pkg) {
+function checkCtxPorts(pkgDir, rules, pkg, readText) {
   const findings = [];
   const entryFile = resolveServerEntryFile(pkgDir, pkg);
   if (!entryFile) return findings;
 
   const filesToScan = [entryFile];
-  const entryText = stripComments(readFileSync(join(pkgDir, entryFile), "utf8"));
+  const entryText = stripComments(readText(entryFile));
   for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
     const resolved = candidateFile(pkgDir, join(dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
     if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
@@ -459,7 +463,7 @@ function checkCtxPorts(pkgDir, rules, pkg) {
 
   const seen = new Set();
   for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : stripComments(readFileSync(join(pkgDir, file), "utf8"));
+    const text = file === entryFile ? entryText : stripComments(readText(file));
     for (const m of text.matchAll(CTX_ACCESS_RE)) {
       const name = m[1];
       if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
@@ -486,11 +490,11 @@ function checkCtxPorts(pkgDir, rules, pkg) {
 // import FORM, static or dynamic.
 const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
 
-function checkFsAndEnvBans(pkg, relFiles) {
+function checkFsAndEnvBans(pkg, relFiles, readText) {
   const findings = [];
   for (const rel of relFiles) {
     const key = `${pkg.name}:${rel}`;
-    const text = stripComments(readFileSync(join(pkg.__dir, rel), "utf8"));
+    const text = stripComments(readText(rel));
     if (FS_IMPORT_RE.test(text) && !NODE_FS_ALLOWLIST.has(key)) {
       findings.push({
         rule: "fs-ban.direct-filesystem-access",
@@ -575,7 +579,7 @@ function inScopeSourceFiles(pkgDir, pkg) {
  * `stale` entry with a note (`borderNotes`), never a failure; the fleet reading
  * over the materialized tree, which calls this function directly, fails on it.
  */
-export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
+export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles, readText = (rel) => readFileSync(join(pkgDir, rel), "utf8")) {
   const out = { findings: [], floored: [], stale: [] };
   if (pkg?.cinatra?.kind !== "connector") return out;
   const files = relFiles ?? inScopeSourceFiles(pkgDir, pkg);
@@ -591,7 +595,7 @@ export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
     let raw;
     let text;
     try {
-      raw = readFileSync(join(pkgDir, rel), "utf8");
+      raw = readText(rel);
       text = stripComments(raw);
     } catch {
       continue;
@@ -1121,7 +1125,53 @@ function parseArgs(argv) {
   return args;
 }
 
-export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
+const UNREADABLE_RULE = "hygiene.published-file-unreadable";
+
+/**
+ * The one reader of a run: each file of the package is opened once, and its
+ * bytes, or the error, are kept. `unreadable` names the published files that
+ * cannot be read: `checkHygiene` reports each, so every other rule gets an empty
+ * content for it. Any other error goes to the rule that asked, and `failure`
+ * gives the message for one that no rule answered.
+ */
+function packageReader(packageDir) {
+  const kept = new Map();
+  const failed = new Map();
+  const unreadable = new Set();
+  const open = (rel) => {
+    if (!kept.has(rel)) {
+      try {
+        const bytes = readFileSync(join(packageDir, rel));
+        kept.set(rel, () => bytes);
+      } catch (err) {
+        failed.set(err, rel);
+        kept.set(rel, () => { throw err; });
+      }
+    }
+    return kept.get(rel)();
+  };
+  const readBytes = (rel) => (unreadable.has(rel) ? Buffer.alloc(0) : open(rel));
+  return {
+    open,
+    unreadable,
+    readBytes,
+    readText: (rel) => readBytes(rel).toString("utf8"),
+    failure: (err) => (failed.has(err) ? `the check cannot read ${failed.get(err)} (${err.code ?? err.message}); it fails closed` : null),
+  };
+}
+
+export function runConformanceGate(options) {
+  const reader = packageReader(options.packageDir);
+  try {
+    return judgePackage(options, reader);
+  } catch (err) {
+    const message = err instanceof ScannerError ? err.message : reader.failure(err);
+    if (message === null) throw err;
+    return { infra: true, message };
+  }
+}
+
+function judgePackage({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }, reader) {
   const rules = loadLiveRules(sdkRoot);
   if (!rules.ok) {
     return {
@@ -1131,11 +1181,11 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
         : `rule derivation failed: could not extract ${rules.derivationFailed} from its live source.`,
     };
   }
-  const pkg = readPackageJson(packageDir);
+  const pkg = readPackageJson(packageDir, reader.open);
   if (!pkg) {
     return { infra: true, message: `unreadable/missing package.json under ${packageDir}` };
   }
-  pkg.__dir = packageDir;
+  const { readBytes, readText } = reader;
   const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
   // The walk approximates publication using literal `files` entries or
   // src/ and cinatra/ by default. It also provides the fallback for npm.
@@ -1151,34 +1201,25 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // npm's published list, asked for once in this run.
   let packedList;
   const packlist = () => (packedList ??= resolvePacklist(packageDir));
-  // What the name rules read: the regular files of npm's published list without
-  // a zero byte, each read once. A file that cannot be read keeps its error, and
-  // `checkHygiene` reports it. Without the list they read nothing, and
-  // `checkPacklist` fails the package; the folder is not walked in its place.
-  const publishedTexts = () => {
-    const texts = new Map();
-    for (const rel of packlist().files ?? []) {
-      try {
-        if (!lstatSync(join(packageDir, rel)).isFile()) continue;
-        const bytes = readFileSync(join(packageDir, rel));
-        if (!bytes.includes(0)) texts.set(rel, () => bytes.toString("utf8"));
-      } catch (err) {
-        texts.set(rel, () => { throw err; });
-      }
-    }
-    return texts;
-  };
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
-  let regularFiles;
-  try {
-    regularFiles = uiImportFiles(packageDir);
-  } catch (err) {
-    if (err instanceof ScannerError) return { infra: true, message: err.message };
-    throw err;
+  const regularFiles = uiImportFiles(packageDir);
+  // What the name rules read: the regular files of npm's published list without
+  // a zero byte. A file that cannot be read keeps its error, and `checkHygiene`
+  // reports it. Without the list every regular file counts as published: one that
+  // cannot be read is reported, and no other is given to the name rules.
+  const texts = new Map();
+  const listed = packlist().files;
+  for (const rel of listed ?? regularFiles) {
+    try {
+      if (!lstatSync(join(packageDir, rel)).isFile()) continue;
+      const bytes = reader.open(rel);
+      if (listed && !bytes.includes(0)) texts.set(rel, () => bytes.toString("utf8"));
+    } catch (err) {
+      reader.unreadable.add(rel);
+      texts.set(rel, () => { throw err; });
+    }
   }
-
-  const texts = publishedTexts();
   const findings = [
     // cinatra#7010: a file whose path differs from an expected one only in capitals,
     // among the regular files of the tree and among the published ones. Where npm
@@ -1187,12 +1228,12 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       published: packlist().files ?? regularFiles,
       readme: true,
     }),
-    ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules, { packlist }),
-    ...checkCtxPorts(packageDir, rules, pkg),
+    ...checkImports(readText, pkg, rules, inScopeSource),
+    ...checkManifest(packageDir, pkg, rules, { packlist, readBytes }),
+    ...checkCtxPorts(packageDir, rules, pkg, readText),
     ...checkPacklist(pkg, packlist(), () => existsSync(join(packageDir, ".npmignore"))),
     ...checkHygiene((rel) => texts.get(rel)(), [...texts.keys()]),
-    ...checkFsAndEnvBans(pkg, inScopeSource),
+    ...checkFsAndEnvBans(pkg, inScopeSource, readText),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
     // reads every file of the pinned commit, and every published regular file
@@ -1213,7 +1254,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: the manifest names a known kind (without a `cinatra` block `manifest.missing` stands).
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
     // cinatra#3828: the root README.md by the README contract.
-    ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
+    ...readmeFindings(pkg, readText),
   ];
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
@@ -1223,41 +1264,29 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#3968: the rule that a package of any kind does not import the
   // sharing panels reads the same files, for the fixed specifiers
   // SHARING_PANELS_SPECIFIERS.
-  try {
-    const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
-    // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
-    const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
-    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = packlist().files ?? inScope;
-    const packed = new Set(published);
-    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
-    // cinatra#3828: what the install or the loader refuses in any package (the manifest's
-    // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
-    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
-    findings.push(...sdkCopyFindings(pkg, published));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
-    // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
-    // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
-    // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
-    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText));
-  } catch (err) {
-    if (err instanceof ScannerError) return { infra: true, message: err.message };
-    throw err;
-  }
+  // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
+  const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
+  findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
+  const published = packlist().files ?? inScope;
+  const packed = new Set(published);
+  const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+  findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
+  // cinatra#3828: what the install or the loader refuses in any package (the manifest's
+  // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
+  findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
+  findings.push(...sdkCopyFindings(pkg, published));
+  findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+  // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
+  // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
+  findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
+  // cinatra#3828: an agent ships no program file, declared or not.
+  findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+  // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
+  findings.push(...agentFlowFindings(pkg, regularFiles, readText));
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
   // failure (also under strict); the fleet reading fails it.
-  let border;
-  try {
-    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
-  } catch (err) {
-    if (err instanceof ScannerError) return { infra: true, message: err.message };
-    throw err;
-  }
+  const border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource, readText);
   findings.push(...border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
@@ -1269,7 +1298,9 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // cinatra#3867: the known older findings of connectors on their floor go to
   // known (strict fails them); a line of this package with no finding is a
   // note here, never a failure (the fleet run fails it).
-  const olderFloor = applyConnectorKnownFindingsFloor(pkg, findings);
+  // What a rule says about the empty content of an unreadable file is no finding of its own.
+  const judged = findings.filter((f) => f.rule === UNREADABLE_RULE || !reader.unreadable.has(f.file));
+  const olderFloor = applyConnectorKnownFindingsFloor(pkg, judged);
 
   // cinatra#3828: a test passes its own list; the command line reads the file.
   const loaded = givenBaseline ? { baseline: givenBaseline } : loadBaseline();

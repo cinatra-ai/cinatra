@@ -191,6 +191,77 @@ describe("the published files that the name rules read", () => {
   it("asks the package manager once in a run", () => {
     expect(run(["LEGAL"]).npm.runs()).toHaveLength(1);
   });
+
+  // red-first-pin: once in a run for an agent with a logo
+  it("asks the package manager once in a run for an agent with a logo", () => {
+    const files = { ...OF_EACH_KIND.agent, "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>' };
+    const npm = fakeNpm({ ships: ["package.json", ...Object.keys(files)] });
+    runConformanceGate({ packageDir: packageOfKind("agent", files, { logo: "./assets/logo.svg" }), sdkRoot: REPO_ROOT });
+    expect(npm.runs()).toHaveLength(1);
+  });
+});
+
+const README = "# Made up\n\nThis package stores a short report.\n\n## Capabilities\n\n- Store a report.\n";
+/** The files, beside package.json, of a package of each kind whose content some rule reads. */
+const OF_EACH_KIND = {
+  connector: {
+    "README.md": README,
+    "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+    "src/index.ts": 'export * from "./register";\n',
+    "src/register.ts": "export function register(ctx) { ctx.logger; }\n",
+  },
+  agent: {
+    "README.md": README,
+    "cinatra/oas.json": '{ "component_type": "Flow" }',
+    "cinatra/config.json": "{}",
+    "src/index.ts": "export const made = 1;\n",
+  },
+  artifact: { "README.md": README, "src/index.ts": "export const made = 1;\n" },
+  skill: { "README.md": README, "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a report.\n---\n\n# Made up\n" },
+};
+const packageOfKind = (kind, files, cinatra = {}) =>
+  pkgFolder({
+    "package.json": JSON.stringify({
+      name: `@example-org/made-up-${kind}`, version: "1.0.0", license: "MIT", files: ["src", "cinatra", "skills", "assets"],
+      cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "connector" ? { serverEntry: "./src/index" } : {}), ...cinatra },
+    }),
+    ...files,
+  });
+
+describe.skipIf(process.getuid?.() === 0)("a file that cannot be read, for every rule that reads its content", () => {
+  const UNREADABLE = "hygiene.published-file-unreadable";
+  const FILES = Object.entries(OF_EACH_KIND).flatMap(([kind, files]) => Object.keys(files).map((rel) => [kind, rel]));
+  /** What the check refuses, for the package as it is and with `rel` unreadable. */
+  const bothRuns = (kind, rel, npm) => {
+    const refused = (prepare) => {
+      fakeNpm(npm);
+      const dir = packageOfKind(kind, OF_EACH_KIND[kind]);
+      prepare(dir);
+      const { infra, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+      expect(infra).toBe(false);
+      return blocking.map((f) => [f.rule, f.file]);
+    };
+    return { before: refused(() => {}), after: refused((dir) => chmodSync(join(dir, rel), 0o000)) };
+  };
+  const sorted = (found) => found.map(String).sort();
+
+  it.each(FILES)("%s: a listed %s is the one new finding, and the other rules still run", (kind, rel) => {
+    const { before, after } = bothRuns(kind, rel, { ships: ["package.json", ...Object.keys(OF_EACH_KIND[kind])] });
+    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel]]));
+  });
+
+  it.each(FILES)("%s: without npm's list %s is reported beside the missing list", (kind, rel) => {
+    const { before, after } = bothRuns(kind, rel, { output: "no report" });
+    expect(before.map(([rule]) => rule)).toContain("packlist.pack-dry-run-failed");
+    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel]]));
+  });
+
+  it("an unpublished file that a rule cannot read ends the check with its name, never a pass", () => {
+    fakeNpm({ ships: ["package.json", ...Object.keys(OF_EACH_KIND.artifact)] });
+    const dir = packageOfKind("artifact", { ...OF_EACH_KIND.artifact, "src/draft.ts": "" });
+    chmodSync(join(dir, "src/draft.ts"), 0o000);
+    expect(runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT })).toEqual({ infra: true, message: "the check cannot read src/draft.ts (EACCES); it fails closed" });
+  });
 });
 
 describe("a package-manager configuration file in the package folder (cinatra#6387)", () => {
