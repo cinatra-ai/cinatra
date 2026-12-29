@@ -53,7 +53,7 @@ import "server-only";
 //     substitute the retained provider(s) for the target's global entry (or
 //     ADD them when the default registered none — the union);
 //   - lookup refuses NO_SUCH_HANDLER                                  → the
-//     pinned version genuinely registered no provider for this capability: the
+//     pinned version serves no provider for this capability: the
 //     target contributes NOTHING (the default's provider is DROPPED — serving
 //     it would violate the pin);
 //   - lookup refuses UNKNOWN_VERSION / NOT_SERVABLE / UNPINNED, or the lookup

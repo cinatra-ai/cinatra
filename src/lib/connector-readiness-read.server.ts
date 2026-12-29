@@ -23,17 +23,15 @@ import { resolveActiveInstallForActor } from "@/lib/extension-install-resolution
 import {
   ignoreLateFailure,
   readVersionKeyedReadiness,
-  type VersionKeyedReadiness,
 } from "@/lib/extension-version-keyed-serving";
 
-/** The answer of the version this person uses, when that is not the default one. */
-async function ownAnswerOfVersion(
+/** The version this person uses, when that is not the default one and a version registered an answer. */
+async function versionThatMayAnswer(
   packageId: string,
   actor: ActorContext | null | undefined,
-): Promise<VersionKeyedReadiness | null> {
+): Promise<string | null> {
   // Without a version that registered an answer the installations are not read.
-  const answers = readVersionKeyedReadiness(packageId);
-  if (answers.size === 0) return null;
+  if (readVersionKeyedReadiness(packageId).size === 0) return null;
   let install: Awaited<ReturnType<typeof resolveActiveInstallForActor>>;
   try {
     install = await resolveActiveInstallForActor(packageId, actor);
@@ -41,8 +39,7 @@ async function ownAnswerOfVersion(
     console.warn('[connector-readiness] "%s": its installations could not be read, so its own answer is not asked', packageId);
     return null;
   }
-  if (!install?.version || install.isDefault) return null;
-  return answers.get(install.version) ?? null;
+  return install?.version && !install.isDefault ? install.version : null;
 }
 
 export async function readConnectorReadiness(
@@ -50,8 +47,10 @@ export async function readConnectorReadiness(
   ctx: { userId: string | null; actor: ActorContext | null | undefined },
   builtIn: () => ConnectorReadiness | Promise<ConnectorReadiness>,
 ): Promise<ConnectorReadiness> {
-  const own = await ownAnswerOfVersion(packageId, ctx.actor);
-  if (own === null) return builtIn();
+  const version = await versionThatMayAnswer(packageId, ctx.actor);
+  // Looked up right before the call: the version can be replaced or removed while the installations are read.
+  const own = version === null ? undefined : readVersionKeyedReadiness(packageId).get(version);
+  if (own === undefined) return builtIn();
   try {
     const answer = (await own({ userId: ctx.userId })) as { connected: unknown; connectedLabel?: unknown };
     const connected = answer.connected;

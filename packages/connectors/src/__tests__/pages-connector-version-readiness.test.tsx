@@ -15,6 +15,8 @@
  * red-first-pin: a version whose registration did not finish keeps the built-in answer
  * red-first-pin: a version that registered no answer keeps the built-in answer
  * red-first-pin: the installations are not read when no version registered an answer
+ * red-first-pin: is not asked when it is removed
+ * red-first-pin: is not asked when its replacement is not finished
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -24,6 +26,7 @@ const state = vi.hoisted(() => ({
   catalog: [] as Array<{ packageId: string; slug: string; displayName: string; builtIn: boolean }>,
   runtimeOnly: [] as string[],
   unreadable: false,
+  duringRead: undefined as (() => void) | undefined,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -52,6 +55,8 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@cinatra-ai/extensions/canonical-store")>()),
   readInstalledExtensionsByPackageName: vi.fn(async (name: string) => {
     if (state.unreadable) throw new Error("the-secret-value");
+    await Promise.resolve();
+    state.duringRead?.();
     return state.rows.get(name) ?? [];
   }),
 }));
@@ -88,6 +93,7 @@ import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/ext
 import {
   __resetVersionKeyedServingForTests,
   beginVersionKeyedRegistration,
+  clearVersionKeyedServingForPackage,
 } from "@/lib/extension-version-keyed-serving";
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
@@ -166,6 +172,7 @@ beforeEach(() => {
   state.catalog.length = 0;
   state.runtimeOnly.length = 0;
   state.unreadable = false;
+  state.duringRead = undefined;
   vi.mocked(readInstalledExtensionsByPackageName).mockClear();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   byName = answers({ connected: true, connectedLabel: "by name" });
@@ -261,6 +268,29 @@ describe("what a version registered", () => {
       error.mockRestore();
     },
   );
+});
+
+describe("a version that changes while the installations are read", () => {
+  it("answers with what is registered after the read when it is replaced", async () => {
+    catalogConnector(false);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const before = versionAnswers("2.0.0", { connected: false });
+    state.duringRead = () => void versionAnswers("2.0.0", { connected: true, connectedLabel: "after" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "after" });
+    expect(before.read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["it is removed", () => void clearVersionKeyedServingForPackage(NAME)],
+    ["its replacement is not finished", () => void beginVersionKeyedRegistration(NAME, "2.0.0")],
+  ])("is not asked when %s", async (_what, change) => {
+    catalogConnector(true);
+    installed({ org: "org-1", version: "2.0.0", isDefault: false });
+    const before = versionAnswers("2.0.0", { connected: false });
+    state.duringRead = change;
+    expect(await card()).toMatchObject({ connected: true });
+    expect(before.read).not.toHaveBeenCalled();
+  });
 });
 
 describe("a promise where a value is expected", () => {

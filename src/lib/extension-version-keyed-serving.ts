@@ -345,7 +345,7 @@ export type VersionKeyedRefuseCode =
   | "UNKNOWN_VERSION"
   /** The version is retained but not yet / no longer servable (pre-commit / aborted). */
   | "NOT_SERVABLE"
-  /** The version is servable but registered no handler under the requested name/id/capability. */
+  /** The version is servable but serves no handler under the requested name/id/capability. */
   | "NO_SUCH_HANDLER";
 
 /**
