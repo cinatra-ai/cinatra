@@ -13,7 +13,7 @@ describe("parseSemanticArtifactManifest", () => {
         file: { mimeTypes: ["text/markdown", "application/pdf"] },
         connectorRef: { resolvedMimeTypes: ["application/vnd.google-apps.document"] },
       },
-      satisfies: ["@cinatra-ai/marketing-icp-artifact"],
+      satisfies: ["@example/buyer-profile-artifact"],
       templates: [{ id: "blank", form: "file", mimeType: "text/markdown", path: "templates/blank.md", default: true }],
       skills: { authoring: ["@cinatra-ai/icp-authoring:skill"], matchers: ["@cinatra-ai/icp-matcher:skill"] },
       agentDependencies: ["@cinatra-ai/marketing-strategy-draft-agent"],
@@ -68,20 +68,20 @@ describe("parseSemanticArtifactManifest", () => {
   });
 
   it("semanticProducesSchema accepts SemanticArtifactRef[] and rejects extras", () => {
-    expect(semanticProducesSchema.safeParse([{ extension: "@cinatra-ai/blog-post-artifact" }]).success).toBe(true);
+    expect(semanticProducesSchema.safeParse([{ extension: "@example/field-note-artifact" }]).success).toBe(true);
     expect(semanticProducesSchema.safeParse([{ extension: "x", smuggled: 1 }]).success).toBe(false);
   });
 
   it("semanticProducesSchema accepts an optional exact objectTypeId (cinatra#1788)", () => {
     expect(
       semanticProducesSchema.safeParse([
-        { extension: "@cinatra-ai/blog-post-artifact", objectTypeId: "@cinatra-ai/blog-post-artifact:post" },
+        { extension: "@example/field-note-artifact", objectTypeId: "@example/field-note-artifact:post" },
       ]).success,
     ).toBe(true);
     // A malformed (non-namespaced) objectTypeId is rejected by the regex.
     expect(
       semanticProducesSchema.safeParse([
-        { extension: "@cinatra-ai/blog-post-artifact", objectTypeId: "not-namespaced" },
+        { extension: "@example/field-note-artifact", objectTypeId: "not-namespaced" },
       ]).success,
     ).toBe(false);
     // objectTypeId is optional — a bare { extension } entry still parses.

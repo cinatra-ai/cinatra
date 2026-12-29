@@ -1,0 +1,434 @@
+{
+  "$comment": [
+    "These database test files run in no required CI job.",
+    "Remove a file when a required job runs it. This list may only get shorter.",
+    "Direction 6 of scripts/audit/ci-pinned-tests-exist.mjs checks these files and rejects additions against the base branch (cinatra#7514)."
+  ],
+  "exceptions": [
+    {
+      "file": "packages/a2a/src/__tests__/model-step-answer.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7526",
+      "reason": "The A2A package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/a2a/src/__tests__/round-trip.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7526",
+      "reason": "The A2A package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/agents/src/__tests__/extension-handler.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7527",
+      "reason": "The agents integration job excludes this failing file."
+    },
+    {
+      "file": "packages/agents/src/__tests__/store-auth-policy.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7527",
+      "reason": "The agents integration job excludes this failing file."
+    },
+    {
+      "file": "packages/agents/src/__tests__/trigger-gate-integration.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7527",
+      "reason": "The agents integration job excludes this failing file."
+    },
+    {
+      "file": "packages/agents/src/__tests__/trigger-gate.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7527",
+      "reason": "The agents integration job excludes this failing file."
+    },
+    {
+      "file": "packages/agents/src/__tests__/trigger-handlers.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7527",
+      "reason": "The agents integration job excludes this failing file."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/adopt-extension-dashboards.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/entity-dashboards-service.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/migration-v12-core0006.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/mutation-service-v12-wrap.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/twin-backfill-substrate.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/twin-writer-substrate.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/upgrade-extension-dashboards.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "packages/dashboards/src/__tests__/workspace-dashboards-2811.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7524",
+      "reason": "The dashboards package config excludes this file and no workflow runs its integration config."
+    },
+    {
+      "file": "src/app/artifacts/[id]/__tests__/review-gate-ports.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/agent-assigned-skills.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/agent-run-pause-claim-schema-4245.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/chat-thread-container-binding.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/chat-unbound-thread-repair.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/extension-data-artifact-dependency-6254.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/agent-owner-move-orphaned-owner.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/agent-runs-org-id-not-null.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/artifact-blob-store-content-addressed.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/artifact-declared-tables-provisioning-6254.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/artifact-materialization-ledger.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/assistant-namespace-race.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/assistant-registry-reader.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/assistant-registry-schema-parity.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/connect-provisioning-db.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/dashboard-twin-produced-event-same-tx.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/dashboards-visibility-drop-core0087.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/drop-dynamic-object-types.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/email-correlation-query-seam.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/extension-dependency-edge-store.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/extension-source-git-kind-core0146.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/graphiti-projection-epoch-rebuild.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-a2a-no-human.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-fail-closed.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-org.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-project.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-team.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/llm-scope-workspace.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/objects-artifacts-rbac-deletion-1428.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/objects-ownership-vocabulary.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/org-write-fk-reconciliation.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/org-write-guard-plan.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/organization-picker-archived-filter.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/restamp-upload-owner-core0064.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/retire-chatgpt-handle-core0083.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/scope-vantage-lockstep.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/seed-v64-canonical-adopt.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/semantic-assertion-binding-basis.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/setup-readiness-walk.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/skill-bundle-store.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/skill-extension-writer-authority.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/widget-session-cascade.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/integration/widget-user-token-renewal.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/regenerate-step-provenance-schema-4264.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/__tests__/run-outward-action-policy-migration-3745.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/artifact-revision-append.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/claimed-production-write-serve-review-2047.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/claimed-row-context-pinnability-2139.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/classifier-signals-persistence.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/context-mcp-resolve-capture.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/context-resolver-dashboard-exclusion.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/matcher-candidate-source.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/object-content-snapshot.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/pack-typed-readers.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/page-capture-budget.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/page-capture-facts-record.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/publication-ledger.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/regenerate-provenance-4264.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/run-materialized-binding-1868.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/unbound-output-derivation.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/artifacts/__tests__/upload-refusal-advisory-persistence.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/authz/__tests__/integration/project-read-gate.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/execution/__tests__/integration/audit-kill-broker-kernel-rows.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/lifecycle/__tests__/review-island-single-use.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/objects/__tests__/artifact-claim-install-anchor.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/objects/__tests__/artifact-claim-lifecycle-w3-prove.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/objects/__tests__/binding-write-path.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/objects/__tests__/platform-artifact-enumeration-store.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    },
+    {
+      "file": "src/lib/test-support/__tests__/lifecycle-seed-changeset.integration.test.ts",
+      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
+      "reason": "The root Vitest config excludes this file and no step runs it directly."
+    }
+  ]
+}

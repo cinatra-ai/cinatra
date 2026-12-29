@@ -187,6 +187,8 @@ export {
   buildMcpTools,
   resolveSkillSummaries,
   resolveStagedSkillFiles,
+  type PinnedSkillRevision,
+  type SkillRevisionFilesReader,
 } from "./tools/skills";
 
 // SkillDeliveryAdapter centralizes provider-specific skill delivery.
@@ -338,7 +340,7 @@ export {
 // runtime — which assembles its own request rather than going through the
 // deterministic entry points — can short-circuit an inline-mechanism provider
 // through the SAME core expansion the entry points use.
-export { deliverInjectedSkillsInline, readPinnedSkillBody } from "./tools/skills";
+export { deliverInjectedSkillsInline, readPinnedSkillRevision, readSkillReferenceFile } from "./tools/skills";
 export type { InlineSkillDeliveryResult } from "./tools/skills";
 // The typed skill-injection contract (cinatra#2091, epic #2086 S4). Re-exported
 // so an orchestration caller has ONE import site; the canonical home stays
@@ -444,7 +446,12 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline, inlineSkillReaderShells, withPinnedSkillRevisions } from "./tools/skills";
+import {
+  deliverInjectedSkillsInline,
+  inlineSkillReaderShells,
+  withPinnedSkillRevisions,
+  type SkillRevisionFilesReader,
+} from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -706,6 +713,12 @@ export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecution
    * here.
    */
   injectedSkills: ResolvedInjectedSkillSet;
+  /**
+   * Reads the files core stored with one revision of a skill (cinatra#6966). A
+   * caller whose set can carry a pinned revision passes it: a pinned skill is
+   * delivered with that revision's files, and the step fails without a reader.
+   */
+  readSkillRevisionFiles?: SkillRevisionFilesReader;
   /**
    * Skill-selection policy mode forwarded to the provider's delivery adapter,
    * whose per-provider cap is now a DEFENCE-IN-DEPTH invariant only (the
@@ -971,6 +984,7 @@ function applyExecutionInjection(params: {
   streaming: boolean;
   requestedMaxSteps: number | undefined;
   outputSchema: unknown;
+  stepToolPolicy: StepToolOfferPolicy | undefined;
 }): {
   injected: boolean;
   tools: LlmTool[] | undefined;
@@ -980,7 +994,8 @@ function applyExecutionInjection(params: {
   const result = injectExecutionCapability({
     tools: params.tools,
     session: params.session,
-    availability: params.availability,
+    // cinatra#6457: a step whose tool list leaves the sandbox out is not told that it has one.
+    availability: stepOffersBuiltinTool(params.stepToolPolicy, "sandbox_execution") ? params.availability : "disabled",
     executor: params.executor,
     ...(params.environment ? { environment: params.environment } : {}),
     task: {
@@ -1052,6 +1067,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1191,6 +1207,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
         budgetBytes: inlineBudgetLeft,
+        readSkillRevisionFiles: input.readSkillRevisionFiles,
       });
       skillContext = inline.systemContext;
       spendInlineBudget(skillContext);
@@ -1216,6 +1233,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
             // Attributable per-skill invocations (OpenAI shell reads) accrue here.
             onSkillRead: (id) => invokedSkillIds.add(id),
           }),
+          input.readSkillRevisionFiles,
         );
         skillTools = result.tools;
         skillContext = result.systemContext;
@@ -1280,6 +1298,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   const offeredTools = exec.tools ?? allTools;
   const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
@@ -1520,6 +1539,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     streaming: false,
     requestedMaxSteps: adapterInput.maxSteps,
     outputSchema: adapterInput.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1611,6 +1631,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     streaming: true,
     requestedMaxSteps: undefined,
     outputSchema: undefined,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Strip the resolver inputs so they never reach the adapter; ALSO
   // runtime-strip `resolvedAttachments` (the public type already Omits it, but

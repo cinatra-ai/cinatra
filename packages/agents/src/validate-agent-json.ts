@@ -58,9 +58,12 @@ const KNOWN_GLOBAL_IDS = new Set<string>();
 
 export type ReviewFindingSeverity = "blocker" | "warning" | "suggestion";
 
+/** The sources core itself writes. None starts with `agent-`, so a declared
+ * reviewer lane can never carry one of them. */
+type CoreFindingSource = "deterministic" | "rule-check";
+
 export type ReviewFindingSource =
-  | "deterministic"
-  | "agent-lint-policy"
+  | CoreFindingSource
   // A declared reviewer lane, stamped `agent-<lane>` by the host.
   | `agent-${string}`;
 
@@ -74,14 +77,14 @@ export type ReviewFindingSource =
  * `suggestion` severity but a `blocker` from those sources is rejected
  * or downgraded by `normalizeReviewFindings`.
  *
- * Both `"deterministic"` and `"agent-lint-policy"` are valid blocker sources.
+ * Both `"deterministic"` and `"rule-check"` are valid blocker sources.
  * The endpoint at `/api/oas-lint/scan-all` stamps every finding to
- * `source: "agent-lint-policy"`, so policy findings flow in under the agent
+ * `source: "rule-check"`, so policy findings flow in under the agent
  * identity. The `"deterministic"` source remains valid because some callers
  * run the scanners inline for publish and compile hard-gates.
  */
-export const BLOCKER_AUTHORIZED_SOURCES: ReadonlySet<ReviewFindingSource> = new Set([
-  "agent-lint-policy",
+export const BLOCKER_AUTHORIZED_SOURCES: ReadonlySet<ReviewFindingSource> = new Set<CoreFindingSource>([
+  "rule-check",
   "deterministic",
 ]);
 

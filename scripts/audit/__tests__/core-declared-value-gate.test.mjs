@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 2, note: "fixture", entries });
+const list = (entries) => ({ stage: 3, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -71,7 +71,9 @@ function git(cwd, ...args) {
 const REQUIRED = "cinatra-required-extensions.lock.json";
 const DEV = "cinatra-dev-extensions.lock.json";
 
-function pack(name, cinatra, moved, folder, previous = {}, linked = false) {
+const CONFIG = "cinatra/config.json";
+
+function pack(name, cinatra, moved, folder, previous = {}, linked = false, config, previousConfig) {
   const dir = mkdtempSync(join(tmpdir(), "example-pack-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, "init", "-q");
@@ -81,7 +83,9 @@ function pack(name, cinatra, moved, folder, previous = {}, linked = false) {
     git(dir, "commit", "-qm", message);
     return { packageName: name, resolvedSha: git(dir, "rev-parse", "HEAD") };
   };
+  if (previousConfig !== undefined) write(dir, CONFIG, previousConfig);
   const before = moved ? pin(previous, "previous declarations") : undefined;
+  if (config !== undefined) write(dir, CONFIG, config);
   if (linked) {
     if (linked === "chain") {
       write(dir, "target.md", "# Example");
@@ -97,14 +101,15 @@ async function check({
   source = code(), entries = [], rows = [row("example_lookup")], cinatra = manifest,
   folder, linked, missing, base, main, dirty = false, files = {},
   change = "moved", previous, secondPack, missingLock, unreadable,
+  config, previousConfig, workingConfig, development = false,
 } = {}) {
   const g = await load();
-  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked);
+  const primary = pack(PACK, cinatra, base && change === "moved", folder, previous, linked, config, previousConfig);
   const secondManifest = { same: cinatra, unrelated }[secondPack] ?? manifest;
   const other = secondPack && pack("@example-org/second", secondManifest, secondPack === "moved");
   const locks = (pins, second = other?.after) => ({
-    [REQUIRED]: { packages: [...(missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
-    [DEV]: { packages: missing === "dev" ? pins : [] },
+    [REQUIRED]: { packages: [...(development || missing === "dev" ? [] : pins), ...(other ? [second] : [])] },
+    [DEV]: { packages: development || missing === "dev" ? pins : [] },
   });
   const headPins = change === "removed" ? [] : [primary.after];
   const head = { [JOBS]: jobs(), [FILE]: source, [LIST]: list(entries), [GATE]: "// fixture", ...files, ...locks(headPins) };
@@ -138,6 +143,7 @@ async function check({
 
   if (linked === "uncommitted") write(primary.dir, "example.md", "# Example");
   if (dirty) write(primary.dir, "package.json", { name: PACK, cinatra: {} });
+  if (workingConfig !== undefined) write(primary.dir, CONFIG, workingConfig);
   for (const checkout of [!missing && change !== "removed" && primary, other]) {
     if (!checkout) continue;
     const dest = join(root, "extensions", checkout.after.packageName.slice(1));
@@ -172,7 +178,11 @@ describe("model ids", () => {
   it.each([
     ["comment", '// "example_id"', false],
     ["unquoted key", "const x = { example_id: 1 };", false],
-    ["longer text", 'const x = "use example_id";', false],
+    ["regular expression", "const x = /example_id/;", false],
+    ["addition", 'const x = "example_" + "id";', false],
+    ["partial span", "const x = `example_${suffix}`;", false],
+    ["invalid tagged escape", "const x = tag`\\xZ${suffix}`;", false],
+    ["longer text", 'const x = "use example_id";', true],
     ["substitution", "const x = `example_id${suffix}`;", false],
     ["quoted key", 'const x = { "example_id": 1 };', true],
     ["plain template", "const x = `example_id`;", true],
@@ -183,9 +193,103 @@ describe("model ids", () => {
     expect(r.ok, text(r)).toBe(!match);
     if (match) expect(text(r)).toContain(`model id :: ${file} :: example_id`);
   });
+
+  it.each([
+    ["whole string", 'const x = "ID";'],
+    ["sentence", 'const x = "Use ID.";'],
+    ["SQL", 'const x = "SELECT * FROM t WHERE model = \'ID\'";'],
+    ["quoted key", 'const x = { "ID": 1 };'],
+    ["whole template", "const x = `ID`;"],
+    ["longer template", "const x = `Use ID.`;"],
+    ["tagged template written as read", "const x = tag`Use ID.`;"],
+    ["JSX text", "const x = <p>Use ID.</p>;"],
+    ["JSX attribute", 'const x = <p title="Use ID." />;'],
+    ["JSON value", '{"items":["Use ID."]}', "packages/example/data.json"],
+    ["JSON key", '{"org/ID":1}', "src/data.json"],
+  ])("reads %s", async (_, template, file = "src/example.tsx") => {
+    const options = (id) => ({ files: { [file]: template.replace("ID", id) } });
+    await refuses(options(MODEL), `model id :: ${file} :: ${MODEL}`);
+    await passes(options(`${MODEL}-mini`));
+  });
+
+  it.each([
+    ["the head of a template with a substitution", "const x = `ID ${a}`;"],
+    ["the middle of a template with a substitution", "const x = `${a} ID ${b}`;"],
+    ["the end of a template with a substitution", "const x = `${a} ID`;"],
+    ["a tagged template written another way than read", "const x = String.raw`a\\models\\ID`;"],
+  ])("does not read %s", (_, template) =>
+    passes({ files: { "src/example.tsx": template.replace("ID", MODEL) } }));
+
+  it.each([
+    ["written escapes around the id", "const x = String.raw`\\nID\\n`;"],
+    ["carriage returns around the id", "const x = tag`\r\nID\r\n`;"],
+  ])("does not trim a tagged template with %s", (_, template) =>
+    passes({ files: { "src/example.tsx": template.replace("ID", "example_id") },
+      cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }));
+
+  it("still reports a tagged template whose whole text is the id", () =>
+    refuses({ files: { "src/example.tsx": "const x = tag`example\\_id`;" },
+      cinatra: { llmProvider: { models: { allowed: ["example_id"] } } } }, "model id :: src/example.tsx :: example_id"));
+
+  const declares = (...allowed) => ({ llmProvider: { models: { allowed } } });
+  it.each([
+    ["Use example-5.", true], ["'example-5'", true], ["org/example-5", true], ["example-5, then", true],
+    ["example-5.5", false], ["example-5-mini", false], ["my-example-5", false],
+    ["example-51", false], ["v1.example-5", false], ["example-5_x", false],
+  ])("checks word boundaries in %s", async (value, match) => {
+    const options = { source: code(value), cinatra: declares("example-5") };
+    if (match) await refuses(options, `model id :: ${FILE} :: example-5`);
+    else await passes(options);
+  });
+
+  it("reports only the longer id and treats its point literally", async () => {
+    const r = await check({ source: code("Use example-5.5 or example-5x5"), cinatra: declares("example-5", "example-5.5") });
+    expect(r.counts?.items, text(r)).toBe(1);
+    expect(text(r)).toContain(`example-5.5 at ${FILE}:1 (${PACK})`);
+  });
+
+  const model = (value, count) => entry(count, value);
+  it.each([
+    ["with the same start", "org/example-5:latest",
+      ["org/example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, in the middle", "org/example-5:latest",
+      ["example-5", "org/example-5:latest"], [model("org/example-5:latest", 1)]],
+    ["inside, at the end", "org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 1)]],
+    ["only overlapping", "org/model-5:latest",
+      ["org/model-5", "model-5:latest"], [model("model-5:latest", 1), model("org/model-5", 1)]],
+    ["twice in one text", "org/example-5 and org/example-5",
+      ["example-5", "org/example-5"], [model("org/example-5", 2)]],
+  ])("counts two ids that stand %s", (_, value, ids, entries) =>
+    passes({ source: code(value), cinatra: declares(...ids), entries }));
+
+  it.each([["example5", true], ["  example5  ", true], ["Use example5.", false]])(
+    "checks a plain id in %s", async (value, match) => {
+      const options = { source: code(value), cinatra: declares("example5") };
+      if (match) await refuses(options, `model id :: ${FILE} :: example5`);
+      else await passes(options);
+    },
+  );
+
+  it("counts both occurrences in one template on their own lines", () =>
+    refuses({ source: "const x = `Use\n" + MODEL + " or\n" + MODEL + ".`;", entries: [entry()] },
+      `(count 1 -> 2) at ${FILE}:2,3`));
+
+  it("counts two occurrences in one sentence", () =>
+    refuses({ source: code(`Use ${MODEL} or ${MODEL}.`), entries: [entry()] }, `(count 1 -> 2) at ${FILE}:1,1`));
 });
 
 describe("product files", () => {
+  it("names a broken JSON file", () =>
+    refuses({ files: { "src/broken.json": '{"x":' } }, "src/broken.json does not parse"));
+
+  it("reads a tsconfig with comments", () =>
+    refuses({ files: { "packages/example/tsconfig.json": `{ // config\n"name": "${MODEL}" }` } },
+      `model id :: packages/example/tsconfig.json :: ${MODEL}`));
+
+  it.each(["__tests__", "fixtures", "__fixtures__"])("skips JSON under %s", (dir) =>
+    passes({ files: { [`src/${dir}/data.json`]: { model: MODEL } } }));
+
   const skipped = [
     "node_modules", ".git", ".next", ".turbo", "dist", "build", "coverage", "__tests__", "tests",
     "__stubs__", "__mocks__", "__fixtures__", "__snapshots__", "fixtures", "test-support", "mocks", "e2e",
@@ -211,6 +315,9 @@ describe("product files", () => {
 });
 
 describe("skill names", () => {
+  it("ignores sentences, template spans and JSON", () =>
+    passes({ source: code(`Use ${SKILL}`) + "const x = `" + SKILL + "${a}`;", files: { "src/data.json": [SKILL] } }));
+
   it.each([false, [SKILL], { write: false }, { write: "" }])("ignores invalid capabilities %j", (capabilities) =>
     passes({ cinatra: { kind: "connector", capabilities }, source: code(SKILL) }));
 
@@ -220,7 +327,7 @@ describe("skill names", () => {
       source: code(SKILL),
     }, `skill name :: ${FILE} :: ${SKILL}`));
 
-  it("ignores skills without a kind and refuses them in a stage 1 list", async () => {
+  it("ignores skills without a kind", async () => {
     const folder = "example-page-reading";
     const capability = "example write";
     const options = {
@@ -228,7 +335,6 @@ describe("skill names", () => {
       folder, source: code("example-batch-job", capability, folder),
     };
     await passes(options);
-    await refuses({ ...options, base: { [LIST]: { entries: [entry(1, capability, "skill name")] } } }, "needs a kind");
   });
 
   it.each(["file", "chain"])("reads a linked SKILL.md (%s)", (linked) =>
@@ -267,6 +373,116 @@ describe("skill names", () => {
     passes({ files: { [JOBS]: `export const BACKGROUND_JOB_NAMES = ${value};` } }));
 });
 
+describe("assistant personas", () => {
+  const first = "Sort the imaginary shells by their moonlit stripes.";
+  const second = "Mark each purple tide on the paper calendar.";
+  const config = { assistant: { persona: `  ${first}  \r\n\t${second}\n` } };
+  const source = code(first);
+  const key = (line, file = FILE) => `persona :: ${file} :: ${line}`;
+  const report = `${key(first)} at ${FILE}:1 (${PACK})`;
+  const recorded = entry(1, first, "persona");
+
+  it("Required lock", () => refuses({ config, source, cinatra: {} }, report));
+
+  it("Development lock", () => refuses({ config, source, development: true }, report));
+
+  it("Pinned config", async () => {
+    const other = "Keep the silver buckets beside the painted pier.";
+    const r = await check({ config, workingConfig: { assistant: { persona: other } }, source: code(first, other) });
+    expect(text(r)).toContain(report);
+    expect(text(r)).not.toContain(other);
+  });
+
+  it("Whole line", () => refuses({ config, source: code(second) }, key(second)));
+
+  it("Longer literal", () => refuses({ config, source: code(`Note: ${first} Done.`) }, report));
+
+  it("Multiline template", async () => {
+    const r = await check({ config, source: `const x = \`Intro\n${first}\n${second}\`;` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("JSX text", () => {
+    const file = "src/example.tsx";
+    return refuses({ config, files: { [file]: `const x = <p>  ${first}  </p>;` } }, key(first, file));
+  });
+
+  it("Joined array", async () => {
+    const r = await check({ config, source: `const x = ["${first}", "${second}"].join("\\n");` });
+    for (const line of [first, second]) expect(text(r)).toContain(key(line));
+  });
+
+  it("Line length", async () => {
+    const short = "s".repeat(39);
+    const long = "l".repeat(40);
+    const r = await check({ config: { assistant: { persona: ` ${short} \n${long}` } }, source: code(short, long) });
+    expect(text(r)).not.toContain(key(short));
+    expect(text(r)).toContain(key(long));
+  });
+
+  it("Original text", () => passes({ config, source: code("Draw a tiny lighthouse on the back of the map.") }));
+
+  it("Tests and fixtures", async () => {
+    const files = { "src/x.test.ts": source, "packages/example/fixtures/x.ts": source };
+    opened.clear();
+    const r = await check({ config, files });
+    expect(r.ok, text(r)).toBe(true);
+    for (const file of Object.keys(files)) expect(opened).not.toContain(join(r.root, file));
+  });
+
+  it("Comment", () => passes({ config, source: `// "${first}"` }));
+
+  it("Template with substitutions", () => passes({ config, source: 'const x = `' + first + '${suffix}`;' }));
+
+  it("Line assembled at runtime", () =>
+    passes({ config, source: `const x = "${first.slice(0, 20)}" + "${first.slice(20)}";` }));
+
+  it("Display name", () => passes({ config: { assistant: { displayName: first, persona: second } }, source }));
+
+  it("Missing config", () => passes({ source }));
+
+  it("Missing assistant", () => passes({ config: { persona: first }, source }));
+
+  it("Invalid JSON", () => refuses({ config: "{" }, "cinatra/config.json at the pinned commit is not JSON"));
+
+  it("Invalid assistant", async () => {
+    for (const assistant of [null, [], first]) await refuses({ config: { assistant } }, "assistant must be an object");
+  });
+
+  it("Invalid persona", async () => {
+    for (const persona of [undefined, "", 42]) await refuses({ config: { assistant: { persona } } }, "assistant.persona needs a non-empty string");
+  });
+
+  it("Recorded count", async () => {
+    const options = { config, entries: [recorded] };
+    await passes({ ...options, source: code(`${first} ${first}`) });
+    await refuses({ ...options, source: code(first, first) }, "count 1 -> 2");
+  });
+
+  it("New entry", () => {
+    const skill = entry(1, first, "skill name");
+    return refuses({
+      config, source, entries: [skill, recorded], base: { [LIST]: list([skill]), [FILE]: source },
+      cinatra: { kind: "connector", capabilities: { write: first } },
+    }, `${key(first)} (new)`);
+  });
+
+  it("Dropped entry", async () => {
+    const held = code(`Note: ${first}`);
+    const options = { previousConfig: config, config: {}, base: { [LIST]: list([recorded]), [FILE]: held } };
+    await refuses({ ...options, source: held }, `${key(first)}. The base records this value`);
+    await passes({ ...options, source: held, entries: [recorded] });
+    await passes(options);
+  });
+
+  it("Missing development checkout", async () => {
+    const r = await check({ config, source, missing: "dev" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.notRead).toEqual([PACK]);
+    expect(text(r)).toContain(PACK);
+  });
+});
+
 describe("tool prefixes", () => {
   it.each([
     [row(TOOL, "passthrough"), false],
@@ -293,8 +509,21 @@ describe("the recorded list", () => {
   ])("refuses a %s entry", (_, source, count, message) =>
     refuses({ source, entries: [entry(count)] }, message));
 
+  it("keeps the longer recorded id whole after both declarations leave", async () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const both = [entry(1, short), entry(1, long)];
+    const base = { [JOBS]: jobs(), [GATE]: "// fixture", [LIST]: list(both), [FILE]: code(short, long) };
+    const previous = { llmProvider: { models: { allowed: [short, long] } } };
+    const options = { base, previous, cinatra: unrelated };
+    await passes({ ...options, source: code(long), entries: [entry(1, long)] });
+    await refuses({ ...options, source: code(short, long), entries: [entry(1, long)] }, `${short}. The base records this value`);
+  });
+
   it("counts every place even after the declaration is removed", () =>
     refuses({ source: code(MODEL, MODEL), entries: [entry()], cinatra: unrelated }, "count 1 -> 2"));
+
+  it("follows a recorded id inside a sentence after its declaration leaves", () =>
+    passes({ source: code(`Use ${MODEL}.`), entries: [entry()], cinatra: unrelated }));
 
   it.each([["dev", true], ["required", false]])("checks a missing %s pack", async (missing, ok) => {
     const r = await check({ source: code(MODEL), entries: [entry()], missing });
@@ -317,7 +546,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 3])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 4])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -390,28 +619,30 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([[undefined, false], [1, false], [1, true]])(
-    "introduces skills over stage %s with a new model entry %s", async (stage, model) => {
-      const source = model ? code(SKILL, MODEL) : sourceSkill;
-      const base = { ...floor(source), [LIST]: { stage, entries: [] } };
-      const r = await check({ base, source, entries: model ? [skill, entry()] : [skill], change: "unchanged" });
-      expect(r.ok, text(r)).toBe(!model);
-      expect(text(r)).toContain("introduces skill names");
-      expect(text(r)).not.toContain(`${SKILL} (new)`);
-      if (model) expect(text(r)).toContain(`${MODEL} (new)`);
-    },
-  );
+  it.each([undefined, 1, 2])("compares no entry with a base list of stage %s", async (stage) => {
+    const source = code(SKILL, MODEL, MODEL);
+    const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
+    const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain("the base list is at an earlier stage. Its entries are not compared.");
+  });
 
-  it.each([[3, []], [1, [skill]]])("refuses an invalid stage %s base list", (stage, entries) =>
-    refuses({ base: { [LIST]: { stage, entries } } }, stage === 1 ? "needs a kind" : "stage must be"));
+  it("judges the head list against core when the base list is of an earlier stage", () =>
+    refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
-  it("keeps main's skill entry when the branch left its stage 2 list alone", () =>
+  it.each([
+    ["of a later stage", { stage: 4, entries: [] }, "stage must be"],
+    ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
+  ])("refuses a base list %s", (_, doc, message) =>
+    refuses({ base: { [LIST]: doc } }, message));
+
+  it("keeps main's skill entry when the branch left its list alone", () =>
     passes({
       base: floor(sourceSkill), main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
     }));
 
-  it("checks a changed list against main after main adopts stage 2", () =>
+  it("checks a changed list against main after main adopts this stage", () =>
     refuses({
       base: { ...floor(sourceSkill), [LIST]: { entries: [] } }, main: { [LIST]: list([skill]) },
       source: sourceSkill, cinatra: unrelated, change: "unchanged",
@@ -516,8 +747,27 @@ describe("against the base branch", () => {
     expect(r.counts).toMatchObject({ packsRead: 1, items: 1, modelIds: 0, prefixes: 0 });
   });
 
-  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}`)])(
-    "refuses a new entry without a whole string in parseable base code %s", (source) =>
+  it("accepts a sentence at the base when a moved pin declares its id", () =>
+    passes({ base: floor(code(`use ${MODEL}`)), ...head, change: "moved" }));
+
+  it("reads the base with the ids it records, so a shorter id is not found inside a longer one", () => {
+    const [short, long] = ["example-5", "org/example-5"];
+    const declares = (id) => ({ llmProvider: { models: { allowed: [id] } } });
+    return refuses({
+      base: floor(code(long), [entry(1, long)]), source: code(short), entries: [entry(1, short)],
+      previous: declares(long), cinatra: declares(short), change: "moved",
+    }, `${short} (new)`);
+  });
+
+  it("refuses a new sentence when a moved pin declares its id", () =>
+    refuses({ base: floor(code()), ...head, source: code(`use ${MODEL}`) }, `${MODEL} (new)`));
+
+  it("checks a dropped base entry inside a sentence after the declaration leaves", () =>
+    refuses({ base: floor(head.source, head.entries), source: code(`use ${MODEL}`), previous: manifest, cinatra: unrelated },
+      `${MODEL}. The base records this value`));
+
+  it.each([code("example-other"), `const x = "${MODEL}" +`, code(`use ${MODEL}-mini`)])(
+    "refuses a new entry without a whole word in parseable base code %s", (source) =>
       refuses({ base: floor(source), ...head }, `${MODEL} (new)`),
   );
 

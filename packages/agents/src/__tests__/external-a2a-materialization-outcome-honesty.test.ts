@@ -312,7 +312,7 @@ const FAILED_BINDING_OUTCOME = {
   ok: false,
   outputId: "draft",
   nodeId: "end",
-  extension: "@cinatra-ai/blog-post-artifact",
+  extension: "@example/field-note-artifact",
   error: 'contentFrom output "content" did not resolve to a string',
 };
 
@@ -320,7 +320,7 @@ const OK_BINDING_OUTCOME = {
   ok: true,
   outputId: "draft",
   nodeId: "end",
-  extension: "@cinatra-ai/blog-post-artifact",
+  extension: "@example/field-note-artifact",
   artifactId: "art-1",
   representationRevisionId: "rev-1",
   deduped: false,
