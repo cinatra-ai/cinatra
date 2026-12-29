@@ -18,8 +18,8 @@
  */
 import "server-only";
 
-import { can, AuthzError, POLICY_VERSION, logAuditEvent } from "@/lib/authz";
-import type { ActorContext, Permission, ResourceRef, AuditEventInput } from "@/lib/authz";
+import { can, AuthzError, POLICY_VERSION } from "@/lib/authz";
+import type { ActorContext, Permission, ResourceRef } from "@/lib/authz";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
@@ -1397,31 +1397,9 @@ export async function checkConnectorAccess(
   }
 }
 
-// ---------------------------------------------------------------------------
-// agent_get read authorization
-// ---------------------------------------------------------------------------
-/**
- * Cross-org read gate for the `agent_get` MCP handler. `agent_get` returns a
- * FULL agent template (including its agentAuthPolicy + input schemas); without
- * this gate any authenticated MCP caller who knows (or guesses) a template id
- * could read any template across orgs. Mirrors the org-scoped sibling read
- * paths (agent_list / agent_run_get):
- *   - a non-admin with no active org is denied BEFORE any store read;
- *   - a non-admin may only read a template in their active org — a cross-org row
- *     is 404-hidden (returns the same "Template not found" as a genuine miss, so
- *     a cross-org template's existence is not disclosed) and the denied read is
- *     audited;
- *   - a platform admin may read across orgs (consistent with agent_list's admin
- *     path); a legacy null-org template is denied to non-admins (fail-closed).
- *
- * `organizationId` / `isAdmin` are resolved by the caller from the server-only,
- * unforgeable actor envelope (falling back to the Better Auth session) — never
- * caller-supplied tool input. Returns the template on success, or an `{ error }`
- * envelope on denial/miss (the handler forwards either verbatim).
- */
 /**
  * Facet-based agent-run OBO scope-ceiling test for an agent-template row
- * (W2/#1051) — shared by `agent_get` (authorizeAgentTemplateRead) and the
+ * (W2/#1051) — shared by `agent_get`, the version tools and the
  * `agent_list` per-row filter. Returns `true` when no ceiling applies (a
  * non-OBO caller: `oboCeiling` undefined). Agent templates carry no project
  * refinement, so a project-anchored ceiling (a `{project,P}` element under
@@ -1448,65 +1426,6 @@ export function agentTemplateWithinOboCeiling(
     },
     oboCeiling,
   );
-}
-
-export async function authorizeAgentTemplateRead(
-  actor:
-    | { userId?: string; actorType?: string; source?: string; oboCeiling?: OboCeilingChain }
-    | undefined,
-  templateId: string,
-  organizationId: string | undefined,
-  isAdmin: boolean,
-): Promise<unknown> {
-  if (!organizationId && !isAdmin) {
-    return { error: "Active organization required." };
-  }
-  // Dynamic import avoids a static cycle with ../store (which type-imports this
-  // module); ../store is already reachable via the handlers hub, so gating here
-  // adds no new module to any route's reachable first-party graph.
-  const { readAgentTemplateById } = await import("./store");
-  const template = await readAgentTemplateById(templateId);
-  if (!template) return { error: `Template not found: ${templateId}` };
-  if (!isAdmin && (template as { orgId?: string | null }).orgId !== organizationId) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  // Agent-run OBO scope-ceiling (W2/#1051): confine a delegated agent to
-  // agent-template rows within its anchored scope, checked before the row is
-  // returned (and after the org-tenant guard above). Fires only for
-  // agent-run-OBO actors (`actor.oboCeiling` present); a null anchor normalizes
-  // to the organization tier (deny narrower agents, per the derive convention).
-  // Denials are surfaced as the same 404-equivalent "not found" as the
-  // cross-org guard so a confined agent cannot enumerate template ids.
-  if (
-    actor?.oboCeiling &&
-    !agentTemplateWithinOboCeiling(
-      actor.oboCeiling,
-      template as { orgId?: string | null; ownerLevel?: string | null; ownerId?: string | null },
-    )
-  ) {
-    void logAuditEvent({
-      actorPrincipalId: actor?.userId,
-      actorPrincipalType: (actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
-      authSource: (actor?.source as AuditEventInput["authSource"]) ?? "mcp",
-      resourceType: "agent_template",
-      resourceId: templateId,
-      operation: "read",
-      decision: "denied",
-      policyVersion: POLICY_VERSION,
-    });
-    return { error: `Template not found: ${templateId}` };
-  }
-  return template;
 }
 
 // ---------------------------------------------------------------------------

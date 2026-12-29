@@ -236,7 +236,7 @@ import {
 } from "@cinatra-ai/skills";
 import { createDeterministicObjectsClient, validateSemanticArtifactManifestForPublish } from "@cinatra-ai/objects";
 import { approveReviewTaskInternal, requireAnswerToPausedGate, resumeToolDecisionRefusal } from "../review-task-actions";
-import { enforceRunAccess, actorContextFromMcpRequest, authorizeAgentTemplateRead, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
+import { enforceRunAccess, actorContextFromMcpRequest, agentTemplateWithinOboCeiling, startFailureAnswer } from "../auth-policy";
 import type { ActorRoleHints } from "../auth-policy";
 import { describeStartedRun, readRunUntilItMovedOn } from "../run-status";
 // Removed `getActorContext` / `getActorContextOrThrow` imports.
@@ -858,6 +858,14 @@ async function handleAgentBuilderRun(
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
   }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
+  }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
   // Full project binding via the canonical `requireAccess` primitive: the
@@ -1153,9 +1161,8 @@ async function handleAgentBuilderGet(
   const { templateId } = request.input;
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
   try {
-    const organizationId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
-    const isAdmin = await resolveIsPlatformAdminFromSession(request.actor as { platformRole?: string } | undefined);
-    return await authorizeAgentTemplateRead(request.actor, templateId, organizationId, isAdmin);
+    const { readAgent } = await import("../agent-version-access");
+    return await readAgent(request.actor as PrimitiveActorContext, templateId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };

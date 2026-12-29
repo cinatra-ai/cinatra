@@ -43,6 +43,7 @@ that is not checked out fails the check.
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
+| a publish step with no `publishRows` row of kind `artifacts` | flow files, the root flow's own `$referenced_components` |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
@@ -69,6 +70,12 @@ publish step is fine, and so are two steps on ways of which a run takes only one
 A flow file does not say whether two steps carry the same item. So each such pair
 is recorded with a reason that says what the two steps carry, and a person reads
 it in the review. Two parts of one item are not a reason: make it one step.
+
+A publish step shows the item it releases. A row of kind `artifacts` is the one row
+whose value is an item with its revision; a `text` or a `list` row shows a value.
+Only the root flow's own components are read, because core's compile accepts
+`publishes: true` on a node of the root flow only. A step that releases no item, such
+as one that deletes a page, is recorded with that reason.
 
 ### Forms of a flow
 
@@ -142,6 +149,10 @@ that are not two parts of one item. An entry names the `pack`, the `file`, the
 `first` and the `second` step as the check prints them, an `issue` and a `reason`.
 The same rules hold as for `returns`. There are two today.
 
+Under `withoutItem` stand the publish steps that show no item. An entry names the
+`pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
+a `reason`. The same rules hold as for `returns`. There are four today.
+
 ## Limits
 
 Not read, and so not caught:
@@ -175,7 +186,8 @@ Not read, and so not caught:
 - two steps whose node ids are chosen so that their printed names are the same (an
   id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
   `, then ` in it): they share one entry under `returns` or `pairs`;
-- a publish step that names no whole revision of an item (next stage).
+- whether a publish step sends the item that its card shows, whether the flow fills
+  the input of that row, and what other rows show beside it (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the
 rule: drawing content is their task.

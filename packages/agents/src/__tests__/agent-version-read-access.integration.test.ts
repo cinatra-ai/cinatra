@@ -129,13 +129,14 @@ async function seedAgent(
   return { templateId, fromVersionId: from.version.id, toVersionId: to.version.id };
 }
 
-const tools = ["agent_version_list", "agent_version_get", "agent_version_diff"] as const;
+const tools = ["agent_get", "agent_version_list", "agent_version_get", "agent_version_diff"] as const;
 type Tool = typeof tools[number];
 type Ids = Awaited<ReturnType<typeof seedAgent>>;
 type Answer = "found" | "not found" | "cannot be read";
 
 async function callTool(tool: Tool, person: Person, ids: Ids, cursor?: string, extra = {}): Promise<unknown> {
   const inputs = {
+    agent_get: { templateId: ids.templateId },
     agent_version_list: { templateId: ids.templateId, cursor },
     agent_version_get: { versionId: ids.fromVersionId },
     agent_version_diff: ids,
@@ -148,6 +149,7 @@ async function callTool(tool: Tool, person: Person, ids: Ids, cursor?: string, e
 async function checkTool(tool: Tool, person: Person, ids: Ids, answer: Answer) {
   const { templateId, fromVersionId, toVersionId } = ids;
   const found = {
+    agent_get: { id: templateId, orgId: org, name: "second", inputSchema: {} },
     agent_version_list: { total: 2, items: [{ id: toVersionId }, { id: fromVersionId }] },
     agent_version_get: { id: fromVersionId, templateId, snapshot: { name: "first" } },
     agent_version_diff: { from: { id: fromVersionId }, to: { id: toVersionId } },
@@ -310,6 +312,20 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       const unset = await seedAgent("unset");
       await checkTool(tool, "member", unset, "found");
       await checkTool(tool, "stranger", unset, "not found");
+      // A person has to be a current member here too, a platform administrator not.
+      await checkTool(tool, "former", unset, "not found");
+      await checkTool(tool, "platformAdmin", unset, "found");
+    });
+
+    it(`${tool} gives an agent of one person to that person`, async () => {
+      const ids = await seedAgent("team");
+      await setPolicy(ids.templateId, "owner");
+      await admin.query(
+        `UPDATE "${schema}".agent_templates SET owner_level = 'user', owner_id = $2 WHERE id = $1`,
+        [ids.templateId, users.member],
+      );
+      await checkTool(tool, "member", ids, "found");
+      await checkTool(tool, "teammate", ids, "not found");
     });
 
     it(`${tool} reports unreadable settings to members`, async () => {
@@ -365,6 +381,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
           `UPDATE "${schema}".agent_template_versions SET semver = '9.0.' || version_number,
            snapshot = '{"name":"later"}' WHERE template_id = $1`, [ids.templateId],
         );
+        await admin.query(`UPDATE "${schema}".agent_templates SET name = 'later' WHERE id = $1`, [ids.templateId]);
         await publish(ids.templateId);
       };
       try {
@@ -450,7 +467,9 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         const there = vi.spyOn(agents, "connect").mockImplementation(() => elsewhere.connect());
         try {
           // No people there at all: the read itself fails, on the missing table.
-          await expect(callTool(tool, "teammate", ids)).rejects.toMatchObject({ cause: { code: "42P01" } });
+          const failed = callTool(tool, "teammate", ids);
+          if (tool === "agent_get") expect(await failed).toEqual({ error: expect.stringMatching(/^Get failed: /) });
+          else await expect(failed).rejects.toMatchObject({ cause: { code: "42P01" } });
           expect(there).toHaveBeenCalledOnce();
           // The tables are there and do not know the caller: refused, not looked up here.
           await elsewhere.query('CREATE TABLE public."user" (id text, role text)');
@@ -481,7 +500,7 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
       }
     });
 
-    it(`${tool} reads the versions after the last read that decides, and not at all for a refused caller`, async () => {
+    it(`${tool} reads what it gives out after the last read that decides, and not at all for a refused caller`, async () => {
       const ids = await seedAgent("team");
       const { agents, people } = await pools();
       const connect = agents.connect.bind(agents);
@@ -510,20 +529,22 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         expect(texts[0]).toMatch(/^begin.*isolation level repeatable read.*read only/i);
         expect(texts.at(-1)).toMatch(/^commit/i);
         return texts.slice(1, -1).map(text => {
+          // The row of the agent that is given out, and not the few columns that decide.
+          if (/^select .*"compiled_plan".* from "[^"]+"\."agent_templates"/i.test(text)) return "answer";
           if (!text.includes("agent_template_versions")) return "decides";
           // To find the agent of a version, its id alone is read.
-          return /^select "template_id" from/i.test(text) ? "decides" : "versions";
+          return /^select "template_id" from/i.test(text) ? "decides" : "answer";
         });
       }
 
       const allowed = await statements("teammate", "found");
-      expect(allowed).toContain("versions");
-      expect(allowed.lastIndexOf("decides")).toBeLessThan(allowed.indexOf("versions"));
-      expect(allowed.indexOf("versions")).toBeGreaterThan(5);
+      expect(allowed).toContain("answer");
+      expect(allowed.lastIndexOf("decides")).toBeLessThan(allowed.indexOf("answer"));
+      expect(allowed.indexOf("answer")).toBeGreaterThan(5);
       for (const person of ["stranger", "member", "former", "demoted"] as const) {
         const refused = await statements(person, "not found");
         expect(refused).toContain("decides");
-        expect(refused).not.toContain("versions");
+        expect(refused).not.toContain("answer");
       }
     });
 
@@ -552,6 +573,11 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("template tools follow the stor
         `UPDATE "${schema}".agent_templates SET compiled_plan = '{' WHERE id = $1`, [ids.templateId],
       );
       await checkTool(tool, "stranger", ids, "not found");
+      if (tool === "agent_get") {
+        await checkTool(tool, "member", ids, "not found");
+        expect(await callTool(tool, "teammate", ids)).toEqual({ error: expect.stringMatching(/^Get failed: .*JSON/) });
+        return;
+      }
       await checkTool(tool, "teammate", ids, "found");
       await admin.query(
         `UPDATE "${schema}".agent_template_versions SET snapshot = '{' WHERE id = $1`, [ids.fromVersionId],
