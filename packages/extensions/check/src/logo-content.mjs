@@ -34,6 +34,7 @@ const XML_LINE =
 const COMMENT = /<!--(?:[^-]|-[^-])*-->/y;
 const TEXT = /[^<]+/y;
 const END_TAG = /<\/([^\s<>/]+)[ \t\r\n]*>/y;
+const withoutSvg = (name) => name.replace(/^svg:/i, "");
 const START_TAG = /<([A-Za-z_:\u0080-\uFFFF][^\s<>/!?=&"']*)/y;
 const ATTRIBUTE = /[ \t\r\n]+([^\s<>/=&"']+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/y;
 const TAG_CLOSE = /[ \t\r\n]*(\/?)>/y;
@@ -130,6 +131,7 @@ export function logoProblem(logo) {
     const end = take(END_TAG)?.[1];
     if (end !== undefined) {
       const last = open.pop();
+      if (last && last.name !== end && listed([last.name], withoutSvg(end))) return inLine(`write </${end}> as </${last.name}>`);
       if (last?.name !== end && !open.some((element) => element.name === end)) return inLine(`</${end}> closes nothing. Remove it`);
       if (last.name !== end) return inLine(`</${end}> stands where </${last.name}> belongs. Close each element before the one around it`);
       continue;
@@ -139,11 +141,11 @@ export function logoProblem(logo) {
       if (s.startsWith("<!--", at)) return inLine('a comment has no end or holds "--". Correct or remove it');
       if (s.startsWith("<!", at)) return inLine('remove the part that starts with "<!", such as a document type or CDATA');
       if (s.startsWith("<?", at)) return inLine('remove the instruction that starts with "<?"');
-      const endTag = open.length ? `Write it as </${open.at(-1).name}>` : "Remove it";
-      return inLine(s.startsWith("</", at) ? `an end tag is cut off or not written correctly. ${endTag}` : 'write "<" as "&lt;" when it is part of a text');
+      const endTag = open.length ? `Write it as </${open.at(-1).name}> or remove it` : "Remove it";
+      return inLine(s.startsWith("</", at) ? `an end tag is cut off or not written correctly. ${endTag}` : 'write "<" as "&lt;" when it is part of a text, otherwise remove the space after it');
     }
     if (!ALLOWED_SVG_TAGS.has(name)) {
-      const known = listed(ALLOWED_SVG_TAGS, name.replace(/^svg:/i, ""));
+      const known = listed(ALLOWED_SVG_TAGS, withoutSvg(name));
       return inLine(known ? `write <${name}> as <${known}>, and its end tag too` : `a logo may not hold the element <${name}>. Remove it`);
     }
     if (!open.length && hasRoot) return inLine(name === "svg" ? "a second <svg> element starts here. Keep one <svg> element" : `<${name}> stands outside of <svg>. Move it into <svg> or remove it`);
