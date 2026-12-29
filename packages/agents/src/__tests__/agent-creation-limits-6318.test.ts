@@ -15,8 +15,15 @@ const h = vi.hoisted(() => ({
 const storeMock = vi.hoisted(() => ({
   createAgentCreationRequest: vi.fn(),
   readAgentCreationRequestById: vi.fn(),
-  listAgentCreationReviewRecords: vi.fn((q: { orgId: string; authorId: string }) =>
-    h.rows.filter((r) => r.orgId === q.orgId && r.authorId === q.authorId),
+  // The newest run times after `since`, at most `limit`, as the real query gives them.
+  listNewestAgentCreationReviewRuns: vi.fn((q: { orgId: string; authorId: string; since: string; limit: number }) =>
+    h.rows
+      .filter((r) => r.orgId === q.orgId && r.authorId === q.authorId)
+      .flatMap((r) => (r.reviewReport as { reviewRuns?: string[] } | null)?.reviewRuns ?? [r.createdAt as string])
+      .filter((at) => at > q.since)
+      .sort()
+      .reverse()
+      .slice(0, q.limit),
   ),
   listAgentCreationRequests: vi.fn(
     (q: { orgId: string; status?: string; authorId?: string; limit?: number }) =>
@@ -301,6 +308,31 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
     ];
     const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member))) as Answer;
     expect(out).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
+    expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
+  });
+
+  it("more runs than the limit: the time to try again is when the count falls below the limit", async () => {
+    const now = Date.now();
+    const minutesAgo = (m: number) => new Date(now - m * 60_000).toISOString();
+    h.config = { maxReviewsPerAuthorPerWindow: 2, reviewWindowMinutes: 60 };
+    h.rows = [row({ status: "rejected", reviewReport: { reviewRuns: [minutesAgo(50), minutesAgo(30), minutesAgo(10)] } })];
+
+    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member))) as Answer;
+    expect(out.limit).toBe("maxReviewsPerAuthorPerWindow");
+    // The run of 50 minutes ago leaves first and two still count; the one of 30 minutes ago frees a place.
+    expect(out.retryAfter).toBe(new Date(now + 30 * 60_000).toISOString());
+  });
+
+  it("an author with 200,000 runs in the window gets the refusal", async () => {
+    const now = Date.now();
+    h.config = { maxReviewsPerAuthorPerWindow: 3, reviewWindowMinutes: 60 };
+    h.rows = [
+      row({ status: "rejected", reviewReport: { reviewRuns: Array.from({ length: 200_000 }, (_, i) => new Date(now - (200_000 - i) * 10).toISOString()) } }),
+    ];
+
+    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member))) as Answer;
+    expect(out).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
+    expect(out.retryAfter).toBe(new Date(now - 30 + 60 * 60_000).toISOString());
     expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
   });
 

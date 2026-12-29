@@ -262,28 +262,44 @@ LIMIT ${limitParam}`,
   return ((res?.rows ?? []) as Row[]).map(rowToRecord);
 }
 
-/** cinatra#6427 — what the review limit counts of every request row of an
- *  author: its review report and its creation time. No row is left out, and the
- *  snapshots stay in the database. */
-export function listAgentCreationReviewRecords(input: {
+/** cinatra#6427 — the author's newest review runs after `since`, newest first
+ *  and at most `limit`: the times each request keeps in its review report, or
+ *  its creation time when it keeps none. Every request of the author is read,
+ *  in the database. Both kinds of time have the one form of `toISOString()`,
+ *  so they are compared as text; anything else in the list is no run. */
+export function listNewestAgentCreationReviewRuns(input: {
   orgId: string;
   authorId: string;
-}): Array<Pick<AgentCreationRequestRow, "reviewReport" | "createdAt">> {
+  since: string;
+  limit: number;
+}): string[] {
   ensurePostgresSchema();
   const [res] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `SELECT review_report, created_at FROM "${q()}"."agent_creation_request"
-WHERE org_id = $1 AND author_id = $2`,
-        values: [input.orgId, input.authorId],
+        text: `SELECT run.at
+FROM "${q()}"."agent_creation_request" AS request
+CROSS JOIN LATERAL (
+  SELECT kept.at
+  FROM jsonb_array_elements_text(
+    CASE WHEN jsonb_typeof(request.review_report->'reviewRuns') = 'array'
+      THEN request.review_report->'reviewRuns' ELSE '[]'::jsonb END
+  ) AS kept(at)
+  UNION ALL
+  SELECT to_char(request.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  WHERE jsonb_typeof(request.review_report->'reviewRuns') IS DISTINCT FROM 'array'
+) AS run
+WHERE request.org_id = $1 AND request.author_id = $2
+  AND run.at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+  AND run.at COLLATE "C" > $3
+ORDER BY run.at COLLATE "C" DESC
+LIMIT $4`,
+        values: [input.orgId, input.authorId, input.since, input.limit],
       },
     ],
   });
-  return ((res?.rows ?? []) as Row[]).map((r) => {
-    const { reviewReport, createdAt } = rowToRecord(r);
-    return { reviewReport, createdAt };
-  });
+  return ((res?.rows ?? []) as Array<{ at: string }>).map((r) => r.at);
 }
 
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to

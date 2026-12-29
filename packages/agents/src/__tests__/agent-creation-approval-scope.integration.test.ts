@@ -537,6 +537,48 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
     expect(out).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
   });
 
+  it("an author with 200,000 runs in the window is refused, with the time at which a place is free", async () => {
+    const author = `author-${randomUUID()}`;
+    const DAY = 24 * 60 * 60_000;
+    const base = Date.now() - 60 * 60_000;
+    // 100 requests of 2,000 runs each, one run every 10 ms; and what is no run time beside them.
+    await pg(
+      `INSERT INTO cinatra.agent_creation_request
+         (id, org_id, author_id, package_slug, package_name, package_version, status, proposal_snapshot, review_report, snapshot_hash, created_at, updated_at)
+       SELECT gen_random_uuid()::text, $1, $2, 'many-' || n, '@many/a' || n, '0.1.0', 'rejected', '{}'::jsonb,
+              jsonb_build_object('reviewRuns', (
+                SELECT jsonb_agg(to_char(to_timestamp(($3::bigint + (n * 2000 + i) * 10) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                FROM generate_series(0, 1999) AS i) || '["not a time", 7, null]'::jsonb), 'h', now(), now()
+       FROM generate_series(0, 99) AS n`,
+      [ORG_ID, author, base],
+    );
+    // A request without a list of runs counts once, at its creation: the newest of all.
+    await pg(
+      `INSERT INTO cinatra.agent_creation_request
+         (id, org_id, author_id, package_slug, package_name, package_version, status, proposal_snapshot, review_report, snapshot_hash, created_at, updated_at)
+       VALUES (gen_random_uuid()::text, $1, $2, 'many-x', '@many/x', '0.1.0', 'rejected', '{}'::jsonb, NULL, 'h', now(), now())`,
+      [ORG_ID, author],
+    );
+    const { handleAgentCreationRequestPropose } = await import("../mcp/agent-creation-request-handlers");
+    const slug = `uat2597-${randomUUID().slice(0, 8)}`;
+    const out = await handleAgentCreationRequestPropose({
+      primitiveName: "agent_creation_request_propose",
+      input: {
+        packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0", oas: smallestAgent(slug),
+        packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0", license: "MIT", description: slug },
+      },
+      actor: { actorType: "human", source: "ui", userId: author, organizationId: ORG_ID, platformRole: "member" },
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    // The limit is 10: the created one and the nine newest runs of the lists.
+    expect(out).toMatchObject({
+      code: "agent_creation_limit_reached",
+      limit: "maxReviewsPerAuthorPerWindow",
+      retryAfter: new Date(base + (200_000 - 9) * 10 + DAY).toISOString(),
+    });
+  });
+
   it("REFUSES to publish when the canonical name is already owned by another org", async () => {
     // `agent_templates.package_name` carries a UNIQUE index, so a foreign row
     // under the canonical name would be ADOPTED by publish (upsert by package
