@@ -192,15 +192,16 @@ function matchJwtShape(value: string): [string] | null {
   return null;
 }
 
-// Placeholder patterns that short-circuit a scanned value to "no finding".
-const PLACEHOLDER_PATTERNS: RegExp[] = [
-  /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
-  /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
-  /^\s*\*+\s*$/, // ***
-  /^\s*REDACTED\s*$/i,
-];
+// Well-formed placeholders: a name in double braces, in `${…}` or in angle
+// brackets, and a bare `$NAME` that stands between marks. Each is taken out of a
+// value as one whole unit before what is left is judged, so that its name is
+// never scored as a value.
+const PLACEHOLDER_UNITS =
+  /\{\{\s*[A-Za-z_][\w.\-[\]]*\s*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?:(?<![^\s,;:|()[\]<>{}"'`/?=&#@*\\])|(?<=\\[bfnrtv]))(?:\$[A-Z0-9_]+)+(?![A-Za-z0-9_])/g;
+
+// A run of stars masks a value. It is a placeholder unless it joins two texts.
+const STAR_RUN_RE = /(?<!\*)\*{3,}/g;
+const BESIDE_A_MASK_RE = /^[\s,;:|()[\]<>{}"'`/?=&#@\\]?$/;
 
 // Words whose presence (case-insensitive) marks a token as a doc example.
 const PLACEHOLDER_WORDS = /example|redacted|placeholder/gi;
@@ -215,9 +216,14 @@ const ENTROPY_THRESHOLD = 4.5;
 // Token splitter — separates words, JSON punctuation, and brackets.
 const TOKEN_SPLIT_RE = /[\s,;:|()\[\]<>{}"'`]+/;
 
-// Splits a token further at the characters of an assignment, an address, a
-// path, emphasis and an escape.
-const PART_SPLIT_RE = /(?:\\[bfnrtv]|[/?=&#@*\\])+/;
+// Splits a token into its parts and the marks between them: the characters of
+// an assignment, an address, a path, emphasis and an escape.
+const PART_SPLIT_RE = /((?:\\[bfnrtv]|[/?=&#@*\\])+)/;
+// The marks of a path alone: a slash and an escape.
+const PATH_SPLIT_RE = /((?:\\[bfnrtv]|\/)+)/;
+
+// An address begins with what follows a scheme, or with a host name and a path.
+const ADDRESS_RE = /^(?:\/\/|(?:[\w-]+\.)+[a-z]{2,}\/)/i;
 
 function computeShannonEntropy(s: string): number {
   if (!s) return 0;
@@ -232,17 +238,9 @@ function computeShannonEntropy(s: string): number {
   return h;
 }
 
-// Asked about one part at a time. A part holds no blank, brace, angle bracket or
-// star, because the splitters take them off, so the entries of the list above
-// that need one of these marks match no part; the name that is left is short.
-function isPlaceholderForm(token: string): boolean {
-  return PLACEHOLDER_PATTERNS.some((re) => re.test(token));
-}
-
-// One part of a token. A placeholder word excuses it only when what is
-// left without the word is too short to be a key of its own.
+// A placeholder word excuses a part only when what is left of the part without
+// the word is too short to be a key of its own.
 function isPlaceholderPart(part: string): boolean {
-  if (isPlaceholderForm(part)) return true;
   const rest = part.replace(PLACEHOLDER_WORDS, "");
   return rest !== part && rest.length < ENTROPY_MIN_LENGTH;
 }
@@ -251,9 +249,24 @@ function isRandomLooking(token: string): boolean {
   return token.length >= ENTROPY_MIN_LENGTH && computeShannonEntropy(token) >= ENTROPY_THRESHOLD;
 }
 
-// The rules for one part of a token. A full stop or an exclamation mark that
-// ends a sentence is not part of a known key.
-function detectKeyInPart(part: string): string | null {
+function tokensOf(value: string): string[] {
+  return value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
+}
+
+function partsOf(token: string): string[] {
+  return token.split(PART_SPLIT_RE).filter((_, i) => i % 2 === 0);
+}
+
+function withoutPlaceholders(value: string): string {
+  return value.replace(PLACEHOLDER_UNITS, " ").replace(STAR_RUN_RE, (run, at: number, all: string) => {
+    const joins = !BESIDE_A_MASK_RE.test(all.charAt(at - 1)) && !BESIDE_A_MASK_RE.test(all.charAt(at + run.length));
+    return joins ? run : " ";
+  });
+}
+
+// A known key is told by its own form. A full stop or an exclamation mark that
+// ends a sentence is not part of it.
+function detectKnownKey(part: string): string | null {
   let end = part.length;
   while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
   const bare = part.slice(0, end);
@@ -261,18 +274,29 @@ function detectKeyInPart(part: string): string | null {
     if (re.test(bare)) return name;
   }
   const jwt = matchJwtShape(part);
-  if (jwt && !isPlaceholderPart(jwt[0])) return "jwt";
-  return !isPlaceholderPart(part) && isRandomLooking(part) ? "high-entropy-token" : null;
+  return jwt && !isPlaceholderPart(jwt[0]) ? "jwt" : null;
 }
 
-// The stretches of a path that stand beside its placeholder parts.
-function stretchesBetweenPlaceholders(run: string): string[] {
-  const stretches: string[][] = [[]];
-  for (const part of run.split("/")) {
-    if (isPlaceholderPart(part)) stretches.push([]);
-    else stretches[stretches.length - 1].push(part);
+// The values of a token that are judged whole. A token without a part that a
+// placeholder word excuses is one value. Such a part is taken out together with
+// the marks beside it, and every other mark stays. In an address, the marks of a
+// query and of a fragment also part its values, and the name before `=` belongs
+// to none.
+function wholeValuesOf(token: string, marks: RegExp): string[] {
+  const pieces = token.split(marks);
+  const stretches: string[] = [];
+  let open = false;
+  for (let i = 0; i < pieces.length; i += 2) {
+    if (isPlaceholderPart(pieces[i])) {
+      open = false;
+      continue;
+    }
+    if (open) stretches[stretches.length - 1] += pieces[i - 1] + pieces[i];
+    else stretches.push(pieces[i]);
+    open = true;
   }
-  return stretches.map((parts) => parts.join("/"));
+  if (stretches[0] === token || !ADDRESS_RE.test(token)) return stretches;
+  return stretches.flatMap((stretch) => stretch.split(/[?&#]/).map((v) => v.replace(/^[\w.-]*=/, "")));
 }
 
 // Inspect a single scanned string value and return the first detected
@@ -292,29 +316,28 @@ export function detectCredentialPattern(value: string): string | null {
     return "jwt";
   }
 
-  // Tokenize, then judge each token and each of its parts on its own.
-  const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
-  for (const token of tokens) {
-    // Known prefix match — flag immediately regardless of entropy. The
-    // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
-    // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
-    // Real AWS example keys like `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match
-    // — they are intentionally flagged as positive fixtures even though
-    // they contain the substring "EXAMPLE", because the AKIA prefix +
-    // length is high-signal enough on its own.
-    for (const part of token.split(PART_SPLIT_RE)) {
-      const found = detectKeyInPart(part);
-      if (found) return found;
-    }
+  // Known keys are looked for in the value as it is written. Their forms
+  // already require sufficient length, so short placeholder tokens like
+  // `sk-EXAMPLE` (10 chars) won't match. Real AWS example keys like
+  // `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match — they are intentionally flagged
+  // as positive fixtures even though they contain the substring "EXAMPLE",
+  // because the AKIA prefix + length is high-signal enough on its own.
+  for (const part of tokensOf(value).flatMap(partsOf)) {
+    const found = detectKnownKey(part);
+    if (found) return found;
+  }
 
-    // High-entropy opaque token. Without a placeholder word it is scored whole.
-    // With one, the placeholder parts are taken out of each run of it, and what
-    // stands before, between and after them is scored on its own.
-    const random =
-      token.search(PLACEHOLDER_WORDS) === -1
-        ? !isPlaceholderForm(token) && isRandomLooking(token)
-        : token.split(/[?=&#@*\\]+/).some((run) => stretchesBetweenPlaceholders(run).some(isRandomLooking));
-    if (random) return "high-entropy-token";
+  // Random-looking values are looked for with the placeholders taken out: in
+  // each part on its own, and in each value as a whole. A placeholder word is
+  // looked for between any two marks and again between the marks of a path
+  // alone, so that a mark inside a value does not cut it.
+  for (const token of tokensOf(withoutPlaceholders(value))) {
+    const candidates = [
+      ...partsOf(token).filter((part) => !isPlaceholderPart(part)),
+      ...wholeValuesOf(token, PART_SPLIT_RE),
+      ...wholeValuesOf(token, PATH_SPLIT_RE),
+    ];
+    if (candidates.some(isRandomLooking)) return "high-entropy-token";
   }
 
   return null;
@@ -363,7 +386,7 @@ function walkOasForScannableStrings(
  *
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). A
- * placeholder ({{var}}, ${VAR}, <KEY>, ***, REDACTED, a short part that holds
+ * placeholder ({{var}}, ${VAR}, $VAR, <KEY>, ***, REDACTED, a short part that holds
  * "example" / "redacted" / "placeholder") excuses only itself. Flags known credential prefixes,
  * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
