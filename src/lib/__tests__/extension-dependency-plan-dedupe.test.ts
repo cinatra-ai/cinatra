@@ -609,7 +609,7 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
   const ORGANIZATION = { ownerLevel: "organization", ownerId: "org-1", organizationId: "org-1" } as const;
   const PLATFORM = { ownerLevel: "platform", ownerId: null, organizationId: null } as const;
   const plan = async (rows: InstalledExtension[], rowOwnership: RowOwnership = WORKSPACE, range = "^2.0.0",
-    authorizeExistingRowMutation?: DependencyPlanDeps["authorizeExistingRowMutation"]) => {
+    authorizeExistingRowMutation?: DependencyPlanDeps["authorizeExistingRowMutation"], kind: "connector" | "agent" = "connector") => {
     const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
       [ROOT]: {
         version: "1.0.0",
@@ -618,12 +618,12 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       [D]: { version: "2.0.0", dependencies: [] },
     };
     const { ordered } = await planDependencyInstall(
-      { root: { packageName: ROOT, version: "1.0.0" }, orgId: rowOwnership.organizationId, rowOwnership, closure: null },
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: rowOwnership.organizationId ?? (kind === "agent" ? "org-1" : null), rowOwnership, closure: null },
       {
         fetchSummary: async (name) => ({
           resolvedVersion: manifests[name]!.version,
-          kind: "connector",
-          manifest: { name, version: manifests[name]!.version, cinatra: { kind: "connector", dependencies: manifests[name]!.dependencies } },
+          kind,
+          manifest: { name, version: manifests[name]!.version, cinatra: { kind, dependencies: manifests[name]!.dependencies } },
         }),
         parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
         isAutoInstallableEdge,
@@ -648,6 +648,30 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
     expect(member).not.toHaveProperty("installedRowId");
   });
 
+  const platformRow = { ...installed("1.0.0"), ownerLevel: "platform", ownerId: null, organizationId: null } as InstalledExtension;
+
+  // The agent would be there for one organization only, where the workspace does not look.
+  it.each([
+    ["is not installed", []], ["has an older one", [installed("1.0.0", "own")]], ["has the version", [installed("2.0.0", "own")]],
+  ] as const)("refuses an agent of which an extension of the workspace could use the older bundled copy only (the organization %s)", async (_, own) => {
+      const rows = [bundled("1.0.0"), ...own.map((r) => ({ ...r, ...ORGANIZATION }) as InstalledExtension)];
+      const refused = expect.objectContaining({
+        code: "INSTALLED_VERSION_CONFLICT",
+        message: `${D} is already installed at 1.0.0, but ${ROOT} needs it at 2.0.0 — refusing to silently change an installed version.`,
+      });
+      await expect(plan(rows, WORKSPACE, "^2.0.0", undefined, "agent")).rejects.toEqual(refused);
+      expect(await plan(rows, WORKSPACE, ">=1.0.0", undefined, "agent")).toMatchObject({ version: "2.0.0", rowOwnership: ORGANIZATION });
+      expect(await plan(rows, ORGANIZATION, "^2.0.0", undefined, "agent")).toMatchObject({ version: "2.0.0", rowOwnership: ORGANIZATION });
+  });
+
+  it("offers no agent for the organization instead of the update of the platform's one that the workspace needs", async () => {
+    const wanted = { action: "update", installedRowId: "installed", version: "2.0.0" };
+    expect(await plan([platformRow], WORKSPACE, "^2.0.0", undefined, "agent")).not.toHaveProperty("orForOrganization");
+    expect(await plan([platformRow], WORKSPACE, "^2.0.0", undefined, "agent")).toMatchObject(wanted);
+    expect(await plan([platformRow], WORKSPACE, ">=1.0.0", undefined, "agent")).toMatchObject({ ...wanted, orForOrganization: true });
+    expect(await plan([platformRow], ORGANIZATION, "^2.0.0", undefined, "agent")).toMatchObject({ ...wanted, orForOrganization: true });
+  });
+
   it("asks for the permission to change the bundled copy before it plans one that overrides it", async () => {
     const asked = vi.fn(async () => { throw new Error("platform-owned rows require platform admin"); });
     await expect(plan([bundled("1.0.0")], ORGANIZATION, undefined, asked)).rejects.toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
@@ -670,6 +694,21 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
   it("refuses a version that a dependent of the bundled copy does not accept", async () => {
     const old = row("@cinatra-ai/old", "1.0.0", [edge(D, { versionConstraint: { kind: "semver-range", range: "^1.0.0" } })]);
     await expect(plan([bundled("1.0.0"), old])).rejects.toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
+  });
+
+  // The batch relies on this: it does not ask the new edges of a planned package again.
+  it("refuses a plan in which one package does not accept the planned version of another", async () => {
+    const other = "@cinatra-ai/other";
+    const needs = (name: string, range: string) => edge(name, { versionConstraint: { kind: "semver-range", range } });
+    const sibling = { ...installed("1.0.0", "sibling"), isDefault: false } as InstalledExtension;
+    await expect(planDependencyInstall(
+      { root: { packageName: ROOT, version: "1.0.0" }, orgId: null, closure: null },
+      makeDeps(
+        { [ROOT]: { version: "1.0.0", dependencies: [needs(other, "^2.0.0"), needs(D, "^3.0.0")] },
+          [other]: { version: "2.0.0", dependencies: [needs(D, "^1.0.0")] }, [D]: { version: "3.0.0" } },
+        [sibling, installed("2.0.0"), row(other, "1.0.0", [needs(D, "^1.0.0")])],
+      ),
+    )).rejects.toMatchObject({ code: "RANGE_VIOLATION" });
   });
 
   it.each(["1.1.0", "2.0.0"])("refuses two installations of which neither is clearly the one in use (%s)", async (version) => {

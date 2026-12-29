@@ -758,7 +758,11 @@ function resolveRefSourceRoad(ref: PackageRef): RefSourceRoad {
   return guessRegistryBackedFromName(ref) ? "registry" : "handler-owned";
 }
 
-/** The batch projects earlier upgrades. The dispatcher repeats these checks under lock. */
+/**
+ * `upgrades` names the rows that the same batch updates earlier. Their present dependencies do
+ * not count, and the planner has checked the new ones against every version in the plan. The
+ * dispatcher repeats these checks under lock.
+ */
 export async function preflightHostInstall(
   ref: PackageRef,
   actor: Actor,
@@ -769,7 +773,7 @@ export async function preflightHostInstall(
     expectedInstalledVersion?: string;
     installedRowId?: string;
   },
-  upgrades?: ReadonlyMap<string, { version: string; edges: InstalledExtension["dependencies"] }>,
+  upgrades?: ReadonlySet<string>,
 ) {
   const { checkRequiredExtensionVersionPin } = await import("./required-in-prod");
   const pin = checkRequiredExtensionVersionPin({ packageName: ref.packageName, version: ref.version, op });
@@ -800,10 +804,7 @@ export async function preflightHostInstall(
     const { listInstalledExtensions } = await import("./canonical-store");
     const { assertUpdateDoesNotBreakDependents } = await import("./dependency-closure");
     const rows = await listInstalledExtensions({});
-    const projected = upgrades?.size ? rows.map((row) => {
-      const next = upgrades.get(row.id);
-      return next ? { ...row, version: next.version, dependencies: next.edges, dependencyEdges: undefined } : row;
-    }) : rows;
+    const projected = rows.map((row) => upgrades?.has(row.id) ? { ...row, dependencies: [], dependencyEdges: [] } : row);
     const row = target?.row ?? rows.find((r) => r.id === options?.replaceInstalledRowId);
     assertUpdateDoesNotBreakDependents(ref.packageName, ref.version, projected, {
       installedRow: row,

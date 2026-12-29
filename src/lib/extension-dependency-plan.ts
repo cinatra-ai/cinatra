@@ -46,6 +46,7 @@ import { currentVersionOfRow } from "@cinatra-ai/extensions/canonical-types";
 import {
   assertUpdateDoesNotBreakDependents,
   DependencyClosureError,
+  edgeVersionViolation,
 } from "@cinatra-ai/extensions/dependency-closure";
 import { isStaticBundleAnchorSource, rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
 
@@ -1181,8 +1182,38 @@ export async function planDependencyInstall(
     }
   }
 
-  // 3. Topo order (Kahn): dependencies first, lexicographic tie-break.
   const nodes = [...resolved.values()];
+  // An extension of the workspace is never bound to an installation of one organization.
+  // When the planned version comes for the organization, the extension stays bound to the
+  // installation of the workspace or the platform, so that one has to satisfy it.
+  const plannedScope = (m: PlannedMember) =>
+    (m.action === "install-side-by-side" ? m.sideBySideScopeOrgId
+      : m.installedRowId !== undefined ? m.installedRowOrganizationId
+      : m.rowOwnership.organizationId) ?? null;
+  for (const dependent of nodes) {
+    if (dependent.alreadyInstalled || plannedScope(dependent) !== null) continue;
+    for (const edge of dependent.edges) {
+      const target = deps.isAutoInstallableEdge(edge) ? resolved.get(edge.packageName) : undefined;
+      if (!target || target === dependent) continue;
+      if (plannedScope(target) === null && !target.orForOrganization) continue;
+      const shared = rowsInUse(installedRows.filter((r) =>
+        r.packageName === edge.packageName && (r.status === "active" || r.status === "locked") && r.organizationId == null));
+      if (shared.length === 0 || shared.some((r) => edgeVersionViolation(edge, currentVersionOfRow(r)) === null)) continue;
+      // Only the update of the platform's own installation satisfies the extension.
+      if (target.orForOrganization) {
+        delete target.orForOrganization;
+        continue;
+      }
+      const inUse = defaultLiveRow(shared) ?? shared[0]!;
+      throw new DependencyPlanError(
+        "INSTALLED_VERSION_CONFLICT",
+        `${edge.packageName} is already installed at ${currentVersionOfRow(inUse)}, but ` +
+          `${dependent.packageName} needs it at ${target.version} — refusing to silently change an installed version.`,
+      );
+    }
+  }
+
+  // 3. Topo order (Kahn): dependencies first, lexicographic tie-break.
   const names = new Set(nodes.map((n) => n.packageName));
   const dependsOn = new Map<string, Set<string>>(); // node -> in-plan deps
   for (const n of nodes) {

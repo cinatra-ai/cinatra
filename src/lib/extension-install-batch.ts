@@ -1421,7 +1421,7 @@ export async function installExtensionWithDependencies(
 
       const toInstall = plan.ordered.filter((m) => !m.alreadyInstalled);
       // Compensation keeps upgrades, so check the whole plan before starting one.
-      const upgrades = new Map<string, PlannedMember>();
+      const upgrades = new Set<string>();
       const updatePreStates = new Map<string, { present: boolean; version?: string }>();
       for (const member of toInstall) {
         const { packageName, version, action } = member;
@@ -1452,7 +1452,7 @@ export async function installExtensionWithDependencies(
           member.installedRowId = target.row.id;
           const source = target.row.source as { version?: string } | null;
           updatePreStates.set(packageName, { present: true, version: source?.version });
-          upgrades.set(target.row.id, member);
+          upgrades.add(target.row.id);
         }
       }
 

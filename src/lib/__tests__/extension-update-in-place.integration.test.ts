@@ -1505,12 +1505,22 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
           await approvePorts(root, organizationId);
         }
         await publish(kind, root, "2.0.0", { dependencies: [needs(dep, "required", "^1.1.0", kind)] });
+        const all = await Promise.all([everythingOf(root), everythingOf(dep)]);
+        requests.length = 0;
 
-        await installExtensionWithDependencies({
+        const change = installExtensionWithDependencies({
           packageName: root, version: "2.0.0", rootAction,
           // The install page names no platform role.
           actor: rootAction === "install" ? orgAdminOf(ORG_A) : adminOf(ORG_A),
         });
+        if (organizationId === null || rootAction === "install") await change;
+        else {
+          // The workspace is never bound to it and would keep the bundled copy, which is too old.
+          await expect(change).rejects.toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
+          expect(await Promise.all([everythingOf(root), everythingOf(dep)])).toEqual(all);
+          expect(requests.filter((url) => url.endsWith(".tgz"))).toEqual([]);
+          return;
+        }
 
         const after = await rowsOf(dep);
         expect(after).toHaveLength(2);
@@ -1522,8 +1532,7 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
         const [rootRow] = await rowsOf(root);
         expect(rootRow).toMatchObject({ status: "active", source: { version: "2.0.0" } });
         const [saved] = (await readInstalledExtensionById(rootRow!.id))!.dependencyEdges!;
-        // An extension of the workspace is never bound to an installation of one organization.
-        if (rootRow!.organization_id === organizationId) expect(saved).toMatchObject({ resolvedInstallId: installed.id });
+        expect(saved).toMatchObject({ resolvedInstallId: installed.id });
       },
     );
 
