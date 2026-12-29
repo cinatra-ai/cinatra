@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants, copyFile, lstat, mkdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { replaceFileInSameDir } from "../exdev-safe-move";
 
@@ -56,14 +56,20 @@ export async function writePackageFiles(
       const beside = join(dirname(target), `.${basename(target)}.${randomUUID()}`);
       const entry: Staged = { target, next: `${beside}.tmp`, placed: false };
       staged.push(entry);
-      await writeFile(entry.next, file.text, "utf8");
       const before = await stat(target).catch((err: NodeJS.ErrnoException) => {
         if (err.code === "ENOENT") return null;
         throw err;
       });
-      if (!before) continue;
+      if (!before) {
+        await writeFile(entry.next, file.text, "utf8");
+        continue;
+      }
+      // Replacing a file needs no right to write it, so that right is asked for here.
+      await access(target, constants.W_OK);
       entry.earlier = `${beside}.old`;
       await copyFile(target, entry.earlier);
+      // Made with the mode of the earlier file: nobody else reads the new text meanwhile.
+      await writeFile(entry.next, file.text, { encoding: "utf8", mode: before.mode & 0o777 });
       await chmod(entry.next, before.mode);
     }
     for (const entry of staged) {

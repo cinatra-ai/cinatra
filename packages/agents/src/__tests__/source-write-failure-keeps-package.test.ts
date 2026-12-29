@@ -7,7 +7,9 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 
-const { mockReadInstanceIdentity, replacing } = vi.hoisted(() => ({
+const { mockReadInstanceIdentity, replacing, copyModes } = vi.hoisted(() => ({
+  /** The file mode of each new text beside its target, read as soon as it is written. */
+  copyModes: [] as number[],
   mockReadInstanceIdentity: vi.fn(() => null as unknown),
   /** The replacement of a file that fails, counted from 1; 0 for none. */
   replacing: { failsAt: 0, calls: 0 },
@@ -21,6 +23,17 @@ vi.mock("../exdev-safe-move", async (importOriginal) => {
       replacing.calls += 1;
       if (replacing.calls === replacing.failsAt) throw new Error("ENOSPC: no space left on device");
       await original.replaceFileInSameDir(from, to);
+    },
+  };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...original,
+    writeFile: async (...args: Parameters<typeof original.writeFile>) => {
+      await original.writeFile(...args);
+      if (String(args[0]).endsWith(".tmp")) copyModes.push((await original.stat(String(args[0]))).mode & 0o777);
     },
   };
 });
@@ -113,6 +126,7 @@ let originalCwd: string;
 
 beforeEach(async () => {
   Object.assign(replacing, { failsAt: 0, calls: 0 });
+  copyModes.length = 0;
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "art-skill-source-"));
   originalCwd = process.cwd();
   process.chdir(tmpRoot);
@@ -221,6 +235,19 @@ describe("a source tool that fails while it writes", () => {
     expect(await fs.readdir(tmpRoot)).toEqual([]);
   });
 
+  // Catches: replacing a file that is protected against writing. An administrator of the system may write it.
+  it.skipIf(process.getuid?.() === 0)("a file that is read-only stays, and the call is refused", async () => {
+    await existingPackage(root);
+    const skill = path.join(root, "skills", SLUG, "SKILL.md");
+    await fs.mkdir(path.dirname(skill), { recursive: true });
+    await fs.writeFile(skill, "The earlier skill.");
+    await fs.chmod(skill, 0o444);
+    const before = await filesOf(root);
+    expect((await call("skill_source_write", SKILL)).error ?? "no error").toMatch(/^Failed to write files: EACCES/);
+    expect(await filesOf(root)).toEqual(before);
+    expect((await fs.stat(skill)).mode & 0o777).toBe(0o444);
+  });
+
   // Catches: replacing the link instead of the file behind it, or losing a link that points to nothing.
   it("a link stays a link, whether its file exists or not", async () => {
     await existingPackage(root);
@@ -262,5 +289,20 @@ describe("a source tool that writes over an existing package", () => {
     expect(JSON.parse(after["package.json"]).version).toBe("0.2.0");
     expect(after["README.md"]).toBe("The text of the owner.");
     expect((await fs.stat(path.join(root, "package.json"))).mode & 0o777).toBe(0o600);
+  });
+
+  // Catches: a new text that others can read until it takes the place of a private file.
+  it("the new text of a private file is private from the start", async () => {
+    const root = path.join(tmpRoot, "cinatra-ai", SLUG);
+    await existingPackage(root);
+    await fs.chmod(path.join(root, "package.json"), 0o600);
+    const umask = process.umask(0o022);
+    try {
+      expect((await call("skill_source_write", SKILL)).written).toBe(true);
+    } finally {
+      process.umask(umask);
+    }
+    // package.json, which was there before, and the skill file, which is new.
+    expect(copyModes).toEqual([0o600, 0o644]);
   });
 });
