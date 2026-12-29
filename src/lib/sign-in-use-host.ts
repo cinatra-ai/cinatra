@@ -3,23 +3,23 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import type { InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 
-function signInMethods({ id, connectorConnectionDeclaration }: InstalledExtension): string[] {
+import { connectorConnectionProblems } from "../../scripts/extensions/lib/connector-connection-fields.mjs";
+
+function signInMethods({ id, packageName, connectorConnectionDeclaration }: InstalledExtension): string[] {
   // The store returns the column as it is, so its shape is checked here.
   const declaration: unknown = connectorConnectionDeclaration ?? null;
   if (declaration === null) return [];
   if (typeof declaration !== "object" || Array.isArray(declaration)) {
     throw new Error(`Invalid connection declaration on installation ${id}`);
   }
-  const methods = (declaration as Record<string, unknown>).signInMethods;
-  if (methods === undefined) return [];
-  if (
-    !Array.isArray(methods) ||
-    methods.length === 0 ||
-    methods.some((method) => typeof method !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(method))
-  ) {
-    throw new Error(`Invalid signInMethods on installation ${id}`);
+  if (!Object.hasOwn(declaration, "signInMethods")) return [];
+  // The rule that the install applies. The other fields have no say in a removal.
+  const { signInMethods: methods } = declaration as { signInMethods: unknown };
+  const problems = connectorConnectionProblems({ signInMethods: methods }, packageName);
+  if (problems.length > 0) {
+    throw new Error(`Invalid signInMethods on installation ${id}: ${problems.join(" ")}`);
   }
-  return methods;
+  return methods as string[];
 }
 
 async function removedMethods(packageName: string, installationId?: string): Promise<string[]> {

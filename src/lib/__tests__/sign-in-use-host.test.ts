@@ -2,6 +2,8 @@
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
+
 vi.mock("server-only", () => ({}));
 const execute = vi.fn();
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute } }));
@@ -62,11 +64,32 @@ describe("the installation that goes", () => {
     expect(await count("a")).toBe(3);
   });
 
-  it.each([null, "acme", [], [""], ["acme", 1], ["Acme"], ["-bad"]].map((methods) => [methods]))(
-    "refuses the unreadable declaration %j", async (signInMethods) => {
-      readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration: { signInMethods } })]);
-      await expect(count("a")).rejects.toThrow("Invalid signInMethods");
-    });
+  // One case or more for each condition of the shared rule for this field.
+  it.each<[string, unknown]>([
+    ["no list: null", null], ["no list: a text", "acme"], ["no list: a number", 1], ["no list: an object", { id: "acme" }],
+    ["an empty list", []],
+    ["an id that is no text", ["acme", 1]], ["an id that is null", [null]], ["an id that is a list", [["acme"]]],
+    ["an empty id", [""]], ["an id with a capital letter", ["Acme"]], ["an id that starts with a hyphen", ["-bad"]],
+    ["an id with a space", ["acme id"]], ["an id with another character", ["acme_id"]], ["an id with a line break", ["acme\n"]],
+    ["the same id twice", ["acme", "acme"]], ["the same id twice, not side by side", ["acme", "other", "acme"]],
+  ])("refuses a declaration that the shared rule refuses (%s)", async (_, signInMethods) => {
+    expect(connectorConnectionProblems({ signInMethods }, CONNECTOR)).toHaveLength(1);
+    const connectorConnectionDeclaration = { signInMethods };
+    readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration })]);
+    await expect(count("a")).rejects.toThrow("Invalid signInMethods");
+    await expect(count()).rejects.toThrow("Invalid signInMethods");
+    readRows.mockResolvedValue([installation("a"), installation("b", { connectorConnectionDeclaration })]);
+    await expect(count("a")).rejects.toThrow("Invalid signInMethods");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("reads every form that the shared rule accepts, whatever the other fields hold", async () => {
+    const signInMethods = ["acme", "2-example", "a--b", "0"];
+    expect(connectorConnectionProblems({ signInMethods }, CONNECTOR)).toEqual([]);
+    readRows.mockResolvedValue([installation("a", { connectorConnectionDeclaration: { signInMethods, connectionKeys: "x" } })]);
+    expect(await count("a")).toBe(3);
+    expect(new PgDialect().sqlToQuery(execute.mock.calls[0][0]).params).toEqual(signInMethods);
+  });
 
   it.each(["", "acme", '{"signInMethods":["acme"]}', [], ["acme"], [{ signInMethods: ["acme"] }], 0, 1, false, true]
     .map((declaration) => [declaration]))(
