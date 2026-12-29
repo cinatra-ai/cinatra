@@ -46,6 +46,11 @@ const STORED: [declared: string | undefined, bytes: Uint8Array, stored: string][
   ["application/yaml", PROSE, "text/plain"],
   ["application/pdf", PROSE, "text/plain"],
   ["image/svg+xml", PROSE, "text/plain"],
+  // A type that only begins like a text type, and a wildcard, name no text type.
+  ["application/jsonl", JSON_TEXT, "text/plain"],
+  ["application/csv+cbor", PROSE, "text/plain"],
+  ["application/xml-dtd", PROSE, "text/plain"],
+  ["text/*", PROSE, "text/plain"],
   ["application/octet-stream", PROSE, "text/plain"],
   [undefined, PROSE, "text/plain"],
 ];
@@ -59,10 +64,29 @@ describe("the types of a stored text", () => {
     expect(isExtensionArtifactTextMime(stored), `${stored} is read as a text`).toBe(true);
   });
 
-  it("keeps the binary forms and the wildcards out", () => {
-    for (const mime of ["image/png", "image/svg+xml", "application/pdf", "application/zip", "application/octet-stream", "application/*"]) {
-      expect(isExtensionArtifactTextMime(mime), mime).toBe(false);
-    }
+  it.each([
+    "image/png",
+    "image/svg+xml",
+    "application/pdf",
+    "application/zip",
+    "application/octet-stream",
+    "application/csv+cbor",
+    "application/markdownish",
+    "application/json-seq",
+    "application/yaml+zip",
+    "x-application/csv",
+    "application/*",
+    "text/*",
+    "text/",
+  ])("does not read %s as a text", (mime) => {
+    expect(isExtensionArtifactTextMime(mime), mime).toBe(false);
+    expect(isExtensionArtifactTextMime(`${mime}; charset=utf-8`), mime).toBe(false);
+  });
+
+  it("keeps the declared type of a binary file that only begins like a text type, and reads no text from it", () => {
+    const binary = new Uint8Array([0xa1, 0x00, 0x61, 0x62]);
+    expect(sniffMime(binary, "application/csv+cbor")).toBe("application/csv+cbor");
+    expect(isExtensionArtifactTextMime("application/csv+cbor")).toBe(false);
   });
 
   it.each(["application/csv", "application/markdown"])("gives the text of a stored %s", async (mime) => {

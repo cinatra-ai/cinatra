@@ -129,6 +129,12 @@ describe("readStoredFileForRun", () => {
     expect(h.openRange).not.toHaveBeenCalled();
   });
 
+  it("hands over a binary file whose type only begins like a text type", async () => {
+    const mime = "application/csv+cbor";
+    h.resolveVersion.mockReturnValue({ ...VERSION, mime });
+    await expect(read({ ...request(), mimeTypes: [mime] })).resolves.toMatchObject({ mimeType: mime, bytes: BYTES });
+  });
+
   it("refuses a run that ended while its package's manifest was fetched", async () => {
     h.runExtension.mockImplementation(async () => {
       h.readRun.mockResolvedValue({ ...RUN, status: "stopped" });

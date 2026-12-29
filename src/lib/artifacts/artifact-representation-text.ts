@@ -21,7 +21,7 @@ import { isKeptTextMime } from "./stored-text-mime";
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
 
 /** Text forms that the store does not keep for a text; a template can declare them. */
-const OTHER_TEXT_MIME_RE = /^application\/(x-ndjson|yaml|x-yaml)\b/;
+const OTHER_TEXT_MIME_RE = /^application\/(?:x-ndjson|yaml|x-yaml)$/;
 
 /**
  * Whether a content read is admitted for this mime: every type that the store
