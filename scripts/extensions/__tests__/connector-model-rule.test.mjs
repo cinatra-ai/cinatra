@@ -10,6 +10,7 @@ import { checkExtensionFiles } from "../../../packages/extensions/check/src/inde
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { pinnedPacks } from "../../audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../audit/lib/tool-names-stale-entries.mjs";
+import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const RULE = "connector.asks-model";
@@ -223,11 +224,15 @@ describe.each([
   });
 });
 
-/** Every pinned extension, read from its folder. One that is not on disk fails the test. */
+/**
+ * Every pinned extension, read from its folder. One that is not on disk fails the test, but in the run with only the
+ * required extensions: there the ones on disk are read.
+ */
 function pinnedExtensions() {
   const names = pinnedPacks(root).map((pack) => pack.name);
-  expect(pinnedExtensionsNotOnDisk(root, names), "Missing pinned extensions").toEqual([]);
-  return names.map((name) => {
+  const missing = pinnedExtensionsNotOnDisk(root, names);
+  if (!requiredOnlyTree()) expect(missing, "Missing pinned extensions").toEqual([]);
+  return names.filter((name) => !missing.includes(name)).map((name) => {
     const dir = join(root, "extensions", name.slice(1));
     const files = readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())

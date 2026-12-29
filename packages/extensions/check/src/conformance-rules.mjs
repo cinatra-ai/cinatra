@@ -2264,7 +2264,7 @@ export function connectorSkillFindings(pkg, files) {
 // scheme or put together from parts; an address in JSON or another field of the
 // manifest; code of a bundled package, of an unpublished file outside `src/` that
 // other code loads, or of the file `main` names when `files` leaves it out; a service id taken from a constant of the SDK.
-// LIMITS: a library or a service spelled with an escape in its string; every address in a provider's code counts as its host, also one that
+// LIMITS: a library, a service or an address spelled with an escape in its string; every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
 // declares a model provider and is none.
