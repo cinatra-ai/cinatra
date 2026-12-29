@@ -158,24 +158,6 @@
       "reason": "The agent list looks in the instance's own source folder first and in core's folder last."
     },
     {
-      "file": "src/lib/artifacts/artifact-authoring.ts",
-      "code": "/^@cinatra-ai\\//",
-      "count": 1,
-      "reason": "The name of an artifact extension in the search and in its details; it goes with cinatra#7871."
-    },
-    {
-      "file": "src/lib/artifacts/artifact-template.ts",
-      "code": "\"@cinatra-ai/\"",
-      "count": 1,
-      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
-    },
-    {
-      "file": "src/lib/artifacts/artifact-template.ts",
-      "code": "/^@cinatra-ai\\//",
-      "count": 1,
-      "reason": "The default title of an artifact made from a template; it goes with cinatra#7871."
-    },
-    {
       "file": "src/lib/boot/phases/extension-activation.ts",
       "code": "\"@cinatra-ai/\"",
       "count": 6,

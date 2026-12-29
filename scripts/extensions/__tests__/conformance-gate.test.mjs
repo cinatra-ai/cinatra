@@ -1500,6 +1500,26 @@ function connectorDeclaring(fields) {
 const connectionFieldDetails = (result) =>
   result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
 
+describe("conformance-gate — who owns a connector's settings (cinatra#7175)", () => {
+  const page = { uiSurface: "bundled-react" };
+  const rule = "manifest.connector-settings-owner-advisory";
+
+  it("reports a missing owner only for a connector with a setup page and still succeeds", () => {
+    for (const fields of [page, { ...page, settingsOwner: "person" }, {}]) {
+      const pkgDir = writeFixture(connectorDeclaring(fields));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.conform).toBe(true);
+      const findings = result.advisory.filter((f) => f.rule === rule);
+      expect(findings).toHaveLength(fields === page ? 1 : 0);
+      if (fields === page) {
+        expect(findings[0].severity).toBe("advisory");
+        expect(findings[0].detail).toContain('"person", "organization" or "installation"');
+      }
+    }
+  });
+});
+
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
@@ -1509,6 +1529,30 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     expect(connectionFieldDetails(result)).toEqual([]);
     expect(result.conform).toBe(true);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // red-first-pin: a connector with well-formed sign-in methods conforms
+  it("a connector with well-formed sign-in methods conforms", () => {
+    const pkgDir = writeFixture(connectorDeclaring({ signInMethods: ["example", "2-probe"] }));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  it("flags malformed sign-in methods with the shared sentence", () => {
+    const malformed = ["probe", [], null, [""], [7], ["Probe"], ["probe id"], ["probe/id"], ["-probe"]];
+    const cases = malformed.map((value) => [
+      value,
+      `cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(value)}.`,
+    ]);
+    cases.push([["probe", "probe"], 'cinatra.signInMethods must name each id once, but it is ["probe","probe"].']);
+    for (const [signInMethods, sentence] of cases) {
+      const pkgDir = writeFixture(connectorDeclaring({ signInMethods }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([sentence]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 
   it("flags connection keys that are not a list of unique non-empty strings, with the shared sentence", () => {

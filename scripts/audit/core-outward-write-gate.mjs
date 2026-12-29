@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+/**
+ * Core puts nothing into an outside system itself (cinatra#7962, first stage; epic cinatra#7956; the project tools: cinatra#8001).
+ *
+ * THE RULE. An agent puts something into an outside system: a step of its flow calls the tool of a
+ * connector, and core carries that call. Core does not start such a write on its own.
+ *
+ * WHAT IT JUDGES. Files, by the module they import, as TypeScript resolves the import. A tracked `.ts`,
+ * `.tsx` or `.d.ts` file under src/ and packages/ (without tests) must stand on the list when it takes
+ * a WRITER or a CONTRACT from a module by a named import, or takes the very file that declares one as a
+ * whole. Both sets are fixed below; what counts is the declaration, never the name used in the file. A
+ * WRITER counts by value only, a CONTRACT also as a type. The check does not read calls.
+ * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
+ * packages/sdk-extensions declares the contracts and is not read. A declaration of a table of
+ * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
+ * (cinatra#8001).
+ *
+ * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
+ * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
+ * that removes it. An import that is not listed fails; a listed import that is gone fails until its
+ * entry is corrected. Against the base branch (lib/floor-base-guard.mjs, CORE_OUTWARD_WRITE_BASE,
+ * else the pull request's base) a new `recorded` import fails; a table's record is no growth only when
+ * the base file declares it, whatever the base's list says. Text: core-outward-write-gate.md.
+ *
+ * WHERE IT RUNS. In the root vitest suite through scripts/audit/__tests__/core-outward-write-gate.test.mjs,
+ * and with `node scripts/audit/core-outward-write-gate.mjs` (`--census` prints every import found).
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import ts from "typescript";
+
+import { coreDeclaredTables, drizzleDeclaredTables } from "../ci/core-extension-border-gate.mjs";
+import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
+
+export const GATE = "core-outward-write";
+export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const GATE_REL = "scripts/audit/core-outward-write-gate.mjs";
+export const LIST_REL = "scripts/audit/core-outward-write-gate.recorded.json";
+export const KINDS = Object.freeze(["agent call", "core function", "administrator", "account mail", "hands out a client", "reads only"]);
+const TAG = `[${GATE}]`;
+const SDK = "packages/sdk-extensions/src";
+
+/** The functions of core that write to an outside system, or queue such a write, each with the file that declares it. */
+export const WRITERS = Object.freeze({
+  invokeConnectorInstanceTool: "src/lib/connector-instance-invoker.ts",
+  callConnectorInstanceMcpTool: "src/lib/connector-instance-mcp-transport.ts",
+  sendPlatformEmail: "src/lib/email-system.ts",
+  sendEmailThroughSystem: "src/lib/email-system.ts",
+  syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
+  deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
+  pushSkillStoreToGitHub: "packages/skills/src/github.ts",
+  deliverOutbound: "packages/webhooks/src/outbound.ts",
+  googleApiFetch: "packages/google-oauth-connection/src/index.ts",
+  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
+  publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
+  deleteWordPressDraft: "src/lib/blog/generation.ts",
+});
+
+/** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
+export const CONTRACTS = Object.freeze({
+  EmailConnector: `${SDK}/email-connector-contract.ts`,
+  EMAIL_SEND_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveEmailSendProviders: "src/lib/email-send-providers.ts",
+  findEmailSendProvider: "src/lib/email-send-providers.ts",
+  EmailSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  EMAIL_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  HostWordPressContentService: `${SDK}/host-connector-services-contract.ts`,
+  requireWordPressContentClient: "src/lib/connector-client-providers.ts",
+  HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
+  LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  requireLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
+  SocialMediaSystemProvider: `${SDK}/host-connector-services-contract.ts`,
+  SOCIAL_MEDIA_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  resolveSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  requireSocialMediaSystem: "src/lib/social-media-system-provider.ts",
+  SocialMediaConnector: `${SDK}/social-media-connector-contract.ts`,
+  SOCIAL_POST_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  SourceRepositoryProvider: `${SDK}/source-repository-contract.ts`,
+  defaultConnectorInstanceMcpClientFactory: "src/lib/connector-instance-mcp-transport.ts",
+  CrmConnector: `${SDK}/crm-connector-contract.ts`,
+  CRM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  lookupCrmProvider: `${SDK}/crm-provider-registry-contract.ts`,
+  listCrmProviders: `${SDK}/crm-provider-registry-contract.ts`,
+  GitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  resolveGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  requireGitHubConnectionClient: "src/lib/connector-client-providers.ts",
+  getRepositoryClient: "packages/skills/src/github.ts",
+  HostConnectorInstanceInvokerService: `${SDK}/connector-instance-invoker-contract.ts`,
+  HostGoogleOAuthService: `${SDK}/host-connector-services-contract.ts`,
+});
+/**
+ * The SDK's contracts of project tools and project templates (cinatra#8001): every export of these files,
+ * and three names from elsewhere. Core sets up and runs no projects, so such an import is only ever
+ * recorded, with the issue that removes it.
+ */
+export const PROJECT_FILES = Object.freeze(["pm-connector", "pm-provider-registry", "pm-work-store", "pm-work-store-registry", "project-template"].map((f) => `${SDK}/${f}-contract.ts`));
+export const PROJECT_NAMES = Object.freeze({
+  PM_PROVIDER_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  PM_WORK_STORE_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
+  readRunTriggerPmState: "src/lib/pm-integration-providers.ts",
+});
+/** The capability ids of the project tools. Written out in a file of core they count like a contract (cinatra#8001). */
+export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
+/** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
+export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
+const isTableImport = (name) => name.startsWith("table ");
+/** The entries of one file's declarations: `table <name>`, then `table <name> #2`, and so on. */
+function tableImports(declared) {
+  const count = new Map();
+  return declared.filter((t) => PROJECT_TABLES.includes(t.name)).map(({ name }) => {
+    count.set(name, (count.get(name) ?? 0) + 1);
+    return count.get(name) === 1 ? `table ${name}` : `table ${name} #${count.get(name)}`;
+  });
+}
+const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
+
+const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
+
+const inCore = (rel) => /^(src|packages)\//.test(rel) && !rel.includes("node_modules/");
+/** Core source: every tracked `.ts`, `.tsx` and `.d.ts` file under src/ and packages/ that is no test. */
+export const isCoreFile = (rel) =>
+  inCore(rel) && /\.tsx?$/.test(rel) && !/(^|\/)(__tests__|tests|__fixtures__|fixtures|e2e)\//.test(rel) && !/\.(test|spec)\.tsx?$/.test(rel);
+
+/** The outermost of `await x`, `(x)` and `x as T` around an expression. */
+const around = (n) => (ts.isAwaitExpression(n.parent) || ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) ? around(n.parent) : n);
+
+/** What a value is put into: `const <here> = value`, or `<here> = value`. */
+const bound = (value) => {
+  const to = value.parent;
+  if (ts.isVariableDeclaration(to) && to.initializer === value) return to.name;
+  return ts.isBinaryExpression(to) && to.operatorToken.kind === ts.SyntaxKind.EqualsToken && to.right === value ? to.left : null;
+};
+
+/** What a module loaded by `import("m")` or `require("m")` is bound to: `const <here> = await import("m")`, `import("m").then((<here>) => ...)`, or its place in `const [<here>] = await Promise.all([import("m")])`. */
+function boundTo(call) {
+  const up = call.parent;
+  if (ts.isPropertyAccessExpression(up) && up.name.text === "then" && ts.isCallExpression(up.parent)) {
+    const next = up.parent.arguments[0];
+    return next && (ts.isArrowFunction(next) || ts.isFunctionExpression(next)) ? next.parameters[0]?.name : null;
+  }
+  if (ts.isArrayLiteralExpression(up) && ts.isCallExpression(up.parent) && up.parent.expression.getText() === "Promise.all") {
+    const all = bound(around(up.parent));
+    const place = all && ts.isArrayBindingPattern(all) ? all.elements[up.elements.indexOf(call)] : null;
+    return place && ts.isBindingElement(place) && !place.dotDotDotToken ? place.name : null;
+  }
+  return bound(around(call));
+}
+
+/** The names a file takes from a module it loads, `{ a, b: c }` or `(await import("m")).a`, or null when it takes the module as a whole. */
+function namesTaken(call) {
+  const at = around(call);
+  let loaded = call.expression.kind !== ts.SyntaxKind.ImportKeyword;
+  for (let n = call; n !== at; n = n.parent) loaded ||= ts.isAwaitExpression(n.parent);
+  if (loaded && ts.isPropertyAccessExpression(at.parent)) return [at.parent.name.text];
+  const to = boundTo(call);
+  if (!to || !(ts.isObjectBindingPattern(to) || ts.isObjectLiteralExpression(to))) return null;
+  const names = (to.elements ?? to.properties).map((e) => (e.dotDotDotToken || ts.isSpreadAssignment(e) ? null : (e.propertyName ?? e.name).text));
+  return names.every((n) => typeof n === "string") ? names : null;
+}
+
+/** Core as TypeScript reads it: each import leads to the file it means, by the paths of tsconfig.json and the installed workspace packages. Only core's own files are followed. */
+function readCore(repoRoot) {
+  const out = execFileSync("git", ["ls-files", "-z", "--", "src", "packages"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const files = out.split("\0").filter((f) => f && isCoreFile(f)).sort();
+  // A file that git tracks and the checkout does not hold cannot be judged: a partial checkout must not pass.
+  const missing = files.filter((f) => !existsSync(join(repoRoot, f)));
+  if (missing.length) throw new Error(`tracked source files are missing from the working tree: ${missing.join(", ")}`);
+  const config = ts.readConfigFile(join(repoRoot, "tsconfig.json"), ts.sys.readFile);
+  if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, " "));
+  const aliases = config.config.compilerOptions?.paths ?? {};
+  const paths = Object.fromEntries(Object.entries(aliases).map(([k, to]) => [k, to.map((f) => join(repoRoot, f))]));
+  const options = { noEmit: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.esnext.d.ts"], jsx: ts.JsxEmit.Preserve, types: [], paths };
+  const host = ts.createCompilerHost(options, true);
+  const root = realpathSync(repoRoot);
+  const cache = ts.createModuleResolutionCache(repoRoot, (f) => f, options);
+  const lead = (text, from) => {
+    const to = /^(\.|@\/|@cinatra-ai\/)/.test(text) ? ts.resolveModuleName(text, from, options, host, cache).resolvedModule : undefined;
+    return to && [repoRoot, root].some((r) => inCore(relative(r, to.resolvedFileName))) ? to : undefined;
+  };
+  host.resolveModuleNameLiterals = (literals, from) => literals.map(({ text }) => ({ resolvedModule: lead(text, from) }));
+  const program = ts.createProgram(files.map((f) => join(repoRoot, f)), options, host);
+  return { files, program, checker: program.getTypeChecker(), resolve: (text, from) => lead(text, from)?.resolvedFileName ?? "", source: (rel) => program.getSourceFile(join(repoRoot, rel)) };
+}
+
+/** Every watched import of core: `<file> <name>`. */
+export function scan(repoRoot = REPO_ROOT) {
+  const { files, checker, program, source, resolve } = readCore(repoRoot);
+  const declared = (s) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
+  const moduleOf = (literal, rel) => (literal && ts.isStringLiteralLike(literal) ? checker.getSymbolAtLocation(program.getSourceFile(resolve(literal.text, join(repoRoot, rel))) ?? literal) : undefined);
+  const fileOf = (module) => relative(repoRoot, module.declarations[0].getSourceFile().fileName);
+  const moduleExports = (module) => (module ? checker.getExportsOfModule(module) : []);
+  const exported = (module, name) => moduleExports(module).find((s) => s.name === name);
+
+  // The declaration behind each watched name. A name that is gone fails: the check could not judge.
+  const watched = new Map();
+  for (const [name, rel] of Object.entries(NAMED)) {
+    const sf = source(rel);
+    const symbol = declared(sf && exported(checker.getSymbolAtLocation(sf), name));
+    if (!symbol?.declarations?.some((d) => d.getSourceFile() === sf)) throw new Error(`${rel} no longer declares \`${name}\`; correct the sets in ${GATE_REL}`);
+    watched.set(symbol, name);
+  }
+  const project = new Set(Object.keys(PROJECT_NAMES));
+  for (const rel of PROJECT_FILES) {
+    const symbols = source(rel) ? moduleExports(checker.getSymbolAtLocation(source(rel))) : [];
+    if (!symbols.length) throw new Error(`${rel} no longer declares a contract; correct PROJECT_FILES in ${GATE_REL}`);
+    for (const s of symbols) { watched.set(declared(s), s.name); project.add(s.name); }
+  }
+
+  const isContract = (name) => !Object.hasOwn(WRITERS, name);
+  /** The watched name behind a symbol. A writer that was passed on as a type anywhere on its way cannot be called: it does not count. */
+  const nameOf = (symbol) => {
+    const name = watched.get(declared(symbol));
+    return name && (isContract(name) || !(symbol.flags & ts.SymbolFlags.Alias) || !checker.getTypeOnlyAliasDeclaration(symbol)) ? name : undefined;
+  };
+  /** The watched names a module declares itself. What it passes on from another file is not followed. */
+  const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
+
+  const imports = [];
+  const read = files.filter((f) => !f.startsWith(`${dirname(SDK)}/`));
+  for (const rel of read) {
+    const sf = source(rel);
+    const found = new Set();
+    const take = (symbol, typeOnly) => {
+      const name = symbol && nameOf(symbol);
+      if (name && NAMED[name] !== rel && !(typeOnly && !isContract(name))) found.add(name);
+    };
+    /** A module taken as a whole counts by itself, whatever the file then does with it. */
+    const takeWhole = (literal, typeOnly) => {
+      const module = moduleOf(literal, rel);
+      const held = holds(module).filter((name) => !typeOnly || isContract(name));
+      if (!held.length) return;
+      const whole = `* from ${fileOf(module)}`;
+      found.add(whole);
+      if (held.some((name) => project.has(name))) project.add(whole);
+    };
+    walk(sf, (n) => {
+      if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
+      else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
+      else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
+      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel))) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
+      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isNamespaceExport(n.exportClause)) takeWhole(n.moduleSpecifier, n.isTypeOnly);
+      else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, n.parent.isTypeOnly);
+      else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {
+        let first = n.qualifier; // `import("m").A.B` takes A
+        while (first && ts.isQualifiedName(first)) first = first.left;
+        if (first) take(exported(moduleOf(n.argument.literal, rel), first.text), true);
+        else takeWhole(n.argument.literal, true);
+      } else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) {
+        const names = namesTaken(n);
+        if (names) for (const name of names) take(exported(moduleOf(n.arguments[0], rel), name), false);
+        else takeWhole(n.arguments[0], false);
+      } else if (ts.isStringLiteralLike(n) && PROJECT_IDS.includes(n.text)) {
+        found.add(`"${n.text}"`);
+        project.add(`"${n.text}"`);
+      }
+    });
+    imports.push(...[...found].sort().map((name) => `${rel} ${name}`));
+  }
+  for (const [file, declared] of Map.groupBy(coreDeclaredTables(repoRoot), (t) => t.file)) {
+    for (const name of tableImports(declared)) {
+      project.add(name);
+      imports.push(`${file} ${name}`);
+    }
+  }
+  return { filesRead: read.length, imports, project };
+}
+
+const isText = (v) => typeof v === "string" && v.trim() !== "";
+export const keysOf = (entries) => entries.flatMap((e) => e.imports.map((name) => `${e.file} ${name}`));
+
+export function listProblems(list) {
+  if (!Array.isArray(list?.allowed) || !Array.isArray(list?.recorded)) return ["the file needs the arrays `allowed` and `recorded`"];
+  const out = [];
+  for (const part of ["allowed", "recorded"]) {
+    list[part].forEach((e, i) => {
+      if (!isText(e?.file) || !Array.isArray(e.imports) || !e.imports.length || !e.imports.every(isText)) out.push(`${part}[${i}] needs file and imports`);
+      if (part === "recorded" && !/^cinatra#[1-9]\d*$/.test(e?.issue ?? "")) out.push(`${part}[${i}] names no issue (cinatra#<n>)`);
+      if (part === "allowed" && (!KINDS.includes(e?.kind) || !isText(e?.reason))) out.push(`${part}[${i}] needs a kind (${KINDS.join(", ")}) and a reason`);
+    });
+  }
+  if (out.length) return out;
+  const keys = keysOf([...list.allowed, ...list.recorded]);
+  return [...new Set(keys.filter((k, i) => keys.indexOf(k) !== i))].map((k) => `${k} is listed twice`);
+}
+
+/** The recorded imports the base does not hold. */
+export function recordedGrowth(base, head) {
+  const have = new Set(keysOf(base?.recorded ?? []));
+  return keysOf(head?.recorded ?? []).filter((k) => !have.has(k)).sort();
+}
+
+/** The base's list, with its table entries taken from what the base's source declares, not from the list. */
+function withBaseTables(base, head, repoRoot, ref) {
+  const listed = (base?.recorded ?? []).map((e) => ({ ...e, imports: e.imports.filter((i) => !isTableImport(i)) }));
+  const declared = head.recorded.filter((e) => e.imports.some(isTableImport)).map(({ file }) => {
+    const read = readFileAtBase(repoRoot, ref, file);
+    return { file, imports: read.ok ? tableImports(drizzleDeclaredTables({ file, text: read.text })) : [] };
+  });
+  return { ...base, recorded: [...listed, ...declared] };
+}
+
+/** Run the check. Returns `{ ok, lines }`; a failure starts with `[core-outward-write] FAIL`. */
+export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
+  const lines = [];
+  const fail = (title, items) => { if (items.length) lines.push(`${TAG} FAIL — ${title}:`, ...items.map((i) => `  ${i}`)); };
+  let list;
+  let found;
+  try {
+    list = JSON.parse(readFileSync(join(repoRoot, LIST_REL), "utf8"));
+    fail(`${LIST_REL} is not well formed`, listProblems(list));
+    if (lines.length) return { ok: false, lines };
+    found = scan(repoRoot);
+  } catch (e) {
+    return { ok: false, lines: [`${TAG} FAIL — the check cannot read what it needs: ${e?.message ?? e}`] };
+  }
+
+  const guard = compareFloorWithBase({ gate: GATE, envVar: "CORE_OUTWARD_WRITE_BASE", floorPath: LIST_REL, headFloor: list, parse: (t, { ref }) => withBaseTables(JSON.parse(t), list, repoRoot, ref), grown: recordedGrowth, repoRoot, env });
+  let guardOk = guard.ok;
+  if (!guard.ok && guard.status === "unreadable" && guard.ref) {
+    const notOnBase = (path) => { const r = readFileAtBase(repoRoot, guard.ref, path); return !r.ok && r.reason.includes("is not on the base"); };
+    guardOk = notOnBase(GATE_REL) && notOnBase(LIST_REL);
+  }
+  if (guard.ok || !guardOk) lines.push(...guard.lines);
+  else lines.push(`${TAG} the base "${guard.ref}" does not hold this check yet (the change that introduces it); the list is not compared on this run.`);
+
+  fail("a contract of a project tool can only be recorded, with the issue that removes it (cinatra#8001)", keysOf(list.allowed).filter((k) => found.project.has(k.slice(k.indexOf(" ") + 1))));
+  const listed = new Set(keysOf([...list.allowed, ...list.recorded]));
+  const held = new Set(found.imports);
+  const unlisted = found.imports.filter((k) => !listed.has(k));
+  const isTable = (k) => isTableImport(k.slice(k.indexOf(" ") + 1));
+  fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
+  fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isTable(k)).map((k) => `+ ${k}`));
+  fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
+  const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
+  lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, files with a watched import ${new Set(found.imports.map((k) => k.split(" ")[0])).size}; allowed ${list.allowed.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (cinatra#7962).`);
+  return { ok, lines };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.argv.includes("--census")) console.log(scan().imports.join("\n"));
+  else {
+    const r = runCheck();
+    for (const l of r.lines) (r.ok ? console.log : console.error)(l);
+    process.exit(r.ok ? 0 : 1);
+  }
+}

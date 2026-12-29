@@ -8,7 +8,7 @@ import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync }
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
@@ -16,8 +16,10 @@ import {
   checkManifest as checkManifestOfTree,
   setTypeScriptParserLoader,
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { placeInFolder } from "../../../packages/extensions/check/src/package-files.mjs";
 
 export * from "../../../packages/extensions/check/src/conformance-rules.mjs";
+export { placeInFolder };
 
 // The workflows install the parser next to this check, not inside the package.
 setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
@@ -566,14 +568,9 @@ export function folderTree(pkgDir) {
     shippedBy: "`npm pack --dry-run`",
     exists: (rel) => existsSync(join(pkgDir, rel)),
     isFile: (rel) => statSync(join(pkgDir, rel), { throwIfNoEntry: false })?.isFile() ?? false,
+    size: (rel) => statSync(join(pkgDir, rel)).size,
     readText: (rel) => readFileSync(join(pkgDir, rel), "utf8"),
-    locate(raw) {
-      const root = resolve(pkgDir);
-      const abs = resolve(root, raw);
-      // `sep`, not a hardcoded "/": a hardcoded separator rejects every valid
-      // nested path on Windows.
-      return { inside: abs === root || abs.startsWith(root + sep), rel: relative(root, abs).split(sep).join("/") };
-    },
+    locate: (raw) => placeInFolder(pkgDir, raw),
     leavesThroughLink: (rel) => !realpathSync(join(pkgDir, rel)).startsWith(realpathSync(resolve(pkgDir)) + sep),
     packedFiles: () => resolvePacklist(pkgDir),
   };

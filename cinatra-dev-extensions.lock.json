@@ -240,7 +240,7 @@
     {
       "packageName": "@cinatra-ai/gemini-connector",
       "repo": "cinatra-ai/gemini-connector",
-      "resolvedSha": "be67f4a390ceea33f363834316882643e5da69a3"
+      "resolvedSha": "b3dc10010c0500090bb7445af803f2d93f140dd0"
     },
     {
       "packageName": "@cinatra-ai/github-connector",
@@ -250,7 +250,7 @@
     {
       "packageName": "@cinatra-ai/gmail-connector",
       "repo": "cinatra-ai/gmail-connector",
-      "resolvedSha": "18b0af22438981d4c8a12e8e85587813e39244c3"
+      "resolvedSha": "d7819e274d1492c5adfe96c86b97f87e982d4b17"
     },
     {
       "packageName": "@cinatra-ai/google-appointment-schedules-connector",
@@ -345,7 +345,7 @@
     {
       "packageName": "@cinatra-ai/plane-connector",
       "repo": "cinatra-ai/plane-connector",
-      "resolvedSha": "7f83ca69e24657070d7e548055b9ef0d5cc76105"
+      "resolvedSha": "c4cebb21267fe2c1244704fc4f7665ca62c45ca4"
     },
     {
       "packageName": "@cinatra-ai/podcast-artifacts",
@@ -400,7 +400,7 @@
     {
       "packageName": "@cinatra-ai/social-media-connector",
       "repo": "cinatra-ai/social-media-connector",
-      "resolvedSha": "1bea42bf53dda3cbc3b250c787811b9fb41ab5b1"
+      "resolvedSha": "2e99b2b8b7274facb38053141288aa917ff2123d"
     },
     {
       "packageName": "@cinatra-ai/tailscale-connector",
@@ -410,7 +410,7 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "cfa3986c769aedd7557e573b5222783b85e595fc"
+      "resolvedSha": "01f0b596bf9beb560f06d3e88f7d38026ed41ad9"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",

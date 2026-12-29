@@ -87,11 +87,10 @@ const WORDPRESS_AGENT_LIFECYCLE = { repairCapable: true, repairFindingsInput: { 
  * silently-reshaped column cannot pass. */
 const EXPECTED_LIFECYCLE_CONFIG = JSON.stringify(WORDPRESS_AGENT_LIFECYCLE);
 
-/** A produced CMS-snapshot event's emitter + object type. `document` is
+/** The object type of the produced event. `document` is
  * deliberately NOT a core-repairable role, so `producer_repair` here can ONLY
  * come from the manifest declaration reaching the column — never from core's
  * own `CORE_REPAIRABLE_PRODUCED_ROLES` fallback. */
-const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 const NON_CORE_REPAIRABLE_OBJECT_TYPE = "document";
 
 let outboxStore: typeof import("../lifecycle-produced-outbox-store");
@@ -269,7 +268,7 @@ async function produce(producerRunId: string): Promise<ArtifactProducedEvent> {
     artifactId,
     representationRevisionId,
     eventKind: "artifact_produced",
-    emitter: CMS_SNAPSHOT_EMITTER,
+    emitter: "createSemanticArtifact",
     producerRunId,
     producerAgentId: null,
     originKind: "agent_produced",
