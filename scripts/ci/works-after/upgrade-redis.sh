@@ -105,6 +105,19 @@ expect_refusal() {
   grep -qF -- "$4" "$3" || { cat "$3" >&2; fail "$5 ended for another reason than '$4' (output above)."; }
 }
 
+expect_verdict() {
+  # expect_verdict <file> <reason> <case> — the matrix's verdict in an output, read as
+  # JSON whatever its spacing; the path prints its own error line behind it.
+  local reason
+  reason="$(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");process.stdout.write(String(JSON.parse(t.slice(t.indexOf("{"),t.lastIndexOf("}")+1)).reason));' "$1")" || reason="no verdict"
+  [ "$reason" = "$2" ] || { cat "$1" >&2; fail "$3 was refused with the reason '${reason}', expected '$2' (output above)."; }
+}
+
+same_services() {
+  # same_services <file> <file> — two ledgers carry the same service entries.
+  node -e 'const [a,b]=process.argv.slice(1).map((f)=>JSON.parse(require("fs").readFileSync(f,"utf8")).services);require("assert").deepStrictEqual(b,a);' "$1" "$2"
+}
+
 ledger_field() {
   # ledger_field <file> <node-expression over `l`>
   node -e 'const l=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=eval(process.argv[2]);process.stdout.write(v===null||v===undefined?"null":String(v));' "$1" "$2"
@@ -176,10 +189,12 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 
 # ── 0. fail-closed negatives (no containers) ─────────────────────────────────
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
-rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" 2>&1 || rc=$?
-expect_refusal "$rc" 3 "${WORK}/downgrade.out" '"reason": "explicitly-unsupported"' "platform-redis 8 -> 7 (downgrade)"
-rc=0; node "$RESOLVE" platform-redis 8 9 >"${WORK}/unlisted.out" 2>&1 || rc=$?
-expect_refusal "$rc" 3 "${WORK}/unlisted.out" '"reason": "unsupported"' "platform-redis 8 -> 9 (unlisted)"
+rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" || rc=$?
+[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."
+expect_verdict "${WORK}/downgrade.out" "explicitly-unsupported" "platform-redis 8 -> 7 (downgrade)"
+rc=0; node "$RESOLVE" platform-redis 8 9 >"${WORK}/unlisted.out" || rc=$?
+[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."
+expect_verdict "${WORK}/unlisted.out" "unsupported" "platform-redis 8 -> 9 (unlisted)"
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
 
@@ -191,7 +206,7 @@ UPGRADE_LEDGER_FILE="${WORK}/never-written.json" bash "$PATH_SH" \
   --service platform-redis --volume "does-not-exist-${RUN_ID}" \
   --from 8 --to 9 --backup-dir "$BACKUPS" >/dev/null 2>"${WORK}/path-unlisted.err" || rc=$?
 expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" "matrix refuses platform-redis: 8 -> 9" "the unlisted hop through the path"
-expect_refusal "$rc" 3 "${WORK}/path-unlisted.err" '"reason": "unsupported"' "the unlisted hop through the path"
+expect_verdict "${WORK}/path-unlisted.err" "unsupported" "the unlisted hop through the path"
 [ ! -f "${WORK}/never-written.json" ] || fail "a refused hop must not touch the ledger."
 
 # ── 1. fixture ───────────────────────────────────────────────────────────────
@@ -213,6 +228,7 @@ cp "${WORK}/pending.json" "${WORK}/pending.before.json"
 PRE_DIGEST="$(wa_volume_digest "$VOL1")"
 rc=0; run_path "$VOL1" "${WORK}/pending.json" 2>"${WORK}/begin.err" || rc=$?
 expect_refusal "$rc" 3 "${WORK}/begin.err" "a pending migration journal already exists" "the begin refusal"
+# Byte for byte: a refusal writes nothing, so not even the same content again.
 cmp -s "${WORK}/pending.before.json" "${WORK}/pending.json" \
   || fail "the pre-existing pending journal must remain exactly as found after a begin refusal."
 [ "$(wa_volume_digest "$VOL1")" = "$PRE_DIGEST" ] || fail "a refused begin changed the source volume."
@@ -222,13 +238,13 @@ cmp -s "${WORK}/pending.before.json" "${WORK}/pending.json" \
 wa_info "failure injection: UPGRADE_INJECT_FAILURE=post-verify must roll back"
 [ "$(ledger_field "$LEDGER1" 'l.services["platform-redis"].image')" = "redis:${REDIS_FROM_TAG}" ] \
   || fail "the fixture's ledger does not carry the SOURCE image it was seeded with."
-PRE_ENTRY="$(ledger_field "$LEDGER1" 'JSON.stringify(l.services)')"
+cp "$LEDGER1" "${WORK}/ledger1.before.json"
 rc=0; run_path "$VOL1" "$LEDGER1" UPGRADE_INJECT_FAILURE=post-verify 2>"${WORK}/post-verify.err" || rc=$?
 expect_refusal "$rc" 5 "${WORK}/post-verify.err" "INJECTED FAILURE at 'post-verify'" "the pre-commit abort"
 POST_DIGEST="$(wa_volume_digest "$VOL1")"
 [ "$PRE_DIGEST" = "$POST_DIGEST" ] \
   || fail "the source volume's COLD content digest changed across the injected failure (${PRE_DIGEST} -> ${POST_DIGEST}) — the original was touched pre-commit."
-[ "$(ledger_field "$LEDGER1" 'JSON.stringify(l.services)')" = "$PRE_ENTRY" ] \
+same_services "${WORK}/ledger1.before.json" "$LEDGER1" \
   || fail "after rollback the ledger must still carry the SOURCE entry, unchanged."
 [ "$(ledger_field "$LEDGER1" 'l.pending')" = "null" ] || fail "after rollback no pending journal may remain."
 [ -z "$(docker volume ls -q --filter "name=${VOL1}-ufcand")" ] || fail "rollback leaked a candidate volume."
@@ -252,14 +268,14 @@ wa_info "interrupted: UPGRADE_INJECT_FAILURE=cutover-verify must retain the pend
 seed_fixture "$VOL2" "$LEDGER2"
 [ "$(ledger_field "$LEDGER2" 'l.services["platform-redis"].image')" = "redis:${REDIS_FROM_TAG}" ] \
   || fail "the fixture's ledger does not carry the SOURCE image it was seeded with."
-PRE_ENTRY="$(ledger_field "$LEDGER2" 'JSON.stringify(l.services)')"
+cp "$LEDGER2" "${WORK}/ledger2.before.json"
 rc=0; run_path "$VOL2" "$LEDGER2" UPGRADE_INJECT_FAILURE=cutover-verify 2>"${WORK}/cutover-verify.err" || rc=$?
 expect_refusal "$rc" 4 "${WORK}/cutover-verify.err" "INJECTED FAILURE at 'cutover-verify'" "the post-commit interruption"
 [ "$(ledger_field "$LEDGER2" 'l.pending && l.pending.service')" = "platform-redis" ] \
   || fail "an interrupted migration must RETAIN its pending ledger journal (fail-closed evidence)."
 [ "$(ledger_field "$LEDGER2" 'l.pending.target.image')" = "redis:${REDIS_TO_TAG}" ] \
   || fail "the retained journal must record the TARGET image it was migrating to."
-[ "$(ledger_field "$LEDGER2" 'JSON.stringify(l.services)')" = "$PRE_ENTRY" ] \
+same_services "${WORK}/ledger2.before.json" "$LEDGER2" \
   || fail "the live ledger entry must still be the SOURCE, unchanged, while interrupted."
 [ -n "$(docker volume ls -q --filter "name=${VOL2}-ufcand")" ] \
   || fail "an interrupted migration must retain the candidate volume as recovery material."

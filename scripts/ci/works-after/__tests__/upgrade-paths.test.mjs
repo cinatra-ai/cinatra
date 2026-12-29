@@ -54,6 +54,16 @@ function assertRefused(r, code, reason, why) {
   assert.match(r.stderr, reason, why);
 }
 
+// A path that the matrix refuses: its error names the hop, and the verdict before
+// it, read as JSON whatever its spacing, gives the reason.
+function assertPathRefused(r, [service, from, to], reason) {
+  const why = `${service} ${from}->${to} must refuse`;
+  assert.equal(r.status, 3, `${why}: exit ${r.status} (stderr=${r.stderr})`);
+  assert.ok(r.stderr.includes(`matrix refuses ${service}: ${from} -> ${to} `), `${why}: ${r.stderr}`);
+  const verdict = JSON.parse(r.stderr.slice(r.stderr.indexOf("{"), r.stderr.lastIndexOf("}") + 1));
+  assert.deepEqual([verdict.serviceId, verdict.from, verdict.to, verdict.reason], [service, from, to, reason], why);
+}
+
 // ── fixture candidate defaults ───────────────────────────────────────────────
 // An arm declares each candidate image as an OVERRIDABLE default:
 //   VAR="${VAR:-<default expression>}"
@@ -236,12 +246,12 @@ test("path scripts: an unsupported tuple refuses fail-closed (3) BEFORE any muta
     [MARIADB_PATH, "--service", "wordpress-mariadb", "--volume", "v", "--from", "11.4", "--to", "12.0", "--backup-dir", dir],
     { UPGRADE_MARIADB_ROOT_PASSWORD: "x", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(mdb, 3, /"reason": "explicitly-unsupported"[\s\S]*matrix refuses wordpress-mariadb: 11\.4 -> 12\.0/, "mariadb 11.4->12.0 must refuse");
+  assertPathRefused(mdb, ["wordpress-mariadb", "11.4", "12.0"], "explicitly-unsupported");
   const rds = runBash(
     [REDIS_PATH, "--service", "platform-redis", "--volume", "v", "--from", "8", "--to", "7", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(rds, 3, /"reason": "explicitly-unsupported"[\s\S]*matrix refuses platform-redis: 8 -> 7/, "redis 8->7 downgrade must refuse");
+  assertPathRefused(rds, ["platform-redis", "8", "7"], "explicitly-unsupported");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -319,7 +329,7 @@ test("postgres path script: bad invocations exit usage code 2; an unsupported tu
     [PG_PATH, "--service", "platform-postgres", "--volume", "v", "--from", "18", "--to", "17", "--backup-dir", dir],
     { UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(down, 3, /"reason": "unsupported"[\s\S]*matrix refuses platform-postgres: 18 -> 17/, "postgres 18->17 downgrade must refuse");
+  assertPathRefused(down, ["platform-postgres", "18", "17"], "unsupported");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
@@ -563,7 +573,7 @@ test("neo4j path script: an unsupported tuple refuses fail-closed (3) BEFORE any
     [NEO4J_PATH, "--service", "neo4j", "--volume", "v", "--from", "2026.05", "--to", "5.26", "--backup-dir", dir],
     { UPGRADE_NEO4J_PASSWORD: "longenough8", UPGRADE_LEDGER_FILE: ledger },
   );
-  assertRefused(down, 3, /"reason": "unsupported"[\s\S]*matrix refuses neo4j: 2026\.05 -> 5\.26/, "neo4j 2026.05->5.26 downgrade must refuse");
+  assertPathRefused(down, ["neo4j", "2026.05", "5.26"], "unsupported");
   assert.ok(!existsSync(ledger), "a refusal must never touch the ledger");
 });
 
