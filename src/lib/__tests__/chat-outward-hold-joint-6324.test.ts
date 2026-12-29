@@ -80,7 +80,7 @@ vi.mock("@/lib/mcp-server", () => {
   };
   return {
     buildHostSelfPrimitiveHandlers: async () =>
-      new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown }>([
+      new Map<string, { handler: (...args: unknown[]) => unknown; planned: unknown; inputSchema?: unknown }>([
         [
           "agent_creation_request_edit",
           hoisted.extension
