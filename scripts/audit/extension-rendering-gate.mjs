@@ -463,7 +463,10 @@ function readCanonicalSource(repoRoot, rel) {
 
 function scan({ repoRoot, extensionsRoot, allowPartialFleet }) {
   const generatedEntries = readGeneratedRendererEntries(readCanonicalSource(repoRoot, CANONICAL_SOURCES.generatedRenderers));
-  const mimeAllowlist = readMimeAllowlist(readCanonicalSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist));
+  const mimeAllowlist = readMimeAllowlist(
+    readCanonicalSource(repoRoot, CANONICAL_SOURCES.mimeAllowlist),
+    readCanonicalSource(repoRoot, CANONICAL_SOURCES.previewCaps),
+  );
   const dashboardMime = readDashboardMime(readCanonicalSource(repoRoot, CANONICAL_SOURCES.dashboardMime));
   const extensions = readClaimingExtensions(extensionsRoot);
   if (extensions.length === 0) {

@@ -26,8 +26,6 @@ import {
   type AgentRunStatus,
   updateAgentTemplate,
   resolveDefaultOrgId,
-  readAgentTemplateVersions,
-  readAgentTemplateVersionById,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
@@ -859,6 +857,14 @@ async function handleAgentBuilderRun(
   if (!start.allowed) {
     auditStart("denied");
     return authzErrorToResponse(start.refusal, `Template not found: ${identifierForError}`);
+  }
+  // A start in a chat asks for the assistant of the turn too (cinatra#7915): the
+  // one the turn's token names, beside the person above. Nothing is written yet.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const assistantRefusal = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (assistantRefusal) {
+    auditStart("denied", { via: "assistant", code: assistantRefusal.code });
+    return assistantRefusal;
   }
   if (start.viaProject) auditStart("allowed", { via: "project_access", ...start.viaProject });
 
@@ -2393,11 +2399,18 @@ async function handleAgentBuilderImport(
 // agent_version_list
 // ---------------------------------------------------------------------------
 
+async function readRequestedVersions(
+  actor: PrimitiveRequest["actor"], query: import("../store-template-versions").VersionQuery,
+) {
+  const { readVersions } = await import("../agent-version-access");
+  return readVersions(actor as import("@cinatra-ai/mcp-client").PrimitiveActorContext, query);
+}
+
 async function handleAgentBuilderVersionList(
   req: PrimitiveRequest<{ templateId: string; limit?: number; cursor?: string }>,
 ): Promise<unknown> {
-  const { templateId, limit, cursor } = req.input;
-  const page = await readAgentTemplateVersions(templateId, { limit, cursor });
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "list" });
+  if ("error" in page) return page;
   return {
     items: page.items.map(summarizeVersion),
     total: page.total,
@@ -2427,10 +2440,9 @@ function summarizeVersion(v: AgentTemplateVersionRecord) {
 async function handleAgentBuilderVersionGet(
   req: PrimitiveRequest<{ versionId: string }>,
 ): Promise<unknown> {
-  const version = await readAgentTemplateVersionById(req.input.versionId);
-  if (!version) {
-    throw new Error(`agent_version_get: version ${req.input.versionId} not found`);
-  }
+  const page = await readRequestedVersions(req.actor, { kind: "get", versionId: req.input.versionId });
+  if ("error" in page) throw new Error(page.error);
+  const [version] = page.items;
   return {
     ...summarizeVersion(version),
     snapshot: version.snapshot, // full parsed snapshot
@@ -2473,16 +2485,9 @@ async function handleAgentBuilderVersionRollback(
 async function handleAgentBuilderVersionDiff(
   req: PrimitiveRequest<{ templateId: string; fromVersionId: string; toVersionId: string }>,
 ): Promise<unknown> {
-  const [from, to] = await Promise.all([
-    readAgentTemplateVersionById(req.input.fromVersionId),
-    readAgentTemplateVersionById(req.input.toVersionId),
-  ]);
-  if (!from || from.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: from version not found for template ${req.input.templateId}`);
-  }
-  if (!to || to.templateId !== req.input.templateId) {
-    throw new Error(`agent_version_diff: to version not found for template ${req.input.templateId}`);
-  }
+  const page = await readRequestedVersions(req.actor, { ...req.input, kind: "diff" });
+  if ("error" in page) return page;
+  const [from, to] = page.items;
   const diff = diffSnapshots(from.snapshot, to.snapshot);
   return {
     from: summarizeVersion(from),

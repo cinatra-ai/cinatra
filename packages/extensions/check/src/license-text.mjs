@@ -3,12 +3,12 @@
 // Read: `license` of package.json when it is exactly a name of STANDARD, and each file at the
 // top level named LICENSE, LICENSE.md, LICENSE.txt or COPYING, in any case. Every run of white
 // space counts as one space, and a copyright line ends where its line ends; nothing else is evened out. A file that is as a whole the text of
-// the other license is refused, unless another file at the top level has "license" or
+// another license of STANDARD is refused, unless another file at the top level has "license" or
 // "copying" in its name: that one is not read and can hold the named license. A file that is no standard text
 // gets one hint, and the check does not say why it differs. A package without a file that is
 // read gets no finding.
 
-import { APACHE_APPENDIX, APACHE_TERMS, MIT_TEXT } from "./license-standard-texts.mjs";
+import { APACHE_APPENDIX, APACHE_TERMS, BSD_2_CLAUSE_TEXT, BSD_3_CLAUSE_TEXT, ISC_TEXT, MIT_TEXT } from "./license-standard-texts.mjs";
 
 const LICENSE_FILE = /^(?:license(?:\.md|\.txt)?|copying)$/i;
 // Such as LICENSE-MIT and MIT-LICENSE. These are not read.
@@ -36,11 +36,21 @@ const APACHE = new RegExp(
 );
 
 const MIT_TITLES = ["The MIT License (MIT)", "The MIT License", "(The MIT License)", "MIT License (MIT)", "MIT License", "MIT"];
-/** Above the text of MIT can stand one title, and below it any number of copyright lines. */
-const MIT = new RegExp(`^(?:(?:${MIT_TITLES.map(words).join("|")})[ \\n])?(?:${COPYRIGHT_LINE})*${words(MIT_TEXT)}$`);
+const ISC_TITLES = ["The ISC License", "ISC License (ISC)", "ISC License"];
+const BSD_2_CLAUSE_TITLES = ["The 2-Clause BSD License", "BSD 2-Clause License", 'BSD 2-Clause "Simplified" License'];
+const BSD_3_CLAUSE_TITLES = ["The 3-Clause BSD License", "BSD 3-Clause License", 'BSD 3-Clause "New" or "Revised" License'];
+/** Above the text can stand one of its titles, and below the title any number of copyright lines. */
+const titled = (titles, text) =>
+  new RegExp(`^(?:(?:${titles.map(words).join("|")})[ \\n])?(?:${COPYRIGHT_LINE})*${words(text)}$`);
 
 /** For each license, the pattern of its standard text as a whole file (`inLines`). */
-const STANDARD = { "Apache-2.0": APACHE, MIT };
+const STANDARD = {
+  "Apache-2.0": APACHE,
+  MIT: titled(MIT_TITLES, MIT_TEXT),
+  ISC: titled(ISC_TITLES, ISC_TEXT),
+  "BSD-2-Clause": titled(BSD_2_CLAUSE_TITLES, BSD_2_CLAUSE_TEXT),
+  "BSD-3-Clause": titled(BSD_3_CLAUSE_TITLES, BSD_3_CLAUSE_TEXT),
+};
 
 /** The name of the license whose standard text the file is as a whole, or undefined. */
 function standardName(file) {
