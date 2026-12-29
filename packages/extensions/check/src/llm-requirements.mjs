@@ -39,40 +39,78 @@ function needOf(/** @type {unknown} */ block, /** @type {string} */ place) {
   return Object.fromEntries(stated.map((key) => [key, block[key]]));
 }
 
-// The parts of a template: a placeholder, with the texts and objects written in it; a statement; and a comment.
-const PARTS = /\{\{(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\{(?:"(?:[^"\\]|\\.)*"|[^{}"]|\{(?:"(?:[^"\\]|\\.)*"|[^{}"])*\})*\}|[^"'{}])*\}\}|\{%.*?%\}|\{#.*?#\}/gs;
 // What stands for a placeholder: a text to parse, and still a template inside the settings.
 const FILLED = "{{}}";
 const SETTINGS_KEY = '"cinatra_llm"';
+// A part of a template that writes the key: in an object, or as the name of an argument.
+const WRITES_KEY = /(["'])cinatra_llm\1\s*:|\bcinatra_llm\s*=(?!=)/;
+const ENDS = { "{{": "}}", "{%": "%}" };
+
+/** Where a placeholder or a statement ends that begins at `from`: at its closing sign outside of quotes and brackets, as the template language reads it. -1 when it does not end. */
+function endOfPart(/** @type {string} */ text, /** @type {number} */ from, /** @type {string} */ closing) {
+  let depth = 0;
+  let quote = "";
+  for (let i = from + 2; i < text.length; i += 1) {
+    const sign = text[i];
+    if (quote) {
+      if (sign === "\\") i += 1;
+      else if (sign === quote) quote = "";
+    } else if (depth === 0 && text.startsWith(closing, i)) return i + 2;
+    else if (sign === '"' || sign === "'") quote = sign;
+    else if ("([{".includes(sign)) depth += 1;
+    else if (")]}".includes(sign)) depth -= 1;
+  }
+  return -1;
+}
+
+/** A text with its comments left out and `{{}}` for each placeholder; the statements of it; and whether a part writes the key of the settings. `null` when a part does not end. */
+function partsOf(/** @type {string} */ text) {
+  const statements = [];
+  let rest = "";
+  let writesKey = false;
+  let at = 0;
+  for (;;) {
+    const from = text.slice(at).search(/\{[{%#]/) + at;
+    if (from < at) return { rest: rest + text.slice(at), statements, writesKey };
+    const opening = text.slice(from, from + 2);
+    const end = opening === "{#" ? text.indexOf("#}", from + 2) + 2 : endOfPart(text, from, ENDS[/** @type {keyof typeof ENDS} */ (opening)]);
+    if (end < from) return null;
+    const part = text.slice(from, end);
+    rest += text.slice(at, from) + (opening === "{{" ? FILLED : "");
+    if (opening === "{%") statements.push(part);
+    if (opening !== "{#") writesKey ||= WRITES_KEY.test(part);
+    at = end;
+  }
+}
 
 /**
  * The model settings in data that is written as a text. A template is not
- * interpreted. When the text holds the key of the settings, a statement anywhere
- * in it is refused, and so is a part that writes the key itself. A placeholder may
+ * interpreted. When the text has the key of the settings, a statement anywhere
+ * in it is refused; a part can write the key, too. A placeholder may
  * stand for one whole value or in a text; the rest has to be JSON then, so it can
  * neither change the settings nor what they stand in. A text without the key
  * states no settings, whatever its prompts say.
  */
 function settingsInText(/** @type {string} */ text, /** @type {string} */ place) {
-  let isWritten = false;
-  const rest = text.replace(PARTS, (part) => {
-    if (part.startsWith("{#")) return "";
-    isWritten ||= part.includes("cinatra_llm");
-    return part.startsWith("{{") ? FILLED : part;
-  });
-  const holdsKey = rest.includes(SETTINGS_KEY) || (text.includes("{%") && text.includes(SETTINGS_KEY));
   const refuse = () => {
     throw new UnreadableNeed(`${place} is a text in which the model settings are not certain before the run. State the model settings outside the template: write the data as an object`);
   };
-  if (isWritten || (holdsKey && text.includes("{%"))) refuse();
+  const parts = partsOf(text);
+  if (!parts) return text.includes(SETTINGS_KEY) ? refuse() : undefined;
+  const { rest, statements, writesKey } = parts;
+  // In a raw block a comment is no comment.
+  const isRaw = statements.some((part) => /^\{%[-+]?\s*raw\b/.test(part));
+  const hasKey = writesKey || rest.includes(SETTINGS_KEY) || (isRaw && text.includes(SETTINGS_KEY));
+  if (hasKey && statements.length) refuse();
   let value;
   try {
     value = JSON.parse(rest.replace(/"(?:[^"\\]|\\.)*"|\{\{\}\}/gs, (part) => (part === FILLED ? `"${FILLED}"` : part)));
   } catch {
-    return holdsKey ? refuse() : undefined;
+    return hasKey ? refuse() : undefined;
   }
-  if (!isPlainObject(value)) return undefined;
-  if (holdsKey && Object.keys(value).some((key) => key.includes(FILLED))) refuse();
+  // A placeholder for the whole text can write the settings; one for a member writes them below that member only.
+  if (!isPlainObject(value)) return writesKey ? refuse() : undefined;
+  if (hasKey && Object.keys(value).some((key) => key.includes(FILLED))) refuse();
   return value.cinatra_llm;
 }
 

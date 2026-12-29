@@ -50,7 +50,8 @@ names its place; so does a condition or a placeholder of a template anywhere in 
 settings, since the need is not certain before the run then. A template is not
 interpreted: in step data that is written as a text, a statement (`{% … %}`) anywhere
 beside the settings stops the step too, and a placeholder (`{{ … }}`) that is neither
-a whole value nor part of a text. Write such data as an object. The entry
+a whole value nor part of a text. A comment is left out, and a name inside a placeholder
+is no setting. Write such data as an object. The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 

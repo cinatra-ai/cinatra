@@ -160,14 +160,14 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["a part of a text", '"prompt": "{{ prompt | default("x") }} and {{ b }}"'],
     ["a comment", '{# it\'s "note" } #}"n": 1'],
   ])("settings beside a placeholder for %s are read", (_, rest) => {
-    for (const text of [`{${SETTINGS}, ${rest}}`, `{${rest}, ${SETTINGS}}`]) expect(llmRequirementsFromFlow(flow({ ask: model(text) })), text).toEqual([OPENAI]);
+    for (const text of [`{${SETTINGS}, ${rest}}`, `{ ${rest}, ${SETTINGS}}`]) expect(llmRequirementsFromFlow(flow({ ask: model(text) })), text).toEqual([OPENAI]);
   });
 
   it.each([
     ["before the colon", '"cinatra_llm" {# routing #}: {"preferredProvider": "openai"}'],
     ["behind the colon", '"cinatra_llm": {# routing: {{ a }} "x" #} {"preferredProvider": "openai"}'],
     ["inside the settings", '"cinatra_llm": { {# routing\n} #} "preferredProvider": "openai"}'],
-  ])("a comment %s is white space", (_, settings) => {
+  ])("a comment %s is left out", (_, settings) => {
     for (const rest of ["", ', "items": {{ items | tojson }}']) expect(llmRequirementsFromFlow(flow({ ask: model(`{${settings}${rest}}`) })), rest).toEqual([OPENAI]);
   });
 
@@ -192,6 +192,13 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["two placeholders for one value", `{"n": {{ a }}{{ b }}, ${SETTINGS}}`],
     ["a placeholder that writes the settings", '{{ {"cinatra_llm": {"preferredProvider": "openai"}} | tojson }}'],
     ["a placeholder that writes them in other quotes", "{{ dict(x, **{'cinatra_llm': {'preferredProvider': 'openai'}}) | tojson }}"],
+    ["a placeholder that names them as an argument", '{{ dict(cinatra_llm={"preferredProvider": "openai"}) | tojson }}'],
+    ["a raw block with a comment around them", `{% raw %}{# {% endraw %}{${SETTINGS}}{% raw %} #}{% endraw %}`],
+    ["a raw block, and a comment in the key", '{ {% raw %}"y": 1{% endraw %}, "cinatra{# note #}_llm": {"preferredProvider": "openai"}}'],
+    ["a statement behind a comment", `{# note #}{${SETTINGS}{% if a %}, "x": 1{% endif %}}`],
+    ["a statement with a closing sign in a text", `{${SETTINGS}{% if a == "%}" %}, "x": 1{% endif %}}`],
+    ["a comment that does not end", `{${SETTINGS}, "n": 1 {# note}`],
+    ["a text in a placeholder that does not end", `{${SETTINGS}, "n": {{ "a }}}`],
     ["settings that a placeholder fills in", '{"cinatra_llm": {{ settings }}}'],
     ["a provider that a placeholder fills in", '{"cinatra_llm": {"preferredProvider": "{{ provider }}"}, "items": {{ items }}}'],
     ["a provider that a placeholder ends", '{"cinatra_llm": {"preferredProvider": "gemini{{ suffix }}"}, "items": {{ items }}}'],
@@ -200,6 +207,37 @@ describe("the need that a flow states (cinatra#7022)", () => {
     ["text that is no JSON", `{${SETTINGS}, "items": }`],
   ])("the settings in a text with %s are refused", (_, text) => {
     expect(() => llmRequirementsFromFlow(flow({ ask: model(text) })), text).toThrow("$.$referenced_components.ask.data");
+  });
+
+  // Ordinary work: each of these texts states its settings for certain, and none is stopped.
+  it.each([
+    ["a placeholder with a longer name", '"prompt": "{{ cinatra_llm_description }}"'],
+    ["a placeholder with that very name", '"prompt": {{ cinatra_llm | tojson }}'],
+    ["a placeholder that looks the name up", '"used": {{ inputs["cinatra_llm"] | tojson }}, "also": {{ inputs.cinatra_llm.preferredProvider | tojson }}'],
+    ["a placeholder that compares the name", '"used": {{ (cinatra_llm == 1) | tojson }}'],
+    ["a placeholder that writes an object with that name for another member", '"example": {{ {"cinatra_llm": {"preferredProvider": "gemini"}} | tojson }}'],
+    ["a comment with a statement", '{# {% if debug %} #}"n": 1'],
+    ["a comment with a placeholder", '{# {{ debug #}"n": 1'],
+    ["a comment with the key", '{# "cinatra_llm": {} #}"n": 1'],
+    ["an object in an object in an object", '"items": {{ items | default({"a": {"b": {"c": 1}}}) | tojson }}'],
+    ["objects at every depth", `"items": {{ items | default(${'{"a": ['.repeat(30)}${"]}".repeat(30)}) | tojson }}`],
+    ["closing signs in a text", `"items": {{ items | default("}} %} #} { [ (") | tojson }}, "more": {{ x | default('it\\'s "}}"') | tojson }}`],
+    ["opening signs in a text", '"items": {{ items | default("{# {% {{") | tojson }}'],
+    ["white space control", '"items": {{- items | tojson -}}, "n": {#- note -#} 1'],
+    ["several lines", '"items": {{\n  items\n  | tojson\n}}'],
+    ["percent and number signs in its own text", '"rate": "100% of #1 {x} { {", "items": {{ items }}'],
+    ["a prompt that speaks of the settings", '"prompt": "Write \\"cinatra_llm\\": {} and {{ b }}"'],
+  ])("%s beside the settings is no reason to stop", (_, rest) => {
+    for (const text of [`{${SETTINGS}, ${rest}}`, `{ ${rest}, ${SETTINGS}}`]) expect(llmRequirementsFromFlow(flow({ ask: model(text) })), text).toEqual([OPENAI]);
+  });
+
+  it.each([
+    ["a statement and a comment with the key", '{# "cinatra_llm": {} #}{"n": {% if a %}1{% else %}2{% endif %}}'],
+    ["a statement with a longer name", '{"n": {% if cinatra_llm_ready %}1{% else %}2{% endif %}}'],
+    ["a statement that looks the name up", '{"n": {% if inputs["cinatra_llm"] %}1{% else %}2{% endif %}}'],
+    ["a part that does not end", '{"n": {{ a'],
+  ])("a text without settings and with %s states none", (_, text) => {
+    expect(llmRequirementsFromFlow(flow({ ask: model(text) }))).toEqual([]);
   });
 
   it.each([
@@ -214,6 +252,7 @@ describe("the need that a flow states (cinatra#7022)", () => {
     const started = performance.now();
     expect(() => llmRequirementsFromFlow(flow({ ask: model(`{"about": "cinatra_llm"${more}}`) }))).toThrow("$.$referenced_components.ask.data");
     expect(llmRequirementsFromFlow(flow({ ask: model(`{"about": "x"${more}}`) }))).toEqual([]);
+    for (const open of ["{{ ", "{# ", "{% ", '{{ "', "{{ {"]) expect(() => llmRequirementsFromFlow(flow({ ask: model(`{${SETTINGS}, "n": ${open.repeat(50_000)}`) })), open).toThrow("$.$referenced_components.ask.data");
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
