@@ -1432,7 +1432,8 @@ describe("the values a bound outward call takes from the released decision (cina
       { answer: { content: [{ type: "text", text: '{"code":"tool_error"}' }] } },
       { answer: { structuredContent: { code: "tool_error" } } },
     ])("keeps the item used after dispatch wraps $answer", async ({ answer }) => {
-      expect(await publish(() => answer)).toEqual({
+      // An error told in words goes on as it is; every other answer is wrapped as a value.
+      expect(await publish(() => answer)).toEqual("isError" in answer ? answer : {
         content: [{ type: "text", text: JSON.stringify(answer) }],
         structuredContent: answer,
       });

@@ -25,9 +25,9 @@ const normalize = (s: string) =>
   s.replaceAll('"tenant".', "").replaceAll('"', "").replace(/\s+/g, " ").trim().replace(/;$/, "");
 
 describe("core__0132: migration, bootstrap and schema parity", () => {
-  // red-first-expect: Cannot find module '/migrations/core/core__0156_publish-call-outcome.mjs'
+  // red-first-expect: Cannot find module '/migrations/core/core__0165_publish-call-outcome.mjs'
   it("adds the same nullable outcome on upgrade and bootstrap", async () => {
-    const { up: addOutcome } = await import("../../../migrations/core/core__0156_publish-call-outcome.mjs");
+    const { up: addOutcome } = await import("../../../migrations/core/core__0165_publish-call-outcome.mjs");
     const statements: string[] = [];
     addOutcome({ sql: (s: string) => statements.push(normalize(s)) });
     expect(statements).toEqual(["ALTER TABLE artifact_review_action_consumptions ADD COLUMN IF NOT EXISTS outcome text"]);
@@ -43,7 +43,7 @@ describe("core__0132: migration, bootstrap and schema parity", () => {
       const ddl = migration.find((s: string) => s.includes(` ${config.name} `));
       expect(ddl).toBeTruthy();
       for (const col of config.columns) {
-        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0156.
+        if (col === artifactReviewActionConsumptions.outcome) continue; // Added by 0165.
         expect(ddl).toContain(`${col.name} `);
         if (col.primary) expect(ddl).toContain(`${col.name} text PRIMARY KEY`);
       }

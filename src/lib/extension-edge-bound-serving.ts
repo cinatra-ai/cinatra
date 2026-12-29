@@ -607,18 +607,42 @@ export async function dispatchVersionedOnlyExtensionMcpTool(
  * memoised map applies no schema validation, so the dispatch-time decision is
  * authoritative there and the S7 chokepoints remain correct.
  */
+type ExtensionToolEnvelope = {
+  content: { type: "text"; text: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: true;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The readable texts of a tool's answer, trimmed: blank texts and content of another kind are left out. */
+export function readableTexts(answer: unknown): string[] {
+  const content = isRecord(answer) ? answer.content : undefined;
+  if (!Array.isArray(content)) return [];
+  return content
+    .map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text.trim() : ""))
+    .filter((text) => text !== "");
+}
+
 /** The MCP result envelope for a plain extension-handler value (mirrors the
  * connector modules): arrays → { items }, objects → as-is, scalars/undefined →
- * { result }. Shared by the live-transport replay (`src/lib/mcp-server.ts`) and
- * the pinned self-invoker dispatch (`extension-authorized-dispatch.ts`) so the
- * two surfaces stay byte-identical.
+ * { result }. A tool error (`isError: true` with at least one readable text) keeps
+ * its mark and its readable words, and nothing else of the answer goes on, so a
+ * refusal never reads as a success. Shared by the live-transport replay
+ * (`src/lib/mcp-server.ts`) and the pinned self-invoker dispatch
+ * (`extension-authorized-dispatch.ts`) so the two surfaces stay byte-identical.
  *
  * It lives in THIS module, which both consumers already import, rather than in
  * `extension-authorized-dispatch.ts`: that module pulls the pinned-dispatch
  * graph, and the live transport needs the envelope WITHOUT it
  * (`src/lib/mcp-server.ts` used to reach the pinned dispatcher statically
  * for this one pure function). */
-export function wrapExtensionToolResult(raw: unknown) {
+export function wrapExtensionToolResult(raw: unknown): ExtensionToolEnvelope {
+  if (isRecord(raw) && raw.isError === true) {
+    const words = readableTexts(raw);
+    if (words.length > 0) return { isError: true, content: words.map((text) => ({ type: "text", text })) };
+  }
   const resolved = raw === undefined ? null : raw;
   return {
     content: [{ type: "text", text: JSON.stringify(resolved) }],

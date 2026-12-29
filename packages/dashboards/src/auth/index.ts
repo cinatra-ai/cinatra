@@ -13,6 +13,7 @@ export {
   type VisibilityResolvers,
 } from "./security-context";
 export { DASHBOARD_VISIBILITY_RESOLVERS } from "./dashboard-visibility-resolvers";
+export { withReadableRunsForCube } from "./readable-runs-context";
 
 // Project-scope dashboard access resolver (layers a project-grant
 // gate on the 4-tier owner resolver).

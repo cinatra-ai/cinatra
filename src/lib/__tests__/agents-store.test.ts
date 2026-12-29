@@ -228,35 +228,35 @@ describe("matchAgentsToSkills — bundled skills are NOT projected", () => {
 describe("matchAgentsToSkills — projects persisted skill_matches rows", () => {
   it("projects a persisted cross-agent row, keyed by the agent's slug-shape id", async () => {
     installedTemplates.push(
-      template("@cinatra-ai/email-outreach-agent", "Email Outreach"),
+      template("@example/outreach-agent", "Email Outreach"),
     );
     skillsCatalogState.skills = [seedExternalSkill("third-party:cold-email", "Cold Email")];
     persistedMatchRows.push(
-      row({ agentId: "@cinatra-ai/email-outreach-agent", skillId: "third-party:cold-email" }),
+      row({ agentId: "@example/outreach-agent", skillId: "third-party:cold-email" }),
     );
 
     const result = await matchAgentsToSkills();
     const matches = result.matches.filter((m) => m.skillId === "third-party:cold-email");
     // agentId is projected as the slug-shape id derived from the packageId.
-    expect(matches.map((m) => m.agentId).sort()).toEqual(["email-outreach-agent"]);
+    expect(matches.map((m) => m.agentId).sort()).toEqual(["outreach-agent"]);
   });
 
   it("a single skill matched to multiple agents projects one row per agent (no per-skill dedup)", async () => {
     installedTemplates.push(
       template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
-      template("@cinatra-ai/email-outreach-agent", "Email Outreach"),
+      template("@example/outreach-agent", "Email Outreach"),
     );
     skillsCatalogState.skills = [seedExternalSkill("third-party:writing-style", "Writing Style")];
     persistedMatchRows.push(
       row({ agentId: "@cinatra-ai/email-recipient-selection-agent", skillId: "third-party:writing-style" }),
-      row({ agentId: "@cinatra-ai/email-outreach-agent", skillId: "third-party:writing-style" }),
+      row({ agentId: "@example/outreach-agent", skillId: "third-party:writing-style" }),
     );
 
     const result = await matchAgentsToSkills();
     const matches = result.matches.filter((m) => m.skillId === "third-party:writing-style");
     expect(matches.length).toBe(2);
     expect(new Set(matches.map((m) => m.agentId))).toEqual(
-      new Set(["email-recipient-selection-agent", "email-outreach-agent"]),
+      new Set(["email-recipient-selection-agent", "outreach-agent"]),
     );
   });
 
