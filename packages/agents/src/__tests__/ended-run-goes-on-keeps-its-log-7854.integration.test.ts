@@ -45,6 +45,22 @@ vi.mock("../run-wait-notifier", async (orig) => ({
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
 
+/** Holds the next change of the expiry of this kind back, as a slow process does. */
+const slow = vi.hoisted(() => ({ next: null as "keep" | "expire" | null, go: null as (() => void) | null }));
+// The module itself, not the package: loading the package loads the run transition too, with the real functions.
+vi.mock("../../../a2a/src/event-log", async (orig) => {
+  const actual = await orig<typeof import("../../../a2a/src/event-log")>();
+  const held = (kind: "keep" | "expire", change: (runId: string) => Promise<void>) => async (runId: string) => {
+    if (slow.next === kind) {
+      slow.next = null;
+      await new Promise<void>((go) => (slow.go = go));
+    }
+    await change(runId);
+  };
+  return { ...actual, keepRunStream: held("keep", actual.keepRunStream), expireRunStream: held("expire", actual.expireRunStream) };
+});
+
+const runs: string[] = [];
 let admin: Client;
 let redis: Redis;
 let log: typeof import("@cinatra-ai/a2a");
@@ -63,6 +79,7 @@ async function statusOf(runId: string) {
 /** A run that asked its question and then ended: its log has the expiry of an ended run. */
 async function endedRun(status: AgentRunStatus): Promise<string> {
   const runId = randomUUID();
+  runs.push(runId);
   await admin.query(
     `INSERT INTO ${S}.agent_runs (id, template_id, org_id, status, input_params, run_by) VALUES ($1, 'tpl-7854', $2, 'running', '{}', $3)`,
     [runId, ORG, USER],
@@ -97,6 +114,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!HAS_DB) return;
+  if (runs.length > 0) await redis?.del(runs.map(logKey));
   await redis?.quit();
   await log?.__disconnectSharedEventLogPublisher();
   await endPublishDecisionSuite({ pool: dbMod?.agentBuilderPool, admin, dropSchemaSql: `DROP SCHEMA IF EXISTS ${S} CASCADE`, priorSchema: PRIOR_SCHEMA });
@@ -132,6 +150,28 @@ describe.skipIf(!HAS_DB)("a run that goes on after it ended keeps its event log"
     await waitForTtl(runId, (ttl) => expect(ttl).toBe(NO_EXPIRY));
     await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
     await waitForTtl(runId, (ttl) => expect(ttl).toBeGreaterThan(0));
+  });
+
+  it("a run that ended again expires, also when the change of the Resume before comes last", async () => {
+    const runId = await endedRun("stopped");
+    slow.next = "keep";
+    await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
+    await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
+    slow.go!();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await redis.ttl(logKey(runId))).toBeGreaterThan(0);
+  });
+
+  it("a run that goes on again is kept, also when the change of the stop before comes last", async () => {
+    const runId = await endedRun("stopped");
+    await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
+    await waitForTtl(runId, (ttl) => expect(ttl).toBe(NO_EXPIRY));
+    slow.next = "expire";
+    await transitionRunStatus(runId, "queued", "stopped", undefined, SESSION);
+    await transitionRunStatus(runId, "stopped", "queued", undefined, SESSION);
+    slow.go!();
+    await new Promise((done) => setTimeout(done, 300));
+    expect(await redis.ttl(logKey(runId))).toBe(NO_EXPIRY);
   });
 
   it("Retry works when the log is gone already, and the new log has no expiry", async () => {
