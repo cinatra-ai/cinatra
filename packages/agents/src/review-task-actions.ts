@@ -40,7 +40,7 @@ import {
   givePauseBackOnHoldFault,
   settleSendOrDescribe,
 } from "./run-resume-under-claim";
-import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
+import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest, type AnswerGiver } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
@@ -276,6 +276,8 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  /** cinatra#6472: only an entry that a person in Cinatra answers through says `person`. */
+  answeredBy: AnswerGiver = "service",
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -1277,6 +1279,7 @@ export async function approveReviewTaskInternal(
         submittedValues,                                // null when no structured payload at all
         schemaSnapshot: schemaSnapshot ?? null,
         excluded: trimmedNote.length === 0,             // Pattern 4(b): autosave skips bare-approval rows
+        answeredBy,
       }).catch((e) => {
         // The first argument of a console call is a CONSTANT: a caller-derived
         // value in it is read as a format string, not as text (cinatra#3423).

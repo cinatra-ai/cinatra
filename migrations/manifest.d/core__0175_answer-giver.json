@@ -1,0 +1,9 @@
+{
+  "seq": "0175",
+  "file": "core/core__0175_answer-giver.mjs",
+  "summary": "Who gave the stored answer to a paused step (cinatra#6472): one nullable text column answered_by on agent_run_hitl_prompts. Existing rows read NULL, which counts as no person. No backfill, no default.",
+  "destructive": false,
+  "tables": [
+    "agent_run_hitl_prompts"
+  ]
+}

@@ -135,6 +135,8 @@ export async function POST(request: Request): Promise<Response> {
       actor: caller.actorCtx.actor,
       roleHints: caller.actorCtx.roleHints ?? {},
     },
+    // cinatra#6472: the credential is made only when a person signs in to Cinatra, and it stays in Cinatra's own frame.
+    answeredBy: "person",
     // THE WIDGET BINDING, re-asserted at the moment of use on the row the core
     // read through the access door.
     bindRun: (run) => widgetSessionOwnsRun(run, caller.claims),

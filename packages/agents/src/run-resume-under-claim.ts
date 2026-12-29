@@ -386,6 +386,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     submittedValues: prompt.submittedValues,
     schemaSnapshot: null, // MCP path: the schema is not available at resume time.
     excluded: prompt.message.length === 0,
+    answeredBy: "service", // cinatra#6472: a tool call, also when a person's own assistant makes it
   }).catch((e) => {
     console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
   });

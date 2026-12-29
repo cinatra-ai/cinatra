@@ -56,6 +56,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { approveReviewTaskInternal } from "./review-task-actions";
+import type { AnswerGiver } from "./agent-run-hitl-prompts";
 import { isAlreadyResolvedError } from "./hitl-gate-submit";
 import { readAgentRunById, type AgentRunRecord } from "./store";
 import {
@@ -152,6 +153,8 @@ export async function submitAgentHitlScreenForActor(input: {
   actorId: string;
   /** The verified actor the entry resolved. Never supplied by a caller. */
   who: AgentHitlScreenActor;
+  /** Who answers through this entry (cinatra#6472). Never supplied by a caller. */
+  answeredBy: AnswerGiver;
   /**
    * An entry-imposed binding on the run this function just read. Returning
    * false refuses with the uniform refusal, before the gate is derived and
@@ -186,6 +189,7 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
+      input.answeredBy,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

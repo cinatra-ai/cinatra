@@ -1489,6 +1489,8 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   submittedValues: jsonb("submitted_values").$type<Record<string, unknown> | null>(),
   schemaSnapshot: jsonb("schema_snapshot").$type<Record<string, unknown> | null>(),
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
+  // cinatra#6472 — who gave the answer, set by the entry it came in through. Null counts as no person.
+  answeredBy: text("answered_by").$type<"person" | "service">(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
 }));
