@@ -108,7 +108,6 @@ const extensionInput = {
   confirmDestructive: true,
 };
 
-// red-first-expect: Admin access required
 it.each(extensionTools)("%s refuses a member with an administrator session", async (name) => {
   signIn("ada");
   const reply = await call(name, member, extensionInput);
@@ -158,7 +157,6 @@ describe.each([
   });
 });
 
-// red-first-expect: recorded person
 describe.each([
   ["extensions_registry_unpublish", "registry_unpublish"],
   ["extensions_registry_delete", "registry_delete"],
@@ -231,7 +229,6 @@ const restricted: Record<string, McpRequestContext> = {
   widget: { delegatedActor: { ...member, delegation: "public_site_widget", platformRole: "member", kind: "wordpress", instanceId: "site", jti: "ticket" } },
   a2a: { a2aActorContext: { userId: member.userId } },
 };
-// red-first-expect: no delegated memberships
 it.each(Object.entries(restricted))("withholds grants from %s", async (_, frame) => {
   const actor = await projectActor({ ...member, ...frame });
   for (const key of ["roles", "teamIds", "projectIds", "projectGrants"]) expect(actor, "no delegated memberships").not.toHaveProperty(key);
