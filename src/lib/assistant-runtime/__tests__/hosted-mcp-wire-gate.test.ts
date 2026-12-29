@@ -1297,7 +1297,7 @@ describe.each<Provider>(["openai", "anthropic"])("an answer that has to end, wit
     );
     answers.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     answers.checkAnswer.mockResolvedValue("go-on");
-    answers.endAnswer.mockResolvedValue(true);
+    answers.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
     answers.requestAnswerStop.mockResolvedValue({ runId: "r-1", running: true });
   });
 
