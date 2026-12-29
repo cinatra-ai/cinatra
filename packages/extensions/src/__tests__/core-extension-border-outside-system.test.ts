@@ -164,7 +164,7 @@ describe("the outside system a connector declares", () => {
     ["configuration file", "vendor-name-in-docker-and-config-file", (n) => ({ "config/up.json": JSON.stringify({ services: [{ id: `${n}-db` }] }) })],
     ["docker lock file", "vendor-name-in-docker-lock-file", (n) => ({ "docker/build/pins.lock": JSON.stringify({ [`${n}-x`]: "1" }) })],
     ["argument of a call", "vendor-name-in-call-argument", (n) => code(`open("${n}");`)],
-    ["table in raw SQL", "vendor-name-in-raw-sql-table", (n) => code(`run("CREATE TABLE ${n}_notes (id int)");`)],
+    ["table in raw SQL", "vendor-name-in-raw-sql-table", (n) => code(`run('CREATE TABLE "${n}-notes" (id int)');`)],
     ["address", "connector-short-name-in-core-address", (n) => code(`open("/connectors/${n}");`)],
   ];
   const hit = (reading: string, name: string) => [expect.stringMatching(new RegExp(`^${RULE}: .*\\b${name}\\b.* \\[${reading}\\]$`))];

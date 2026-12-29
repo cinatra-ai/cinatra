@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-type Finding = { rule: string; file: string; line: number; detail: string };
+type Finding = { rule: string; file: string; line: number; detail: string; message: string };
 type Entry = { rule: string; key: string; reason: string };
 type Gate = {
   KNOWN_RULES: Set<string>;
@@ -62,7 +62,7 @@ function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
 
 const sql = (text: string) => `const TABLE = "quill_notes"; export const NOTES = "notes"; const query = \`${text}\`;`;
 const details = (text: string) => scan(text).findings.map((f) => f.detail);
-const TABLE = "table quill_notes carries quill";
+const TABLE = "table quill_notes";
 
 describe("tables that raw SQL in core declares", () => {
   // One entry for each row of the border document's table: statements, and the finding or null.
@@ -120,7 +120,7 @@ describe("tables that raw SQL in core declares", () => {
       ],
       TABLE,
     ],
-    "The vendor's name as a whole word beside a substitution": [["CREATE TABLE quill_${kind} (id int)", 'CREATE TABLE "quill_${kind}" (id int)'], "table quill_${…} carries quill"],
+    "The vendor's name as a whole word beside a substitution": [["CREATE TABLE quill_${kind} (id int)", 'CREATE TABLE "quill_${kind}" (id int)'], "table quill_${…}"],
     "A substitution that touches the vendor's name": [
       ["CREATE TABLE quill${kind} (id int)", "CREATE TABLE ${prefix}quill (id int)", "CREATE TABLE ${prefix}Quill_notes (id int)", "CREATE TABLE quill${kind} AS SELECT 1"],
       null,
@@ -175,7 +175,7 @@ describe("tables that raw SQL in core declares", () => {
   });
 
   it("uses the names a provider and a connection key declare", () => {
-    expect(details(sql("CREATE TABLE ink_notes (id int); CREATE TABLE notes_nib (id int)"))).toEqual(["table ink_notes carries ink", "table notes_nib carries nib"]);
+    expect(details(sql("CREATE TABLE ink_notes (id int); CREATE TABLE notes_nib (id int)"))).toEqual(["table ink_notes", "table notes_nib"]);
   });
 
   it("counts a name once in a file and points to the line of its first statement", () => {
@@ -183,11 +183,16 @@ describe("tables that raw SQL in core declares", () => {
     expect(findings).toMatchObject([{ file: FILE, line: 2, detail: TABLE }]);
   });
 
+  it("counts a table that carries two vendors once and names both", () => {
+    const { findings } = scan(sql("CREATE TABLE quill_ink_notes (id int)"));
+    expect(findings).toMatchObject([{ detail: "table quill_ink_notes", message: "core declares a table after an outside vendor (ink, quill)" }]);
+  });
+
   it("refuses another table in the place of a recorded one and marks the recorded one stale", () => {
     const entries = [{ rule: RULE, key: `${FILE}::${TABLE}`, reason: "A table recorded in the fixture." }];
     expect(scan(sql("CREATE TABLE quill_notes (id int)"), { entries })).toMatchObject({ violations: [], stale: [] });
     const other = scan(sql("CREATE TABLE quill_pages (id int)"), { entries });
-    expect(other.violations).toEqual(["table quill_pages carries quill"]);
+    expect(other.violations).toEqual(["table quill_pages"]);
     expect(other.stale).toEqual([`${RULE}::${entries[0].key}`]);
   });
 

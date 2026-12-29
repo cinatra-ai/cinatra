@@ -2384,8 +2384,8 @@ change nothing. `${…}` stands for a substitution.
 | A definition behind a comment, or `OF`, `USING` or `WITH` behind the name | `CREATE TABLE quill_notes USING heap AS SELECT 1` | not read |
 | A statement put together from separate texts | `"CREATE TABLE " + "quill_notes (id int)"` | not read |
 
-A place is `<file>::table <name> carries <vendor>`, with the complete table name. A name counts once
-for each file. A recorded place under another vendor of the same name wins, then the longest name.
+A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
+when it carries several vendors; the message names them all.
 
 The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
 view and sequence names in raw SQL, and `.sql` files.

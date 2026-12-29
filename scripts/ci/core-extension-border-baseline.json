@@ -7825,22 +7825,22 @@
     },
     {
       "rule": "vendor-name-in-raw-sql-table",
-      "key": "src/lib/drizzle-store.ts::table anthropic_skill_lease carries anthropic",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_lease",
       "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
     {
       "rule": "vendor-name-in-raw-sql-table",
-      "key": "src/lib/drizzle-store.ts::table anthropic_skill_sync carries anthropic",
+      "key": "src/lib/drizzle-store.ts::table anthropic_skill_sync",
       "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     },
     {
       "rule": "vendor-name-in-raw-sql-table",
-      "key": "src/lib/drizzle-store.ts::table nango_connection carries nango",
+      "key": "src/lib/drizzle-store.ts::table nango_connection",
       "reason": "The table of the connection service stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-raw-sql-table",
-      "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox carries anthropic",
+      "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox",
       "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
     }
   ]

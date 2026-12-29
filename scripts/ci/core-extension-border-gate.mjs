@@ -6360,8 +6360,9 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
-/** One finding for each table that raw SQL in the file declares after an outside vendor. */
-function rawSqlTableFindings(file, text, combined, baselineKeys) {
+/** One finding for each table that raw SQL in the file declares after an outside vendor. The place is the
+ *  table; the message says which vendors its name carries. */
+function rawSqlTableFindings(file, text, combined) {
   const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
   if (!sf) return [];
   const constants = new Map(moduleLevelConsts(sf).map(({ decl }) => [decl.name.text, plainStringValue(decl.initializer)]));
@@ -6372,10 +6373,10 @@ function rawSqlTableFindings(file, text, combined, baselineKeys) {
     return ts.isIdentifier(e) ? constants.get(e.text) : plainStringValue(e);
   };
   return rawSqlTables(sf, valueOf).flatMap(({ name, plain, line }) => {
-    const names = positionMatches(plain, combined);
-    return names.length ? [positionFinding({
-      rule: VENDOR_RAW_SQL_TABLE_RULE, file, line, label: `table ${name}`, message: "core declares a table after an outside vendor",
-    }, names, combined, baselineKeys)] : [];
+    const names = positionMatches(plain, combined).sort();
+    if (!names.length) return [];
+    const message = `core declares a table after an outside vendor (${names.join(", ")})`;
+    return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];
   });
 }
 
@@ -7406,7 +7407,7 @@ export function scanRepository({
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
-          positions.push(...rawSqlTableFindings(file, text, combined, baseline.keys));
+          positions.push(...rawSqlTableFindings(file, text, combined));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -7507,7 +7508,7 @@ export function scanRepository({
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
     if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
-      positions.push(...rawSqlTableFindings(file, text, combined, baseline.keys));
+      positions.push(...rawSqlTableFindings(file, text, combined));
     }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
