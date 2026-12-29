@@ -2035,7 +2035,8 @@ picture:
 - a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
   picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
   `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
-  the vendor short-name rules read short names in a condition.
+  the vendor short-name rules read short names in a condition. A picture that is only asked for is not
+  given: `if (name === "LinkedIn" && mark.blurDataURL) return "available"` passes.
 
 The names are compared exactly, never by a part of a word, and come from every package the two locks pin,
 whatever its name ends in. Read for each: its package name. For a package whose manifest says
@@ -2071,7 +2072,7 @@ spelled decides nothing. TypeScript's own checker finds the declaration in the s
 | A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
 | A property of an imported image | its address only: `mark.src`, `mark.blurDataURL` |
 | A property of an icon | no |
-| A name that `export *` passes on both from an icon package and from a product file | to the product file |
+| A name that `export *` passes on both from an icon package, directly or through another file, and from a product file | to the product file |
 | A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
 | An import from a file outside the product code, a test or a generated file | no |
 

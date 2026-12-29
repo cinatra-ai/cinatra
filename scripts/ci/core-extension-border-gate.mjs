@@ -4665,6 +4665,9 @@ function importedAs(specifier, name, from, modules, path) {
 
 const givesPictures = (specifier) => IMAGE_ADDRESS_RE.test(specifier) || ICON_PACKAGE_RE.test(specifier);
 
+/** The answer for a name that no product file exports and an icon package behind an `export *` may. */
+const OF_AN_ICON_PACKAGE = [OUTSIDE_PICTURE];
+
 /** The same for a module that was read; null when it does not export the name. A name that `export *` can
  *  take from a product file comes from there; only without one is it a value of the icon package beside it. */
 function exportedAs(module, name, modules, path) {
@@ -4677,10 +4680,11 @@ function exportedAs(module, name, modules, path) {
   let picture = null;
   for (const d of module.statements) {
     if (!ts.isExportDeclaration(d) || d.exportClause || path.includes(d)) continue;
-    if (givesPictures(d.moduleSpecifier.text)) picture = [OUTSIDE_PICTURE];
+    if (givesPictures(d.moduleSpecifier.text)) picture = OF_AN_ICON_PACKAGE;
     const file = modules(d.moduleSpecifier.text, module.fileName);
     const given = file && exportedAs(file, name, modules, [...path, d]);
-    if (given) return given;
+    if (given === OF_AN_ICON_PACKAGE) picture = given;
+    else if (given) return given;
   }
   return picture;
 }
@@ -4764,6 +4768,17 @@ function conditionOf(n) {
   return [];
 }
 
+/** Whether an expression is only asked for being there: it, or a part of a condition that gives it on, stands
+ *  before `&&`, in the condition of an `if` or a choice, after `!` or in `Boolean(…)`. */
+function isOnlyAsked(n) {
+  const { parent } = n;
+  if (conditionOf(parent)[0] === n || isNot(parent)) return true;
+  if (ts.isCallExpression(parent)) return parent.arguments[0] === n && ts.isIdentifier(parent.expression) && parent.expression.text === "Boolean";
+  const givesOn = unwrap(parent) !== parent || ts.isConditionalExpression(parent) || isLogical(parent) ||
+    (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
+  return givesOn && isOnlyAsked(parent);
+}
+
 /** The texts a condition asks for with `===` or `==`, alone or joined by `&&` and `||`. */
 function comparedTexts(condition) {
   const n = unwrap(condition);
@@ -4807,7 +4822,7 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
         if (name !== null && names.has(name) && n.properties.some((o) => o !== a && holdsPicture(attributeValue(o)))) report(a, name, "JSX properties");
       }
     }
-    const [condition, then] = conditionOf(n);
+    const [condition, then] = ts.isExpression(n) && isOnlyAsked(n) ? [] : conditionOf(n);
     for (const name of new Set(condition ? comparedTexts(condition) : [])) {
       if (names.has(name) && name !== name.toLowerCase() && holdsPicture(then)) report(n, name, "condition");
     }
