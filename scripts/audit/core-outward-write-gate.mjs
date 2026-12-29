@@ -9,7 +9,10 @@
  * `.tsx` or `.d.ts` file under src/ and packages/ (without tests) must stand on the list when it takes
  * a WRITER or a CONTRACT from a module by a named import, or takes the very file that declares one as a
  * whole. Both sets are fixed below; what counts is the declaration, never the name used in the file. A
- * WRITER counts by value only, a CONTRACT also as a type. The check does not read calls.
+ * WRITER counts by value only, a CONTRACT also as a type. The check does not read their calls.
+ * Of the client that manages the connection of a site, a file may take everything but the MEMBERS that
+ * change the site: each place that takes one of those out of its object counts, a further one in the
+ * same file as `<member> #2`.
  * The capability ids of the project tools (PROJECT_IDS) also count when they are written out as a string.
  * packages/sdk-extensions declares the contracts and is not read. A declaration of a table of
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
@@ -106,15 +109,26 @@ export const PROJECT_NAMES = Object.freeze({
 export const PROJECT_IDS = Object.freeze(["pm-provider", "pm-work-store"]);
 /** The tables core keeps for a connected project tool (cinatra#8001), by their name in the database. */
 export const PROJECT_TABLES = Object.freeze(["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]);
-const isTableImport = (name) => name.startsWith("table ");
-/** The entries of one file's declarations: `table <name>`, then `table <name> #2`, and so on. */
-function tableImports(declared) {
+/**
+ * The members that change a connected site, of the client that manages its connection. Everything else on that
+ * client, and the whole client of a Drupal site, changes only what core keeps about the connection. Both types
+ * are named: the service core offers to connectors, and the client core itself asks for.
+ */
+const SITE_MEMBERS = Object.freeze(["webhookSubscriptions.register", "webhookSubscriptions.remove"]);
+export const MEMBERS = Object.freeze({
+  HostWordPressMcpService: { file: `${SDK}/host-connector-services-contract.ts`, members: SITE_MEMBERS },
+  WordPressInstanceAdminClient: { file: "src/lib/connector-client-providers.ts", members: SITE_MEMBERS },
+});
+/** One entry for each time a name stands in a file: `<name>`, then `<name> #2`, and so on. */
+function numbered(names) {
   const count = new Map();
-  return declared.filter((t) => PROJECT_TABLES.includes(t.name)).map(({ name }) => {
+  return names.map((name) => {
     count.set(name, (count.get(name) ?? 0) + 1);
-    return count.get(name) === 1 ? `table ${name}` : `table ${name} #${count.get(name)}`;
+    return count.get(name) === 1 ? name : `${name} #${count.get(name)}`;
   });
 }
+const isTableImport = (name) => name.startsWith("table ");
+const tableImports = (declared) => numbered(declared.filter((t) => PROJECT_TABLES.includes(t.name)).map((t) => `table ${t.name}`));
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -185,7 +199,7 @@ function readCore(repoRoot) {
   return { files, program, checker: program.getTypeChecker(), resolve: (text, from) => lead(text, from)?.resolvedFileName ?? "", source: (rel) => program.getSourceFile(join(repoRoot, rel)) };
 }
 
-/** Every watched import of core: `<file> <name>`. */
+/** Every watched import and every use of a watched member in core: `<file> <name>`. */
 export function scan(repoRoot = REPO_ROOT) {
   const { files, checker, program, source, resolve } = readCore(repoRoot);
   const declared = (s) => (s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s);
@@ -209,6 +223,33 @@ export function scan(repoRoot = REPO_ROOT) {
     for (const s of symbols) { watched.set(declared(s), s.name); project.add(s.name); }
   }
 
+  // The declaration behind each watched member. The name alone says nothing: many objects have a `register`.
+  const memberAt = new Map();
+  for (const [type, { file, members }] of Object.entries(MEMBERS)) {
+    const symbol = declared(source(file) && exported(checker.getSymbolAtLocation(source(file)), type));
+    for (const member of members) {
+      let at = symbol && checker.getDeclaredTypeOfSymbol(symbol);
+      let property;
+      for (const part of member.split(".")) {
+        property = at && checker.getPropertyOfType(at, part);
+        at = property && checker.getTypeOfSymbol(property);
+      }
+      if (!property?.declarations?.length) throw new Error(`${file} no longer declares \`${type}.${member}\`; correct MEMBERS in ${GATE_REL}`);
+      for (const d of property.declarations) memberAt.set(d, member);
+    }
+  }
+  const memberNames = new Set([...memberAt.values()].map((member) => member.split(".").pop()));
+  // An object that may be absent has the member too.
+  const propertyOf = (node, name) => checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(node)), name);
+  /** The property that `a.b`, `a["b"]` or `const { b } = a` takes out of its object, when a watched member has that name. */
+  const propertyTaken = (n) => {
+    if (ts.isPropertyAccessExpression(n)) return memberNames.has(n.name.text) ? checker.getSymbolAtLocation(n.name) : undefined;
+    if (ts.isElementAccessExpression(n)) return ts.isStringLiteralLike(n.argumentExpression) && memberNames.has(n.argumentExpression.text) ? propertyOf(n.expression, n.argumentExpression.text) : undefined;
+    if (!ts.isBindingElement(n) || !ts.isObjectBindingPattern(n.parent) || n.dotDotDotToken) return undefined;
+    const name = (n.propertyName ?? n.name).text;
+    return memberNames.has(name) ? propertyOf(n.parent, name) : undefined;
+  };
+
   const isContract = (name) => !Object.hasOwn(WRITERS, name);
   /** The watched name behind a symbol. A writer that was passed on as a type anywhere on its way cannot be called: it does not count. */
   const nameOf = (symbol) => {
@@ -223,6 +264,7 @@ export function scan(repoRoot = REPO_ROOT) {
   for (const rel of read) {
     const sf = source(rel);
     const found = new Set();
+    const members = [];
     const take = (symbol, typeOnly) => {
       const name = symbol && nameOf(symbol);
       if (name && NAMED[name] !== rel && !(typeOnly && !isContract(name))) found.add(name);
@@ -237,6 +279,8 @@ export function scan(repoRoot = REPO_ROOT) {
       if (held.some((name) => project.has(name))) project.add(whole);
     };
     walk(sf, (n) => {
+      const member = propertyTaken(n)?.declarations?.map((d) => memberAt.get(d)).find(Boolean);
+      if (member) members.push(member);
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
@@ -257,7 +301,7 @@ export function scan(repoRoot = REPO_ROOT) {
         project.add(`"${n.text}"`);
       }
     });
-    imports.push(...[...found].sort().map((name) => `${rel} ${name}`));
+    imports.push(...[...found, ...numbered(members)].sort().map((name) => `${rel} ${name}`));
   }
   for (const [file, declared] of Map.groupBy(coreDeclaredTables(repoRoot), (t) => t.file)) {
     for (const name of tableImports(declared)) {
@@ -332,7 +376,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const unlisted = found.imports.filter((k) => !listed.has(k));
   const isTable = (k) => isTableImport(k.slice(k.indexOf(" ") + 1));
   fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
-  fail("a file of core imports what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isTable(k)).map((k) => `+ ${k}`));
+  fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isTable(k)).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));
   lines.push(`${TAG} ${ok ? "OK" : "FAILED"} — files read ${found.filesRead}, files with a watched import ${new Set(found.imports.map((k) => k.split(" ")[0])).size}; allowed ${list.allowed.length}, recorded ${list.recorded.length}. See scripts/audit/core-outward-write-gate.md (cinatra#7962).`);

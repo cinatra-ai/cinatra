@@ -138,8 +138,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `vendor-outside-system-name-in-core` for the outside system a connector
      declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
-     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
-     literal keys in type arguments, computed destructuring
+     deeper levels, spreads, imported objects, aliases, computed destructuring
      (`const { [id]: value } = NAME.inner`) and computed member names
      (`["inner"]`, `[-1]`), and a value assigned after the declaration.
 
@@ -1695,6 +1694,10 @@ admitted, both only while the two lock files are unchanged: the entries of a
 rule the base does not know, once, and the split of one recorded entry into the
 same crossings (`checkBaselineAgainstBase`).
 
+An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
+gets a warning that says what to write and refuses nothing
+(`manifest.sdk-abi-range-missing`, cinatra#7023).
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
@@ -2974,7 +2977,7 @@ SANCTIONED inversion-of-control paths, each with its own guard:
   regime-aware emission (system-only universe ⇒ zero guarded loaders).
 - **The capability registry**: connectors/agents self-register surfaces from
   their `serverEntry` `register(ctx)` (nango-system, llm-provider-surface,
-  crm-list-reader, email-sender-identities, appointment-schedules, transport
+  email-sender-identities, appointment-schedules, transport
   deps, …); the host publishes per-concern `@cinatra-ai/host:*` services
   (`register-host-connector-services.ts` — names NO extension package) and
   resolves extension surfaces at call time with established fail-loud or
