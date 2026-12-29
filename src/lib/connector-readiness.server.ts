@@ -73,11 +73,14 @@ function listReadiness(items: unknown): ConnectorReadiness {
   return Array.isArray(items) ? countReadiness(items.length) : UNKNOWN;
 }
 
-function userConnection(ctx: ConnectorReadinessContext, key: keyof ReturnType<typeof getPrimarySavedNangoConnections>) {
+function userConnection(
+  ctx: ConnectorReadinessContext,
+  pick: (saved: ReturnType<typeof getPrimarySavedNangoConnections>) => unknown,
+) {
   if (!ctx.userId) return UNKNOWN;
   const connections = getPrimarySavedNangoConnections({ scope: "user", userId: ctx.userId });
   // The store holds only connectors that saved one, so an absent key means none.
-  return connectedWhen(Boolean(connections[key]));
+  return connectedWhen(Boolean(pick(connections)));
 }
 
 // Probes keyed by connector SLUG. Each probe states the export shape it
@@ -126,13 +129,13 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // Inbound MCP-client readiness is a host-owned signal (the Better Auth
   // oauthClient table), so the probe needs nothing from the extension.
   "mcp-client-connector": async () => countReadiness(await countExternalMcpOAuthClients()),
-  "gmail-connector": async (ctx) => userConnection(ctx, "gmail"),
+  "gmail-connector": async (ctx) => userConnection(ctx, (saved) => saved.gmail),
   // PURE NANGO since cinatra#2367: appointment schedules left this connector
   // (they are their own connector below), so the calendar card's connection
   // signal is exactly the saved Google Calendar Nango connection — nothing
   // else. The old "N appt" label went with the schedules.
   "google-calendar-connector": async (ctx) =>
-    userConnection(ctx, "googleCalendar"),
+    userConnection(ctx, (saved) => saved.googleCalendar),
   // Appointment schedules (cinatra#2367): connected ⇔ the viewer has at least
   // one SAVED schedule. Without this entry the new card would read
   // "Not connected" forever — the connector holds no Nango connection of its
@@ -147,8 +150,8 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
     if (!mod) return UNKNOWN;
     return listReadiness(mod.getStoredGoogleAppointmentSchedules(ctx.userId)?.schedules);
   },
-  "linkedin-connector": async (ctx) => userConnection(ctx, "linkedin"),
-  "youtube-connector": async (ctx) => userConnection(ctx, "youtube"),
+  "linkedin-connector": async (ctx) => userConnection(ctx, (saved) => saved.linkedin),
+  "youtube-connector": async (ctx) => userConnection(ctx, (saved) => saved.youtube),
   "wordpress-mcp-connector": async () =>
     listReadiness(resolveWordPressInstanceAdmin()?.getAPISettings()?.instances),
   // The WordPress widget connector's OWN readiness is whether its widget
