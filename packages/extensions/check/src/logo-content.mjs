@@ -65,7 +65,7 @@ function attributeProblem(name, value) {
   if (value.includes("\\")) return `the attribute "${name}" holds a backslash. Remove it`;
   if (/url\(\s*&(?:quot|apos);\s*#/i.test(value)) return `write url(#id) without quotes in the attribute "${name}"`;
   if (/:\/\/|(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(|-webkit-|url\((?!\s*['"]?\s*#)/i.test(value)) {
-    return `the attribute "${name}" names something outside of the logo. Only url(#id) may stand there`;
+    return `the attribute "${name}" holds an address or a function that a logo may not hold. Take it out. To use a part of the logo, write url(#id)`;
   }
   return referenceProblem(value);
 }
@@ -86,10 +86,11 @@ function textOf(logo) {
  */
 export function logoProblem(logo) {
   const size = typeof logo === "string" ? Buffer.byteLength(logo) : (logo?.byteLength ?? Infinity);
-  if (size > MAX_LOGO_BYTES) return `The file is larger than ${MAX_LOGO_BYTES} bytes, or was not read.`;
+  if (size > MAX_LOGO_BYTES) return `The file is larger than ${MAX_LOGO_BYTES} bytes. Export the logo again as a smaller SVG.`;
   const svg = textOf(logo);
-  if (svg === null) return "The file is not saved as UTF-8. Save it as UTF-8.";
-  const s = svg.trim();
+  const s = svg?.trim();
+  // A file in UTF-16 without a mark is valid UTF-8 by its bytes, with a zero beside each letter.
+  if (s === undefined || /^(?:<\0|\0<)/.test(s)) return "The file is not saved as UTF-8. Save it as UTF-8.";
   const above = svg.length - svg.trimStart().length;
   let at = 0;
   let from = 0; // the place that a sentence names
@@ -103,7 +104,7 @@ export function logoProblem(logo) {
   const strange = s.search(NOT_XML);
   if (strange >= 0) {
     from = strange;
-    return inLine(s[strange] === "\0" ? "the file is not saved as UTF-8. Save it as UTF-8" : "the file holds a control character. Remove it");
+    return inLine(`the file holds the character U+${s.charCodeAt(strange).toString(16).toUpperCase().padStart(4, "0")}, which XML does not allow. Remove it`);
   }
   if (!take(XML_LINE) && /^<\?xml\s/i.test(s)) return inLine('the XML line has to be <?xml version="1.0" encoding="UTF-8"?>, and the file has to be saved as UTF-8');
 
@@ -145,7 +146,10 @@ export function logoProblem(logo) {
     let close;
     while (!(close = take(TAG_CLOSE))) {
       const attribute = take(ATTRIBUTE);
-      if (!attribute) return inLine(`the tag <${name}> is cut off or not written correctly. Each attribute needs a space before it, a name, "=" and a value in quotes`);
+      if (!attribute) {
+        from = at + Math.max(s.slice(at).search(/\S/), 0);
+        return inLine(`the tag <${name}> is cut off or not written correctly. Each attribute needs a space before it, a name, "=" and a value in quotes, with "<" in the value written as "&lt;"`);
+      }
       const problem = names.has(attribute[1]) ? `<${name}> has the attribute "${attribute[1]}" twice. Keep one` : attributeProblem(attribute[1], attribute[2] ?? attribute[3]);
       if (problem) {
         from = attribute.index + attribute[0].search(/\S/);
@@ -160,9 +164,9 @@ export function logoProblem(logo) {
   if (open.length) {
     const last = open.pop();
     from = last.from;
-    return inLine(`<${last.name}> has no end tag. The file may be cut off, so export it again`);
+    return inLine(`<${last.name}> has no end tag. Add </${last.name}>, or export the logo again when the file is cut off`);
   }
-  return hasRoot ? null : "The file holds no <svg> element.";
+  return hasRoot ? null : "The file holds no <svg> element. Export the logo again as an SVG.";
 }
 
 /** The logo, given as `logoProblem` takes it, as a bounded inline data URI, as it is written without the white space around it, or null when it has a problem. */

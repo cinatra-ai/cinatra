@@ -76,7 +76,7 @@ const REFUSED = [
   ["a part that is not read as markup", svg("<title><![CDATA[made]]></title>"), 'Line 1: remove the part that starts with "<!"'],
   ["a bare <", svg("<title>1 < 2</title>"), 'Line 1: write "<" as "&lt;"'],
   ["the end of a part in a text", svg("<title>a]]>b</title>"), 'Line 1: write "]]>" as "]]&gt;"'],
-  ["a sign that XML does not know", svg("<title>a\u0001b</title>"), "Line 1: the file holds a control character"],
+  ["a sign that XML does not know", svg("<title>a\u0001b</title>"), "Line 1: the file holds the character U+0001, which XML does not allow. Remove it."],
   ["a numbered character", svg("<title>&#65;</title>"), "Line 1: write the character itself instead of a reference"],
   ["a numbered & sign", svg("<title>A &#38; B</title>"), "for a sign of the markup &amp;, &lt;, &gt; or &quot;"],
   ["a bare & behind a written one", svg("<title>A &amp; B & C</title>"), 'Line 1: write "&" as "&amp;"'],
@@ -84,15 +84,49 @@ const REFUSED = [
   ["a bare & before a named character", svg("<title>A & B&nbsp;C</title>"), 'Line 1: write "&" as "&amp;"'],
   ["a fault in a file with the line ends of an old Mac", svg("<title>a\rb\r\nc & d</title>"), 'Line 3: write "&" as "&amp;"'],
   ["a reference in written quotes", svg('<path fill="url(&quot;#g&quot;)"/>'), 'Line 1: write url(#id) without quotes in the attribute "fill"'],
-  ["a file in UTF-16", Buffer.from(`\uFEFF${svg()}`, "utf16le").toString("utf8"), "Line 1: the file is not saved as UTF-8. Save it as UTF-8"],
   ["empty lines before a fault", `\n\n${svg("<title>a & b</title>")}`, 'Line 3: write "&" as "&amp;"'],
   ["a fault further down in a text", svg("<title>a\nb\nc & d</title>"), 'Line 3: write "&" as "&amp;"'],
   ["a closing part further down in a text", svg("<title>a\nb ]]> c</title>"), 'Line 2: write "]]>"'],
   ["a fault further down in a tag", svg('<path\n  d="M0 0"\n  onload="made()"/>'), 'Line 3: a logo may not hold the attribute "onload"'],
+  ["a fault in an attribute further down in a tag", svg('<path\n  d="M0 0"\n  fill=red/>'), "Line 3: the tag <path> is cut off or not written correctly"],
+  ["a bare < in an attribute", svg('<g id="a<b"/>'), 'with "<" in the value written as "&lt;"'],
   ["a named character", svg("<title>&nbsp;</title>"), "Line 1: write the character itself instead of a reference"],
   ["no element", "<!-- made -->", "The file holds no <svg> element"],
   ["an empty file", "", "The file holds no <svg> element"],
   ["another root", `<g xmlns="${SVG}">${PATH}</g>`, "Line 1: the first element has to be <svg>"],
+];
+
+/** For each sentence a broken text, and the text after the author did what the sentence says. */
+const CURED = [
+  ["is cut off or not written", svg("<path fill=red/>"), svg('<path fill="red"/>')],
+  ['"<" in the value written as "&lt;"', svg('<g id="a<b"/>'), svg('<g id="a&lt;b"/>')],
+  ["Add </g>", `<svg xmlns="${SVG}"><g>${PATH}`, `<svg xmlns="${SVG}"><g>${PATH}</g></svg>`],
+  ["Close each element before the one around it", svg(`<g>${PATH}`), svg(`<g>${PATH}</g>`)],
+  ["closes nothing. Remove it", `${svg()}</g>`, svg()],
+  ['write "&" as "&amp;"', svg("<title>A & B</title>"), svg("<title>A &amp; B</title>")],
+  ["for a sign of the markup &amp;", svg("<title>&#65; &#38; B&nbsp;C</title>"), svg("<title>A &amp; B\u00a0C</title>")],
+  ["twice. Keep one", svg('<path fill="#000" fill="#fff"/>'), svg('<path fill="#fff"/>')],
+  ["Keep one <svg> element", `${svg()}${svg()}`, svg()],
+  ["outside of <svg>. Remove it", `${svg()}made`, svg()],
+  ["write <SVG> as <svg>", `<SVG xmlns="${SVG}">${PATH}</svg>`, svg(PATH)],
+  ['write the attribute "viewbox" as "viewBox"', `<svg xmlns="${SVG}" viewbox="0 0 8 8"/>`, `<svg xmlns="${SVG}" viewBox="0 0 8 8"/>`],
+  [`add xmlns="${SVG}" to <svg>`, "<svg/>", `<svg xmlns="${SVG}"/>`],
+  [`xmlns has to be "${SVG}"`, svg('<g xmlns=""/>'), svg(`<g xmlns="${SVG}"/>`)],
+  ["with this value. Remove it", svg(PATH, ' xmlns:made=""'), svg()],
+  ['has to be <?xml version="1.0" encoding="UTF-8"?>', `<?xml version="1.1"?>${svg()}`, `<?xml version="1.0" encoding="UTF-8"?>${svg()}`],
+  ['instruction that starts with "<?"', svg("<?made up?>"), svg("")],
+  ["Correct or remove it", svg("<!-- a -- b -->"), svg("<!-- a b -->")],
+  ['remove the part that starts with "<!"', `<!DOCTYPE svg>${svg()}`, svg()],
+  ['write "<" as "&lt;"', svg("<title>1 < 2</title>"), svg("<title>1 &lt; 2</title>")],
+  ['write "]]>" as "]]&gt;"', svg("<title>a]]>b</title>"), svg("<title>a]]&gt;b</title>")],
+  ["which XML does not allow. Remove it", svg("<title>a\0b</title>"), svg("<title>ab</title>")],
+  ["write url(#id) without quotes", svg('<path fill="url(&quot;#g&quot;)"/>'), svg('<path fill="url(#g)"/>')],
+  ["Take it out", svg('<path aria-label="see https://logo.example" d="M0 0"/>'), svg('<path aria-label="see" d="M0 0"/>')],
+  ["holds a backslash. Remove it", svg('<path fill="u\\72l(#g)"/>'), svg('<path fill="u72l(#g)"/>')],
+  ["may not hold the element <script>. Remove it", svg("<script>made()</script>"), svg("")],
+  ['may not hold the attribute "onload". Remove it', svg(PATH, ' onload="made()"'), svg()],
+  ["Export the logo again as an SVG", "", svg()],
+  ["Export the logo again as a smaller SVG", svg("x".repeat(content.MAX_LOGO_BYTES)), svg()],
 ];
 
 /** Each is valid XML, so only the rule it names can refuse it. */
@@ -108,13 +142,13 @@ const HOSTILE = [
   ["a filter that loads a picture", svg('<feImage width="8"/>'), "a logo may not hold the element <feImage>"],
   ["a style attribute", svg('<path style="fill:red"/>'), 'a logo may not hold the attribute "style"'],
   ["an attribute of the author's own", svg('<path data-x="1"/>'), 'a logo may not hold the attribute "data-x"'],
-  ["another kind of address", svg('<path fill="foo://bar"/>'), 'the attribute "fill" names something outside of the logo'],
-  ["a mask from outside", svg('<path mask="url(https://logo.example/m.svg#m)"/>'), 'the attribute "mask" names something outside of the logo'],
-  ["an outside address", svg('<path fill="https://logo.example/a"/>'), 'the attribute "fill" names something outside of the logo'],
-  ["an outside file", svg('<path fill="url(other.svg#a)"/>'), 'the attribute "fill" names something outside of the logo'],
-  ["an outside file in written quotes", svg('<path fill="url(&quot;other.svg&quot;)"/>'), 'the attribute "fill" names something outside of the logo'],
-  ["a function that loads a picture", svg("<path fill=\"image-set('a')\"/>"), 'the attribute "fill" names something outside of the logo'],
-  ["a function of one browser", svg('<path fill="-webkit-canvas(made)"/>'), 'the attribute "fill" names something outside of the logo'],
+  ["another kind of address", svg('<path fill="foo://bar"/>'), 'the attribute "fill" holds an address or a function that a logo may not hold'],
+  ["a mask from outside", svg('<path mask="url(https://logo.example/m.svg#m)"/>'), 'the attribute "mask" holds an address or a function that a logo may not hold'],
+  ["an outside address", svg('<path fill="https://logo.example/a"/>'), 'the attribute "fill" holds an address or a function that a logo may not hold'],
+  ["an outside file", svg('<path fill="url(other.svg#a)"/>'), 'the attribute "fill" holds an address or a function that a logo may not hold'],
+  ["an outside file in written quotes", svg('<path fill="url(&quot;other.svg&quot;)"/>'), 'the attribute "fill" holds an address or a function that a logo may not hold'],
+  ["a function that loads a picture", svg("<path fill=\"image-set('a')\"/>"), 'the attribute "fill" holds an address or a function that a logo may not hold'],
+  ["a function of one browser", svg('<path fill="-webkit-canvas(made)"/>'), 'the attribute "fill" holds an address or a function that a logo may not hold'],
   ["a backslash", svg('<path fill="u\\72l(#g)"/>'), 'the attribute "fill" holds a backslash'],
 ];
 
@@ -143,6 +177,21 @@ describe("the strict pass", () => {
     expect(isSvg(text)).toBe(true);
     expect(shown(text)).toBe(false);
     expect(problem(text)).toContain(sentence);
+  });
+
+  it.each(CURED)("doing what the sentence says cures the file: %s", (sentence, broken, cured) => {
+    expect(problem(broken)).toContain(sentence);
+    expect(problem(cured)).toBeNull();
+    expect(isSvg(cured)).toBe(true);
+  });
+
+  it("each character that XML does not allow is named, with its line", () => {
+    const codes = [...Array(32).keys()].filter((code) => ![9, 10, 13].includes(code)).concat(0xfffe, 0xffff);
+    for (const code of codes) {
+      const name = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+      expect(problem(svg(`<title>a\n${String.fromCharCode(code)}b</title>`)), name).toBe(`Line 2: the file holds the character ${name}, which XML does not allow. Remove it.`);
+    }
+    for (const code of [9, 10, 13, 0x7f, 0x85, 0xfffd]) expect(problem(svg(`<title>a${String.fromCharCode(code)}b</title>`)), String(code)).toBeNull();
   });
 
   it.each([[null], [undefined], [7]])("refuses %s, which is no file", (value) => expect(content.sanitizeSvgToDataUri(value)).toBeNull());
@@ -194,6 +243,8 @@ describe("the bytes of a file, on every road that reads them", () => {
     ["a sign written too long", titled(0xc0, 0xa0)],
     ["half of a pair", titled(0xed, 0xa0, 0x80)],
     ["UTF-16", Buffer.from(`\uFEFF${svg()}`, "utf16le")],
+    ["UTF-16 without a mark", Buffer.from(svg(), "utf16le")],
+    ["UTF-16 in the other order, without a mark", Buffer.from(svg(), "utf16le").swap16()],
   ])("%s is not UTF-8: refused with that sentence", (_, bytes) => {
     const said = expect.stringContaining(NOT_UTF8);
     expect(roads(bytes)).toEqual({ list: said, folder: said, host: said });
@@ -204,6 +255,11 @@ describe("the bytes of a file, on every road that reads them", () => {
     ["the replacement sign that an author wrote", titled(...Buffer.from("\uFFFD"))],
     ["a byte order mark", Buffer.from(`\uFEFF${svg()}`)],
   ])("%s: shown", (_, bytes) => expect(roads(bytes)).toEqual({ list: null, folder: null, host: null }));
+
+  it("a character of UTF-8 that XML does not allow is no fault of the encoding", () => {
+    const said = expect.stringContaining("Line 1: the file holds the character U+0000, which XML does not allow. Remove it.");
+    expect(roads(titled(0))).toEqual({ list: said, folder: said, host: said });
+  });
 
   it("the bytes of the picture are the bytes of the file", () => {
     const bytes = titled(...Buffer.from("é星\uFFFD"));
