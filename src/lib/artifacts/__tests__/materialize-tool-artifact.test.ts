@@ -134,7 +134,7 @@ import {
 } from "../run-artifact-materializer";
 import { materializeToolArtifactList } from "../materialize-tool-artifact-list";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function artifactDef(mimes: string[] = ["text/markdown", "application/json"]) {
   return {
