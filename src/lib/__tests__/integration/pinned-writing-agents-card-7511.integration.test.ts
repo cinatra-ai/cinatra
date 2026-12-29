@@ -13,7 +13,7 @@
  *
  * A step that passes its values on may send only what the approved item shows. For such a step the item is the page
  * the flow's own check step makes: its templates and check programs are run as written, and every read and model
- * answers plain sample words. The same rule holds for every agent. An item that records another change is refused.
+ * answers plain sample words, and a read's `error` is empty. The same rule holds for every agent. An item that records another change is refused.
  *
  * Stand-ins in this file:
  * - expireRunStream skips Redis stream expiry after a terminal transition.
@@ -365,6 +365,8 @@ function made(flow: Flow, ref: string, output: string, words: string): unknown {
     if (/\{[{%]/.test(text)) throw new Error(`${ref} holds a template this test cannot fill`);
     return text;
   }
+  // A read that answered reports no error.
+  if (output === "error") return {};
   const start = Object.values(flow.$referenced_components).find(p => p.component_type === "StartNode");
   const declared = start?.inputs?.find(p => p.title === output)?.default;
   if (typeof declared === "string" && declared !== "") return declared;
