@@ -27,7 +27,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { retroAdditive, retroRemap } from "./retro-stylesheet-rules";
+import { retroAdditive, retroPack, retroRemap } from "./retro-stylesheet-rules";
 
 import {
   Sidebar,
@@ -251,7 +251,8 @@ describe('FIXED IN LEG 2: clause "collapses to 56px rail"', () => {
     // rendered width is read on the boot (primitive-wave-leg2.spec.ts).
     const { wrapper } = renderSidebar();
     expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("3rem");
-    expect(retroAdditive("sidebar-wrapper")).toBe("--sidebar-width-icon: 3.5rem !important;");
+    expect(retroAdditive("sidebar-wrapper")).toBe("--sidebar-width-icon: var(--app-sidebar-width-icon) !important;");
+    expect(retroPack()).toContain("--app-sidebar-width-icon: 3.5rem;");
   });
 
   it("drives the rail from a single token, so the follow-up is a one-line change", () => {

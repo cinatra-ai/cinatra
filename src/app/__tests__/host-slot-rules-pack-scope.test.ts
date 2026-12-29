@@ -70,6 +70,7 @@ const HEADER_BAND = [
   '[data-slot="dialog-overlay"]:where([data-state])',
   '[data-slot="alert-dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
+  '[data-slot="sheet-overlay"]:has(+ [data-mobile="true"])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
 ];
 
@@ -79,6 +80,14 @@ const HEADER_BAND = [
  * each pack.
  */
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
+
+/**
+ * The sidebar edge of the host: the state of the shell's sidebar sets the edge
+ * on the root, and the scrims start at it. That is geometry of the application,
+ * so it holds in each pack.
+ */
+const SIDEBAR_EDGE = (state: string) => `:root:has([data-slot="sidebar"][data-state="${state}"] + [data-slot="sidebar-inset"])`;
+const SCRIMS = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]';
 
 /**
  * The placement rules of the host: the sign-in form of the auth library
@@ -216,13 +225,20 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(faults).toEqual([]);
   });
 
+  // red-first-expect: Object.is equality
   it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
     for (const rule of HEADER_BAND) {
       const at = css.indexOf(`\n${rule} {`);
       expect(at, `${HOST} holds no rule for ${rule}`).toBeGreaterThan(-1);
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
-      expect(body, rule).toMatch(/^top: 4rem;( height: auto;)?$/);
+      expect(body, rule).toBe(
+        rule.includes("data-mobile")
+          ? "top: 4rem;"
+          : rule.includes("-overlay")
+            ? "top: calc(4rem + var(--banner-height, 0px));"
+            : "top: 4rem; height: auto;",
+      );
     }
   });
 
@@ -234,6 +250,36 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(body).toBe(
       "top: var(--banner-height, 0px) !important; height: calc(100svh - var(--banner-height, 0px)) !important;",
     );
+  });
+
+  // red-first-expect: holds no rule for
+  it("the sidebar edge rules of the host hold the edge and the left offset, and nothing more", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    for (const [rule, body] of [
+      [SIDEBAR_EDGE("expanded"), "--app-sidebar-edge: var(--app-sidebar-width);"],
+      [SIDEBAR_EDGE("collapsed"), "--app-sidebar-edge: var(--app-sidebar-width-icon);"],
+      [SCRIMS, "left: var(--app-sidebar-edge, 0px); transition: left 200ms linear;"],
+    ]) {
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule} { ${body} }`);
+    }
+  });
+
+  // red-first-expect: gives the widths no value on the root
+  it("the sidebar and the ground read the two widths from the root, and the edge exists beside a drawn sidebar only", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    const sidebar = read(`${UI}/sidebar.tsx`);
+    const stockWidth = (name: string) => sidebar.match(new RegExp(`const ${name} = "([^"]+)"`))?.[1];
+    expect(css, `${HOST} gives the widths no value on the root`).toContain(
+      `@layer base { :where(:root) { --app-sidebar-width: ${stockWidth("SIDEBAR_WIDTH")}; ` +
+        `--app-sidebar-width-icon: ${stockWidth("SIDEBAR_WIDTH_ICON")}; } }`,
+    );
+    expect(css, "an edge rule stands outside the width at which the sidebar is drawn").toContain(
+      `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); } ` +
+        `${SIDEBAR_EDGE("collapsed")} { --app-sidebar-edge: var(--app-sidebar-width-icon); } }`,
+    );
+    const provider = read("src/components/app-shell.tsx").match(/<SidebarProvider\b[\s\S]*?<AppSidebar\b/)?.[0];
+    expect(provider).toContain('"--sidebar-width": "var(--app-sidebar-width)"');
+    expect(provider).toContain('"--sidebar-width-icon": "var(--app-sidebar-width-icon)"');
   });
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {

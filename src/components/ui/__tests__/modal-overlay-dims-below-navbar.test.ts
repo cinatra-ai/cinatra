@@ -1,36 +1,47 @@
+// @vitest-environment jsdom
 /**
- * The dim overlay covers EVERYTHING below the 4rem navbar (cinatra#2735).
+ * The dim overlay covers the content part of the page: it starts below the
+ * 4rem navbar (cinatra#2735) and beside the left sidebar (cinatra#7866).
  *
  *   pnpm exec vitest run src/components/ui/__tests__/modal-overlay-dims-below-navbar.test.ts
  *
- * The ratified drawing settles both halves of the coverage question. Dialog:
- * "Overlay `top: 4rem` so it doesn't cover the navbar." Drawer: "the overlay
- * dims everything below the 4rem navbar like Dialog." So the navbar staying
- * bright is INTENDED (`top-16`), and everything under it — the left sidebar
- * included — must be dimmed.
+ * The header and the sidebar stay bright while a dialog is open. The stock
+ * overlay covers the window; the host stylesheet moves its top edge one navbar
+ * down and its left edge to the edge of the drawn sidebar.
  *
- * The geometry half (`inset-x-0 bottom-0 top-16`) was already true of all three
- * modal families. The STACKING half was not: the sidebar is a fixed `z-[70]`
- * element, and a scrim painted below that number leaves it bright however wide
- * the scrim is. `AlertDialogOverlay` sat at `z-50` and lost to it.
+ * Two arms, for each component in `MODALS`:
+ *   1. the overlay starts below the header and beside the sidebar;
+ *   2. the modal's own content out-stacks its overlay and the sidebar.
  *
- * Two arms, both read off the shared primitives themselves so no call site can
- * opt out:
- *   1. every dim overlay out-stacks the sidebar (the sidebar IS dimmed);
- *   2. every modal's own content out-stacks its own overlay — a raised scrim
- *      must never dim the dialog it belongs to.
- *
- * Source-text assertions are this directory's convention for the Radix
- * wrappers (the vitest env here has no CSS engine, so a computed z-index is not
- * expressible). The rendered coverage in both palettes is measured on the live
- * boot.
+ * Each component is rendered, and the classes are read off its own elements.
+ * The rules of the host stylesheet are read from its text, because this test
+ * environment does not apply them. A component that draws a ground over the
+ * window by itself is not covered here, and the drawn edges are not measured:
+ * that needs a browser.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { createElement as h, type ReactElement } from "react";
 
-import { describe, expect, it } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 
-const UI = path.join(process.cwd(), "src", "components", "ui");
+import { AlertDialog, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import {
+  AlertDialog as SdkAlertDialog,
+  AlertDialogContent as SdkAlertDialogContent,
+  AlertDialogTitle as SdkAlertDialogTitle,
+} from "../../../../packages/sdk-ui/src/ui/alert-dialog";
+import {
+  Dialog as SdkDialog,
+  DialogContent as SdkDialogContent,
+  DialogTitle as SdkDialogTitle,
+} from "../../../../packages/sdk-ui/src/ui/dialog";
+
+afterEach(cleanup);
+
 const read = (rel: string) => readFileSync(path.join(process.cwd(), rel), "utf8");
 
 /** The numeric z-index of the first `z-[N]` / `z-N` class in a snippet. */
@@ -42,21 +53,17 @@ function zIndexOf(snippet: string, label: string): number {
   return Number(bare[1]);
 }
 
-/** The class string carrying a z-index on the element with `data-slot="<slot>"`. */
-function slotClasses(source: string, slot: string): string {
-  const at = [`data-slot="${slot}"`, `data-slot='${slot}'`]
-    .map((needle) => source.indexOf(needle))
-    .find((i) => i >= 0);
-  if (at === undefined) throw new Error(`no element carries data-slot ${slot}`);
-  const quoted = source.slice(at).match(/["'`]([^"'`]*\bz-[^"'`]*)["'`]/);
-  if (!quoted) throw new Error(`no class string with a z-index follows ${slot}`);
-  return quoted[1];
+/** The classes of the drawn element with `data-slot="<slot>"`. */
+function slotClasses(open: ReactElement, slot: string): string {
+  render(open);
+  const drawn = document.querySelectorAll(`[data-slot="${slot}"]`);
+  expect(drawn, slot).toHaveLength(1);
+  return drawn[0].className;
 }
 
-/** The `z-[70]` the fixed sidebar paints at — the number every scrim must beat. */
-const SIDEBAR_Z = zIndexOf(
-  read("src/components/ui/sidebar.tsx").match(/"fixed inset-y-0 [^"]*"/)?.[0] ?? "",
-  "the fixed sidebar",
+/** The layer of the fixed sidebar in the host stylesheet: every dialog lies above it. */
+const SIDEBAR_Z = Number(
+  read("src/app/globals.css").match(/\n\[data-slot="sidebar-container"\] \{\s*z-index: (\d+);\s*\}/)?.[1],
 );
 
 /**
@@ -74,36 +81,62 @@ const POPOVER_Z = (() => {
   return Number(layer[1]);
 })();
 
-/** The three modal families that paint a dim scrim below the navbar. */
 /**
  * The classes of a stock slot as the host stylesheet changes them: the layer
- * rule replaces the stock layer, and the header band rule starts the slot
- * one navbar down. Both rules are outside the cascade layers, so they win
- * against the stock utilities.
+ * rule replaces the stock layer, the header band rule starts the slot one
+ * navbar down, and the sidebar edge rule starts it beside the sidebar. The
+ * rules are outside the cascade layers, so they win against the stock
+ * utilities.
  */
 function withHostRules(classes: string, slot: string): string {
   const css = read("src/app/globals.css");
   const layer = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\] \\{\\s*z-index: (\\d+);\\s*\\}`));
-  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: 4rem;`));
+  const band = css.match(new RegExp(`\\n\\[data-slot="${slot}"\\]:where\\([^{]*\\) \\{\\s*top: calc\\(4rem \\+ var\\(--banner-height, 0px\\)\\);`));
   let out = classes;
-  if (layer) out = out.replace(/(^|\s)z-50(?=\s|$)/, `$1z-[${layer[1]}]`);
+  if (layer) out = out.replace(/(^|\s)z-\S+/, `$1z-[${layer[1]}]`);
   if (band) out = out.replace(/(^|\s)inset-0(?=\s|$)/, "$1inset-x-0 bottom-0 top-16");
+  const beside = [...css.matchAll(/\n((?:\[data-slot="[a-z-]+"\],?\s)+)\{\s*left: var\(--app-sidebar-edge, 0px\);[^}]*\}/g)]
+    .some((rule) => rule[1].includes(`[data-slot="${slot}"]`));
+  if (beside) out = out.replace(/(^|\s)inset-x-0(?=\s|$)/, "$1right-0 beside-the-sidebar");
   return out;
 }
 
+/**
+ * The shared dialogs and side panels, open. The dialog frame of the SDK
+ * (`AppDialog`) draws its ground in the same slot; its own test covers it:
+ * packages/sdk-ui/src/__tests__/app-dialog-backdrop.test.tsx.
+ */
 const MODALS = [
-  // The dialog is the stock shadcn file too (`host: true`).
-  { name: "Dialog", file: "dialog.tsx", overlay: "dialog-overlay", content: "dialog-content", host: true },
+  {
+    name: "Dialog",
+    open: h(Dialog, { open: true }, h(DialogContent, { "aria-describedby": undefined }, h(DialogTitle, null, "Title"))),
+    overlay: "dialog-overlay",
+    content: "dialog-content",
+  },
   {
     name: "AlertDialog",
-    file: "alert-dialog.tsx",
+    open: h(AlertDialog, { open: true }, h(AlertDialogContent, { "aria-describedby": undefined }, h(AlertDialogTitle, null, "Title"))),
     overlay: "alert-dialog-overlay",
     content: "alert-dialog-content",
-    host: true,
   },
-  // The sheet is the stock shadcn file (cinatra#5902): the host stylesheet
-  // holds its layers and its start below the app header (`host: true`).
-  { name: "Sheet", file: "sheet.tsx", overlay: "sheet-overlay", content: "sheet-content", host: true },
+  {
+    name: "Sheet",
+    open: h(Sheet, { open: true }, h(SheetContent, { "aria-describedby": undefined }, h(SheetTitle, null, "Title"))),
+    overlay: "sheet-overlay",
+    content: "sheet-content",
+  },
+  {
+    name: "Dialog of the SDK",
+    open: h(SdkDialog, { open: true }, h(SdkDialogContent, { "aria-describedby": undefined }, h(SdkDialogTitle, null, "Title"))),
+    overlay: "dialog-overlay",
+    content: "dialog-content",
+  },
+  {
+    name: "AlertDialog of the SDK",
+    open: h(SdkAlertDialog, { open: true }, h(SdkAlertDialogContent, { "aria-describedby": undefined }, h(SdkAlertDialogTitle, null, "Title"))),
+    overlay: "alert-dialog-overlay",
+    content: "alert-dialog-content",
+  },
 ] as const;
 
 describe("the sidebar's own stacking level is the number to beat", () => {
@@ -113,39 +146,34 @@ describe("the sidebar's own stacking level is the number to beat", () => {
 });
 
 describe.each(MODALS)(
-  'clause: "the overlay dims everything below the 4rem navbar" — $name',
-  (modal) => {
-    const { file, overlay, content } = modal;
-    const source = readFileSync(path.join(UI, file), "utf8");
-    const fromHost = "host" in modal && modal.host;
-    const overlayClasses = fromHost ? withHostRules(slotClasses(source, overlay), overlay) : slotClasses(source, overlay);
-    const contentClasses = fromHost ? withHostRules(slotClasses(source, content), content) : slotClasses(source, content);
+  "the overlay dims the content part only — $name",
+  ({ open, overlay, content }) => {
+    const classesOf = (slot: string) => {
+      cleanup();
+      return withHostRules(slotClasses(open, slot), slot);
+    };
 
-    it("leaves the navbar bright: the scrim starts one navbar down", () => {
-      expect(overlayClasses).toContain("top-16");
-      expect(overlayClasses).toContain("inset-x-0");
-      expect(overlayClasses).toContain("bottom-0");
-    });
-
-    it("out-stacks the sidebar, so the sidebar is dimmed too", () => {
-      expect(
-        zIndexOf(overlayClasses, overlay),
-        `${overlay} paints below the sidebar's z-${SIDEBAR_Z}, which leaves the sidebar bright`,
-      ).toBeGreaterThan(SIDEBAR_Z);
+    // red-first-expect: to deeply equal
+    it("leaves the navbar and the sidebar bright: the scrim starts below one and beside the other", () => {
+      expect(classesOf(overlay).split(/\s+/)).toEqual(
+        expect.arrayContaining(["top-16", "bottom-0", "right-0", "beside-the-sidebar"]),
+      );
+      // A dialog wider than the content part lies over the sidebar.
+      expect(zIndexOf(classesOf(content), content)).toBeGreaterThan(SIDEBAR_Z);
     });
 
     it("keeps its own content above its own scrim", () => {
-      expect(zIndexOf(contentClasses, content)).toBeGreaterThan(
-        zIndexOf(overlayClasses, overlay),
+      expect(zIndexOf(classesOf(content), content)).toBeGreaterThan(
+        zIndexOf(classesOf(overlay), overlay),
       );
     });
 
     it("stays BELOW the portalled popover band, so a select inside it still opens", () => {
-      // The band is bounded on BOTH sides: a scrim raised far enough to dim the
-      // sidebar could just as easily bury the popover / dropdown / select
+      // The band is bounded on BOTH sides: a scrim raised above the app chrome
+      // could just as easily bury the popover / dropdown / select
       // content a dialog's own form portals out to.
       expect(
-        zIndexOf(contentClasses, content),
+        zIndexOf(classesOf(content), content),
         `${content} must not out-stack the portalled popover band (z-${POPOVER_Z})`,
       ).toBeLessThan(POPOVER_Z);
     });

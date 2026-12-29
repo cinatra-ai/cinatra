@@ -664,12 +664,13 @@ textarea:focus::placeholder {
   white-space: pre;
 }
 
-/* All dialog overlays (including better-auth-ui) start below the sticky navbar */
+/* All dialog overlays (including better-auth-ui) start below the sticky navbar,
+   which stands below the impersonation banner when that is active */
 [data-slot="dialog-overlay"]:where([data-state]) {
-  top: 4rem;
+  top: calc(4rem + var(--banner-height, 0px));
 }
 [data-slot="alert-dialog-overlay"]:where([data-state]) {
-  top: 4rem;
+  top: calc(4rem + var(--banner-height, 0px));
 }
 
 /* When the impersonation banner is active, push the fixed sidebar container
@@ -910,9 +911,42 @@ textarea:focus::placeholder {
    rule of this section holds the top offset, and for a panel its height, and
    nothing more (host-slot-rules-pack-scope.test.ts). */
 [data-slot="sheet-overlay"]:where([data-state]) {
+  top: calc(4rem + var(--banner-height, 0px));
+}
+/* The ground of the phone's sidebar panel keeps its place below the banner. */
+[data-slot="sheet-overlay"]:has(+ [data-mobile="true"]) {
   top: 4rem;
 }
 [data-slot="sheet-content"]:where([data-side="left"], [data-side="right"]) {
   top: 4rem;
   height: auto;
+}
+
+/* Sidebar edge of the host. The dim ground of a dialog, an alert dialog and a
+   side panel starts beside the sidebar of the app shell, in each pack, and
+   moves with it when it opens or folds. The ground stands outside the wrapper
+   of the sidebar, so the two widths of the shell are values of the root: the
+   app shell gives them to its sidebar (`--sidebar-width`,
+   `--sidebar-width-icon`), and the ground reads the same values. Where no
+   sidebar is drawn (a phone, a page without one) the ground has the full
+   width. */
+@layer base {
+  :where(:root) {
+    --app-sidebar-width: 16rem;
+    --app-sidebar-width-icon: 3rem;
+  }
+}
+@media (width >= 48rem) {
+  :root:has([data-slot="sidebar"][data-state="expanded"] + [data-slot="sidebar-inset"]) {
+    --app-sidebar-edge: var(--app-sidebar-width);
+  }
+  :root:has([data-slot="sidebar"][data-state="collapsed"] + [data-slot="sidebar-inset"]) {
+    --app-sidebar-edge: var(--app-sidebar-width-icon);
+  }
+}
+[data-slot="dialog-overlay"],
+[data-slot="alert-dialog-overlay"],
+[data-slot="sheet-overlay"] {
+  left: var(--app-sidebar-edge, 0px);
+  transition: left 200ms linear;
 }

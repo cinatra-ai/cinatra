@@ -109,6 +109,13 @@ export function retroState(slot: string, state: string): string {
   throw new AssertionError({ message: `retro.css holds no STATE rule for ${state} on ${slot}` });
 }
 
+/** The declarations of the PACK rule: the values that the retro root sets. */
+export function retroPack(): string {
+  return RULES.filter((rule) => rule.selector === '[data-theme="retro"]')
+    .map((rule) => rule.declarations)
+    .join(" ");
+}
+
 /** The declarations of every ADDITIVE rule for one slot (`pseudo` as "::selection", or ""). */
 export function retroAdditive(slot: string, pseudo = ""): string {
   return retroAdditiveOn(`[data-slot="${slot}"]${pseudo}`);
