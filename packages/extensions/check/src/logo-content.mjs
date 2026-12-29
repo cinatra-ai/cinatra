@@ -26,10 +26,19 @@ const ALLOWED_SVG_ATTRS = new Set([
 ]);
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
-// A browser does not draw a file with a namespace that is no valid address, although it is valid XML.
-// So an address is a scheme, a host with a port when "//" stands first, a path, a "?" part and a "#" part.
-const ADDRESS_SIGNS = "[\\w.~!$'()*+,;=:@/-]|%[0-9a-f]{2}|&(?:amp|apos);";
-const ADDRESS = new RegExp(`^[a-z][a-z0-9+.-]*:(?://[\\w.-]+(?::\\d{1,9})?(?=[/?#]|$)|(?!//))(?:${ADDRESS_SIGNS})*(?:\\?(?:${ADDRESS_SIGNS}|\\?)*)?(?:#(?:${ADDRESS_SIGNS}|\\?)*)?$`, "i");
+// The addresses that a second namespace may have, letter for letter: those that drawing programs write.
+const OTHER_NAMESPACES = new Set([
+  SVG_NAMESPACE, "http://www.w3.org/1999/xlink", "http://www.w3.org/1999/02/22-rdf-syntax-ns#", "http://purl.org/dc/elements/1.1/",
+  "http://creativecommons.org/ns#", "http://web.resource.org/cc/", "http://www.inkscape.org/namespaces/inkscape",
+  "http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd", "http://inkscape.sourceforge.net/DTD/sodipodi-0.dtd", "http://www.serif.com/",
+  "http://www.bohemiancoding.com/sketch/ns", "https://boxy-svg.com", "http://www.figma.com/figma/ns", "http://ns.adobe.com/AdobeIllustrator/10.0/",
+  "http://ns.adobe.com/AdobeSVGViewerExtensions/3.0/", "http://ns.adobe.com/Extensibility/1.0/", "http://ns.adobe.com/Graphs/1.0/",
+]);
+// Words and names for a reader or an editor. They load nothing, so they may hold any text.
+const FREE_ATTRS = new Set(["aria-label", "id", "class"]);
+// Every other value is made of these signs, of references inside the logo and of the functions for a color or a place.
+const VALUE =
+  /^(?:[\w \t\r\n.,;%#+-]|(?<![\w-])(?:url\([ \t\r\n]*(?:#[\p{L}\p{N}_.:-]+|'#[\p{L}\p{N}_.:-]+'|"#[\p{L}\p{N}_.:-]+")[ \t\r\n]*\)|(?:rgba?|hsla?|matrix|translate|scale|rotate|skewX|skewY)\([\w \t\r\n.,%/+-]*\)))*$/u;
 const NO_NAMESPACE = `an xmlns is missing or is not "${SVG_NAMESPACE}"`;
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 const XML_LINE =
@@ -43,24 +52,18 @@ const TAG_CLOSE = /[ \t\r\n]*(\/?)>/y;
 
 const NOT_A_REFERENCE = /&(?!(?:amp|lt|gt|quot|apos);)/;
 const REFERENCE = 'an "&" starts none of &amp;, &lt;, &gt;, &quot; and &apos;';
-const referenceProblem = (text) => (NOT_A_REFERENCE.test(text) ? REFERENCE : null);
 
 /** What is wrong with an attribute, or null. */
 function attributeProblem(name, value) {
+  if (NOT_A_REFERENCE.test(value)) return REFERENCE;
   if (name === "xmlns") return value === SVG_NAMESPACE ? null : NO_NAMESPACE;
   if (name.startsWith("xmlns:")) {
     // A second namespace declares a name for its author only: no element and no attribute may use it.
-    // XML ties `xml` to its own address, and nothing else may name that address or `xmlns`.
-    const hasOwnAddress = (name === "xmlns:xml") === (value === XML_NAMESPACE) && name !== "xmlns:xmlns" && value !== "http://www.w3.org/2000/xmlns/";
-    return hasOwnAddress && ADDRESS.test(value) && /^xmlns:[A-Za-z_][\w.-]*$/.test(name) ? null : `"${name}" may not stand in a logo with this value`;
+    const isKnown = name === "xmlns:xml" ? value === XML_NAMESPACE : name !== "xmlns:xmlns" && /^xmlns:[A-Za-z_][\w.-]*$/.test(name) && OTHER_NAMESPACES.has(value);
+    return isKnown ? null : `"${name}" may not stand in a logo with this value`;
   }
   if (name !== "xml:space" && !ALLOWED_SVG_ATTRS.has(name)) return `a logo may not hold the attribute "${name}"`;
-  if (["aria-label", "id", "class"].includes(name)) return referenceProblem(value); // words and names, which load nothing
-  // A CSS escape such as `u\72l(` would hide a function from the other tests.
-  if (value.includes("\\") || /:\/\/|(?:image-set|cross-fade|\bimage|\belement|\bpaint|\bsrc)\s*\(|-webkit-|url\((?!\s*['"]?\s*#)/i.test(value)) {
-    return `the attribute "${name}" holds an address, a function or a sign that a logo may not hold`;
-  }
-  return referenceProblem(value);
+  return FREE_ATTRS.has(name) || VALUE.test(value) ? null : `the attribute "${name}" holds a value that a logo may not hold`;
 }
 
 /** The text of a logo, given as text or as the bytes of its file, or null when it is no text that XML allows. */
