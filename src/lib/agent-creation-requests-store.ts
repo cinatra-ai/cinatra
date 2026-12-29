@@ -504,3 +504,21 @@ export function countPendingAgentCreationRequests(orgId: string): number {
   const rows = (res?.rows ?? []) as { count: number }[];
   return rows[0]?.count ?? 0;
 }
+
+/** cinatra#6427 — the open proposals of an organization, counted per author:
+ *  the current use of the open-proposal limits, for the administrator's screen. */
+export function countOpenAgentCreationRequestsByAuthor(orgId: string): Array<{ authorId: string; open: number }> {
+  ensurePostgresSchema();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `SELECT author_id, COUNT(*)::int AS open FROM "${q()}"."agent_creation_request"
+WHERE org_id = $1 AND status = 'proposed'
+GROUP BY author_id`,
+        values: [orgId],
+      },
+    ],
+  });
+  return ((res?.rows ?? []) as { author_id: string; open: number }[]).map((r) => ({ authorId: r.author_id, open: r.open }));
+}

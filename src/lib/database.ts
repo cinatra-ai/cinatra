@@ -864,6 +864,11 @@ export function writeConnectorConfigToDatabase(connectorId: string, value: unkno
   getConnectorConfigCache().set(cacheKey, { value: clonePersistedValue(toPersist), expiresAt: Date.now() + CONNECTOR_CONFIG_CACHE_TTL_MS });
 }
 
+/** Forget this process's cached value of a setting (cinatra#6427). */
+export function forgetCachedConnectorConfig(connectorId: string) {
+  getConnectorConfigCache().delete(`connector_config:${connectorId}`);
+}
+
 // Physically delete a single connector-config key (true row removal, NOT a
 // write of JSON "null"). Evicts the cache entry so a stale TTL'd value can't be
 // re-served after deletion.
