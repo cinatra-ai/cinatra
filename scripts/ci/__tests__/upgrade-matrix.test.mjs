@@ -83,7 +83,10 @@ const resolved = (value) => {
   return next === text ? text : resolved(next);
 };
 
-const servicesOf = (text) => Object.values(parse(text)?.services ?? {});
+// A compose file as `scripts/dev-services.mjs` reads one: what a service takes
+// from a shared part (`<<: *shared`) is its own.
+const composeFile = (text) => parse(text, { merge: true }) ?? {};
+const servicesOf = (text) => Object.values(composeFile(text).services ?? {});
 
 // The profiles a compose file puts its services under. `parseCompose` keeps no
 // profiles, so they are read from the file itself.
@@ -108,12 +111,27 @@ const shellCommands = (text) =>
       elsewhere ? match : (words.match(/\$\([^)]*\)/g) ?? []).join(" "),
     );
 
+// What a script writes, as it arrives: `printf` puts its words into the places of
+// its text (`%s`), and a written line break or tab is one.
+const WORD = /"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s"'\\;&|<>()]+/g;
+const PRINTF = new RegExp(`\\bprintf[ \\t]+(?:--[ \\t]+)?(${WORD.source})((?:[ \\t]+(?:${WORD.source}))*)`, "g");
+const written = (commands) =>
+  commands
+    .replace(PRINTF, (_match, format, rest) => {
+      const words = (rest.match(WORD) ?? []).map((word) => word.replace(/^(["'])([\s\S]*)\1$/, "$2"));
+      return [format.replace(/%[sbq]/g, () => words.shift() ?? ""), ...words].join(" ");
+    })
+    .replace(/\\[nrt]/g, "\n");
+
+// The names in a list of profiles, with the default of a variable among them.
+const listed = (value) => value.replace(/\$\{\w+:?[-+=]/g, ",").split(/[^\w.-]+/).filter(Boolean);
+
 // The profiles a shell script starts and the apps it waits for, by whole name.
 const startedAndAwaited = (text) => {
-  const commands = shellCommands(text);
+  const commands = written(shellCommands(text));
   return [
-    ...[...commands.matchAll(/--profile[=\s]+["']?([\w.-]+)/g)].map((m) => m[1]),
-    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,:+${}-]+)/g)].flatMap((m) => m[1].split(/:-|[^\w.-]+/)),
+    ...[...commands.matchAll(/--profile[=\s]+([\w.:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
+    ...[...commands.matchAll(/\bCOMPOSE_PROFILES\+?=([\w.,:+=${}"'-]+)/g)].flatMap((m) => listed(m[1])),
     ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
   ];
 };
@@ -121,7 +139,7 @@ const startedAndAwaited = (text) => {
 // The names and the images of a compose file, however they are written: the
 // keys of the services and the volumes, and the names that they give themselves.
 const composeNames = (text) => {
-  const { services, volumes } = parse(text);
+  const { services, volumes } = composeFile(text);
   const given = [...servicesOf(text).map((service) => service?.container_name), ...Object.values(volumes ?? {}).map((volume) => volume?.name)];
   return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {}), ...given.filter(Boolean).map(resolved)];
 };
@@ -155,6 +173,24 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
     expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
     expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "twentycrm/twenty:v3"]);
+  });
+
+  // `scripts/dev-services.mjs` reads the compose file of a connector in the same way.
+  it.each([
+    ["one shared part", "x-a: &a\n  profiles: [twenty]\n  image: twentycrm/twenty:v3\n  container_name: twenty-1\nservices:\n  app:\n    <<: *a\n"],
+    ["a list of shared parts", "x-a: &a { profiles: [twenty], container_name: twenty-1 }\nx-b: &b { image: twentycrm/twenty:v3 }\nservices:\n  app:\n    <<: [*a, *b]\n"],
+    ["a shared part of a shared part", "x-a: &a { profiles: [twenty], image: twentycrm/twenty:v3 }\nx-b: &b\n  <<: *a\n  container_name: twenty-1\nservices:\n  app:\n    <<: *b\n"],
+    ["a shared list of services", "x-a: &a\n  app: { profiles: [twenty], image: twentycrm/twenty:v3, container_name: twenty-1 }\nservices:\n  <<: *a\n"],
+  ])("what a service takes from a shared part is read as its own: %s", (_form, text) => {
+    expect(composeProfiles(text)).toEqual(["twenty"]);
+    expect(composeImages(text)).toEqual(["twentycrm/twenty:v3"]);
+    expect(composeNames(text)).toEqual(["app", "twenty-1"]);
+  });
+
+  it("a value of the service itself goes before the shared one", () => {
+    const text = "x-a: &a { profiles: [twenty], image: twentycrm/twenty:v3 }\nservices:\n  app:\n    <<: *a\n    profiles: [x]\n    image: neo4j:5\n";
+    expect(composeProfiles(text)).toEqual(["x"]);
+    expect(composeImages(text)).toEqual(["neo4j:5"]);
   });
 
   // The ways in which the compose files of this repository write a variable, and `${X-a}`.
@@ -211,6 +247,15 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     ["in a line written to a file", "printf 'COMPOSE_PROFILES=twenty\\n' >> .env\n"],
     ["in a line given to another command", "echo 'COMPOSE_PROFILES=twenty' | tee -a .env\n"],
     ["in a block written to a file", "cat > .env <<'EOF'\nCOMPOSE_PROFILES=twenty\nEOF\n"],
+    ["behind a written line break", "printf '\\nCOMPOSE_PROFILES=twenty\\n' >> .env\n"],
+    ["behind a comment in the same text", "printf '\\n# The demo apps.\\nCOMPOSE_PROFILES=%s\\n' \"twenty\" >> .env\n"],
+    ["behind a written tab", "printf '\\tCOMPOSE_PROFILES=%s\\n' twenty >> .env\n"],
+    ["as the second value of a text", "printf 'A=%s\\nCOMPOSE_PROFILES=%s\\n' \"$A\" 'twenty' >> .env\n"],
+    ["as a whole line that a text takes in", "printf '%s\\n' 'COMPOSE_PROFILES=twenty' >> .env\n"],
+    ["in a line that replaces another", 'sed -i "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=twenty|" .env\n'],
+    ["behind a quoted list", 'COMPOSE_PROFILES="$COMPOSE_PROFILES",twenty docker compose up\n'],
+    ["as the default of a profile", 'docker compose --profile "${DEMO:-twenty}" up -d\n'],
+    ["as the default of an unset profile", 'docker compose --profile "${DEMO-twenty}" up -d\n'],
   ])("a start next to a message is still read: %s", (_form, line) => {
     expect(startedAndAwaited(line).filter((name) => /^[a-z]+$/.test(name))).toEqual(["twenty"]);
   });
