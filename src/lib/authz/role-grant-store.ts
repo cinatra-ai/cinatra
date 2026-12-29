@@ -100,9 +100,11 @@ export async function revokeRole(input: {
 export async function readRoleGrantsForUser(
   userId: string,
   orgId: string,
+  /** The transaction to read on. */
+  tx?: Pick<ReturnType<typeof db>, "select">,
 ): Promise<RoleGrantRow[]> {
   const now = new Date();
-  return await db()
+  return await (tx ?? db())
     .select()
     .from(roleGrant)
     .where(

@@ -461,6 +461,14 @@ export function recordedGrowth(base: RecordedDoc, head: RecordedDoc): string[] {
   return grown.sort();
 }
 
+function missingWidgetTools(allowed: readonly string[], served: ReadonlySet<string>): string[] {
+  return allowed.filter((name) => !served.has(name));
+}
+
+it("reports the allowed name missing from MCP registration", () => {
+  expect(missingWidgetTools(["available", "missing"], new Set(["available"]))).toEqual(["missing"]);
+});
+
 describe("tool-name border: the comparison (made-up packages)", () => {
   it("counts a name only when an extension registers it and core does not", () => {
     const owners = extensionToolOwners(
@@ -1149,6 +1157,19 @@ function coreFiles(): { file: string; text: string }[] {
 }
 
 describe.skipIf(!HAS_EXTENSIONS && !REQUIRE_EXTENSIONS)("tool-name border: the repository", () => {
+  it("serves every delegated widget tool on the MCP server", async () => {
+    await registeredTools();
+    const { registerAllCapabilities } = await import("@/lib/mcp-server");
+    const { delegatedWidgetAllowedToolNames } = await import("@cinatra-ai/mcp-server/delegated-widget-tool-policy");
+    const { listAssistantWidgetBindings } = await import("@/lib/assistant-widget-handles");
+    // The in-process handler map can contain names the widget cannot reach.
+    const { served } = await servedOnMcpRoad(registerAllCapabilities as never);
+    const missing = listAssistantWidgetBindings().flatMap(({ handle }) =>
+      missingWidgetTools(delegatedWidgetAllowedToolNames(handle), served).map((name) => `${handle}: ${name}`),
+    );
+    expect(missing, `Unregistered widget tools: ${missing.join(", ")}`).toEqual([]);
+  }, 300_000);
+
   it("core names no extension tool outside the recorded list, and the list holds no gone entry", async () => {
     expect(HAS_EXTENSIONS, "CINATRA_REQUIRE_EXTENSIONS=1 but extensions/<scope>/<name>/package.json is absent: the sync did not run").toBe(true);
     requireReader();

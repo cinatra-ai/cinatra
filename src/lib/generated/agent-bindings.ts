@@ -42,11 +42,11 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
 // state in reduced universes).
 export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {
   "agent-author": "@cinatra-ai/author-agent",
-  "agent-lint-policy": "@cinatra-ai/lint-policy-agent",
   "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact",
   "artifact-blog-image": "@cinatra-ai/blog-image-artifact",
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact",
   "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact",
+  "new-agent-rule-check": "@cinatra-ai/lint-policy-agent",
 };
 
 // The object type each role's claimant OWNS (cinatra#4849): role name ->

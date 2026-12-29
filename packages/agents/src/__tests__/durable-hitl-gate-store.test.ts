@@ -81,7 +81,7 @@ describe("writeDurableHitlGateArtifact", () => {
       "run-2748",
       "wayflow-task-a",
       ARTIFACT.xRenderer,
-      JSON.stringify(ARTIFACT.inputSchema),
+      JSON.stringify({ ...ARTIFACT.inputSchema, "x-declared-field-order": ["brief"] }),
       JSON.stringify(ARTIFACT.values),
       "brief",
       now,
@@ -168,7 +168,7 @@ describe("the internal Continue snapshot binds the exact task materialization",(
   it("returns server renderer/schema and exact materialization time",async()=>{
     const {query}=queryDouble([{run_id:ARTIFACT.runId,review_task_id:ARTIFACT.reviewTaskId,x_renderer:ARTIFACT.xRenderer,
       input_schema:ARTIFACT.inputSchema,gate_values:ARTIFACT.values,field_name:null,materialized_at:new Date("2026-10-08T00:00:00Z")}]);
-    expect(await readDurableHitlGateForContinue(ARTIFACT.runId,ARTIFACT.reviewTaskId,{query})).toEqual({...ARTIFACT,materializedAt:"2026-10-08T00:00:00.000Z"});
+    expect(await readDurableHitlGateForContinue(ARTIFACT.runId,ARTIFACT.reviewTaskId,{query})).toEqual({...ARTIFACT,storedInputSchema:ARTIFACT.inputSchema,materializedAt:"2026-10-08T00:00:00.000Z"});
   });
   it("rejects a returned row for another task/run",async()=>{
     const {query}=queryDouble([{run_id:"foreign",review_task_id:ARTIFACT.reviewTaskId}]);

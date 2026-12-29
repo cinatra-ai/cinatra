@@ -7,6 +7,10 @@ export const FILE_LIST_LIMITS = Object.freeze({
   totalBytes: 128 * 1024 * 1024,
 });
 
+// The parts of one path, for the reader that remembers each parent of a path
+// (read-tarball.mjs): far more than a package needs.
+export const PATH_PARTS_LIMIT = 64;
+
 export function isPlainPath(path) {
   return typeof path === "string" &&
     !/^[A-Za-z]:/.test(path) &&
