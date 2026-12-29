@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { comparePluginVersions } from "../src/version-compare";
+import {
+  comparePluginVersions,
+  intersectVersionRanges,
+  maxSatisfyingVersion,
+  satisfiesVersionRange,
+} from "../src/version-compare";
 
 describe("comparePluginVersions", () => {
   it("returns 'not-installed' when installed is null/undefined", () => {
@@ -48,5 +53,25 @@ describe("comparePluginVersions", () => {
       expect(comparePluginVersions("1.3.0-beta.9", "1.3.0-beta.10")).toBe("update-available");
       expect(comparePluginVersions("1.3.0-beta.1", "1.3.0-beta.1")).toBe("current");
     });
+  });
+});
+
+describe("intersectVersionRanges", () => {
+  it.each([
+    [["^1.0.0"], "1.9.0", "2.0.0"],
+    [[">=1.0.0", "^2.0.0"], "2.5.0", "3.0.0"],
+    [["*", "1.2.3"], "1.2.3", "1.2.4"],
+    [["^1.0.0 || ^3.0.0", ">=1.5.0 <3.1.0"], "3.0.5", "1.4.0"],
+    [["1.0.0 - 2.0.0", "^2.0.0"], "2.0.0", "2.0.1"],
+  ])("%j takes %s and not %s", (ranges, inside, outside) => {
+    const both = intersectVersionRanges(ranges)!;
+    expect(satisfiesVersionRange(inside, both)).toBe(true);
+    expect(satisfiesVersionRange(outside, both)).toBe(false);
+  });
+
+  it("is empty for ranges without a common version, and null for something that is no range", () => {
+    expect(maxSatisfyingVersion(["1.0.0", "2.0.0"], intersectVersionRanges(["^1.0.0", "^2.0.0"])!)).toBeNull();
+    expect(intersectVersionRanges(["*", "*"])).toBe("*");
+    expect(intersectVersionRanges(["^1.0.0", "latest"])).toBeNull();
   });
 });

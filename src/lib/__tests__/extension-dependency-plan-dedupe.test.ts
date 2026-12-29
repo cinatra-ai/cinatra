@@ -23,6 +23,7 @@ import {
 import type { ExtensionDependency, InstalledExtension } from "@cinatra-ai/extensions/canonical-types";
 import { parseManifestDependencyEdges } from "@cinatra-ai/extensions/manifest-dependencies";
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
+import { maxSatisfyingVersion } from "@cinatra-ai/registries/src/version-compare";
 
 function edge(packageName: string, over: Partial<ExtensionDependency> = {}): ExtensionDependency {
   return {
@@ -679,25 +680,32 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
 
   describe("several extensions of one plan need it", () => {
     const [B, C] = ["@cinatra-ai/b", "@cinatra-ai/c"];
-    const needs = (packageName: string, range: string) => edge(packageName, { versionConstraint: { kind: "semver-range", range } });
-    /** D is in the registry at 1.2.0. Every version of B and C needs D as given. */
+    /** "=1.5.0" stands for an exact version. */
+    const needs = (packageName: string, range: string) => edge(packageName, {
+      versionConstraint: range.startsWith("=") ? { kind: "exact", version: range.slice(1) } : { kind: "semver-range", range },
+    });
+    /** The registry answers for D by the range it is asked. Every version of B and C needs D as given. */
     const planAll = async (
       dependencies: ExtensionDependency[],
-      { owner = WORKSPACE as RowOwnership, kind = "connector" as "connector" | "agent", b = "^1.1.0", c = "^1.2.0", shared = null as string | null } = {},
+      { owner = WORKSPACE as RowOwnership, kind = "connector" as "connector" | "agent", b = "^1.1.0", c = "^1.2.0", shared = null as string | null, versions = ["1.0.0", "1.2.0"], unlisted = null as string | null } = {},
     ) => {
       const manifests: Record<string, { version: string; dependencies: ExtensionDependency[] }> = {
         [ROOT]: { version: "1.0.0", dependencies },
         [B]: { version: "1.0.0", dependencies: [needs(D, b)] },
         [C]: { version: "1.0.0", dependencies: [needs(D, c)] },
-        [D]: { version: "1.2.0", dependencies: [] },
+        [D]: { version: "", dependencies: [] },
       };
       const { ordered } = await planDependencyInstall(
         { root: { packageName: ROOT, version: "1.0.0" }, orgId: owner.organizationId, rowOwnership: owner, closure: null },
         {
-          fetchSummary: async (name) => ({
-            resolvedVersion: manifests[name]!.version, kind,
-            manifest: { name, version: manifests[name]!.version, cinatra: { kind, dependencies: manifests[name]!.dependencies } },
-          }),
+          fetchSummary: async (name, range) => {
+            const version = name === D ? (range === unlisted ? unlisted : maxSatisfyingVersion(versions, range)) : manifests[name]!.version;
+            if (!version) throw Object.assign(new Error(`no version of ${name} in ${range}`), { code: "NO_SATISFYING_VERSION" });
+            return {
+              resolvedVersion: version, kind,
+              manifest: { name, version, cinatra: { kind, dependencies: manifests[name]!.dependencies } },
+            };
+          },
           parseEdges: (manifest, packageName) => parseManifestDependencyEdges(manifest, { packageName }).edges,
           isAutoInstallableEdge,
           readInstalledRows: async () => [{ ...bundled("1.0.0"), kind } as InstalledExtension],
@@ -730,6 +738,48 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       }
     });
 
+    // The root's own needs are read first, so `first` and B really swap places here.
+    it.each([
+      { why: "the bundled copy serves neither", first: ">=2.0.0", b: "^2.0.0" },
+      { why: "the bundled copy serves the wider one only", first: ">=1.0.0", b: "^2.0.0" },
+      { why: "an exact version is needed", first: "*", b: "2.0.0" },
+      { why: "one range has alternatives", first: "^1.5.0 || >=2.0.0", b: "2.0.0 - 2.9.0" },
+    ])("chooses the version that serves all of them in either order: $why", async ({ first, b }) => {
+      for (const [root, other] of [[first, b], [b, first]] as const) {
+        const ordered = await planAll([needs(D, root), needs(B, "^1.0.0")], { b: other, versions: ["1.0.0", "2.0.0", "3.0.0"] });
+        expect(ordered.map((m) => `${m.packageName}@${m.version}`)).toEqual([`${D}@2.0.0`, `${B}@1.0.0`, `${ROOT}@1.0.0`]);
+      }
+    });
+
+    it("takes an exact version that the registry does not list, in either order", async () => {
+      for (const [root, other] of [["=1.5.0", ">=1.1.0"], [">=1.1.0", "=1.5.0"]] as const) {
+        const ordered = await planAll([needs(D, root), needs(B, "^1.0.0")], { b: other, versions: ["1.0.0", "2.0.0"], unlisted: "1.5.0" });
+        expect(ordered.find((m) => m.packageName === D)).toMatchObject({ version: "1.5.0", overridesBundled: true });
+      }
+      await expect(planAll([needs(D, "=1.5.0"), needs(B, "^1.0.0")], { b: ">=1.6.0", versions: ["2.0.0"], unlisted: "1.5.0" })).rejects.toMatchObject({
+        message: `No version of ${D} serves everything that needs it: ${ROOT} needs 1.5.0, ${B} needs >=1.6.0.`,
+      });
+    });
+
+    it("chooses one version for three of them that no two ranges alone decide", async () => {
+      for (const edges of [[needs(D, ">=1.0.0"), b, c], [needs(D, ">=1.0.0"), c, b]]) {
+        const ordered = await planAll(edges, { b: "<3.0.0", c: "<2.0.0 || >=3.0.0", versions: ["1.0.0", "1.5.0", "2.0.0", "3.0.0"] });
+        // The bundled 1.0.0 serves all three.
+        expect(ordered.find((m) => m.packageName === D)).toMatchObject({ version: "1.0.0", usesBundled: true });
+        const newer = await planAll(edges, { b: ">=1.1.0 <3.0.0", c: "<2.0.0 || >=3.0.0", versions: ["1.0.0", "1.5.0", "2.0.0", "3.0.0"] });
+        expect(newer.find((m) => m.packageName === D)).toMatchObject({ version: "1.5.0", overridesBundled: true });
+      }
+    });
+
+    it("names everything that needs it when no version serves all of them", async () => {
+      for (const [root, other] of [["^1.1.0", "^2.0.0"], ["^2.0.0", "^1.1.0"]] as const) {
+        await expect(planAll([needs(D, root), needs(B, "^1.0.0")], { b: other, versions: ["1.0.0", "1.2.0", "2.0.0"] })).rejects.toMatchObject({
+          code: "RANGE_VIOLATION",
+          message: `No version of ${D} serves everything that needs it: ${ROOT} needs ${root}, ${B} needs ${other}.`,
+        });
+      }
+    });
+
     it("uses the bundled copy when all of them accept it", async () => {
       expect((await planAll([first, b, c], { b: "^1.0.0", c: "*" })).find((m) => m.packageName === D))
         .toMatchObject({ version: "1.0.0", usesBundled: true });
@@ -742,14 +792,15 @@ describe("planDependencyInstall — a dependency installed beside its bundled co
       });
     });
 
-    it.each([[[first, b]], [[b, first]]])("refuses a newer shared agent that one of them does not accept", async (edges) => {
-      await expect(planAll(edges, { owner: PLATFORM, kind: "agent", b: "~1.0.0", shared: "1.9.0" })).rejects.toMatchObject({
-        code: "INSTALLED_VERSION_CONFLICT",
-        message: `${B} needs ${D} at ~1.0.0, but ${D} is shared by all organizations and is installed at 1.9.0.`,
+    it.each(["1.9.0", "0.9.0"].flatMap((shared) => [[first, b], [b, first]].map((edges) => ({ shared, edges }))))(
+      "refuses a shared agent at $shared that one of them does not accept", async ({ shared, edges }) => {
+        await expect(planAll(edges, { owner: PLATFORM, kind: "agent", b: "~1.0.0", shared })).rejects.toMatchObject({
+          code: "INSTALLED_VERSION_CONFLICT",
+          message: expect.stringMatching(new RegExp(`needs ${D} at .*, but ${D} is shared by all organizations and is installed at ${shared}\\.$`)),
+        });
       });
-    });
 
-    it.each([["1.9.0", "^1.0.0"], ["0.9.0", "~1.0.0"], [null, "~1.0.0"]])(
+    it.each([["1.9.0", "^1.0.0"], [null, "~1.0.0"]])(
       "plans with the bundled agent when the shared one is at %s and %s is needed", async (shared, range) => {
         expect((await planAll([first, b], { owner: PLATFORM, kind: "agent", b: range, shared })).find((m) => m.packageName === D))
           .toMatchObject({ version: "1.0.0", usesBundled: true });

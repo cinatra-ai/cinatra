@@ -44,6 +44,19 @@ export function isValidVersionRange(r: string): boolean {
 }
 
 /**
+ * One range for the versions that every one of `ranges` accepts, or null when one of them
+ * is not a valid range. No version may be in it.
+ */
+export function intersectVersionRanges(ranges: string[]): string | null {
+  if (!ranges.every(isValidVersionRange)) return null;
+  // An "a || b" is a list of alternatives; every combination of them is one of the result.
+  const alternatives = ranges
+    .map((r) => new semver.Range(r).set.map((comparators) => comparators.join(" ")))
+    .reduce((all, next) => all.flatMap((a) => next.map((b) => `${a} ${b}`.trim())), [""]);
+  return [...new Set(alternatives)].map((a) => a || "*").join(" || ");
+}
+
+/**
  * The highest of `versions` that satisfies `range`, read the way the registry
  * client reads a range (`resolveMaxSatisfyingVersion`): a prerelease is taken
  * only when the range itself names one. `null` when none satisfies, or when

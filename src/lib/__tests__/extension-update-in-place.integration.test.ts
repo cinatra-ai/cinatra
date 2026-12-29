@@ -1561,12 +1561,13 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       expect(await declaredBy(bundled)).toEqual(["@x7108/needed-by-the-image"]);
     });
 
-    it.each(["in a batch", "outside a batch"])("refuses an agent that does not accept the newer shared version, %s", async (road) => {
+    it.each([["in a batch", "2.0.0"], ["outside a batch", "2.0.0"], ["in a batch", "0.9.0"]] as const)(
+      "refuses an agent %s that does not accept the shared version %s", async (road, shared) => {
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       const [root, dep] = [nameOf("agent"), nameOf("agent")];
       await publish("agent", dep, "1.0.0");
-      await publish("agent", dep, "2.0.0");
-      await install("agent", dep, ORG_B, undefined, "2.0.0");
+      await publish("agent", dep, shared);
+      await install("agent", dep, ORG_B, undefined, shared);
       await bundledRow("agent", dep, []);
       await publish("agent", root, "1.0.0", { dependencies: [needs(dep, "required", "~1.0.0", "agent")] });
       const before = await everythingOf(dep);
@@ -1576,10 +1577,36 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       ).catch((error) => error.cause ?? error);
       expect(result).toMatchObject({
         code: "INSTALLED_VERSION_CONFLICT",
-        message: `${root} needs ${dep} at ~1.0.0, but ${dep} is shared by all organizations and is installed at 2.0.0.`,
+        message: `${root} needs ${dep} at ~1.0.0, but ${dep} is shared by all organizations and is installed at ${shared}.`,
       });
       expect(await everythingOf(dep)).toEqual(before);
       expect((await rowsOf(root)).filter((r) => r.status !== "archived")).toEqual([]);
+      if (shared !== "0.9.0") return;
+      // The way out: the organization that installed the agent updates it.
+      await installExtensionWithDependencies({ packageName: dep, version: "1.0.0", actor: adminOf(ORG_B), rootAction: "update" });
+      await installExtensionWithDependencies({ packageName: root, version: "1.0.0", actor: adminOf(ORG_A) });
+      expect(await templateOf(dep)).toMatchObject([{ package_version: "1.0.0" }]);
+      expect((await rowsOf(root)).filter((r) => r.status === "active")).toHaveLength(1);
+    });
+
+    it("an older shared agent with only its bundled copy is installed for the organization first, then the batch goes through", async () => {
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const [root, dep] = [nameOf("agent"), nameOf("agent")];
+      await publish("agent", dep, "1.0.0");
+      await publish("agent", dep, "0.9.0");
+      // An update of Cinatra left the template behind: no organization has installed or owns it.
+      await install("agent", dep, ORG_B, undefined, "0.9.0");
+      await db.query(`DELETE FROM ${T("installed_extension")} WHERE package_name = $1`, [dep]);
+      await db.query(`UPDATE ${T("agent_templates")} SET org_id = NULL, owner_level = NULL, owner_id = NULL WHERE package_name = $1`, [dep]);
+      await bundledRow("agent", dep, []);
+      await publish("agent", root, "1.0.0", { dependencies: [needs(dep, "required", "~1.0.0", "agent")] });
+      const installFor = (packageName: string) =>
+        installExtensionWithDependencies({ packageName, version: "1.0.0", actor: adminOf(ORG_A) });
+      expect(await installFor(root).catch((error) => error.cause ?? error)).toMatchObject({ code: "INSTALLED_VERSION_CONFLICT" });
+      await installFor(dep);
+      await installFor(root);
+      expect(await templateOf(dep)).toMatchObject([{ package_version: "1.0.0" }]);
+      expect((await rowsOf(root)).filter((r) => r.status === "active")).toHaveLength(1);
     });
 
     it.each(["skill", "connector", "artifact"] as const)(

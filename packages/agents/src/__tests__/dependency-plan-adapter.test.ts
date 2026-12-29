@@ -51,6 +51,7 @@ import {
   buildAgentRowMutationAuthorizer,
   resolveAgentScopeAncestry,
 } from "../install-package-with-dependencies";
+import { readAgentTemplateByPackageName } from "../store";
 import type { InstallActorRoleBag } from "../install-target-authz";
 
 const ROOT = "@cinatra-ai/root-agent";
@@ -615,5 +616,24 @@ describe("cinatra#1039 Phase 2 — the agent-only dependency-vocabulary guard", 
         agentDeps(registry, [], rowOwnership, orgActor()),
       ),
     ).rejects.toThrow(/can only install agent dependencies/);
+  });
+});
+
+describe("the shared template of an agent that is already installed", () => {
+  const deps = agentDeps({}, [], { ownerLevel: "platform", ownerId: null, organizationId: null }, null);
+  const member = (usesBundled: boolean) =>
+    ({ packageName: DEP, version: "1.0.0", alreadyInstalled: true, ...(usesBundled ? { usesBundled } : {}) }) as PlannedMember;
+
+  it.each([
+    { shared: "1.0.0", usesBundled: false, used: "1.0.0" },
+    { shared: "2.0.0", usesBundled: true, used: "2.0.0" },
+    // The direct installer brings these to the planned version.
+    { shared: "2.0.0", usesBundled: false, used: null },
+    { shared: "0.9.0", usesBundled: true, used: null },
+    { shared: "0.9.0", usesBundled: false, used: null },
+    { shared: null, usesBundled: true, used: null },
+  ])("$shared (bundled: $usesBundled) is used as $used", async ({ shared, usesBundled, used }) => {
+    vi.mocked(readAgentTemplateByPackageName).mockResolvedValueOnce(shared ? ({ packageVersion: shared } as never) : null);
+    expect(await deps.sharedAgentVersionInUse!(member(usesBundled))).toBe(used);
   });
 });

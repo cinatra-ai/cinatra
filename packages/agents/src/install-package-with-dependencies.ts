@@ -437,9 +437,11 @@ export function buildAgentDependencyPlanDeps(opts: {
       }),
     resolveScopeAncestry: (rowOwnership) =>
       resolveAgentScopeAncestry(rowOwnership, opts.ancestrySeams ?? {}),
-    // This road leaves only a newer template of a bundled agent as it is (templateServesMember).
-    sharedAgentVersionInUse: async (member) =>
-      member.usesBundled ? (await readAgentTemplateByPackageName(member.packageName))?.packageVersion ?? null : null,
+    // This road brings every template to the planned version, except a newer one of a bundled agent.
+    sharedAgentVersionInUse: async (member) => {
+      const shared = (await readAgentTemplateByPackageName(member.packageName))?.packageVersion;
+      return shared && templateServesMember(shared, member) ? shared : null;
+    },
     authorizeExistingRowMutation: buildAgentRowMutationAuthorizer({
       rootRowOwnership: opts.rowOwnership,
       actor: opts.actor,

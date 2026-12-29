@@ -91,6 +91,7 @@ export {
   satisfiesVersionRange,
   isExactVersion,
   isValidVersionRange,
+  intersectVersionRanges,
   maxSatisfyingVersion,
 } from "../../packages/registries/src/version-compare";
 

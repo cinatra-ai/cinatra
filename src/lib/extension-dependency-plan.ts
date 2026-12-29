@@ -35,6 +35,7 @@ import {
   satisfiesVersionRange,
   dependencyScopePrefixesFor,
   comparePluginVersions,
+  intersectVersionRanges,
   maxSatisfyingVersion,
 } from "@cinatra-ai/registries";
 import type {
@@ -277,10 +278,13 @@ export type DependencyPlanDeps = {
   sharedAgentVersionInUse?: (member: PlannedMember) => Promise<string | null>;
 };
 
-/** Thrown inside the planner: a later requirer does not accept the bundled copy chosen for an earlier one. */
-class BundledCopyNotAccepted extends Error {
-  constructor(readonly packageName: string) {
-    super(`${packageName}: the bundled copy does not serve every requirer`);
+/** Something in the plan that needs a package, and how. */
+type Requirer = { from: string; edge: ExtensionDependency };
+
+/** Thrown inside the planner: a later requirer does not accept the version chosen for the earlier ones. */
+class ChosenVersionNotAccepted extends Error {
+  constructor(readonly packageName: string, readonly requirers: Requirer[]) {
+    super(`${packageName}: the chosen version does not serve every requirer`);
   }
 }
 
@@ -288,6 +292,16 @@ class BundledCopyNotAccepted extends Error {
 function edgeAcceptsVersion({ versionConstraint: wanted }: ExtensionDependency, version: string): boolean {
   return wanted.kind === "exact" ? wanted.version === version
     : wanted.kind === "semver-range" && (wanted.range === "*" || satisfiesVersionRange(version, wanted.range));
+}
+
+/** What to ask the registry for so that the answer serves all of them. Null when no version can. */
+function constraintForAll(requirers: Requirer[]): string | null {
+  // An exact version is read directly, so it also counts when the registry does not list it.
+  const exact = requirers.map((by) => by.edge.versionConstraint).find((wanted) => wanted.kind === "exact");
+  if (exact?.kind === "exact") {
+    return requirers.every((by) => edgeAcceptsVersion(by.edge, exact.version)) ? exact.version : null;
+  }
+  return intersectVersionRanges(requirers.map((by) => constraintText(by.edge)));
 }
 
 const constraintText = ({ versionConstraint: wanted }: ExtensionDependency) =>
@@ -768,12 +782,11 @@ export async function planDependencyInstall(
   // node name -> resolved member info (root included; resolution memoized).
   const resolved = new Map<string, PlannedMember>();
   const memberKinds: DependencyInstallPlan["memberKinds"] = new Map();
-  // Everything the walk has seen that needs a package, and the packages it serves with the
-  // bundled copy although the registry has another version for the first requirer.
-  const requirers = new Map<string, { from: string; edge: ExtensionDependency }[]>();
-  const bundledChosen = new Set<string>();
-  const withoutBundledCopy = new Set<string>();
-  const bundledCopyRefusal = (packageName: string, version: string, by: { from: string; edge: ExtensionDependency }) =>
+  // Everything the walk has seen that needs a package. `disagreeing` keeps the requirers of
+  // the packages for which a walk was given up, so the next one chooses a version for all.
+  const requirers = new Map<string, Requirer[]>();
+  const disagreeing = new Map<string, Requirer[]>();
+  const bundledCopyRefusal = (packageName: string, version: string, by: Requirer) =>
     new DependencyPlanError(
       "INSTALLED_VERSION_CONFLICT",
       `${by.from} needs ${packageName} at ${constraintText(by.edge)}, but ${packageName} ` +
@@ -785,12 +798,16 @@ export async function planDependencyInstall(
     requestedBy: { from: string; edge: ExtensionDependency } | null,
   ): Promise<PlannedMember> {
     if (requestedBy) requirers.set(packageName, [...(requirers.get(packageName) ?? []), requestedBy]);
+    const known = disagreeing.get(packageName) ?? [];
+    const isKnown = (by: Requirer) => known.some((k) => k.from === by.from && constraintText(k.edge) === constraintText(by.edge));
     const memo = resolved.get(packageName);
     if (memo) {
-      if (requestedBy && bundledChosen.has(packageName) && requestedBy.edge.versionConstraint.kind !== "git-ref" &&
-          !edgeAcceptsVersion(requestedBy.edge, memo.version)) {
-        if (memo.rowOwnership.ownerLevel === "platform") throw bundledCopyRefusal(packageName, memo.version, requestedBy);
-        throw new BundledCopyNotAccepted(packageName);
+      if (requestedBy && closure === null && packageName !== root.packageName && !isKnown(requestedBy) &&
+          requestedBy.edge.versionConstraint.kind !== "git-ref" && !edgeAcceptsVersion(requestedBy.edge, memo.version)) {
+        if (memo.usesBundled && memo.rowOwnership.ownerLevel === "platform") {
+          throw bundledCopyRefusal(packageName, memo.version, requestedBy);
+        }
+        throw new ChosenVersionNotAccepted(packageName, [...known, ...requirers.get(packageName)!.filter((by) => !isKnown(by))]);
       }
       if (requestedBy) assertPinSatisfiesConstraint(requestedBy.from, requestedBy.edge, memo.version);
       return memo;
@@ -831,11 +848,19 @@ export async function planDependencyInstall(
       const constraint =
         requestedBy === null
           ? root.version
+          : known.length > 0
+            ? constraintForAll([...known, requestedBy])
           : requestedBy.edge.versionConstraint.kind === "exact"
             ? requestedBy.edge.versionConstraint.version
             : requestedBy.edge.versionConstraint.kind === "semver-range"
               ? requestedBy.edge.versionConstraint.range
               : null;
+      const nothingServesAll = () => new DependencyPlanError(
+        "RANGE_VIOLATION",
+        `No version of ${packageName} serves everything that needs it: ` +
+          `${[...known, ...(isKnown(requestedBy!) ? [] : [requestedBy!])].map((by) => `${by.from} needs ${constraintText(by.edge)}`).join(", ")}.`,
+      );
+      if (constraint === null && known.length > 0) throw nothingServesAll();
       if (constraint === null) {
         // git-ref — assertPinSatisfiesConstraint below produces the precise error.
         assertPinSatisfiesConstraint(requestedBy!.from, requestedBy!.edge, "0.0.0");
@@ -854,7 +879,9 @@ export async function planDependencyInstall(
           (err as { code?: unknown } | null)?.code === NO_SATISFYING_VERSION_CODE
             ? await installedVersionSatisfying(packageName, constraint)
             : null;
-        if (installed === null) throw err;
+        if (installed === null) {
+          throw known.length > 0 && (err as { code?: unknown } | null)?.code === NO_SATISFYING_VERSION_CODE ? nothingServesAll() : err;
+        }
         return await resolveInstalledRangeMember(packageName, installed, requestedBy!, err);
       }
       if (packageName === root.packageName) await input.checkRoot?.(summary);
@@ -1025,12 +1052,13 @@ export async function planDependencyInstall(
         // The workspace and the platform use the bundled copy when it is accepted. An
         // installation for the platform would take the place of the copy itself, so there
         // the plan is refused otherwise.
-        if (edgeAcceptsVersion(requestedBy!.edge, installedVersion) && !withoutBundledCopy.has(packageName)) {
+        const refusing = [requestedBy!, ...(disagreeing.get(packageName) ?? [])]
+          .find((by) => !edgeAcceptsVersion(by.edge, installedVersion));
+        if (!refusing) {
           pin = installedVersion;
           edges = [];
-          bundledChosen.add(packageName);
         } else if (memberRowOwnership.ownerLevel === "platform") {
-          throw bundledCopyRefusal(packageName, installedVersion, requestedBy!);
+          throw bundledCopyRefusal(packageName, installedVersion, refusing);
         }
       }
       if (row && installedVersion && installedVersion !== pin) {
@@ -1234,25 +1262,23 @@ export async function planDependencyInstall(
       }
       break;
     } catch (err) {
-      if (!(err instanceof BundledCopyNotAccepted)) throw err;
-      // Walk again without that copy, so the order of the requirers does not decide. Each
-      // round leaves out one more copy.
-      withoutBundledCopy.add(err.packageName);
+      if (!(err instanceof ChosenVersionNotAccepted)) throw err;
+      // Walk again with a version for all of them, so their order does not decide. Each
+      // round knows one more requirer.
+      disagreeing.set(err.packageName, err.requirers);
       resolved.clear();
       memberKinds.clear();
       requirers.clear();
-      bundledChosen.clear();
       resolved.set(root.packageName, rootMember);
       if (rootKind) memberKinds.set(root.packageName, rootKind);
     }
   }
 
-  // A template that stays as it is must be a version that every requirer accepts. Only a
-  // newer one is refused: an older one was left behind by an update of Cinatra.
+  // A template that stays as it is must be a version that every requirer accepts.
   for (const member of resolved.values()) {
     if (!member.alreadyInstalled || member.typeId !== "agent" || !deps.sharedAgentVersionInUse) continue;
     const shared = await deps.sharedAgentVersionInUse(member);
-    if (shared === null || comparePluginVersions(shared, member.version) !== "installed-newer") continue;
+    if (shared === null) continue;
     const by = requirers.get(member.packageName)?.find(({ edge }) => !edgeAcceptsVersion(edge, shared));
     if (by) {
       throw new DependencyPlanError(
