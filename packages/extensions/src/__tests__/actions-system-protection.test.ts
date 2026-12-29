@@ -177,6 +177,20 @@ describe("update / reinstall stay functional for a system extension", () => {
     expect(registry.install).not.toHaveBeenCalled();
   });
 
+  it("reinstall at a version that stands beside the default one is refused before the uninstall", async () => {
+    const { readInstalledExtensionsByPackageName } = await import("../canonical-store");
+    const owner = { packageName: NORMAL_PKG, organizationId: null, ownerLevel: "platform", ownerId: null, kind: "connector", status: "active" };
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValue([
+      { ...owner, id: "default", version: "0.1.0", isDefault: true },
+      { ...owner, id: "beside", version: "0.1.7", isDefault: false },
+    ] as never);
+    const res = await reinstallLatestExtensionPackage(NORMAL_PKG, actor);
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValue([]);
+    expect(registry.uninstall).not.toHaveBeenCalled();
+    expect(registry.install).not.toHaveBeenCalled();
+    expect(res).toEqual({ success: false, error: expect.stringContaining("0.1.7 is already installed beside it") });
+  });
+
   it("reinstall of a NON-system extension keeps the uninstall-then-install path", async () => {
     const res = await reinstallLatestExtensionPackage(NORMAL_PKG, actor);
     expect(res).toEqual({ success: true });

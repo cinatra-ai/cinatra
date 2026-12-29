@@ -770,6 +770,17 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+    // The install below refuses a version that stands beside the default one
+    // (cinatra#7308). Ask first, or the uninstall would leave it archived.
+    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+    const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
+    const { actorDerivedRowAnchor } = await import("./install-access-target");
+    assertNoVersionInstalledBeside(
+      packageName,
+      latestVersion,
+      await readInstalledExtensionsByPackageName(packageName),
+      priorRowAnchor ?? actorDerivedRowAnchor(actor.orgId ?? null),
+    );
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,
