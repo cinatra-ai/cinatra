@@ -3706,9 +3706,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
-// function that its picture goes through, `logoProblem` (./logo-content.mjs), and the answer
-// is a hint: a logo holds less than an SVG may, so that function also turns down valid files.
+// A file that the host does not show refuses the package. Whether the host shows it is asked
+// of the function that its picture goes through, `logoProblem` (./logo-content.mjs). A logo
+// holds less than an SVG may, so a valid SVG can be refused; the sentence says what is wrong.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3805,8 +3805,7 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
     if (problem !== null) findings.push({
       rule: "manifest.logo-not-shown",
       file: rel,
-      severity: "advisory",
-      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. ${problem} The application shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+      detail: `The application does not show the file that cinatra.logo names. ${problem} The application shows ${LOGO_FORM}. Export the logo again as a plain SVG with shapes and gradients only.`,
     });
   }
 
