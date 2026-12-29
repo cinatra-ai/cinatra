@@ -2388,27 +2388,30 @@ export function modelFactsOf(pkg, files, readText) {
   return { libraries: Array.isArray(declared) ? declared.filter(dependsOn) : [], hosts: [...new Set(hosts)].sort() };
 }
 
-/** RULE: a connector that declares no model provider asks no model. Without `facts` only the host's services are read. */
-export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
+/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
+export function connectorModelFindings(pkg, files, readText, facts) {
   if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
   const refused = (file, what, item) =>
     finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item);
+  const together = facts !== undefined;
+  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
-      if (facts.libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
+      if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  const spellings = [...facts.libraries, ...MODEL_SERVICES];
-  // An address can write its host in more than one form (letter case, a name that is not plain ASCII), so any address is parsed.
-  const mayUse = (text) => spellings.some((spelling) => text.includes(spelling)) || (facts.hosts.length > 0 && ADDRESS_START.test(text));
+  const spellings = [...libraries, ...MODEL_SERVICES];
+  // An address can write its host in more than one form (letter case, a name that is not plain ASCII), so any address is parsed,
+  // also when the providers name no host: a file that does not parse is an error there, never a pass.
+  const mayUse = (text) => spellings.some((spelling) => text.includes(spelling)) || (together && ADDRESS_START.test(text));
   for (const rel of modelRuleFiles(pkg, files)) {
     const text = readText(rel);
     if (!mayUse(text)) continue;
     const uses = modelUses(rel, text);
     const items = [
-      ...facts.libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
-      ...facts.hosts.filter((host) => uses.hosts.has(host)).map((host) => `host ${host}`),
+      ...libraries.filter((name) => [...uses.modules].some((spec) => spec === name || spec.startsWith(`${name}/`))).map((name) => `library ${name}`),
+      ...hosts.filter((host) => uses.hosts.has(host)).map((host) => `host ${host}`),
       ...[...uses.services].map((id) => `service ${id}`),
     ];
     for (const item of items.sort()) found.push(refused(rel, `uses the ${item}`, item));

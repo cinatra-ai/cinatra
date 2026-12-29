@@ -183,6 +183,16 @@ describe("a connector that uses what a declared model provider names", () => {
     expect(beside(connector(SUMMARY + REQUEST), plain, PROVIDER)).toEqual([HOST, LIBRARY]);
   });
 
+  it("a file with an address that does not parse is an error beside the providers, also when they name no host, and is not read in one package alone", () => {
+    const broken = connector('export const ask = () => fetch("https://api.spark.example/v1/ask";\n');
+    const hostless = { ...PROVIDER, "src/index.ts": 'import { Spark } from "@spark/sdk";\nexport default Spark;\n' };
+    const nameless = connector(NONE, { block: { llmProvider } });
+    expect(namedBy(asPackage(hostless))).toEqual({ libraries: ["@spark/sdk"], hosts: [], passing: [] });
+    for (const provider of [PROVIDER, hostless, nameless]) expect(() => beside(broken, provider)).toThrow("src/index.ts does not parse");
+    const { pkg, files, readText } = asPackage(broken);
+    expect(rules.connectorModelFindings(pkg, files, readText)).toEqual([]);
+  });
+
   it("passes when the connector declares a model provider itself", () => {
     const own = (block) => beside(connector(SUMMARY + REQUEST + SERVICE, { block, manifest: { dependencies: { "@spark/sdk": "^1.0.0" } } }));
     expect(own({ llmProvider })).toEqual([]);
