@@ -47,6 +47,8 @@ import { InvokerError } from "@/lib/connector-instance-mcp-transport";
 import {
   CONFIRMATION_POLICY_VERSION,
   computeOutwardTargetFingerprint,
+  parkedRegistrationReplaced,
+  pendingToolCallOwner,
   computeOutwardToolFingerprint,
   computeTargetFingerprint,
   computeToolFingerprint,
@@ -268,7 +270,9 @@ const reportsError = (value: unknown): boolean =>
 function boundedRefusal(text: string): string {
   const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
   if (Buffer.byteLength(line, "utf8") <= REFUSAL_TEXT_MAX_BYTES) return line;
-  return `${Buffer.from(line, "utf8").subarray(0, REFUSAL_TEXT_MAX_BYTES).toString("utf8").replace(/\uFFFD$/, "")}…`;
+  // The mark of the cut is inside the bound too.
+  const kept = Buffer.from(line, "utf8").subarray(0, REFUSAL_TEXT_MAX_BYTES - Buffer.byteLength("…"));
+  return `${kept.toString("utf8").replace(/\uFFFD$/, "")}…`;
 }
 
 /** The tool's own refusal code when it is a plain code, else `tool_refused`.
@@ -759,7 +763,10 @@ async function executeConfirmedToolCall(
   try {
     const current = await readToolIdentity(frame);
     if (!current) return failTerminal("tool_not_found", true);
-    if (computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint) {
+    if (
+      computeOutwardTargetFingerprint(current.owner) !== row.targetFingerprint ||
+      parkedRegistrationReplaced(row.id, current.owner)
+    ) {
       return failTerminal("target_changed", true);
     }
     if (
@@ -886,8 +893,8 @@ async function readPlannedToolIdentity(
   return inFrame(input, async () => {
     const plan = await host.readCallerBoundToolPlan(input.toolName);
     if (!plan) return null;
-    const { kind, packageName, version, name } = plan.dispatchTarget;
-    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward, generation: plan.generation };
+    const owner = pendingToolCallOwner(plan.dispatchTarget, input.toolName);
+    return { owner, declaredOutward: plan.declaredOutward, generation: plan.generation };
   });
 }
 

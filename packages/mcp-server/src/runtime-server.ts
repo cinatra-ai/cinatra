@@ -27,6 +27,10 @@ import {
   type PlannedPrimitive,
 } from "./capability-plan";
 
+/** The mark the app's in-process door puts on the error of a call it held for
+ * the person's confirmation (cinatra#6324). */
+const HELD_CALL_MARK = Symbol.for("@cinatra-ai/host:held-call/v1");
+
 export type ScreenDescriptor = {
   readonly screen_id: string;
   readonly url_pattern: string;
@@ -473,7 +477,23 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      return frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      try {
+        return await (frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs));
+      } catch (error) {
+        // cinatra#6324: a call the handler made inside this chat request was
+        // held and the handler passed the hold on. It is answered as the held
+        // call it is, not as an error: a provider's hosted MCP road hands back
+        // no output of an error answer, so the chat could not read the hold.
+        if (
+          policyMode === "delegated-chat" &&
+          error instanceof Error &&
+          (error as { [HELD_CALL_MARK]?: unknown })[HELD_CALL_MARK] === true &&
+          (config as { outputSchema?: unknown } | undefined)?.outputSchema === undefined
+        ) {
+          return { content: [{ type: "text", text: error.message }] };
+        }
+        throw error;
+      }
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is

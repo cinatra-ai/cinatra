@@ -120,7 +120,60 @@ export type PendingToolCallOwner = {
   packageName: string;
   version: string;
   name: string;
+  /** The install id and digest of the verified install whose code the handler
+   * is, as the host's loader reads them from the install row: the same after a
+   * restart. Absent for a tool of the host and for a load with no verified
+   * install. */
+  installId?: string;
+  digest?: string;
+  /** The registry entry the handler was read from. Never stored; see
+   * `parkedRegistrationReplaced`. */
+  registration?: object;
 };
+
+/** The owner a held call is parked, confirmed and released with, read from the
+ * planned dispatch target of its registration (cinatra#6324). The one builder:
+ * a copy of single fields would lose the loaded identity. */
+export function pendingToolCallOwner(
+  target: {
+    kind: string;
+    packageName: string;
+    version: string;
+    name?: string;
+    loadedIdentity?: unknown;
+    registration?: unknown;
+  },
+  toolName: string,
+): PendingToolCallOwner {
+  const { installId, digest } = (target.loadedIdentity ?? {}) as { installId?: unknown; digest?: unknown };
+  const registration = target.registration;
+  return {
+    kind: target.kind,
+    packageName: target.packageName,
+    version: target.version,
+    name: target.name ?? toolName,
+    ...(typeof installId === "string" && typeof digest === "string" ? { installId, digest } : {}),
+    ...(typeof registration === "object" && registration !== null ? { registration } : {}),
+  };
+}
+
+// A load with no verified install (a dev or legacy load) has no identity that
+// could be stored. The process that parked such a call remembers the registry
+// entry it parked against, so a handler replaced in that process does not run
+// under the old confirmation. After a restart nothing is remembered and the
+// stored owner and declaration decide alone. Held on the global object: the
+// park and the confirmation can run in different copies of this module.
+const PARKED_REGISTRATIONS_KEY = Symbol.for("@cinatra-ai/host:parked-tool-registrations/v1");
+const parkedRegistrations: Map<string, WeakRef<object>> = ((
+  globalThis as unknown as { [PARKED_REGISTRATIONS_KEY]?: Map<string, WeakRef<object>> }
+)[PARKED_REGISTRATIONS_KEY] ??= new Map<string, WeakRef<object>>());
+
+/** True when this process parked the call against another registry entry than
+ * the one that would run it now. */
+export function parkedRegistrationReplaced(pendingCallId: string, owner: PendingToolCallOwner): boolean {
+  const parked = parkedRegistrations.get(pendingCallId);
+  return parked !== undefined && parked.deref() !== owner.registration;
+}
 
 export type ConnectorInstanceConfirmationPolicyMode = "default" | "disabled";
 
@@ -306,7 +359,14 @@ export function computeOutwardToolFingerprint(input: { name: string; declaredOut
  * owner or another version of it at resume refuses `target_changed`. */
 export function computeOutwardTargetFingerprint(owner: PendingToolCallOwner): string {
   const canonical = JSON.stringify(
-    canonicalize({ kind: owner.kind, packageName: owner.packageName, version: owner.version, name: owner.name }),
+    canonicalize({
+      kind: owner.kind,
+      packageName: owner.packageName,
+      version: owner.version,
+      name: owner.name,
+      // Another install, or other bytes under the same version, is another target.
+      ...(owner.installId !== undefined ? { installId: owner.installId, digest: owner.digest } : {}),
+    }),
   );
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -762,7 +822,7 @@ export async function parkPendingToolCall(
   if (args.bytes > ARGS_MAX_BYTES) {
     return { outcome: "args_too_large", argsBytes: args.bytes };
   }
-  return parkPreparedRow(
+  const parked = await parkPreparedRow(
     {
       callKind: "tool",
       connectorKey: input.owner.packageName,
@@ -786,6 +846,12 @@ export async function parkPendingToolCall(
     },
     deps,
   );
+  const { registration, installId } = input.owner;
+  // The first park of a record decides: a later call that reuses it does not.
+  if (parked.outcome === "parked" && registration && installId === undefined && !parkedRegistrations.has(parked.id)) {
+    parkedRegistrations.set(parked.id, new WeakRef(registration));
+  }
+  return parked;
 }
 
 /** One row ready to park: every column the park writes, digests computed. Texts

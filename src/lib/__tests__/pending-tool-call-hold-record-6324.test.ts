@@ -36,6 +36,7 @@ import {
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
+  pendingToolCallOwner,
   readPendingCall,
   runWithOutwardHoldRelease,
   takeOutwardHoldRelease,
@@ -239,6 +240,50 @@ describe("decidePendingCall on a parked tool call", () => {
   const decide = (action: "confirm" | "deny" | "cancel", deps: PendingCallExecutorDeps) =>
     decidePendingCall({ pendingCallId: "cipc_t1", action, token: "t", session: SESSION, actor: ACTOR }, deps);
 
+  // A dev or legacy load has no verified install to store: the process that
+  // parked the call remembers the registry entry it parked against.
+  it("refuses a call whose registry entry was replaced in the process that parked it", async () => {
+    const parkedAgainst = {};
+    const replacement = {};
+    const query = vi.fn(async (text: string) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      return text.trimStart().startsWith("INSERT") ? [{ id: "cipc_t9", expires_at: "2026-12-18T12:15:00.000Z" }] : [];
+    }) as unknown as PendingCallStoreQuery;
+    await parkPendingToolCall(
+      {
+        toolName: "mail_send", args: ARGS, owner: { ...OWNER, registration: parkedAgainst },
+        declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1",
+      },
+      { query, audit: vi.fn() },
+    );
+    const confirmOn = async (registration: object) => {
+      const { deps, invokeTool } = makeDeps({
+        verifyToken: vi.fn(() => ({ pendingCallId: "cipc_t9", userId: "u1", orgId: "org1", sessionId: "s1", act: "confirm", jti: "j" })) as never,
+        readPendingCall: vi.fn(async () => toolRow({ id: "cipc_t9" })),
+        consumePendingCall: vi.fn(async () => toolRow({ id: "cipc_t9", status: "executing", decidedBy: "u1" })),
+        readToolIdentity: vi.fn(async () => ({ owner: { ...OWNER, registration }, declaredOutward: OUTWARD })),
+      });
+      await decidePendingCall({ pendingCallId: "cipc_t9", action: "confirm", token: "t", session: SESSION, actor: ACTOR }, deps);
+      return { invokeTool, recorded: deps.recordOutcome };
+    };
+
+    const replaced = await confirmOn(replacement);
+    expect(replaced.invokeTool).not.toHaveBeenCalled();
+    expect(replaced.recorded).toHaveBeenCalledWith(
+      "cipc_t9", expect.objectContaining({ status: "failed", failureCode: "target_changed" }), undefined,
+    );
+    expect((await confirmOn(parkedAgainst)).invokeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds the owner from a dispatch target with the verified install and the registry entry", () => {
+    const registration = {};
+    const target = { kind: "extension-default", packageName: "@acme/mail-agent", version: "1.2.0" };
+    expect(
+      pendingToolCallOwner({ ...target, loadedIdentity: { installId: "i1", digest: "d1", generation: 3 }, registration }, "mail_send"),
+    ).toEqual({ ...target, name: "mail_send", installId: "i1", digest: "d1", registration });
+    expect(pendingToolCallOwner(target, "mail_send")).toEqual({ ...target, name: "mail_send" });
+  });
+
   it("runs the parked arguments once, under a release that is used up by the first call", async () => {
     const { deps, invokeTool, taken } = makeDeps();
     const result = await decide("confirm", deps);
@@ -348,7 +393,8 @@ describe("decidePendingCall on a parked tool call", () => {
     const refusal = (resultSummary as { refusal: string }).refusal;
     expect(refusal.startsWith("a b é")).toBe(true);
     expect(refusal).not.toContain("\uFFFD");
-    expect(Buffer.byteLength(refusal)).toBeLessThanOrEqual(REFUSAL_TEXT_MAX_BYTES + 3);
+    expect(refusal.endsWith("…")).toBe(true);
+    expect(Buffer.byteLength(refusal)).toBeLessThanOrEqual(REFUSAL_TEXT_MAX_BYTES);
   });
 
   it("never runs a denied or cancelled call", async () => {

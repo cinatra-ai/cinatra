@@ -94,10 +94,16 @@ describe("a held tool call ends the chat turn with the AG-UI interrupt outcome",
     expect(readRunFinishedInterrupts(forged.at(-1))).toBeNull();
   });
 
-  it("mints nothing when the park record belongs to another tool than the call that returned the text", async () => {
-    const store = storeWith({ id: HELD_ID, toolName: TOOL });
-    const finished = (await turn("cinatra", HELD_TEXT, { verifyHeldToolCall: store.verify, toolName: "example_echo" })).at(-1)!;
-    expect(finished).toMatchObject({ status: "completed" });
+  it("ends with the interrupt when the parked call is one that the answering tool made", async () => {
+    const createdAt = new Date().toISOString();
+    const verify: VerifyHeldToolCall = async (input) =>
+      heldToolCallRecordMatches(
+        { id: HELD_ID, callKind: "tool", toolName: TOOL, surface: "chat", userId: "user-1", status: "pending", createdAt },
+        { ...input, userId: "user-1", turnStartedAt: Date.parse(createdAt) },
+      );
+    const finished = (await turn("cinatra", HELD_TEXT, { verifyHeldToolCall: verify, toolName: "example_nesting_tool" })).at(-1)!;
+    expect(finished).not.toMatchObject({ status: "completed" });
+    expect(JSON.stringify(finished)).toContain(HELD_ID);
   });
 
   it("mints nothing when no store reading is wired (fail closed)", async () => {
@@ -148,17 +154,20 @@ describe("the park record check behind a recognised hold", () => {
     status: "pending" as const,
     createdAt: "2026-12-20T10:00:05.000Z",
   };
-  const expected = { pendingCallId: HELD_ID, toolName: TOOL, userId: "user-1", turnStartedAt };
+  const expected = { pendingCallId: HELD_ID, userId: "user-1", turnStartedAt };
 
-  it("accepts the pending chat park of this tool by this person, made during this turn", () => {
+  it("accepts the pending chat park of this person, made during this turn", () => {
     expect(heldToolCallRecordMatches(record, expected)).toBe(true);
+  });
+
+  it("accepts the park of a tool that the answering tool called", () => {
+    expect(heldToolCallRecordMatches({ ...record, toolName: "example_inner_send" }, expected)).toBe(true);
   });
 
   it.each([
     ["no record", null],
     ["another id", { ...record, id: `cipc_${"c".repeat(32)}` }],
     ["a connector call", { ...record, callKind: "connector_instance" }],
-    ["another tool", { ...record, toolName: "example_echo" }],
     ["another surface", { ...record, surface: "session" }],
     ["another person", { ...record, userId: "user-2" }],
     ["a decided record", { ...record, status: "executed" }],

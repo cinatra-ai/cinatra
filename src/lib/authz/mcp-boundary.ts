@@ -40,7 +40,7 @@ import {
   PENDING_CALL_EXPIRY_MS,
   parkPendingToolCall,
   takeOutwardHoldRelease,
-  type PendingToolCallOwner,
+  pendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 
 // ---------------------------------------------------------------------------
@@ -283,7 +283,14 @@ export type McpBoundaryRequest = {
    * with exactly what the resume checks again. Read only by the chat hold.
    */
   outwardDeclaration?: unknown;
-  heldCallOwner?: Readonly<{ kind: string; packageName: string; version: string; name?: string }> | null;
+  heldCallOwner?: Readonly<{
+    kind: string;
+    packageName: string;
+    version: string;
+    name?: string;
+    loadedIdentity?: unknown;
+    registration?: unknown;
+  }> | null;
   /**
    * cinatra#6324: the activation generation of the host primitive map the
    * declaration, owner and handler of this call were read from. A confirmed
@@ -447,9 +454,7 @@ function takeReleaseFor(req: McpBoundaryRequest) {
   if (!record) return { kind: "none" } as const;
   const owner = req.heldCallOwner;
   return takeOutwardHoldRelease(req.primitiveName, record, {
-    owner: owner
-      ? { kind: owner.kind, packageName: owner.packageName, version: owner.version, name: owner.name ?? req.primitiveName }
-      : null,
+    owner: owner ? pendingToolCallOwner(owner, req.primitiveName) : null,
     declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
     generation: req.registrationGeneration ?? null,
   });
@@ -501,16 +506,10 @@ async function holdOutwardChatCall(req: McpBoundaryRequest): Promise<McpBoundary
   if (!record) return refuse("arguments_unreadable");
   if (!owner || !userId || !orgId) return refuse("caller_or_owner_unresolved");
   try {
-    const ownerRecord: PendingToolCallOwner = {
-      kind: owner.kind,
-      packageName: owner.packageName,
-      version: owner.version,
-      name: owner.name ?? req.primitiveName,
-    };
     const parked = await parkPendingToolCall({
       toolName: req.primitiveName,
       args: record,
-      owner: ownerRecord,
+      owner: pendingToolCallOwner(owner, req.primitiveName),
       declaredOutward: req.outwardDeclaration ?? null,
       surface: "chat",
       userId,

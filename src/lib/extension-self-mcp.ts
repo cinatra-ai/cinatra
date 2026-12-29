@@ -434,11 +434,17 @@ export async function callHostPrimitive(
       );
     }
     if (!decision.allowed && decision.shouldBlock) {
-      // cinatra#6324: a held call carries its pending-confirmation text.
-      throw new Error(
+      // cinatra#6324: a held call carries its pending-confirmation text, and a
+      // mark by which the tool server answers it as a held call when the handler
+      // that made it passes it on.
+      const denial = new Error(
         decision.message ??
           `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
+      if (decision.reason === "pending_confirmation") {
+        Object.defineProperty(denial, Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+      }
+      throw denial;
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary
     // import + enforcement) can drop the mcpRequestContextStorage frame on some

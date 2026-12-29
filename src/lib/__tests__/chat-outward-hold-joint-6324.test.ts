@@ -31,6 +31,8 @@ const hoisted = vi.hoisted(() => ({
   replacementRuns: 0,
   // What the outward tool answers instead of its success (null: its success).
   answer: null as null | Record<string, unknown>,
+  // The verified install of the outward tool's handler (null: none).
+  install: null as null | { installId: string; digest: string },
 }));
 
 vi.mock("@/lib/mcp-server", () => {
@@ -45,7 +47,10 @@ vi.mock("@/lib/mcp-server", () => {
     ownerPackage: "@cinatra-ai/host",
     resolvedVersion: hoisted.version,
     capabilityKey: null,
-    dispatchTarget: { kind: "host", packageName: "@cinatra-ai/host", version: hoisted.version, name },
+    dispatchTarget: {
+      kind: "host", packageName: "@cinatra-ai/host", version: hoisted.version, name,
+      ...(hoisted.install ? { loadedIdentity: hoisted.install } : {}),
+    },
     identityFailure: null,
     reserved: false,
   });
@@ -220,6 +225,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.replacement = null;
     hoisted.replacementRuns = 0;
     hoisted.answer = null;
+    hoisted.install = null;
     __resetHostSelfPrimitiveHandlers();
     vi.restoreAllMocks();
     const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -280,7 +286,10 @@ describe("a held chat call, end to end in one process", () => {
 
   it("holds the outward call when another tool's handler makes it inside the chat request", async () => {
     const args = { requestId: "acr_2" };
-    await expect(inChat(() => callHostPrimitive("example_nesting_tool", args))).rejects.toThrow(/pending_confirmation: /);
+    const stop = await inChat(() => callHostPrimitive("example_nesting_tool", args)).catch((error: unknown) => error);
+    expect(String(stop)).toMatch(/pending_confirmation: /);
+    // The mark reaches the outer call, so the tool server answers it as held.
+    expect((stop as Record<symbol, unknown>)[Symbol.for("@cinatra-ai/host:held-call/v1")]).toBe(true);
     expect(hoisted.runs).toBe(0);
     expect(hoisted.parks).toHaveLength(1);
     expect(hoisted.parks[0]).toMatchObject({ toolName: "agent_creation_request_edit", surface: "chat", args });
@@ -303,6 +312,37 @@ describe("a held chat call, end to end in one process", () => {
     __resetHostSelfPrimitiveHandlers();
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "target_changed" });
     expect(hoisted.runs).toBe(0);
+  });
+
+  // The same owner, version and declaration can stand for other code: another
+  // install, or other bytes. The park binds the verified install.
+  it.each([
+    ["another install", { installId: "install-2", digest: "sha-1" }],
+    ["other bytes", { installId: "install-1", digest: "sha-2" }],
+  ])("runs nothing when the handler was replaced before the confirmation by %s", async (_label, install) => {
+    hoisted.install = { installId: "install-1", digest: "sha-1" };
+    bumpActivationGeneration("hot-update");
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_6" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.install = install;
+    hoisted.replacement = { declaredOutward: { subject: null } };
+    bumpActivationGeneration("hot-update");
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "failed", failureCode: "target_changed" });
+    expect(hoisted.runs).toBe(0);
+    expect(hoisted.replacementRuns).toBe(0);
+  });
+
+  it("runs once after the handlers were loaded anew from the same verified install", async () => {
+    hoisted.install = { installId: "install-1", digest: "sha-1" };
+    bumpActivationGeneration("hot-update");
+    await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_7" }))).rejects.toThrow(
+      /^pending_confirmation: /,
+    );
+    hoisted.install = { installId: "install-1", digest: "sha-1" };
+    __resetHostSelfPrimitiveHandlers();
+    expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
+    expect(hoisted.runs).toBe(1);
   });
 
   // Review finding 1: the activation changes between the executor's identity

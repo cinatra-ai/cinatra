@@ -255,6 +255,44 @@ describe("the runtime server hands the boundary the outward declaration of the p
     expect(handled).toEqual([]);
   });
 
+  // A tool's handler can call a tool that is held (`ctx.mcp.callPrimitive`);
+  // the in-process door throws the hold's text.
+  it("answers a hold that the handler's own call met as the held call, and keeps every other failure", async () => {
+    const name = "agent_creation_request_edit";
+    const text = `pending_confirmation: the tool "example_inner_send" was NOT executed. pending call cipc_${"a".repeat(32)} `;
+    let thrown: Error = Object.defineProperty(new Error(text), Symbol.for("@cinatra-ai/host:held-call/v1"), { value: true });
+    const runtime = await createMcpRuntimeServer({
+      name: "outward-chat-nested-hold-test",
+      version: "0.0.0",
+      toolPolicyMode: "delegated-chat",
+      delegatedChatAdmissionSnapshot: createDelegatedChatAdmissionSnapshot({
+        rawRecords: coreDelegatedChatAdmissionRecords(), activationGeneration: 1, admissionGeneration: 1,
+      }),
+      registerCapabilities: (toolServer) => {
+        (toolServer.registerTool as unknown as (n: string, c: unknown, h: () => unknown) => unknown)(
+          name, { title: name, description: name }, async () => { throw thrown; });
+      },
+    });
+    const entry = (runtime as unknown as { _registeredTools: Record<string, { handler: (...a: unknown[]) => unknown }> })
+      ._registeredTools[name]!;
+    const chatFrame = {
+      orgId: "org-1", userId: "user-1", platformRole: "member", delegatedRestricted: true,
+      delegatedActor: { delegation: "chat", userId: "user-1", orgId: "org-1", platformRole: "member" },
+    } as McpRequestContext;
+    const callInChat = async () =>
+      (await mcpRequestContextStorage.run(chatFrame, () => entry.handler({ id: "acr_1" }, {}))) as ToolResult;
+
+    const result = await callInChat();
+    expect(result.content?.[0]?.text).toBe(text);
+    expect(result.isError).toBeUndefined();
+
+    // The same words without the mark, and any other failure, stay errors.
+    thrown = new Error(text);
+    await expect(callInChat()).rejects.toThrow(text);
+    thrown = new Error("the store is down");
+    await expect(callInChat()).rejects.toThrow("the store is down");
+  });
+
   it("answers a tool whose registration declares a value the host cannot read with the named reason on a run's frame", async () => {
     const built = await buildOneTool({ title: TOOL, description: TOOL, outward: "yes" });
     const result = await built.call(runMemberFrame());

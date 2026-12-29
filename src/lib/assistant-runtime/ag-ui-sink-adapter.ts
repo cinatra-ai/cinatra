@@ -243,8 +243,8 @@ export function createAgUiSinkAdapter(params: {
   onPublishFailure?: (error: unknown) => void;
   /**
    * cinatra#6324: the store reading that confirms a held tool call — true only
-   * when a stored park record names this pending call for this tool, made by
-   * this turn's person during this turn (`heldToolCallRecordMatches`). Without
+   * when a stored park record names this pending call, made by this turn's
+   * person during this turn (`heldToolCallRecordMatches`). Without
    * it no hold is recognised: a tool result's text alone never makes one.
    */
   verifyHeldToolCall?: VerifyHeldToolCall;
@@ -450,8 +450,8 @@ export function createAgUiSinkAdapter(params: {
         // confirmation becomes a confirmation interrupt of this turn. The
         // result text only names a CANDIDATE pending call (bound to the cinatra
         // server label, so another server's result names none); the hold is
-        // recognised only when its stored park record confirms it for this
-        // tool, so ordinary tool output that imitates the text mints nothing.
+        // recognised only when its stored park record confirms it, so ordinary
+        // tool output that imitates the text mints nothing.
         const heldCallId = recognizeHeldToolCall(d.serverLabel, d.result);
         const heldToolName = typeof d.name === "string" ? d.name : "";
         if (heldCallId && heldToolName && verifyHeldToolCall) {
@@ -681,15 +681,17 @@ const HELD_RECORD_CLOCK_SKEW_MS = 30_000;
 
 /**
  * True when the stored record is the park of this held call: a plain tool call
- * of exactly this tool, parked on the chat surface for this turn's person,
- * still pending, and made during this turn (cinatra#6324).
+ * parked on the chat surface for this turn's person, still pending, and made
+ * during this turn (cinatra#6324). The parked tool is not compared with the
+ * tool that answered: the held call can be one that tool made inside the same
+ * request. The id (random), person, surface, state and time bind the record.
  */
 export function heldToolCallRecordMatches(
   record: HeldToolCallRecord | null | undefined,
-  expected: { pendingCallId: string; toolName: string; userId: string; turnStartedAt: number },
+  expected: { pendingCallId: string; userId: string; turnStartedAt: number },
 ): boolean {
   if (!record || record.id !== expected.pendingCallId) return false;
-  if (record.callKind !== "tool" || record.toolName !== expected.toolName) return false;
+  if (record.callKind !== "tool") return false;
   if (record.surface !== "chat" || record.userId !== expected.userId || record.status !== "pending") return false;
   const createdAt = Date.parse(record.createdAt);
   return Number.isFinite(createdAt) && createdAt >= expected.turnStartedAt - HELD_RECORD_CLOCK_SKEW_MS;

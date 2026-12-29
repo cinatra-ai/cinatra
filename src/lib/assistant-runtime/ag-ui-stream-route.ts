@@ -345,11 +345,10 @@ export async function streamAgUiChatTurn(params: {
     runId,
     threadId,
     publish: (event) => publishToRunLog(runId, event),
-    verifyHeldToolCall: async ({ pendingCallId, toolName }) => {
+    verifyHeldToolCall: async ({ pendingCallId }) => {
       const { readPendingCall } = await import("@/lib/connector-instance-pending-call-store");
       return heldToolCallRecordMatches(await readPendingCall(pendingCallId), {
         pendingCallId,
-        toolName,
         userId,
         turnStartedAt,
       });
