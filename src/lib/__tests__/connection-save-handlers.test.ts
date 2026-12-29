@@ -68,7 +68,9 @@ const connectionId = "saved-connection";
 const SERVICE_ROW = "nango_connections";
 const siteUrl = "https://site.example";
 
-const succeeded = (attempt: Attempt) => attempt.status === 200 && attempt.body.success === true;
+/** A status by which the client takes the save as done. */
+const isSuccess = (status: number) => status >= 200 && status < 300;
+const succeeded = (attempt: Attempt) => isSuccess(attempt.status) && attempt.body.success === true;
 
 /** What a store gives back: the value as it was written, never the writer's own object. */
 const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
@@ -241,9 +243,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   it("answers every request with a status that agrees with its body", () => {
     for (const { attempt, name } of each(saves)) {
-      const saved = attempt.body.success === true;
-      if (saved) expect.soft(attempt.status, name).toBe(200);
-      else expect.soft(attempt.status, name).toBeGreaterThanOrEqual(400);
+      const agrees = attempt.body.success === true ? isSuccess(attempt.status) : attempt.status >= 400;
+      expect.soft(agrees, `${name}: ${attempt.status} ${JSON.stringify(attempt.body)}`).toBe(true);
     }
   });
 
@@ -260,8 +261,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     expect(accepted().length).toBeGreaterThan(0);
     for (const save of accepted()) {
       const last = save.attempts.at(-1)!;
-      expect.soft([last.status, last.body], label(save)).toEqual([200, expect.objectContaining({ success: true })]);
+      expect.soft(succeeded(last), `${label(save)}: ${last.status} ${JSON.stringify(last.body)}`).toBe(true);
       expect.soft(last.records, label(save)).toEqual([expect.objectContaining({
+        connectorKey: save.key,
         connectionId,
         providerConfigKey: save.providerConfigKey,
         scope: save.scope,
