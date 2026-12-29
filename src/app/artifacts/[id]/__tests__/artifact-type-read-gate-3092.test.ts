@@ -123,6 +123,7 @@ describe("readArtifactTypeGate", () => {
     await expect(readArtifactTypeGate(DASHBOARD)).rejects.toThrow("store down");
   });
 
+  // red-first-expect: expected { access: 'ok', …(2) } to deeply equal { access: 'ok', …(2) }
   it("a row of another type is ok and never reads a dashboard", async () => {
     const ok = { access: "ok", recordPointer: null, liveAddress: null };
     await expect(readArtifactTypeGate({ artifactId: "a-1", objectType: "acme.note" })).resolves.toEqual(ok);

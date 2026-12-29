@@ -377,6 +377,7 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
     expect(mocks.mounted).toHaveLength(0);
   });
 
+  // red-first-expect: but got 'the dashboard read gate answered no k
   it.each([
     ["an unknown access word", { access: "timeout" }],
     ["no access", { access: undefined }],
