@@ -27,8 +27,9 @@ async function writeInto(place: string, flag: "w" | "wx", text: string | Buffer,
  * Writes the files of a package. The earlier texts are read first, then each new
  * text is written into its file. When a step fails, the earlier texts are
  * written back, the files and folders made here are removed, and the error is
- * thrown; it names each file that did not get its earlier text back. A package
- * that existed is never removed, and files that are not named are never touched.
+ * thrown; it names each file that did not get its earlier text back, and each
+ * file or folder made here that could not be removed. A package that existed is
+ * never removed, and files that are not in the list are never touched.
  *
  * The earlier texts are held in memory only: a process that ends during a write
  * can leave a file incomplete, and a text that cannot be written back is lost.
@@ -63,8 +64,12 @@ export async function writePackageFiles(
       if (earlier) await writeInto(place, "w", earlier).catch(() => void lost.push(place));
       else await rm(place, { force: true }).catch(() => void left.push(place));
     }
-    // Only empty folders go: another writer may have put a file into one of them.
-    for (const folder of made) await rmdir(folder).catch(() => {});
+    for (const folder of made) {
+      await rmdir(folder).catch((failed: NodeJS.ErrnoException) => {
+        // A folder that is not empty stays: it holds a file of another writer, or one that is named already.
+        if (failed.code !== "ENOTEMPTY" && failed.code !== "EEXIST" && failed.code !== "ENOENT") left.push(folder);
+      });
+    }
     if (lost.length + left.length === 0) throw err;
     throw new Error(
       [

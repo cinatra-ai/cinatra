@@ -9,13 +9,19 @@ import * as os from "node:os";
 
 const { mockReadInstanceIdentity, disk } = vi.hoisted(() => ({
   mockReadInstanceIdentity: vi.fn(() => null as unknown),
-  /** The texts, counted from 1, of which only a part fits, and the folder that no longer fits. */
-  disk: { fullAt: [] as number[], writes: 0, fullFolder: "" },
+  /**
+   * The texts, counted from 1, of which only a part fits; the text whose file fails when it is
+   * closed; the folder that no longer fits; and the file or folder that cannot be removed.
+   */
+  disk: { fullAt: [] as number[], writes: 0, closeFailsAt: 0, fullFolder: "", stuck: "" },
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   const full = () => new Error("ENOSPC: no space left on device");
+  const refuseStuck = (place: unknown) => {
+    if (disk.stuck && String(place).endsWith(disk.stuck)) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  };
   return {
     ...original,
     open: async (...args: Parameters<typeof original.open>) => {
@@ -27,7 +33,20 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         await write("a part");
         throw full();
       };
+      const close = file.close.bind(file);
+      file.close = async () => {
+        await close();
+        if (disk.writes === disk.closeFailsAt) throw new Error("EIO: i/o error");
+      };
       return file;
+    },
+    rm: async (...args: Parameters<typeof original.rm>) => {
+      refuseStuck(args[0]);
+      return original.rm(...args);
+    },
+    rmdir: async (...args: Parameters<typeof original.rmdir>) => {
+      refuseStuck(args[0]);
+      return original.rmdir(...args);
     },
     // Like the real one, it makes the folders above before it fails.
     mkdir: async (...args: Parameters<typeof original.mkdir>) => {
@@ -126,7 +145,7 @@ let tmpRoot: string;
 let originalCwd: string;
 
 beforeEach(async () => {
-  Object.assign(disk, { fullAt: [], writes: 0, fullFolder: "" });
+  Object.assign(disk, { fullAt: [], writes: 0, closeFailsAt: 0, fullFolder: "", stuck: "" });
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "art-skill-source-"));
   originalCwd = process.cwd();
   process.chdir(tmpRoot);
@@ -193,7 +212,7 @@ describe("a source tool that fails while it writes", () => {
   it.each([
     ["skill_source_write", SKILL],
     ["artifact_source_write", ARTIFACT],
-  ])("%s keeps every file when the skill file cannot be written", async (tool, input) => {
+  ])("%s keeps every file when a folder stands in the place of the skill file", async (tool, input) => {
     await existingPackage(root);
     await fs.mkdir(path.join(root, "skills", SLUG, "SKILL.md"), { recursive: true });
     const before = await filesOf(root);
@@ -249,6 +268,8 @@ describe("a source tool that fails while it writes", () => {
 
   // Catches: an answer that does not say which earlier text is gone, and a stop at the first such file.
   it.each([
+    // The second file was never opened: it is not written to, and not named.
+    ["the first file alone", [1, 2, 3], ["package.json"]],
     ["one file", [2, 4], ["package.json"]],
     ["both files", [2, 3, 4], [`skills/${SLUG}/SKILL.md`, "package.json"]],
   ])("the answer names %s that did not get the earlier text back", async (_what, fullAt, named) => {
@@ -264,6 +285,29 @@ describe("a source tool that fails while it writes", () => {
     const after = await filesOf(root);
     expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
     expect(Object.keys(before).filter((name) => after[name] !== before[name]).sort()).toEqual([...named].sort());
+  });
+
+  // Catches: earlier texts that are kept as characters, and a close that fails unseen.
+  it("the earlier bytes are back after a file that cannot be closed", async () => {
+    await existingPackage(root);
+    const skill = path.join(root, "skills", SLUG, "SKILL.md");
+    const bytes = Buffer.from([0xff, 0x00, 0x80, 0x0a]);
+    await fs.mkdir(path.dirname(skill), { recursive: true });
+    await fs.writeFile(skill, bytes);
+    disk.closeFailsAt = 2;
+    expect((await call("skill_source_write", SKILL)).error).toBe("Failed to write files: EIO: i/o error");
+    expect([...(await fs.readFile(skill))]).toEqual([...bytes]);
+    expect(await fs.readFile(path.join(root, "package.json"), "utf-8")).toBe(OLD_PACKAGE);
+  });
+
+  // Catches: a file or a folder of the call that stays without a word.
+  it.each(["package.json", `skills/${SLUG}`])("the answer names %s of a new package that could not be removed", async (name) => {
+    disk.fullAt = [2];
+    disk.stuck = `/${name}`;
+    expect((await call("skill_source_write", SKILL)).error).toBe(
+      `Failed to write files: ENOSPC: no space left on device; could not be removed: ${path.join(root, name)}`,
+    );
+    expect(await filesOf(root)).toEqual(name === "package.json" ? { [name]: expect.any(String) } : {});
   });
 
   // Catches: replacing the link instead of the file behind it, or losing a link that points to nothing.
