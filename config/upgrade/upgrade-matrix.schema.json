@@ -141,7 +141,7 @@
         "stateClass": { "type": "string" },
         "migrationMechanism": { "type": "string" },
         "appManagedSchema": {
-          "description": "true when a bundled app (Twenty/WordPress/Drupal) runs its OWN schema migrations at boot ON TOP of the engine data dir — the platform drizzle ledger does NOT cover it.",
+          "description": "true when a bundled app (WordPress/Drupal) runs its OWN schema migrations at boot ON TOP of the engine data dir — the platform drizzle ledger does NOT cover it.",
           "type": "boolean"
         },
         "upstreamDictated": {

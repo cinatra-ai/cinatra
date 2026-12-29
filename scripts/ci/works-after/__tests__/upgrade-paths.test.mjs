@@ -101,7 +101,7 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
     ["wordpress-mariadb", "11.4", "12.0", "sequential-only (skips 11.8)"],
     ["wordpress-mariadb", "11.8", "11.4", "downgrade"],
     ["platform-redis", "8", "7", "downgrade (explicitly unsupported)"],
-    ["twenty-redis", "7", "8", "unlisted hop"],
+    ["platform-redis", "8", "9", "unlisted hop"],
     ["no-such-service", "1", "2", "unknown service"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
@@ -109,9 +109,9 @@ test("unsupported hops, downgrades, and unknown services exit fail-closed 3", ()
   }
 });
 
-test("the matrix classifies no Plane service for a path to take", () => {
+test("the matrix classifies no Plane and no Twenty service for a path to take", () => {
   const ids = loadUpgradeMatrix().services.map((s) => s.id);
-  assert.deepEqual(ids.filter((id) => id.startsWith("plane-")), []);
+  assert.deepEqual(ids.filter((id) => /^(plane|twenty)-/.test(id)), []);
 });
 
 test("a matrix-revision skew is fail-closed (exit 3), never acted on", () => {
@@ -284,7 +284,7 @@ test("postgres: a downgrade and an unsupported hop fail closed (exit 3)", () => 
   for (const [svc, from, to, why] of [
     ["platform-postgres", "18", "17", "downgrade"],
     ["nango-postgres", "17", "18", "unvalidated upstream"],
-    ["twenty-postgres", "16", "18", "no in-place major path"],
+    ["platform-postgres", "18", "19", "unlisted hop"],
   ]) {
     const r = runNode([RESOLVE, svc, from, to]);
     assert.equal(r.status, 3, `${svc} ${from}->${to} (${why}) must exit 3, got ${r.status}`);
@@ -413,7 +413,7 @@ test("resolve-transition --pin/--image-repo fail closed on malformed invocations
     [["--image-repo", "neo4j", "--pin", "platform-redis"], 2, "mixed modes must refuse"],
     [["--pin", "neo4j", "stray"], 2, "a stray positional must refuse"],
     [["--coupled", "x"], 2, "--coupled without --pin must refuse"],
-    [["--pin", "twenty-postgres"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)"],
+    [["--pin", "wordpress-mariadb"], 3, "a digestless matrix pin must refuse (a derived default pins bytes)"],
     [["--pin", "nope"], 3, "an unknown service must refuse"],
     [["--pin", "nango-postgres", "--coupled", "nope/nope"], 3, "an unmatched coupled repo must refuse"],
     // A repeated value flag must not silently last-one-wins (codex round-1).

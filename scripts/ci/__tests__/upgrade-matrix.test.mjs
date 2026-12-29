@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 import { collectProblems, parseCompose } from "../../check-upgrade-matrix.mjs";
 import {
@@ -68,12 +69,156 @@ describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of recor
   });
 });
 
-describe("Plane is not among the services core brings up (cinatra#5374)", () => {
-  it("no service of the compose file and no pin of the matrix runs a Plane image", () => {
-    const services = Object.values(parseCompose(composeText).services);
+// The compose files of the application.
+const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.exec.yml"].map((file) =>
+  readFileSync(path.join(REPO_ROOT, file), "utf8"),
+);
+
+// A value as compose reads it when no variable is set: `${X:-a}` and `${X-a}`
+// give their default, `${X}` and `${X:?message}` give nothing, and `$${X}` is
+// text. The inner variable of a default goes first.
+const resolved = (value) => {
+  const text = String(value ?? "");
+  const next = text.replace(/(?<!\$)\$\{\w+(?:(:?[-?])([^{}]*))?\}/g, (_match, sign, rest) => (sign?.endsWith("-") ? rest : ""));
+  return next === text ? text : resolved(next);
+};
+
+const servicesOf = (text) => Object.values(parse(text)?.services ?? {});
+
+// The profiles a compose file puts its services under. `parseCompose` keeps no
+// profiles, so they are read from the file itself.
+const composeProfiles = (text) => servicesOf(text).flatMap((service) => service?.profiles ?? []).map(resolved);
+
+// A block of text that `cat` prints, and a message that one of the output commands
+// prints: its words in any quotes, and where they go if that is not the screen.
+const PRINTED_BLOCK = /^[ \t]*cat(?:[ \t]*>&2)?[ \t]*<<-?[ \t]*(["']?)(\w+)\1(?:[ \t]*>&2)?[ \t]*\n[\s\S]*?^[ \t]*\2[ \t]*$/gm;
+const MESSAGE =
+  /(?<=(?:^|[;&|(){]|\b(?:then|do|else))(?:\s|>&2)*)(?<!\$\([^)\n]*)(?:info|warn|error|prompt|echo|printf)\b((?:[ \t]+|>&2|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\.|[^\s"'\\;&|<>()])*)([ \t]*1?>>?[ \t]*(?![&>]|"?\/dev\/)\S+|\|(?!\|))?/gm;
+
+// What the lines of a shell script do: without its comments, with continued
+// lines joined, and without the messages it prints. A command inside a message
+// runs, so it stays; so does text that `$( )` hands back, or that goes to a file
+// or to another command.
+const shellCommands = (text) =>
+  text
+    .replace(PRINTED_BLOCK, "")
+    .replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'|(^|\s)#.*/gm, (match, before) => (before === undefined ? match : before))
+    .replace(/\\\n/g, " ")
+    .replace(MESSAGE, (match, words, elsewhere) =>
+      elsewhere ? match : (words.match(/\$\([^)]*\)/g) ?? []).join(" "),
+    );
+
+// The profiles a shell script starts and the apps it waits for, by whole name.
+const startedAndAwaited = (text) => {
+  const commands = shellCommands(text);
+  return [
+    ...[...commands.matchAll(/--profile[=\s]+["']?([\w.-]+)/g)].map((m) => m[1]),
+    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,:+${}-]+)/g)].flatMap((m) => m[1].split(/:-|[^\w.-]+/)),
+    ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
+  ];
+};
+
+// The names and the images of a compose file, however they are written: the
+// keys of the services and the volumes, and the names that they give themselves.
+const composeNames = (text) => {
+  const { services, volumes } = parse(text);
+  const given = [...servicesOf(text).map((service) => service?.container_name), ...Object.values(volumes ?? {}).map((volume) => volume?.name)];
+  return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {}), ...given.filter(Boolean).map(resolved)];
+};
+const composeImages = (text) => servicesOf(text).map((service) => resolved(service?.image));
+const demoImages = (images) => images.filter((image) => /(^|\/)(makeplane|twentycrm)\//.test(image));
+
+// The names Plane and Twenty had among core's services and volumes: they begin
+// with the app's name. A name that only holds the word ("control-plane") is not theirs.
+const demoNames = (names) => names.filter((name) => /^(cinatra-)?(plane|twenty)(-|$)/.test(name));
+
+describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
+  it("no service of a compose file and no pin of the matrix runs one of their images", () => {
     const pins = loadUpgradeMatrix().services.flatMap((s) => [s.baselinePin, ...(s.coupledAppImages ?? [])]);
-    const plane = [...services, ...pins].filter((entry) => /(^|\/)makeplane\//.test(entry?.image ?? ""));
-    expect(plane).toEqual([]);
+    const images = [...COMPOSE_FILES.flatMap(composeImages), ...pins.map((pin) => pin?.image ?? "")];
+    expect(images).toEqual(expect.arrayContaining([expect.stringContaining("neo4j")]));
+    expect(demoImages(images)).toEqual([]);
+  });
+
+  it("core names no service, volume or profile of theirs", () => {
+    const names = COMPOSE_FILES.flatMap(composeNames);
+    expect(names).toEqual(expect.arrayContaining(["postgres", "cinatra-postgres", "cinatra-wordpress-1", "cinatra-exec-broker"]));
+    expect(demoNames(names)).toEqual([]);
+
+    const profiles = COMPOSE_FILES.flatMap(composeProfiles);
+    expect(profiles).toEqual(expect.arrayContaining(["a2a-peers", "wayflow"]));
+    const named = [...profiles, ...loadUpgradeMatrix().services.map((s) => s.profile)];
+    expect(named.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
+  });
+
+  it("the names and the images are read in every way a compose file writes them", () => {
+    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
+    expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
+    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "twentycrm/twenty:v3"]);
+  });
+
+  // The ways in which the compose files of this repository write a variable, and `${X-a}`.
+  it.each([
+    ["a default", "${DEMO:-twenty}", "twenty"],
+    ["a default for an unset variable only", "${DEMO-twenty}", "twenty"],
+    ["a default inside a text", "cinatra-${DEMO:-twenty}-1", "cinatra-twenty-1"],
+    ["a default of a default", "${DEMO:-${OTHER:-twenty}}", "twenty"],
+    ["an empty default", "${DEMO:-}", ""],
+    ["no default", "${TWENTY}", ""],
+    ["a required variable with its message", "${DEMO:?set the twenty profile}", ""],
+    ["an escaped sign", "$${DEMO:-twenty}", "$${DEMO:-twenty}"],
+  ])("a value is compared as compose reads it: %s", (_form, written, read) => {
+    const text = `services:\n  a:\n    profiles: ["${written}"]\n    image: "${written}"\n    container_name: "${written}"\nvolumes:\n  b:\n    name: "${written}"\n`;
+    expect(composeProfiles(text)).toEqual([read]);
+    expect(composeImages(text)).toEqual([read]);
+    expect(composeNames(text)).toEqual(["a", "b", read, read]);
+  });
+
+  it("the setup starts and awaits neither of them itself", () => {
+    const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
+    expect(shellCommands(setup)).toMatch(/^\s*node .*scripts\/dev-services\.mjs/m);
+    const names = startedAndAwaited(setup);
+    expect(names).toEqual(expect.arrayContaining(["wordpress", "drupal"]));
+    expect(names.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
+  });
+
+  it("the profiles are read from the commands and the lists, by whole name", () => {
+    expect(composeProfiles('services:\n  a:\n    profiles: ["x", "twenty"]\n  b:\n    profiles:\n      - plane\n  c: {}\n')).toEqual(["x", "twenty", "plane"]);
+    expect(startedAndAwaited('# up --profile twenty\nup -d # --profile twenty\ninfo "no --profile twenty here"\n')).toEqual([]);
+    expect(startedAndAwaited("up --profile twenty-other -d\n")).toEqual(["twenty-other"]);
+    expect(startedAndAwaited('up \\\n  --profile a \\\n  --profile=twenty -d\nARGS="--profile plane"\n')).toEqual(["a", "twenty", "plane"]);
+    expect(startedAndAwaited('COMPOSE_PROFILES=a,twenty up\nwait_for_app "Twenty" "http://localhost" 300\n')).toEqual(["a", "twenty", "twenty"]);
+  });
+
+  it.each([
+    ["in single quotes", "echo 'Removed --profile twenty'\n"],
+    ["in several parts", "printf '%s\\n' \"up --profile twenty\" 'or --profile plane' >&2\n"],
+    ["behind its target", 'echo >&2 "Removed --profile twenty"\n>&2 echo "or --profile plane"\n'],
+    ["without quotes", "echo removed --profile twenty\n"],
+    ["after a condition", "if true; then warn 'no --profile twenty'; fi\n"],
+    ["as a block of text", "cat <<'EOF'\nIt's up --profile twenty no more\nEOF\n"],
+  ])("a message starts nothing: %s", (_form, message) => {
+    expect(startedAndAwaited(`${message}up --profile a\n`)).toEqual(["a"]);
+  });
+
+  it.each([
+    ["behind a message", "echo 'Up' && docker compose --profile twenty up\n"],
+    ["inside a message", 'info "Started: $(docker compose --profile twenty up -d)"\n'],
+    ["in text handed back", 'docker compose $([ "$DEMO" = 1 ] && echo "--profile twenty") up -d\n'],
+    ["added to a list", 'COMPOSE_PROFILES="${COMPOSE_PROFILES:-},twenty" docker compose up\n'],
+    ["added behind a condition", 'COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}twenty" docker compose up\n'],
+    ["as the default of a list", 'export COMPOSE_PROFILES="${COMPOSE_PROFILES:-twenty}"\n'],
+    ["in a line written to a file", "printf 'COMPOSE_PROFILES=twenty\\n' >> .env\n"],
+    ["in a line given to another command", "echo 'COMPOSE_PROFILES=twenty' | tee -a .env\n"],
+    ["in a block written to a file", "cat > .env <<'EOF'\nCOMPOSE_PROFILES=twenty\nEOF\n"],
+  ])("a start next to a message is still read: %s", (_form, line) => {
+    expect(startedAndAwaited(line).filter((name) => /^[a-z]+$/.test(name))).toEqual(["twenty"]);
+  });
+
+  it("their own names are refused, and a name that only holds the word is not", () => {
+    const own = ["plane", "plane-db", "cinatra-plane-uploads", "twenty-server", "cinatra-twenty-db"];
+    expect(demoNames(own)).toEqual(own);
+    expect(demoNames(["control-plane", "cinatra-control-plane", "exec-plane-worker", "planet"])).toEqual([]);
   });
 });
 
@@ -101,14 +246,11 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
     expect(errors.join("\n")).toMatch(/floating-tag: service 'a' still on a floating tag/);
   });
 
-  it("twenty-worker drifting off twenty-server's pinned image FAILS (repo-level net)", () => {
-    const drifted = composeText.replace(
-      "  twenty-worker:\n    image: twentycrm/twenty:${TWENTY_TAG:-v2.7.3}", // the pinned release tag
-      "  twenty-worker:\n    image: twentycrm/twenty:v3.0.0", // a drifted release tag
-    );
+  it("a second service of a tracked image on another version FAILS (repo-level net)", () => {
+    const drifted = composeText.replace("\nservices:\n", "\nservices:\n  second-db:\n    image: mariadb:12.3\n");
     expect(drifted).not.toBe(composeText);
     const { errors } = collectProblems({ composeText: drifted, matrix, schema });
-    expect(errors.join("\n")).toMatch(/pin-drift: service 'twenty-worker' image twentycrm\/twenty:v3\.0\.0/);
+    expect(errors.join("\n")).toMatch(/pin-drift: service 'second-db' image mariadb:12\.3/);
   });
 
   it("nango-server (migrates nango-db at boot) drifting FAILS (tracked as a coupled app image)", () => {
@@ -150,15 +292,15 @@ describe("injected regressions (proves the gate is not a no-op)", () => {
   // cinatra#2329: the two checks above compare NAME SETS (top-level volumes vs
   // matrix volumes) and never look at the service body — so dropping a service's
   // `volumes:` mount while leaving the top-level declaration and matrix entry in
-  // place passed the gate clean. That is the exact shape that let `twenty-redis`
+  // place passed the gate clean. That is the exact shape that let a demo Redis
   // run on the image's anonymous volume, which the fail-closed recreate preflight
   // cannot identify, blocking a fresh isolated install.
   it("a matrix-classified volume that its compose service does NOT mount FAILS (cinatra#2329)", () => {
-    const unmounted = composeText.replace("    volumes:\n      - cinatra-twenty-redis:/data\n", "");
+    const unmounted = composeText.replace("    volumes:\n      - cinatra-redis:/data\n", "");
     expect(unmounted).not.toBe(composeText); // the hunk really was removed
     const { errors } = collectProblems({ composeText: unmounted, matrix, schema });
     expect(errors.join("\n")).toMatch(
-      /matrix service 'twenty-redis' claims volume 'cinatra-twenty-redis' but compose service 'twenty-redis' does not mount it/,
+      /matrix service 'platform-redis' claims volume 'cinatra-redis' but compose service 'redis' does not mount it/,
     );
   });
 
@@ -258,7 +400,7 @@ describe("assertMatrixRevision — fail-closed consumer/matrix skew guard", () =
 });
 
 describe("parseCompose", () => {
-  it("resolves ${VAR:-default} image defaults (the TWENTY_TAG knob)", () => {
+  it("resolves ${VAR:-default} image defaults (a tag taken from a variable)", () => {
     const { services } = parseCompose("services:\n  a:\n    image: repo/x:${TAG:-v1.2.3@sha256:aa}\n");
     expect(services.a.image).toBe("repo/x:v1.2.3@sha256:aa"); // the resolved release tag
   });
