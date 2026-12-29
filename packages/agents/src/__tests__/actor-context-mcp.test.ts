@@ -1,8 +1,8 @@
 // actorContextFromMcpRequest adapts MCP request actor context.
 // These tests verify the adapter is exported from auth-policy.ts.
 //
-// A person's own call takes teams, team roles and project grants from
-// `resolveActorGrantsForUserInOrg`, the reader the pages use. projectIds is
+// A person's own call takes teams, team roles, project grants and
+// the organization role from `resolveActorGrantsForUserInOrg`, the reader the pages use. projectIds is
 // DERIVED from the project grants. The two roads are compared with the real
 // readers in src/lib/__tests__/tool-call-team-roles-7765.test.ts.
 
@@ -28,6 +28,7 @@ vi.mock("@/lib/better-auth-db", () => ({
 }));
 
 const GRANTS = {
+  orgRole: "member" as const,
   teamIds: ["team-1"],
   teamRoles: { "team-1": "team_admin" as const },
   projectGrants: [{ projectId: "proj-1", effectiveRole: "admin" as const, accessSource: "team" as const }],
@@ -43,7 +44,7 @@ describe("actorContextFromMcpRequest", () => {
     vi.mocked(resolveActorGrantsForUserInOrg).mockResolvedValue(GRANTS);
   });
 
-  it("takes teams, team roles and project grants from the shared reader when userId and orgId are both present", async () => {
+  it("takes teams, team roles, project grants and the organization role from the shared reader when userId and orgId are both present", async () => {
     const actor = { userId: "user-1", source: "ui" } as unknown as PrimitiveActorContext;
     const result = await actorContextFromMcpRequest(actor, "org-1");
 
@@ -93,10 +94,10 @@ describe("actorContextFromMcpRequest", () => {
 
   // -------------------------------------------------------------------------
   // orgRole carried natively on the MCP request context (issue #83).
-  // The adapter may only attach the store's orgRole when the store's
-  // (orgId, userId) pair matches the org being attached AND the envelope's
-  // actor — otherwise it must stay undefined (fail closed; on-demand
-  // per-gate resolution still covers).
+  // A person's own call takes the role that was read. A call from a run takes
+  // the store's orgRole, only when the store's (orgId, userId) pair matches the
+  // org being attached AND the envelope's actor — otherwise it must stay
+  // undefined (fail closed; on-demand per-gate resolution still covers).
   // -------------------------------------------------------------------------
 
   const inStore = async <T,>(
@@ -112,7 +113,7 @@ describe("actorContextFromMcpRequest", () => {
   it("attaches store orgRole when store org and user BOTH match (org-match guard pass)", async () => {
     const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
     const result = await inStore(
-      { orgId: "org-1", userId: "user-1", orgRole: "org_admin" },
+      { orgId: "org-1", userId: "user-1", orgRole: "org_admin", runId: "run-1" },
       () => actorContextFromMcpRequest(actor, "org-1"),
     );
     expect(result.orgRole).toBe("org_admin");
@@ -121,7 +122,7 @@ describe("actorContextFromMcpRequest", () => {
   it("does NOT attach store orgRole when the orgId param is a DIFFERENT (resource) org", async () => {
     const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
     const result = await inStore(
-      { orgId: "org-1", userId: "user-1", orgRole: "org_admin" },
+      { orgId: "org-1", userId: "user-1", orgRole: "org_admin", runId: "run-1" },
       () => actorContextFromMcpRequest(actor, "other-org"),
     );
     expect(result.orgRole).toBeUndefined();
@@ -136,10 +137,11 @@ describe("actorContextFromMcpRequest", () => {
     expect(result.orgRole).toBeUndefined();
   });
 
-  it("leaves orgRole undefined outside any MCP request frame (no store)", async () => {
+  it("a person's own call has the role that was read, not the one the store carries", async () => {
     const actor = { userId: "user-1", source: "mcp" } as unknown as PrimitiveActorContext;
-    const result = await actorContextFromMcpRequest(actor, "org-1");
-    expect(result.orgRole).toBeUndefined();
+    const own = () => actorContextFromMcpRequest(actor, "org-1");
+    expect((await own()).orgRole).toBe("member");
+    expect((await inStore({ orgId: "org-1", userId: "user-1", orgRole: "org_admin" }, own)).orgRole).toBe("member");
   });
 
   it("a run takes its memberships without the shared reader", async () => {

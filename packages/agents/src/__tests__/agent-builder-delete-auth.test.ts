@@ -47,6 +47,7 @@ vi.mock("@/lib/authz", async (importOriginal) => {
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: vi.fn().mockResolvedValue(null),
   isPlatformAdmin: vi.fn().mockReturnValue(false),
+  resolveActorGrantsForUserInOrg: vi.fn(),
 }));
 
 vi.mock("@/lib/better-auth-db", () => ({
@@ -213,6 +214,35 @@ describe("handleAgentBuilderDelete registry.uninstall gate", () => {
 
     expect(result).toMatchObject({ templateId: "tpl-1", deleted: true });
     expect(vi.mocked(deleteAgentTemplate)).toHaveBeenCalledWith("tpl-1");
+  });
+
+  it.each([
+    ["org_admin", "member", { templateId: "tpl-1", deleted: true }],
+    ["member", "org_admin", { error: "Access denied." }],
+  ] as const)("decides by the role read for the agent's organization: %s, not the carried %s", async (orgRole, carried, answer) => {
+    const { readAgentTemplateById, deleteAgentTemplate } = await import("../store");
+    vi.mocked(readAgentTemplateById).mockResolvedValue({ orgId: "org-1", id: "tpl-1" } as never);
+    vi.mocked(deleteAgentTemplate).mockResolvedValue(true as never);
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    vi.mocked(resolveActorGrantsForUserInOrg).mockImplementation(async (_user, orgId) =>
+      ({ teamIds: [], projectGrants: [], ...(orgId === "org-1" ? { orgRole } : {}) }));
+    const { actorContextFromMcpRequest } = await import("../auth-policy");
+    const real = await vi.importActual<typeof import("../auth-policy")>("../auth-policy");
+    vi.mocked(actorContextFromMcpRequest).mockImplementation(real.actorContextFromMcpRequest);
+    const { can } = await import("@/lib/authz");
+    vi.mocked(can).mockImplementation((await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz")).can);
+
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const result = await mcpRequestContextStorage.run({ userId: "u1", orgId: "org-1", orgRole: carried }, () =>
+      handlers["agent_delete"]({
+        primitiveName: "agent_delete",
+        input: { templateId: "tpl-1" },
+        actor: { actorType: "human", userId: "u1", source: "ui", platformRole: "member" } as unknown as PrimitiveActorContext,
+        mode: "deterministic",
+      }));
+
+    expect(result).toMatchObject(answer);
+    expect(deleteAgentTemplate).toHaveBeenCalledTimes("deleted" in answer ? 1 : 0);
   });
 
   // red-first-pin: handleAgentBuilderDelete registry.uninstall gate checks uninstall permission for a creator with role member and no primary owner

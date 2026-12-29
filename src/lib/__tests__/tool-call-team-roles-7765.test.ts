@@ -1,12 +1,16 @@
 /**
- * cinatra#7765: a tool call knows the same teams, team roles and project access of
- * its caller as a page does, and a read that fails stops it.
+ * cinatra#7765: a tool call knows the same teams, team roles, project access and
+ * organization role of its caller as a page does, and a read that fails stops it.
  *
  * Real: the page road (`requireActorContext`), the tool road
  * (`actorContextFromMcpRequest`) and the readers under both. Doubles: the database
  * driver and the signed-in person. All people are made up.
  *
- * Which organization role a tool call takes is not part of this file.
+ * red-first-pin: a person's own call a person named in the request of another person has no role: their own request
+ * red-first-pin: a person's own call a person named in the request of another person has no role: their chat
+ * red-first-pin: what the organization role opens an administrator of another organization changes a workspace skill: false
+ * red-first-pin: a read that fails leaves the project tools without any role: teams
+ * red-first-pin: a read that fails leaves the project tools without any role: projects
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
@@ -56,7 +60,7 @@ function answer(sql: string, values: string[]): Array<Record<string, unknown>> {
   }
   if (text.includes("teammember") && text.includes("join")) {
     named("teams");
-    return (person?.teams ?? []).filter((t) => has(t.org)).map((t) => ({ id: t.id, name: t.id, role: t.role }));
+    return (person?.teams ?? []).filter((t) => has(t.org)).map((t) => ({ id: t.id, name: t.id, role: t.role, teamId: t.id }));
   }
   if (text.includes("teammember")) return (person?.teams ?? []).map((t) => ({ teamId: t.id }));
   if (/from (public\.)?member/.test(text)) {
@@ -98,8 +102,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const rightsOf = ({ organizationId, teamIds, teamRoles, projectGrants, projectIds }: ActorContext) => ({
-  organizationId, teamIds, teamRoles, projectGrants, projectIds,
+const rightsOf = ({ organizationId, orgRole, teamIds, teamRoles, projectGrants, projectIds }: ActorContext) => ({
+  organizationId, orgRole, teamIds, teamRoles, projectGrants, projectIds,
 });
 
 async function onPage(id: string) {
@@ -130,18 +134,27 @@ async function throughTool(
     actorContextFromMcpRequest({ actorType: "model", source: "agent", userId: id, ...actor } as PrimitiveActorContext, orgId));
 }
 
+/** The rights the project tools read for the caller. */
+async function throughProjectTool(id: string, frame: McpRequestContext = {}) {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const { resolveCallerRights } = await import("@cinatra-ai/agents/frame-role-hints");
+  const store = { userId: id, orgId: "studio", userIsCaller: true, ...frame };
+  return mcpRequestContextStorage.run(store, () => resolveCallerRights(store));
+}
+
 const grant = (projectId: string, effectiveRole: string, accessSource: string) => ({ projectId, effectiveRole, accessSource });
 
 describe("a person's own call", () => {
   it.each([
-    ["ada", { art: "team_admin" }, [grant("p-art", "admin", "team"), grant("p-studio", "read", "organization")]],
-    ["dan", { board: "team_admin" }, [grant("p-studio", "read", "organization")]],
-    ["eve", undefined, [grant("p-studio", "admin", "organization")]],
-    ["bea", { art: "member" }, [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")]],
-  ])("%s has the same rights on a page and through a tool", async (id, teamRoles, projectGrants) => {
+    ["ada", "member", { art: "team_admin" }, [grant("p-art", "admin", "team"), grant("p-studio", "read", "organization")]],
+    ["dan", "member", { board: "team_admin" }, [grant("p-studio", "read", "organization")]],
+    ["eve", "org_admin", undefined, [grant("p-studio", "admin", "organization")]],
+    ["bea", "member", { art: "member" }, [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")]],
+  ])("%s has the same rights on a page and through a tool", async (id, orgRole, teamRoles, projectGrants) => {
     const page = await onPage(id);
     expect(page).toEqual({
       organizationId: "studio",
+      orgRole,
       teamIds: Object.keys(teamRoles ?? {}),
       teamRoles,
       projectGrants,
@@ -149,23 +162,41 @@ describe("a person's own call", () => {
     });
     expect(rightsOf(await throughTool(id))).toEqual(page);
     expect(rightsOf(await throughTool(id, { frame: { delegatedActor: inChat(id) } }))).toEqual(page);
+    const { teamIds } = page;
+    for (const frame of [{}, { delegatedActor: inChat(id) }]) {
+      const rights = await throughProjectTool(id, frame);
+      expect(rights).toEqual({ platformRole: "member", orgRole, teamIds, projectGrants, roleNames: [], ...(teamRoles && { teamRoles }) });
+    }
   });
 
   it("a former administrator has the rights of a member from the next call on", async () => {
     PEOPLE.cem = { orgs: { studio: "admin" }, teams: [{ id: "art", org: "studio", role: "admin" }] };
-    expect(await throughTool("cem")).toMatchObject({ teamRoles: { art: "team_admin" } });
+    expect(await throughTool("cem")).toMatchObject({ orgRole: "org_admin", teamRoles: { art: "team_admin" } });
     PEOPLE.cem = PEOPLE.bea!;
-    const now = rightsOf(await throughTool("cem"));
+    const now = rightsOf(await throughTool("cem", { frame: { orgRole: "org_admin" } }));
     expect(now).toMatchObject({
+      orgRole: "member",
       teamRoles: { art: "member" },
       projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
     });
     expect(now).toEqual(await onPage("cem"));
   });
 
-  it("a chat gets no team role in an organization it does not act in", async () => {
-    const chat = { ...inChat("ada"), orgId: "office" } as McpRequestContext["delegatedActor"];
-    const caller = await throughTool("ada", { frame: { delegatedActor: chat } });
+  it("has the organization role of the organization that was asked for", async () => {
+    expect((await throughTool("ada", { orgId: "office", frame: { orgRole: "member" } })).orgRole).toBe("org_admin");
+    expect((await throughTool("ada", { frame: { orgId: "office", orgRole: "org_admin" } })).orgRole).toBe("member");
+    expect((await throughTool("eve", { orgId: "office", frame: { orgRole: "org_admin" } })).orgRole).toBeUndefined();
+  });
+
+  it.each(["office", undefined])("a chat gets no role in an organization it does not act in: %s", async (orgId) => {
+    const chat = { ...inChat("ada"), orgId } as McpRequestContext["delegatedActor"];
+    const frame = { orgRole: "org_admin" as const, delegatedActor: chat };
+    const caller = await throughTool("ada", { frame });
+    expect(caller.orgRole).toBeUndefined();
+    const project = await throughProjectTool("ada", frame);
+    expect(project).toMatchObject({ teamIds: ["art"], projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")] });
+    expect(project).not.toHaveProperty("orgRole");
+    expect(project).not.toHaveProperty("teamRoles");
     expect(caller).toMatchObject({ teamIds: ["art"], projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")] });
     expect(caller.teamRoles).toBeUndefined();
   });
@@ -173,8 +204,9 @@ describe("a person's own call", () => {
   it.each<[string, McpRequestContext]>([
     ["their own request", { userId: "bea" }],
     ["their chat", { userId: "bea", delegatedActor: inChat("bea") }],
-  ])("a person named in the request of another person has no team role: %s", async (_label, frame) => {
-    const ada = await throughTool("ada", { frame });
+  ])("a person named in the request of another person has no role: %s", async (_label, frame) => {
+    const ada = await throughTool("ada", { frame: { ...frame, orgRole: "org_admin" } });
+    expect(ada.orgRole).toBeUndefined();
     expect(ada).toMatchObject({ teamIds: ["art"], projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")] });
     expect(ada.teamRoles).toBeUndefined();
   });
@@ -185,6 +217,24 @@ describe("a person's own call", () => {
     expect(caller).toMatchObject({ teamIds: ["art"] });
     expect(caller.teamRoles).toBeUndefined();
     expect(caller.projectGrants).toContainEqual(grant("p-art", "read", "team"));
+  });
+});
+
+describe("what the organization role opens", () => {
+  const skill = { resourceType: "skill" as const, resourceId: "s", level: "workspace" };
+
+  it.each<[string, boolean, string, McpRequestContext]>([
+    ["an administrator", true, "eve", {}],
+    ["an administrator in the chat", true, "eve", { delegatedActor: inChat("eve") }],
+    ["a member", false, "bea", { orgRole: "org_admin" }],
+    ["an administrator of another organization", false, "ada", { orgId: "office", orgRole: "org_admin" }],
+  ])("%s changes a workspace skill: %s", async (_label, allowed, id, frame) => {
+    const { requireResourceAccess } = await import("@cinatra-ai/agents/auth-policy");
+    const caller = await throughTool(id, { frame });
+    expect(() => requireResourceAccess(caller, skill)).not.toThrow();
+    const change = () => requireResourceAccess(caller, skill, "manage");
+    if (allowed) expect(change).not.toThrow();
+    else expect(change).toThrow("Access denied.");
   });
 });
 
@@ -214,6 +264,12 @@ describe("a read that fails", () => {
     await expect(throughTool("eve", { frame: { orgRole: "org_admin" } })).rejects.toThrow();
   });
 
+  it.each(["organization role", "teams", "projects"])("leaves the project tools without any role: %s", async (failing) => {
+    db.failing = failing;
+    const rights = await throughProjectTool("eve", { orgRole: "org_admin" });
+    for (const key of ["orgRole", "teamRoles", "teamIds", "projectGrants"]) expect(rights).not.toHaveProperty(key);
+  });
+
   // The update check asks for the organization role by itself, so an empty
   // answer in place of the failure would let the administrator through.
   it.each(["teams", "projects"])("never answers yes to an update of an installed agent: %s", async (failing) => {
@@ -240,11 +296,19 @@ describe("a call made for a person", () => {
   ])("%s keeps its limits", async (_label, call) => {
     expect(rightsOf(await throughTool("ada", call))).toEqual({
       organizationId: "studio",
+      orgRole: "member",
       teamIds: ["art"],
       teamRoles: undefined,
       projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
       projectIds: ["p-art", "p-studio"],
     });
+  });
+
+  it("a run keeps the organization role its request carries, in that organization only", async () => {
+    const frame = { runId: "run-1", oboCeiling: CEILING, orgRole: "org_admin" as const };
+    expect((await throughTool("eve", { frame })).orgRole).toBe("org_admin");
+    expect((await throughTool("ada", { orgId: "office", frame })).orgRole).toBeUndefined();
+    expect(await throughProjectTool("eve", frame)).toEqual({ platformRole: "member", orgRole: "org_admin" });
   });
 
   it("a run of a team administrator does not reach what is outside its ceiling", async () => {

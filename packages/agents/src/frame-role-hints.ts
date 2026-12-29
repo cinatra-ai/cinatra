@@ -105,6 +105,18 @@ export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): 
 }
 
 /**
+ * The organization role the request carries, for a call that does not read the
+ * roles of a person: only for the user and the organization it was resolved for.
+ * A chat has none in an organization it does not act in.
+ */
+export function carriedOrgRole(organizationId: string, actor: CallerEnvelope): ActorRoleHints["orgRole"] {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || !actor.userId || frame.userId !== actor.userId || frame.orgId !== organizationId) return undefined;
+  const delegated = frame.delegatedActor;
+  return delegated?.delegation === "chat" && delegated.orgId !== organizationId ? undefined : frame.orgRole;
+}
+
+/**
  * Whether the user id of the call names somebody who is not the caller: the
  * creator of a service account, the first administrator of the local fallback,
  * or the user an agent of another system is recorded under. Such a caller has no
@@ -153,14 +165,16 @@ export async function resolveCallerPlatformRole(
   }
 }
 
-type CallerRights = Pick<ActorRoleHints, "platformRole" | "teamIds" | "projectGrants"> & { roleNames?: string[] };
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & { roleNames?: string[] };
 
 /**
- * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the teams,
- * project grants and role names of the caller's own user id in the organization
- * the request states, never of another one the person belongs to. A request that
- * states none gets none of these three. They are read only for a person's own
- * call, and together: when one read fails, none of them is returned.
+ * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the
+ * organization role, teams, team roles, project grants and role names of the
+ * caller's own user id in the organization the request states, never of another
+ * one the person belongs to. A request that states none gets none of these. They
+ * are read only for a person's own call, and together: when one read fails, none
+ * of them is returned. Another call has only the organization role its request
+ * carries (`carriedOrgRole`).
  */
 export async function resolveCallerRights(
   actor: CallerEnvelope & { orgId?: string | null },
@@ -168,15 +182,24 @@ export async function resolveCallerRights(
   const { userId, orgId } = actor;
   const platformRole = await resolveCallerPlatformRole(actor);
   const rights: CallerRights = platformRole ? { platformRole } : {};
-  if (!userId || !orgId || !isPersonalCall(actor)) return rights;
+  if (!userId || !orgId) return rights;
+  if (!isPersonalCall(actor)) {
+    const orgRole = carriedOrgRole(orgId, actor);
+    return { ...rights, ...(orgRole ? { orgRole } : {}) };
+  }
 
   try {
-    const { readTeamsForUser, readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const { readProjectGrantsForUserInOrg } = await import("@/lib/better-auth-db");
     const { resolveEffectiveRoleNamesForUser } = await import("@/lib/authz/role-grant-store");
-    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
-    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+    const { teamIds, teamRoles, orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    const roles = ownRolesCountIn(orgId, actor)
+      ? { ...(teamRoles ? { teamRoles } : {}), ...(orgRole ? { orgRole } : {}) }
+      : {};
+    // This reader leaves out the projects of the person's other organizations.
+    const projectGrants = await readProjectGrantsForUserInOrg(userId, orgId, { teamIds, ...roles });
     const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
-    return { ...rights, teamIds, projectGrants, roleNames };
+    return { ...rights, ...roles, teamIds, projectGrants, roleNames };
   } catch {
     return rights;
   }

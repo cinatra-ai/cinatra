@@ -27,6 +27,7 @@ function tables() {
     userOrgs: [{ organizationId: "studio" }],
     owned: [{ projectId: "a", ownerLevel: "user", ownerId: "bea" }],
     currentOrgs: [{ organizationId: "studio" }],
+    orgRole: [{ role: "owner" }],
     explicit: [{ project_id: "b", role: "write", principal_level: "user" }],
     coOwner: [{ project_id: "c" }],
     names: [{
@@ -50,6 +51,7 @@ function identify(sql: string): Query {
   if (text.includes("from teammember ") && text.includes("join team ")) return "teams";
   if (text.includes("from public.teammember ")) return "userTeams";
   if (text.includes("from public.member ")) return "userOrgs";
+  if (/^select role from member /.test(text)) return "orgRole";
   if (text.includes("from member ")) return "currentOrgs";
   if (text.includes("from cinatra.projects ") && text.includes("where id = any")) return "listed";
   if (text.includes("from cinatra.projects ")) return "owned";
@@ -205,6 +207,7 @@ it.each([
   ["user organizations", "userOrgs", roleOnly],
   ["owned projects", "owned", roleOnly],
   ["current organizations", "currentOrgs", roleOnly],
+  ["organization role", "orgRole", roleOnly],
   ["explicit access", "explicit", roleOnly],
   ["co-owner", "coOwner", roleOnly],
   ["throws", "explicit", roleOnly],
@@ -266,7 +269,9 @@ describe.each(["projects", "extensions"])("%s: the organization of a call", (gro
       actor = dispatch.mock.calls[0]![1] as unknown as Record<string, unknown>;
     }
     expect(actor.orgId).toBe(orgId ?? undefined);
-    expect(actor.orgRole).toBe(orgId ? "org_admin" : undefined);
+    // The project tools read the role that is stored for the organization of the call (cinatra#7765).
+    const orgRole = group === "projects" ? "org_owner" : "org_admin";
+    expect(actor.orgRole, "caller rights").toBe(orgId ? orgRole : undefined);
     // Every direct call read the sign-in for the role, twice where that changed the session.
     expect(getSession).toHaveBeenCalledTimes(delegatedActor ? 0 : snapshots.length);
     expect(joinDefault).toHaveBeenCalledTimes(joins ? 1 : 0);
