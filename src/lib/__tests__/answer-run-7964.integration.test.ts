@@ -168,7 +168,11 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
   it("does not call a long answer complete for a page that comes after its beginning was dropped from the log", async () => {
     const threadId = await conversation();
     const speaks: Producer = async (send) => {
-      for (let word = 0; word < 1_300; word += 1) send("text", { content: `${word} ` });
+      for (let word = 0; word < 1_300; word += 1) {
+        send("text", { content: `${word} ` });
+        // The first page reads along, also on a slow machine.
+        if (word % 100 === 99) await delay(20);
+      }
       send("done", {});
     };
     // The page that read from the beginning has all of it, and a good end.
