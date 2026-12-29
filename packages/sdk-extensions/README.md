@@ -203,6 +203,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   ports refuse every later call. A hook that never answers keeps its ports.
   The host prints text from `log` and the hook's status as written, so keep
   secrets out of both.
+- **`2.26.0`** — removed the host service
+  `@cinatra-ai/host:content-editor-dispatch` with its types
+  `HostContentEditorDispatchService`, `WidgetActorContext` and
+  `WidgetActorOverride`. A connector starts no content edit: an edit from a
+  website goes through the assistant. A connector that still looks the service
+  up finds no provider (cinatra#7789).
 - **`2.31.0`** — the optional `finishAnswer` on the function, shell and sandbox
   tools of an LLM adapter. The host sets it for an adapter that states
   `toolAnswerInput`; the adapter hands it the result of the tool and sends the

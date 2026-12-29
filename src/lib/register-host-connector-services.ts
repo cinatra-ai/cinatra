@@ -91,7 +91,6 @@ import {
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
   type HostMcpPaginationService,
-  type HostContentEditorDispatchService,
   type HostDrupalMcpService,
   type HostWordPressMcpService,
   type HostInstanceWriteAuthorityService,
@@ -1178,14 +1177,6 @@ export function registerHostConnectorServices(): void {
     decodeCursor,
     buildListPage,
   } satisfies HostMcpPaginationService);
-
-  // cinatra#7789: no code starts a content edit without a signed-in person or a
-  // run. The service stays published while the SDK names it. It starts nothing.
-  register(svc.contentEditorDispatch, {
-    dispatch: async () => {
-      throw new Error("A connector cannot start a content edit. An edit from a website goes through the assistant.");
-    },
-  } satisfies HostContentEditorDispatchService);
 
   // Actor-scoped instance LIST filters — the read-boundary twin of the
   // instance-write-authority `requireWrite` gate, reusing the IDENTICAL

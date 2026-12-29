@@ -108,6 +108,8 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#8061). Older hosts refuse the field.
  * 2.25.0: added optional `settings` and `secrets` ports to
  *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
+ * 2.26.0: removed the host service `@cinatra-ai/host:content-editor-dispatch` and
+ *   its three types. A connector starts no content edit (cinatra#7789).
  * 2.31.0: added the optional `finishAnswer` on the function, shell and sandbox tools
  *   of an LLM adapter: the host gives the finished parts of an answer (cinatra#7758). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.31.0" as const;

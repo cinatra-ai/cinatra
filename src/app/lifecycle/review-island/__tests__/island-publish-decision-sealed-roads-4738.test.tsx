@@ -39,7 +39,8 @@ const state = {
 const ROW = { runId: "run-1", decisionId: "dec-1", input: "proposedPages" };
 
 // Registered before the tests rather than hoisted, so a tree without this module fails its tests, not the file.
-beforeAll(() => vi.doMock("@cinatra-ai/agents/publish-decision-island-subject", () => ({
+beforeAll(() => vi.doMock("@cinatra-ai/agents/publish-decision-island-subject", async (original) => ({
+  ...(await original<object>()),
   readPublishDecisionIslandRows: async ({ runId }: { runId: string; who: Who }) =>
     state.readable && runId === ROW.runId ? { decisionId: state.newestDecisionId, inputs: ["summary", ROW.input] } : null,
   readPublishDecisionIslandSubject: async (input: { runId: string; decisionId: string; input: string; who: Who }) =>
