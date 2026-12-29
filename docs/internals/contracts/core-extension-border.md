@@ -708,8 +708,8 @@ A fifth position (cinatra#7325) is a type argument that is one string, wherever 
 stand: `ConnectionRow<"<name>">`, `Record<"<name>", V>`, `connectionFor<"<name>">()`, `new Row<"<name>">()`,
 an `extends` clause or an element of a screen. A union there belongs to `vendor-name-in-type-union`. For an
 outside system whose name is an ordinary word, the argument is not read beside a tag of core's own
-(`RowOf<RowKind, "<name>">`) or on a type or call named for one (`RowOfKind<"<name>">`), unless the type or
-call names a connector or a connection.
+(`RowOf<RowKind, "<name>">`, also `rows.RowKind` or an imported type) or on a type or call named for one
+(`RowOfKind<"<name>">`), unless one of them names a connector or a connection.
 
 In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
 anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`

@@ -2909,7 +2909,7 @@ function exemptTag(readTags) {
   return readTags ? () => false : isTagOperand;
 }
 
-/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`,
+/** A type that names a tag of core's own: `RowKind`, `rows.RowKind`, `import("./rows").RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`,
  *  `typeof row.kind`, `(typeof ROW_KINDS)[number]`. */
 function isTagType(type) {
   const t = unwrapType(type);
@@ -2918,8 +2918,9 @@ function isTagType(type) {
   if (ts.isIndexedAccessTypeNode(t)) {
     return t.indexType.kind === ts.SyntaxKind.NumberKeyword ? isTagType(t.objectType) : isOwnTagName(literalTypeValue(t.indexType) ?? "");
   }
-  if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName)) return false;
-  return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName(t.typeName.text);
+  const name = ts.isTypeReferenceNode(t) ? t.typeName : ts.isImportTypeNode(t) ? t.qualifier : null;
+  if (!name) return false;
+  return name.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName((name.right ?? name).text);
 }
 
 /** One vendor short name used as a decision key in a core `.ts` file (cinatra#5481, stage 2). Read as
@@ -3707,7 +3708,7 @@ export function scanVendorTypePositions({ file, text, vendors, portNames = new S
   const readArguments = (n) => {
     const picks = isPickingUtility(n);
     const taker = n.typeName ?? n.expression ?? n.tagName ?? n.tag ?? n.exprName ?? n.qualifier ?? n.argument;
-    const ownTag = () => !namesConnection(taker) && (isOwnTagOperand(taker.right ?? taker) || n.typeArguments.some(isTagType));
+    const ownTag = () => !namesConnection(ts.isImportTypeNode(n) ? n.argument : taker) && !namesConnection(taker) && (isOwnTagOperand(taker.right ?? taker) || n.typeArguments.some(isTagType));
     n.typeArguments.forEach((type, i) => {
       if ((picks && i === 1) || literalTypeValue(type) === null || (readTags === "connection" && ownTag())) return;
       read(type, taker.getText(sf), n, "type argument");
