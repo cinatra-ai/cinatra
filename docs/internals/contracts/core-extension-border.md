@@ -2202,7 +2202,7 @@ reads it only as a whole string literal:
 | A member of a type union | `type System = "plane" \| "none"` | finding |
 | A type or kind that names a connector or a connection | `row.connectorKind === "plane"` | finding |
 | Any other type or kind, compared in a `.ts` or a `.tsx` file | `row.kind === "plane"`, `rows[0].kind`, `getRow().kind`, `rowKind()`, `ROW_KIND`, `kindOf(row)`, `ROW_KINDS.includes("plane")` | none |
-| One value picked from such a type or kind | `Extract<Row["kind"], "plane">` | none |
+| One value picked from such a type or kind | `Extract<Row["kind"], "plane">`, `Extract<typeof row.kind, "plane">`, `Extract<(typeof ROW_KINDS)[number], "plane">` | none |
 | A declaration of such a type or kind (stated limit) | `type RowKind = "plane" \| "run"`, `ROW_KINDS = ["plane"]`, `rowKindSchema = z.enum(["plane"])` | finding |
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
@@ -2228,7 +2228,9 @@ says so.
 
 When several connectors declare one name, it is an ordinary word only if all of them say so.
 
-A place that also carries a host, provider or connection key name stays with that name. For a name that
+A place that also carries a host, provider or connection key name stays with that name. The
+module import rule leaves out the names on the importer's own path first: `plume.ts` importing `quill-plume.ts` is a finding
+for `quill`. For a name that
 is itself a host-derived name, the rule adds only the tags of connectors and connections, and addresses. The findings of
 all positions carry this rule id, also where the position has a rule of its own; the key ends with the
 reading that found it, in brackets.

@@ -106,6 +106,10 @@ describe("the outside system a connector declares", () => {
     ["object key in quotes", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { "${n}": 1 };`)],
     ["type", "vendor-short-name-type-in-core", (n) => code(`type A = Ctx["${n}"];`)],
     ["pick from a kind of a connector", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<ConnectorRow["kind"], "${n}">;`)],
+    ["pick from the kind of a connector value", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<typeof connector.kind, "${n}">;`)],
+    ["pick from a member of a list of connector kinds", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<(typeof CONNECTOR_KINDS)[number], "${n}">;`)],
+    ["pick from a value keyed by a kind", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<typeof systemByKind, "${n}">;`)],
+    ["pick from a member of a list of systems", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<(typeof SYSTEMS)[number], "${n}">;`)],
     ["value of a constant", "vendor-name-in-module-constant", (n) => code(`const SYSTEM = "${n}";`)],
     ["value a schema permits", "vendor-name-in-permitted-value", (n) => code(`const A = z.enum(["${n}"]);`)],
     ["member of a type union", "vendor-name-in-type-union", (n) => code(`type A = "${n}" | "none";`)],
@@ -128,6 +132,9 @@ describe("the outside system a connector declares", () => {
     ["switch on a tag on a screen", "vendor-short-name-decision-in-core-screen", (n) => ({ "src/app/view.tsx": `switch (row.kind) { case "${n}": break; }` })],
     ["pick from a kind", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<Row["kind"], "${n}">;`)],
     ["pick from a kind that is set", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<NonNullable<Row["kind"]>, "${n}">;`)],
+    ["pick from the kind of a value", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<typeof row.kind, "${n}">;`)],
+    ["pick from a kind by its value", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<typeof rowKind, "${n}">;`)],
+    ["pick from a member of a list of kinds", "vendor-short-name-type-in-core", (n) => code(`type A = Extract<(typeof ROW_KINDS)[number], "${n}">;`)],
     ["condition on a kind", "vendor-short-name-type-in-core", (n) => code(`type A<RowKind> = RowKind extends "${n}" ? 1 : 2;`)],
     ["object key", "vendor-short-name-key-in-core", (n) => code(`const A: Record<string, number> = { ${n}: 1 };`)],
     ["file", "vendor-short-name-in-core-name", moduleNamed],
@@ -338,7 +345,30 @@ describe("the outside system a connector declares", () => {
       const all = found(files, options);
       expect(all.length).toBeGreaterThanOrEqual(5);
       expect(all.filter((f) => f.startsWith(RULE))).toEqual([]);
+      const imports = found({ "src/lib/quill/plume.ts": "export {};", "src/app/page.tsx": 'import "../lib/quill/plume";' }, options).filter((f) => f.includes(": imports "));
+      expect(imports).toEqual([expect.stringMatching(/^(?!vendor-outside-system).*carries plume/)]);
     }
+  });
+
+  it.each<[kind: string, options: Options]>([
+    ["host", { vendors: ["plume"] }], ["provider", { providers: ["plume"] }],
+    ["connection key", { manifests: { ...SYSTEMS, "plume-connector": { kind: "connector", connectionKeys: ["plume"] } } }],
+  ])("reports the import of a module with two names when the importer carries one of them, beside a %s", (_kind, options) => {
+    const imports = (importer: string, imported = "quill-plume") => found({
+      [`src/lib/${imported}.ts`]: "export {};", [`src/${importer}`]: `import "@/lib/${imported}";`,
+      "tsconfig.json": JSON.stringify({ compilerOptions: { moduleResolution: "bundler", module: "esnext", paths: { "@/*": ["./src/*"] } } }),
+    }, options).filter((f) => f.includes("imports src/lib/"));
+    for (const importer of ["lib/plume.ts", "lib/plume/index.ts"]) {
+      for (const imported of ["quill-plume", "quill-plume/index", "quill/plume"]) {
+        expect(imports(importer, imported), `${importer}: ${imported}`).toEqual([
+          expect.stringMatching(new RegExp(`^${RULE}: imports src/lib/quill.* carries quill\\) \\[vendor-named-module-import\\]$`)),
+        ]);
+      }
+    }
+    for (const importer of ["lib/quill.ts", "lib/other.ts"]) {
+      expect(imports(importer), importer).toEqual([expect.stringMatching(/^vendor-named-module-import: imports src\/lib\/quill-plume.* carries plume\)$/)]);
+    }
+    expect(imports("lib/plume-quill.ts")).toEqual([]);
   });
 
   it("adds only the connector tag for a name another rule knows", () => {

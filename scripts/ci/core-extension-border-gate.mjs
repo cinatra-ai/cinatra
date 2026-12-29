@@ -2927,11 +2927,15 @@ function exemptTag(readTags) {
   return readTags ? () => false : isTagOperand;
 }
 
-/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`. */
+/** A type that names a tag of core's own: `RowKind`, `Row["kind"]`, `NonNullable<Row["kind"]>`,
+ *  `typeof row.kind`, `(typeof ROW_KINDS)[number]`. */
 function isTagType(type) {
   const t = unwrapType(type);
   if (!t || namesConnection(t)) return false;
-  if (ts.isIndexedAccessTypeNode(t)) return isOwnTagName(literalTypeValue(t.indexType) ?? "");
+  if (ts.isTypeQueryNode(t)) return isOwnTagName((t.exprName.right ?? t.exprName).text);
+  if (ts.isIndexedAccessTypeNode(t)) {
+    return t.indexType.kind === ts.SyntaxKind.NumberKeyword ? isTagType(t.objectType) : isOwnTagName(literalTypeValue(t.indexType) ?? "");
+  }
   if (!ts.isTypeReferenceNode(t) || !ts.isIdentifier(t.typeName)) return false;
   return t.typeName.text === "NonNullable" ? isTagType(t.typeArguments?.[0]) : isOwnTagName(t.typeName.text);
 }
@@ -6291,11 +6295,13 @@ export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 // A part that holds a dot is quoted, so two dotted keys never read alike.
 const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
-/** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. */
-function positionMatches(name, combined, { value = false } = {}) {
+/** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. `own`: the
+ *  word parts of the file that uses the name; what they carry goes before the name a place stays with
+ *  is chosen, so no name the caller drops can hide another one. */
+function positionMatches(name, combined, { value = false, own = [] } = {}) {
   const parts = nameWordParts(name);
-  const matches = [...combined.keys()].filter((short) =>
-    combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short));
+  const matches = [...combined.keys()].filter((short) => !carriesShortName(own, short) &&
+    (combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short)));
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
@@ -6691,7 +6697,7 @@ function vendorModuleImports({ repoRoot, options, importsByFile, definedNames, p
       const candidates = [];
       for (let d = imported; d !== "."; d = posix.dirname(d)) {
         const part = named.get(d);
-        const names = part ? positionMatches(part.name, combined).filter((name) => !carriesShortName(own, name)) : [];
+        const names = part ? positionMatches(part.name, combined, { own }) : [];
         if (names.length) candidates.push(positionFinding({
           rule: VENDOR_MODULE_IMPORT_RULE, file, line,
           label: `imports ${imported} (${part.kind} ${part.name}`, suffix: ")",
