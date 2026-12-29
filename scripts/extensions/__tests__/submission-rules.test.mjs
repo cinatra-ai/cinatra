@@ -257,7 +257,8 @@ it("fails closed when the detector fails, without quoting it", async () => {
     const fresh = await submission();
     const error = await fresh.checkSubmissionFiles([file("data", value)]).then(() => null, (reason) => reason);
     expect(error?.constructor.name).toBe("ScannerError");
-    checkError(error, "data (TypeError)", value);
+    // The path could not be asked about either, so the place stands for it.
+    checkError(error, "(file 1 of the list) (TypeError)", value);
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();
@@ -287,7 +288,86 @@ it("names no error by a name the detector made up", async () => {
   try {
     const fresh = await submission();
     const error = await fresh.checkSubmissionFiles([file("data", value)]).then(() => null, (reason) => reason);
-    checkError(error, "data (Error)", value);
+    checkError(error, "(file 1 of the list) (Error)", value);
+  } finally {
+    vi.doUnmock("@secretlint/core");
+    vi.resetModules();
+  }
+});
+
+// Everything the module gives out, walked with one value in the file name, in a
+// folder name and in the contents.
+describe.each([
+  // [what, the value, a text of a file that gives it away]
+  ["a token the detector knows by its form", token(), token()],
+  ["a password in an address", "Wq7-mora", `https://bob:${"Wq7-mora"}@host.vendorless.net/a`],
+  ["a short password in an address", "Wq7z", `https://bob:${"Wq7z"}@host.vendorless.net/a`],
+  ["a token that is the user of an address", "1b2c3d4e5f60".repeat(3), `https://${"1b2c3d4e5f60".repeat(3)}:x-oauth-basic@host.vendorless.net/a`],
+])("no output holds %s", (_what, value, text) => {
+  const told = file("told.txt", text);
+  const scripts = JSON.stringify({ scripts: { preinstall: "x", install: "x", postinstall: "x", prepare: "x" }, note: text }, null, 1);
+  const forms = [
+    ["a secret", "note.txt", text, "secrets.key-in-package"],
+    ["machine code", "binding.gyp", text, "install.machine-code"],
+    ["an install script", "package.json", scripts, "install.lifecycle-script"],
+    ["a manifest that does not parse", "package.json", text, "SyntaxError"],
+    ["a manifest that is no text", "package.json", Buffer.from("\0" + text), "SyntaxError"],
+    ["bytes of another form", "note.txt", null, "TypeError"],
+  ];
+  const places = [
+    ["a folder name", (name) => `src/${value}/${name}`],
+    ["a part of a folder name", (name) => `src/a-${value}-b/${name}`],
+    ["the file name", (name) => `src/${value}.${name}`],
+    // A path that ends in the name a rule asks for, below a folder with the value.
+    ["both", (name) => `${value}/${value}/${name}`],
+  ];
+
+  it.each(forms.flatMap(([what, name, data, sign]) => places.map(([where, put]) => [what, where, put(name), data, sign])))(
+    "%s, with the value in %s", async (_form, where, path, data, sign) => {
+      const entry = data === null ? { path, bytes: text } : file(path, data);
+      // The value is found in the file itself, before it or after it.
+      for (const list of [[entry, told], [told, entry]]) {
+        const place = `(file ${list.indexOf(entry) + 1} of the list)`;
+        const { findings, error } = await checkSubmissionFiles(list).then((result) => result, (reason) => ({ error: reason }));
+        if (error) {
+          expect(error.constructor.name).toBe("ScannerError");
+          checkError(error, `${place} (${sign})`, value);
+          continue;
+        }
+        checkRedaction(JSON.stringify(findings), value);
+        // The harmless path beside it keeps its name.
+        expect(findings.filter((one) => one.file === "told.txt")).toHaveLength(1);
+        // A rule that goes by the whole name of a file has nothing to say of another name.
+        if (where === "the file name" && sign !== "secrets.key-in-package") continue;
+        expect(findings.filter((one) => one.file === place).map((one) => one.rule)).toContain(sign);
+      }
+    });
+});
+
+it("asks the detector about a path whose value stands nowhere else", async () => {
+  const entries = [file("a.txt", "text"), file(`${token()}/binding.gyp`, "{}")];
+  expect((await checkSubmissionFiles(entries)).findings.map((one) => one.file)).toEqual(["(file 2 of the list)"]);
+  const broken = await checkSubmissionFiles([file(`${token()}/package.json`, "{")]).then(() => null, (reason) => reason);
+  checkError(broken, "(file 1 of the list) (SyntaxError)", token());
+});
+
+it("keeps every path that holds no value, beside an address with an everyday user name", async () => {
+  const text = "https://admin:Wq7-mora@host.vendorless.net/a";
+  const paths = ["src/admin/a.txt", "docs/host.vendorless.net.txt", "src/Wq7.txt"];
+  const { findings } = await checkSubmissionFiles(paths.map((path) => file(path, text)));
+  expect(findings.map((one) => one.file).sort()).toEqual([...paths].sort());
+});
+
+it("names a rule only by a name of its own list", async () => {
+  const value = token();
+  vi.resetModules();
+  vi.doMock("@secretlint/core", () => ({
+    lintSource: async ({ source }) => ({ messages: source.filePath === "path" ? [] : [{ ruleId: value, range: [0, 0], loc: { start: { line: 1 } } }] }),
+  }));
+  try {
+    const { findings } = await (await submission()).checkSubmissionFiles([file("data", "text")]);
+    expect(findings).toEqual([secret("data", 1)]);
+    checkRedaction(JSON.stringify(findings), value);
   } finally {
     vi.doUnmock("@secretlint/core");
     vi.resetModules();

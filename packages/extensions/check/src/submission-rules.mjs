@@ -20,8 +20,12 @@
 // An entry of the list is `{ path, bytes }`: `path` is a string, and `bytes` a
 // Uint8Array, as the tarball reader of this package gives it, or a Buffer.
 // Nothing is unpacked, decoded further or run. A finding names the file, the
-// line and the rule, never the value. A list, a path, bytes or a package.json
-// that cannot be read throws. The kinds named here as not read give no finding.
+// line and the rule, never the value. The path is the only text of the caller
+// that leaves this module, and it leaves by `named` alone, after every file was
+// read: a path that holds a value found in the list, or a value in a form the
+// detector knows, is given as the place of the file in the list instead. All
+// other texts are written here. A list, a path, bytes or a package.json
+// that cannot be read throws, once the other files were read. The kinds named here as not read give no finding.
 // The detector compares every report with every other, so one file with very
 // many tokens takes long: the caller sets the time limit.
 
@@ -34,6 +38,7 @@ import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES, TEST_CODE_FILE_RE
 // The recommended set, without its comment filter (a comment in a submitted
 // file must not be able to suppress a report) and without its private key rules.
 const leftOut = new Set(["filter-comments", "privatekey", "gcp"].map((name) => `@secretlint/secretlint-rule-${name}`));
+const ruleNames = new Map(recommendedRules.map(({ meta }) => [meta.id, meta.id.replace(/^@secretlint\/secretlint-rule-/, "")]));
 const config = {
   rules: recommendedRules
     .filter((rule) => !leftOut.has(rule.meta.id))
@@ -71,37 +76,73 @@ function example(content, [start, stop]) {
   return /example|dummy|fake|sample|placeholder|xxxx/i.test(value) || /(.)\1{7}/u.test(value);
 }
 
-async function secrets(file, content, findings) {
-  const { messages } = await lintSource({
-    source: { content, filePath: file, contentType: "text", ext: "" },
-    options: { config, maskSecrets: true, noPhysicFilePath: true },
-  });
+const detect = async (filePath, content) => (await lintSource({
+  source: { content, filePath, contentType: "text", ext: "" },
+  options: { config, maskSecrets: true, noPhysicFilePath: true },
+})).messages;
+
+// The secret parts of a reported text: all of it, or of an address the user and
+// the password before its host. A short user name is no secret.
+function secretParts(match) {
+  const login = /^(?:[a-z][a-z0-9+.-]*:)+\/\/(.*)@/is.exec(match)?.[1];
+  if (login === undefined) return [match].filter(Boolean);
+  const colon = login.indexOf(":");
+  if (colon < 0) return [login];
+  const user = login.slice(0, colon);
+  return [login.slice(colon + 1), ...(user.length < PIECE ? [] : [user])].filter(Boolean);
+}
+
+// A path holds a value when it holds this many of its characters in a row, or
+// all of a shorter one.
+const PIECE = 8;
+const pieces = (text) => text.length <= PIECE ? [text]
+  : Array.from({ length: text.length - PIECE + 1 }, (_, at) => text.slice(at, at + PIECE));
+
+/** The name a file goes by in everything that leaves this module. */
+async function named({ path, place }, values) {
+  if (path === undefined) return "(unreadable path)";
+  const instead = `(file ${place} of the list)`;
+  if ([...values.short].some((value) => path.includes(value)) || pieces(path).some((piece) => values.long.has(piece))) return instead;
+  try {
+    return (await detect("path", path)).length > 0 ? instead : path;
+  } catch {
+    // A path the detector could not read is not known to be free of a value.
+    return instead;
+  }
+}
+
+async function secrets(at, content, findings, values) {
+  const file = at.path;
+  const messages = await detect(file, content);
   const examples = exampleFile(file);
   for (const { ruleId, range, loc } of messages) {
     if (examples && example(content, range)) continue;
-    const shortName = ruleId.replace(/^@secretlint\/secretlint-rule-/, "");
+    for (const part of secretParts(content.slice(...range))) {
+      if (part.length < PIECE) values.short.add(part);
+      else for (const piece of pieces(part)) values.long.add(piece);
+    }
     findings.push({
-      rule: SUBMISSION_RULES.secret, file, line: loc.start.line, severity: "error",
-      detail: `Detected a secret (${shortName}). Remove it from the package and revoke it.`,
+      rule: SUBMISSION_RULES.secret, file: at, line: loc.start.line, severity: "error",
+      detail: `Detected a secret (${ruleNames.get(ruleId) ?? "unknown"}). Remove it from the package and revoke it.`,
     });
   }
 }
 
-function lifecycle(file, content, findings) {
+function lifecycle(at, content, findings) {
   if (content === null) throw new SyntaxError();
   const scripts = JSON.parse(content)?.scripts;
   if (!scripts || typeof scripts !== "object") return;
   // JSON.parse validates the document. Use the parser for key positions,
   // following the same last-key-wins semantics even for escaped keys.
   const ts = loadTypeScriptParser();
-  const tree = ts.parseJsonText(file, content);
+  const tree = ts.parseJsonText("package.json", content);
   const property = (object, key) => object.properties.findLast((p) => p.name.text === key);
   const object = property(tree.statements[0].expression, "scripts").initializer;
   for (const key of ["preinstall", "install", "postinstall", "prepare"]) {
     if (typeof scripts[key] !== "string" || !scripts[key].trim()) continue;
     const start = property(object, key).name.getStart(tree);
     findings.push({
-      rule: SUBMISSION_RULES.lifecycle, file, severity: "error",
+      rule: SUBMISSION_RULES.lifecycle, file: at, severity: "error",
       line: tree.getLineAndCharacterOfPosition(start).line + 1,
       detail: `Remove scripts.${key} from the package.`,
     });
@@ -123,29 +164,31 @@ export async function checkSubmissionFiles(files) {
   } catch {
     throw new ScannerError("(unreadable file list)");
   }
-  for (const entry of entries) {
-    // What an entry whose path cannot be read is called.
-    let file = "(unreadable path)";
+  const values = { short: new Set(), long: new Set() };
+  let failure;
+  for (const [index, entry] of entries.entries()) {
+    const at = { place: index + 1 };
     try {
       // Every member of an entry is read in here, and the path once: what a
       // getter throws is not passed on, and only a string is a path.
       const path = entry.path;
       if (typeof path !== "string") throw new TypeError();
-      file = path;
+      at.path = path;
       const given = entry.bytes;
       if (!isUint8Array(given)) throw new TypeError();
       // Copied once, and only the copy is read from here on.
       const bytes = Buffer.from(new Uint8Array(given).buffer);
-      const name = posix.basename(file);
+      const name = posix.basename(path);
       if (machineCode(name, bytes)) {
         findings.push({
-          rule: SUBMISSION_RULES.machine, file, severity: "error",
+          rule: SUBMISSION_RULES.machine, file: at, severity: "error",
           detail: "Remove native build files and compiled programs from the package.",
         });
       }
       const content = decode(bytes);
-      if (name === "package.json") lifecycle(file, content, findings);
-      if (content !== null) await secrets(file, content, findings);
+      // Before the manifest: its values are known when it does not parse.
+      if (content !== null) await secrets(at, content, findings, values);
+      if (name === "package.json") lifecycle(at, content, findings);
     } catch (error) {
       // Read once: the name is checked and used from the same reading, and a
       // name that cannot be read is no name.
@@ -154,8 +197,16 @@ export async function checkSubmissionFiles(files) {
         const thrown = error?.name;
         if (errorNames.has(thrown)) kind = thrown;
       } catch {}
-      throw new ScannerError(`${file} (${kind})`);
+      // The first one is thrown below. The files after it are still read: one
+      // of them can hold the value that stands in this path.
+      failure ??= { at, kind };
     }
+  }
+  if (failure) throw new ScannerError(`${await named(failure.at, values)} (${failure.kind})`);
+  const names = new Map();
+  for (const finding of findings) {
+    if (!names.has(finding.file)) names.set(finding.file, await named(finding.file, values));
+    finding.file = names.get(finding.file);
   }
   findings.sort((a, b) => compare(a.file, b.file) || (a.line ?? 0) - (b.line ?? 0) || compare(a.rule, b.rule));
   return { findings };
