@@ -103,7 +103,8 @@ async function tryReadFile(packageDir: string, fileName: string): Promise<string
   // A link is not read: the publishers ship none.
   if (!(await isRegularFile(join(/* turbopackIgnore: true */ packageDir, fileName)))) return null;
   // Truncate to first 10KB to guard against large LICENSE files.
-  return (await readLicenseFile(packageDir, fileName)).toString("utf8").slice(0, 10 * 1024);
+  // A leading byte order mark is dropped, so a header on the first line is read.
+  return (await readLicenseFile(packageDir, fileName)).toString("utf8").replace(/^\uFEFF/, "").slice(0, 10 * 1024);
 }
 
 function noTextMessage(file: string | null): string {

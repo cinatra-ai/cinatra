@@ -225,6 +225,7 @@ describe("cinatra#6986: the license of a package published from a stored templat
 
   it.each([
     [{}, { LICENSE: GPL }, /copyleft/i],
+    [{}, { LICENSE: "\uFEFF" + GPL }, /copyleft/i],
     [{ license: "GPL-3.0-only" }, { LICENSE: "Terms" }, /copyleft/i],
     [{}, { "license.txt": GPL }, /name license\.txt LICENSE/],
     [{ license: "UNLICENSED" }, {}, /holds no license text/],
