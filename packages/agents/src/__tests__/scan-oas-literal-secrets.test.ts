@@ -359,8 +359,8 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     `${mark}redacted${mark}h.${mark}z.x`,
     `${mark}h.${mark}placeholder${mark}z.${mark}s`,
   ];
-  const wordEnds = [" ", "\n", "\t", ",", ", ", '"', "'", '","', "`", ") (", ";", ":", "|"];
-  const separators = [...wordEnds, "/", "=", "&", "\\", "\\n", "\\t", "\\r", "\\r\\n", "+", "@", "#", "?", "%", "*", "~", "$", "!"];
+  const wordEnds = [" ", "\n", "\t", ",", ", ", '"', "'", '","', "`", ") (", ";", ":", "|", "[", "]", "{", "}", "<", ">"];
+  const separators = [...wordEnds, "/", "=", "&", "\\", "\\n", "\\t", "\\r", "\\r\\n", "+", "@", "#", "?", "%", "*", "~", "$", "!", "^", '\\"'];
 
   it("accepts a sample of a JSON web token that stands alone", () => {
     for (const sample of samples) {
@@ -395,43 +395,52 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     expect(pairs).toBe(separators.length * pieces.length ** 2);
   });
 
-  it("finds an example of an AWS key beside every other excused text, and excuses it alone behind Bearer", () => {
+  // What is taken out leaves no sign at its neighbour, so here every separator
+  // counts, and beside a placeholder also none and the signs a token can hold. The
+  // other excused texts are not taken out: beside them a key has to be a word.
+  const beside: Array<[string, string[]]> = [
+    ...pieces.filter((piece) => piece.includes(mark)).map((piece): [string, string[]] => [piece, separators]),
+    ...["${HOST}", "<API_URL>"].map((piece): [string, string[]] => [piece, [...separators.filter((sign) => sign !== "$"), "", "-", "_", ".", "/=", "\\n\\n", "\\n- "]]),
+    ...["sk-EXAMPLE", "{{first}}"].map((piece): [string, string[]] => [piece, wordEnds]),
+  ];
+
+  it("finds every key, and an example of an AWS key, on either side of every excused text and between two, with every separator, also behind Bearer", () => {
     const wrong: string[] = [];
+    for (const [other, between] of beside) {
+      for (const sign of between) {
+        for (const [pattern, key] of [...keys, ["jwt", short], ["aws-access-key", awsExample]]) {
+          for (const text of [other + sign + key, key + sign + other, other + sign + key + sign + other]) {
+            for (const value of [text, `Bearer ${text}`]) if (detectCredentialPattern(value) !== pattern) wrong.push(`${pattern}: ${value}`);
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    // A name in capital letters behind a `$` is a placeholder itself.
+    for (const text of ["${HOST}$PORT", "<API_URL>$API_PORT"]) expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+  });
+
+  it("finds a key whose own first and last sign touch what is taken out, and is too short without them", () => {
+    const bare = tail.slice(0, 22);
+    for (const text of [`\${HOST}+${bare}/ \${PORT}`, `\${HOST} +${bare}/\${PORT}`, `\${HOST}+${bare}/\${PORT}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, "high-entropy-token"]);
+    expect(detectCredentialPattern(`\${HOST} ${bare} \${PORT}`)).toBeNull();
+  });
+
+  it("finds a key behind and before a long run of signs at a placeholder in a short time", () => {
+    const started = performance.now();
+    for (const sign of ["/", "\\n", "$", " -", "${PORT}/"]) {
+      for (const text of ["${HOST}" + sign.repeat(100_000) + keys[4]![1], keys[4]![1] + sign.repeat(100_000) + "${HOST}"]) {
+        expect([sign, detectCredentialPattern(text)]).toEqual([sign, "aws-access-key"]);
+      }
+    }
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it("finds an example of an AWS key beside a second one, and excuses it alone behind Bearer", () => {
     for (const between of wordEnds) {
-      for (const other of [...pieces, awsExample]) {
-        for (const pair of [awsExample + between + other, other + between + awsExample]) {
-          for (const text of [pair, `Bearer ${pair}`]) if (detectCredentialPattern(text) !== "aws-access-key") wrong.push(text);
-        }
-      }
+      for (const text of [awsExample + between + awsExample, `Bearer ${awsExample}${between}${awsExample}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, "aws-access-key"]);
     }
-    expect(wrong).toEqual([]);
     expect(detectCredentialPattern(`Bearer ${awsExample}`)).toBeNull();
-  });
-
-  it("finds a key where a word ends on either side of every other excused text, also behind Bearer", () => {
-    const wrong: string[] = [];
-    for (const other of others) {
-      for (const between of wordEnds) {
-        for (const [pattern, key] of [...keys, ["jwt", short]]) {
-          for (const pair of [other + between + key, key + between + other]) {
-            for (const text of [pair, `Bearer ${pair}`]) if (detectCredentialPattern(text) !== pattern) wrong.push(text);
-          }
-        }
-      }
-    }
-    expect(wrong).toEqual([]);
-  });
-
-  it("finds a key on either side of a sample, also behind Bearer: a token and a key without a mark behind every separator, a key with a mark where a word ends", () => {
-    for (const sample of samples) {
-      for (const between of separators) {
-        for (const [pattern, key] of wordEnds.includes(between) ? [...keys, ["jwt", short]] : [keys[5]!, ["jwt", short], keys[6]!]) {
-          for (const text of [sample + between + key, key + between + sample, `Bearer ${sample}${between}${key}`, `Bearer ${key}${between}${sample}`, sample + between + key + between + sample]) {
-            expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
-          }
-        }
-      }
-    }
   });
 
   it("finds a key beside the sample of another kind behind Bearer, and accepts that sample alone", () => {

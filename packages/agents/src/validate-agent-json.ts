@@ -169,6 +169,27 @@ function holdsJwtShape(piece: string): boolean {
   });
 }
 
+/** Stands where a placeholder or a sample was taken out. No key holds it. */
+const TAKEN_OUT = "\0";
+
+/** The value without the signs that touched what was taken out, so that
+ *  `${HOST}/key` leaves the key alone. A line end written as `\n` is such a sign. */
+function withoutTouchingSigns(value: string): string {
+  const parts = value.split(TAKEN_OUT);
+  return parts
+    .map((part, i) => {
+      const from = i === 0 ? 0 : (/^(?:\\[nrt]|[^A-Za-z0-9])*/.exec(part)?.[0].length ?? 0);
+      let to = part.length;
+      while (i < parts.length - 1 && to > from) {
+        if (/^\\[nrt]$/.test(part.slice(Math.max(from, to - 2), to))) to -= 2;
+        else if (/[^A-Za-z0-9]/.test(part[to - 1])) to -= 1;
+        else break;
+      }
+      return part.slice(from, to);
+    })
+    .join(" ");
+}
+
 /** The value without its samples of a JSON web token, or null when it holds a token.
  *  A sample is taken out only where it stands alone between separators. What is
  *  written together with it is judged as one piece, and may be reported. */
@@ -177,7 +198,7 @@ function withoutJwtSamples(value: string): string | null {
   const rest = value.replace(JWT_CHARACTERS_RE, (piece) => {
     if (!holdsJwtShape(piece)) return piece;
     if (!ONE_JWT_RE.test(piece) || !isPlaceholderToken(piece)) found = true;
-    return " ";
+    return TAKEN_OUT;
   });
   return found ? null : rest;
 }
@@ -255,14 +276,18 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
-  const written = value;
-  value = value.replace(PLACEHOLDER_IN_TEXT_RE, " ");
-  if (isPlaceholderValue(value)) return null;
+  const marked = value.replace(PLACEHOLDER_IN_TEXT_RE, TAKEN_OUT);
+  if (isPlaceholderValue(marked.replaceAll(TAKEN_OUT, " "))) return null;
 
-  const rest = withoutJwtSamples(value);
+  const rest = withoutJwtSamples(marked);
   if (rest === null) return "jwt";
-  value = rest;
+  if (rest === value) return detectInRest(value, true);
+  // A sign can also belong to a key, so what is left is judged with them as well.
+  return detectInRest(withoutTouchingSigns(rest), false) ?? detectInRest(rest.replaceAll(TAKEN_OUT, " "), false);
+}
 
+/** The search in what is left of a value. `whole`: nothing was taken out of it. */
+function detectInRest(value: string, whole: boolean): string | null {
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set. A sample
   // excuses the suffix only when it is the only word of the text as it was written:
@@ -271,7 +296,7 @@ export function detectCredentialPattern(value: string): string | null {
   if (bearerMatch) {
     const inner = bearerMatch[1];
     const words = inner.split(TOKEN_SPLIT_RE).filter((word) => word.length > 0);
-    if (value === written && words.length === 1 && isPlaceholderToken(inner)) return null;
+    if (whole && words.length === 1 && isPlaceholderToken(inner)) return null;
     return detectCredentialPattern(inner);
   }
 
