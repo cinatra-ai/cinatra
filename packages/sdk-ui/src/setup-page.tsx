@@ -27,7 +27,7 @@
 // secret field is not controlled, so what is typed into it never stands in its
 // value attribute.
 
-import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { RefreshCwIcon, SaveIcon, Unplug } from "lucide-react";
 
 import { ConnectionStatusCard } from "./connection-status-card";
@@ -399,15 +399,25 @@ type RoleButtonProps = {
   node: SetupPageActionButtonNode;
   draw: Draw;
   card: SetupPageStatusCardNode | undefined;
+  /** True from a confirmed Disconnect until Connect has taken its place. */
+  leavingRef: RefObject<boolean>;
 };
 
 /** On a connected connector the connect action saves the fields again: Save, with the disk. */
-function ConnectButton({ node, draw, card, saves }: RoleButtonProps & { saves: boolean }) {
+function ConnectButton({ node, draw, card, leavingRef, saves }: RoleButtonProps & { saves: boolean }) {
   const { actionId, label } = node.props;
   const press = draw.press(actionId, card);
   const held = useRuns(() => isHeld(draw.pageKey, press));
+  const button = useRef<HTMLButtonElement>(null);
+  // The focus was on Disconnect or in its dialog and is lost when they go, so
+  // Connect takes it as soon as it can be pressed. Focus that stands elsewhere stays.
+  useEffect(() => {
+    if (saves || held || !leavingRef.current) return;
+    leavingRef.current = false;
+    if (!document.activeElement || document.activeElement === document.body) button.current?.focus();
+  }, [saves, held, leavingRef]);
   return (
-    <Button type="button" disabled={held} onClick={() => void draw.run(press)}>
+    <Button ref={button} type="button" disabled={held} onClick={() => void draw.run(press)}>
       {saves ? <SaveIcon /> : <PlugConnected />}
       {saves ? "Save" : label}
     </Button>
@@ -415,7 +425,7 @@ function ConnectButton({ node, draw, card, saves }: RoleButtonProps & { saves: b
 }
 
 /** Drawn only while its status card says connected; it always asks first. */
-function DisconnectButton({ node, draw, card }: RoleButtonProps) {
+function DisconnectButton({ node, draw, card, leavingRef }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const press = draw.press(actionId, card);
   const pending = useRuns(() => isPending(draw.pageKey, actionId));
@@ -448,6 +458,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
             disabled={held}
             onClick={(event) => {
               event.preventDefault();
+              leavingRef.current = true;
               void run();
             }}
           >
@@ -607,6 +618,7 @@ function NodeList({
   );
   const card = draw.cardFor(columns);
   const connected = card?.props.status === "connected";
+  const leavingRef = useRef(false);
   const disconnects = connected ? roles.filter((button) => button.props.role === "disconnect") : [];
   // Keys count within a kind, so a moved field or button keeps its own state.
   const seen: Record<string, number> = {};
@@ -632,7 +644,7 @@ function NodeList({
             return node === roles[0] ? (
               <div key="connection-actions" className="flex flex-wrap justify-end gap-2.5 pt-2">
                 {disconnects.map((button, i) => (
-                  <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+                  <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} leavingRef={leavingRef} />
                 ))}
                 {roles
                   .filter((button) => button.props.role === "connect")
@@ -642,6 +654,7 @@ function NodeList({
                       node={button}
                       draw={draw}
                       card={card}
+                      leavingRef={leavingRef}
                       saves={disconnects.length > 0}
                     />
                   ))}

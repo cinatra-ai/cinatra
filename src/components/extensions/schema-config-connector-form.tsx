@@ -381,7 +381,8 @@ export function SchemaConfigConnectorForm({
       // ...and the SERVER half with them, so the Sharing tab reflects a
       // connection this form just saved without a manual reload.
       router.refresh();
-      return !v || TONE_TO_TOAST[v.tone] !== "error";
+      // The name says how it went; the tone says only how the message looks.
+      return name !== "error" && (!v || TONE_TO_TOAST[v.tone] !== "error");
     },
     [bannerVariants, router],
   );

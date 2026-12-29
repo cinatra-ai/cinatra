@@ -272,6 +272,7 @@ describe("SetupPage Connect and Disconnect", () => {
     ["Check", "disconnected", true],
     ["Check", "connected", false],
     ["Connect", "disconnected", true],
+    ["Connect", "disconnected", false],
     ["Save", "connected", false],
     ["Disconnect", "connected", true],
     ["Disconnect", "connected", false],
@@ -286,6 +287,44 @@ describe("SetupPage Connect and Disconnect", () => {
     for (const shown of status === "connected" ? ["Disconnect", "Save"] : ["Connect"]) {
       expect(button(shown).disabled).toBe(false);
     }
+  });
+
+  // Catches: a focus that is lost with Disconnect, whenever the new page comes.
+  it.each([
+    ["before the answer", 0],
+    ["with the answer", 1],
+    ["after the closed dialog gave the focus back", 2],
+  ])("moves the focus to Connect when the page says disconnected %s", async (_when, step) => {
+    const { onRunAction, answer } = held();
+    const later = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    const { rerender } = render(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
+    const disconnected = () =>
+      rerender(<SetupPage page={page("disconnected")} pageKey="a" onRunAction={onRunAction} />);
+    button("Disconnect").focus();
+    await click(button("Disconnect"));
+    await click(within(dialog()).getByRole("button", { name: "Disconnect" }));
+    if (step === 0) disconnected();
+    await answer();
+    if (step === 1) disconnected();
+    await later();
+    if (step === 2) {
+      expect(document.activeElement).toBe(button("Disconnect"));
+      disconnected();
+      await later();
+    }
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(button("Connect"));
+  });
+
+  // Catches: taking the focus from where the person went meanwhile.
+  it("leaves the focus where the person put it after a disconnect", async () => {
+    const { rerender } = render(<SetupPage page={page("connected")} pageKey="a" onRunAction={ok()} />);
+    await click(button("Disconnect"));
+    await click(within(dialog()).getByRole("button", { name: "Disconnect" }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    input("User").focus();
+    rerender(<SetupPage page={page("disconnected")} pageKey="a" onRunAction={ok()} />);
+    expect(document.activeElement).toBe(input("User"));
   });
 
   // Catches: "Save" where the button adds one more connection.

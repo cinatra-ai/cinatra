@@ -603,9 +603,9 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(container.querySelectorAll('[data-testid="connection-actions"]')).toHaveLength(1);
     expect(drawn()).toEqual(buttons);
     expect(rowOfButtons().className).toContain("justify-end");
-    // The two actions are not also drawn as rows of their own.
-    const names = [...container.querySelectorAll("button")].map((button) => button.textContent?.trim());
-    expect(names.filter((name) => buttons.some(([own]) => own === name))).toHaveLength(buttons.length);
+    // No other action stands on the page: every button beside the tabs is one of the row.
+    const names = [...container.querySelectorAll('button:not([role="tab"])')].map((button) => button.textContent?.trim());
+    expect(names).toEqual(buttons.map(([name]) => name));
   });
 
   // Catches: a state that stays, or a Save that runs another action than Connect.
@@ -640,6 +640,22 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     await press("connector-disconnect");
     await press("connector-disconnect-confirm");
     expect(urls).toHaveLength(1);
+    expect(drawn()).toEqual(CONNECTED);
+  });
+
+  // Catches: reading the look of the message as the outcome.
+  it.each(["warning", "info"])("an answer that names an error leaves the buttons, also when its message has the tone %s", async (tone) => {
+    const banner = { ...CONN_SURFACE.fields[3], variants: [{ name: "error", tone, message: "It failed." }] };
+    const surface = { fields: [...CONN_SURFACE.fields.slice(0, 3), banner] };
+    answerWith({ result: { banner: "error", message: "The key is wrong." } });
+    await mount(false, surface);
+    await press("connector-connect");
+    expect(drawn()).toEqual(NOT_CONNECTED);
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await mount(true, surface);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
     expect(drawn()).toEqual(CONNECTED);
   });
 
