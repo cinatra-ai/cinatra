@@ -412,6 +412,19 @@ describe("the single-use release", () => {
     });
     expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
   });
+
+  it.each([
+    ["no arguments", {}],
+    ["other arguments", { to: "b@example.com", body: "hi" }],
+    ["arguments that are no record", null],
+  ])("refuses a call of the released tool on another registration with %s", async (_label, args) => {
+    const release = { ...RELEASE };
+    await runWithOutwardHoldRelease(release, async () => {
+      expect(takeOutwardHoldRelease("mail_send", args, { ...REGISTRATION, declaredOutward: null }))
+        .toEqual({ kind: "registration_changed", pendingCallId: "cipc_1" });
+    });
+    expect(wasOutwardHoldReleaseRefused(release)).toBe(true);
+  });
 });
 
 describe("decidePendingCall on a parked tool call", () => {
@@ -548,6 +561,15 @@ describe("decidePendingCall on a parked tool call", () => {
   });
 
   // The tool may have acted before it threw: nothing says it did not run.
+  it("records an unknown outcome when keeping the outcome of a call that ran fails", async () => {
+    const { deps, invokeTool } = makeDeps();
+    vi.mocked(deps.recordOutcome!).mockRejectedValueOnce(new Error("database down"));
+    expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+    expect(invokeTool).toHaveBeenCalledTimes(1);
+    expect(deps.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(deps.recordOutcome!).mock.calls[1]![1]).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+  });
+
   it("records an unknown outcome when the tool throws", async () => {
     const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
     expect(await decide("confirm", deps)).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });

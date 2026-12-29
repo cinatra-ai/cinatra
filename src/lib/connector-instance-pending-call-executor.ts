@@ -570,6 +570,9 @@ async function executeConfirmedCall(
   };
   const primitiveName = row.primitiveName ?? `${row.connectorKey}_site_tool_call`;
 
+  // Once the call is under way, a failure here is one of keeping its outcome:
+  // the record must say that the outcome is unknown, never that nothing ran.
+  let called = false;
   try {
     // §4.2 step 5a — execution-TARGET consent binding: pre-resolve through the
     // SAME resolver the invoke uses, stored serverId passed verbatim; a
@@ -636,6 +639,7 @@ async function executeConfirmedCall(
     // wire), under the executor-owned deadline. On deadline the row
     // terminalizes INDETERMINATE and the still-pending wire promise upgrades
     // it to the real outcome when it settles (store late-upgrade CAS).
+    called = true;
     const invokePromise = d.invoke(
       {
         connectorKey: row.connectorKey,
@@ -716,8 +720,9 @@ async function executeConfirmedCall(
     return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
-    // write, resolver crash) terminalizes fail-closed — the wire was never
-    // reached past the CAS except through the guarded race above.
+    // write, resolver crash) terminalizes fail-closed. After the call started,
+    // it is the keeping of its outcome that failed.
+    if (called) return failTerminal("execution_interrupted", false);
     const code = err instanceof InvokerError ? err.code : "error";
     return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
   }
@@ -766,6 +771,9 @@ async function executeConfirmedToolCall(
   if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
 
+  // As for a connector call: once the tool was called, its outcome is unknown
+  // when keeping it fails.
+  let called = false;
   try {
     const current = await readToolIdentity(frame);
     if (!current) return failTerminal("tool_not_found", true);
@@ -797,6 +805,7 @@ async function executeConfirmedToolCall(
       targetFingerprint: row.targetFingerprint,
       generation: current.generation ?? null,
     };
+    called = true;
     const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (answer) => readToolAnswer(answer),
       (err: unknown): ToolCallOutcome => {
@@ -837,7 +846,7 @@ async function executeConfirmedToolCall(
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
-    return failTerminal("error", false);
+    return failTerminal(called ? "execution_interrupted" : "error", false);
   }
 }
 

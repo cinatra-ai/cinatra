@@ -1628,18 +1628,20 @@ export type OutwardHoldRegistration = {
 };
 
 export type OutwardHoldReleaseTake =
-  /** No unused release in scope for this exact call. */
+  /** No unused release in scope for this tool, or another call on the bound registration. */
   | { kind: "none" }
   /** This is the released call on the bound registration: let it through. */
   | { kind: "released"; pendingCallId: string }
-  /** This is the released call, but on another registration: refuse it (the release is used up). */
+  /** The released tool is on another registration: refuse the call (the release is used up). */
   | { kind: "registration_changed"; pendingCallId: string };
 
 /**
- * Use up the release in scope for this call. `released` when the call is
- * exactly the released one, on the registration the release is bound to, and
- * the release is unused; `registration_changed` (and the release is used up)
- * when it is the released call on another registration; otherwise `none`.
+ * Use up the release in scope for this call. The registration is compared
+ * first: `registration_changed` (and the release is used up) when the released
+ * tool is on another registration, whatever the arguments are, because another
+ * registration may read them differently. On the bound registration,
+ * `released` when the arguments are exactly the released ones; otherwise
+ * `none`.
  */
 export function takeOutwardHoldRelease(
   toolName: string,
@@ -1648,10 +1650,6 @@ export function takeOutwardHoldRelease(
 ): OutwardHoldReleaseTake {
   const state = releaseStorage.getStore();
   if (!state || state.used || state.toolName !== toolName) return { kind: "none" };
-  const record =
-    args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
-  if (!record || computeArgsDigest(record).hash !== state.argsHash) return { kind: "none" };
-  state.used = true;
   const owner = registration.owner;
   const declared = registration.declaredOutward;
   const sameRegistration =
@@ -1661,7 +1659,14 @@ export function takeOutwardHoldRelease(
     computeOutwardTargetFingerprint(owner) === state.targetFingerprint &&
     computeOutwardToolFingerprint({ name: toolName, declaredOutward: declared }) === state.toolFingerprint &&
     (state.generation === null || registration.generation === state.generation);
-  if (sameRegistration) return { kind: "released", pendingCallId: state.pendingCallId };
-  refusedReleases.add(state.source);
-  return { kind: "registration_changed", pendingCallId: state.pendingCallId };
+  if (!sameRegistration) {
+    state.used = true;
+    refusedReleases.add(state.source);
+    return { kind: "registration_changed", pendingCallId: state.pendingCallId };
+  }
+  const record =
+    args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
+  if (!record || computeArgsDigest(record).hash !== state.argsHash) return { kind: "none" };
+  state.used = true;
+  return { kind: "released", pendingCallId: state.pendingCallId };
 }

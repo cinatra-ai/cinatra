@@ -459,10 +459,8 @@ function argumentsRecord(args: unknown): Record<string, unknown> | null {
  * call is about to run (the request's planned owner, declaration and map
  * generation). */
 function takeReleaseFor(req: McpBoundaryRequest) {
-  const record = argumentsRecord(req.toolArguments);
-  if (!record) return { kind: "none" } as const;
   const owner = req.heldCallOwner;
-  return takeOutwardHoldRelease(req.primitiveName, record, {
+  return takeOutwardHoldRelease(req.primitiveName, argumentsRecord(req.toolArguments), {
     owner: owner ? pendingToolCallOwner(owner, req.primitiveName) : null,
     declaredOutward: req.declaresOutward === true ? req.outwardDeclaration ?? null : null,
     generation: req.registrationGeneration ?? null,

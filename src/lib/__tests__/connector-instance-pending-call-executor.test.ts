@@ -460,6 +460,15 @@ describe("decidePendingCall — TOCTOU spine at invoke + execution failures", ()
     expect(auditOps(h.audit)).toEqual(["pending_call_confirmed", "pending_call_execution_failed"]);
   });
 
+  it("a record write that fails after the wire call records an unknown outcome, never a failure that says nothing ran", async () => {
+    const h = makeDeps();
+    h.recordOutcome.mockRejectedValueOnce(new Error("database down"));
+    const result = await DECIDE(h.deps);
+    expect(result).toMatchObject({ outcome: "decided", status: "failed", failureCode: "execution_interrupted" });
+    expect(h.recordOutcome).toHaveBeenCalledTimes(2);
+    expect(h.recordOutcome.mock.calls[1]![1]).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
+  });
+
   it("consumed row missing args (defensive) → failed('args_missing'), wire never called", async () => {
     const h = makeDeps({
       consumePendingCall: vi.fn<ConsumeFn>(async () =>

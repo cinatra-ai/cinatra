@@ -31,8 +31,9 @@ const hoisted = vi.hoisted(() => ({
   parks: [] as Array<Record<string, unknown>>,
   // The registration that replaces the outward tool's when the activation
   // changes (null: none; the original registration stays).
-  replacement: null as null | { declaredOutward: unknown },
+  replacement: null as null | { declaredOutward: unknown; registered?: { inputSchema?: unknown; takesNoArguments?: true } },
   replacementRuns: 0,
+  received: [] as unknown[],
   // What the outward tool answers instead of its success (null: its success).
   answer: null as null | Record<string, unknown>,
   // The verified install of the outward tool's handler (null: none).
@@ -114,11 +115,12 @@ vi.mock("@/lib/mcp-server", () => {
                   return { structuredContent: { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", hoisted.replacement.declaredOutward),
-                inputSchema: schema(),
+                ...(hoisted.replacement.registered ?? { inputSchema: schema() }),
               }
             : {
                 handler: (input: unknown) => {
                   hoisted.runs += 1;
+                  hoisted.received.push(input);
                   return hoisted.answer ?? { structuredContent: { ok: true, input } };
                 },
                 planned: planned("agent_creation_request_edit", { subject: null }),
@@ -293,6 +295,7 @@ describe("a held chat call, end to end in one process", () => {
     hoisted.parks.length = 0;
     hoisted.replacement = null;
     hoisted.replacementRuns = 0;
+    hoisted.received = [];
     hoisted.answer = null;
     hoisted.noSchema = false;
     hoisted.replayed = null;
@@ -394,6 +397,8 @@ describe("a held chat call, end to end in one process", () => {
     expect(hoisted.parks[0]!.args).toEqual({});
     expect(await confirm()).toMatchObject({ outcome: "decided", status: "executed" });
     expect(hoisted.runs).toBe(1);
+    // The confirmed tool is handed what was parked, not what the other handler passed.
+    expect(hoisted.received).toEqual([{}]);
   });
 
   it.each([
@@ -476,16 +481,20 @@ describe("a held chat call, end to end in one process", () => {
   // release is bound to the registration read at the identity check and at the
   // park, so nothing runs.
   it.each([
-    ["the replacement drops the outward statement", null],
-    ["the replacement keeps the same owner and declaration (only the registration changed)", { subject: null }],
-    ["the replacement declares another outward effect", { subject: "recipient" }],
-  ])("runs nothing when the registration is replaced between the identity read and the run: %s", async (_label, declaredOutward) => {
+    ["the replacement drops the outward statement", null, undefined],
+    ["the replacement keeps the same owner and declaration (only the registration changed)", { subject: null }, undefined],
+    ["the replacement declares another outward effect", { subject: "recipient" }, undefined],
+    ["the replacement drops its input schema and the outward statement", null, {}],
+    ["the replacement is marked as given no input schema and drops the outward statement", null,
+      { inputSchema: {}, takesNoArguments: true as const }],
+    ["the replacement drops its input schema and keeps the declaration", { subject: null }, {}],
+  ])("runs nothing when the registration is replaced between the identity read and the run: %s", async (_label, declaredOutward, registered) => {
     await expect(inChat(() => callHostPrimitive("agent_creation_request_edit", { requestId: "acr_5" }))).rejects.toThrow(
       /^pending_confirmation: /,
     );
     const result = await confirm({
       afterIdentityRead: () => {
-        hoisted.replacement = { declaredOutward };
+        hoisted.replacement = { declaredOutward, registered };
         bumpActivationGeneration("hot-update");
       },
     });
