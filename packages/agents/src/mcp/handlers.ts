@@ -157,6 +157,7 @@ import { readStoredRegenerate } from "@/lib/lifecycle/lifecycle-policy";
 import { packageNameFromAgentLayout } from "../retained-regenerate";
 // The atomic source replace of agent_source_compile: one rename inside one directory.
 import { replaceFileInSameDir } from "../exdev-safe-move";
+import { writePackageFiles } from "./write-package-files";
 // WayFlow reload after a successful publish + DB sync.
 import { triggerWayflowReload, type ReloadResult } from "../wayflow-reload-client";
 import {
@@ -2982,18 +2983,13 @@ async function handleAgentBuilderGitWriteFiles(
   const skillMdPath = join(agentRoot, "skills", packageSlug, "SKILL.md");
 
   try {
-    await mkdir(agentRoot, { recursive: true });
     // cinatra/ dir kept — oas.json (written by handleAgentBuilderGitWrite) needs it.
-    await mkdir(join(agentRoot, "cinatra"), { recursive: true }); // INNER pkg dir (oas.json) — not vendor
-    await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    if (writesSkillMd && skillMd) {
-      await mkdir(join(agentRoot, "skills", packageSlug), { recursive: true });
-      await writeFile(skillMdPath, skillMd, "utf8");
-    }
+    await writePackageFiles(agentRoot, [
+      { path: relative(agentRoot, packageJsonPath), text: JSON.stringify(parsedPackageJson, null, 2) + "\n" },
+      ...(writesSkillMd && skillMd ? [{ path: relative(agentRoot, skillMdPath), text: skillMd }] : []),
+    ], ["cinatra"]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    // Best-effort cleanup so a failed write doesn't leave a partial directory behind.
-    await rm(agentRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4530,15 +4526,12 @@ async function handleArtifactSourceWrite(
   const skillMdPath = join(pkgRoot, "skills", packageSlug, "SKILL.md");
 
   try {
-    await mkdir(pkgRoot, { recursive: true });
-    await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    if (typeof skillMd === "string" && skillMd.length > 0) {
-      await mkdir(join(pkgRoot, "skills", packageSlug), { recursive: true });
-      await writeFile(skillMdPath, skillMd, "utf8");
-    }
+    await writePackageFiles(pkgRoot, [
+      { path: relative(pkgRoot, packageJsonPath), text: JSON.stringify(parsedPackageJson, null, 2) + "\n" },
+      ...(typeof skillMd === "string" && skillMd.length > 0 ? [{ path: relative(pkgRoot, skillMdPath), text: skillMd }] : []),
+    ]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
@@ -4886,13 +4879,12 @@ async function handleSkillSourceWrite(
   const skillMdPath = join(pkgRoot, "skills", skillSlug, "SKILL.md");
 
   try {
-    await mkdir(pkgRoot, { recursive: true });
-    await mkdir(join(pkgRoot, "skills", skillSlug), { recursive: true });
-    await writeFile(packageJsonPath, JSON.stringify(parsedPackageJson, null, 2) + "\n", "utf8");
-    await writeFile(skillMdPath, skillMd, "utf8");
+    await writePackageFiles(pkgRoot, [
+      { path: relative(pkgRoot, packageJsonPath), text: JSON.stringify(parsedPackageJson, null, 2) + "\n" },
+      { path: relative(pkgRoot, skillMdPath), text: skillMd },
+    ]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await rm(pkgRoot, { recursive: true, force: true }).catch(() => {});
     return { error: `Failed to write files: ${message}` };
   }
 
