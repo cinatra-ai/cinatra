@@ -56,8 +56,10 @@ const call = (id, tool, input = ONE, asText = false) => {
   return node("ApiNode", id, { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", data: asText ? JSON.stringify(data) : data });
 };
 const readOf = (input, asText) => call("read", "artifact_content_read", input, asText);
-/** An extract step that gives one output by this query. */
-const extract = (id, output, query) => node("PluginExtractNode", id, { output_values: { [output]: query } });
+/** The read with its data as this text. */
+const readText = (data) => ({ ...readOf(), data });
+/** An extract step with these outputs, each by its query. */
+const extract = (id, outputs) => node("PluginExtractNode", id, { output_values: outputs });
 /** The whole extract steps of the pinned agents that read one approved item. */
 const STEPS_FILE = join(dirname(fileURLToPath(import.meta.url)), "..", "card-content-row-gate.steps.json");
 const STEPS = existsSync(STEPS_FILE) ? JSON.parse(readFileSync(STEPS_FILE, "utf8")).steps : [{ query: "", template: "", answer: "answer" }];
@@ -96,11 +98,11 @@ const TO_CHECK = toCheck(STEP.answer);
 const ADDRESS = [...TO_CHECK, "check.artifactId > read.artifactId"];
 const SHOWN = "read.text > send.body";
 /** review > wrap > check > read > send: the read at the approved address, and what its row shows. */
-const notice = ({ nodes = [], template, query = REVIEWED, read = readOf(), rows = BODY, publishes = true, edges = [...ADDRESS, SHOWN] } = {}) =>
-  flow([review, wrap(template), extract("check", "artifactId", query), read, ...nodes, send(rows, publishes)], edges);
+const notice = ({ nodes = [], template, query = REVIEWED, outputs = {}, read = readOf(), rows = BODY, publishes = true, edges = [...ADDRESS, SHOWN] } = {}) =>
+  flow([review, wrap(template), extract("check", { artifactId: query, ...outputs }), read, ...nodes, send(rows, publishes)], edges);
 /** Two items read at once: `references` in place of `artifactId`, and the list of what the read answers. */
-const several = (references, extra = []) =>
-  notice({ read: readOf({ references, objectType: "@example-org/notice-artifact:notice" }), rows: TEXTS, edges: [...ADDRESS, ...extra, "read.contents > send.body"] });
+const several = (references, extra = [], outputs) =>
+  notice({ outputs, read: readOf({ references, objectType: "@example-org/notice-artifact:notice" }), rows: TEXTS, edges: [...ADDRESS, ...extra, "read.contents > send.body"] });
 
 function makeRoot({ oas, list = [], absent = false, required = false, root }) {
   const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
@@ -147,8 +149,17 @@ describe("a row that does not repeat it", () => {
     ["a step that does not publish", notice({ publishes: false }), { approvedReads: 1, rowsRead: 0 }],
     ["the answer of another tool", notice({ read: call("read", "example_lookup") }), { approvedReads: 0, rowsRead: 1 }],
     ["the answer of a step that calls another address", notice({ read: { ...readOf(), url: "https://example.invalid/read" } }), { approvedReads: 0, rowsRead: 1 }],
+    // The tool is the value of the key `tool` at the top of `data`, as the product takes it.
+    ["a text that calls another tool and names the read in an argument", notice({ read: readText('{"tool": "example_lookup", "input": {"about": "artifact_content_read", "row": {{ row | tojson }}}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text that calls another tool and has a key `tool` in its input", notice({ read: readText('{"tool": "example_lookup", "input": {"tool": "artifact_content_read", "row": {{ row | tojson }}}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text with the tool from a template", notice({ read: readText('{"tool": {{ tool | tojson }}, "input": {"about": "artifact_content_read"}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text with a part of the tool from a template", notice({ read: readText('{"tool": "artifact_content_read{{ more }}", "input": {{ input | tojson }}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["an object with the tool from a template", notice({ read: call("read", "{{ tool }}") }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text that is no JSON with its placeholders filled in", notice({ read: readText('{"tool": "artifact_content_read"{% if input %}, "input": {{ input | tojson }}{% endif %}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text with a `}}` inside an expression", notice({ read: readText('{"tool": "artifact_content_read", "input": {{ {"artifactId": id, "at": {"rev": rev}} | tojson }}}') }), { approvedReads: 0, rowsRead: 1 }],
+    ["a text that is a single placeholder", notice({ read: readText("{{ payload | tojson }}") }), { approvedReads: 0, rowsRead: 1 }],
     ["a template that mixes the text with a start value", notice({
-      nodes: [node("PluginTemplateNode", "mix")], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
+      nodes: [node("PluginTemplateNode", "mix", { template: "{{ text }} for {{ to }}" })], edges: [...ADDRESS, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
     }), saw],
   ])("passes: %s", async (_what, oas, seen) => {
     const r = await check(makeRoot({ oas }));
@@ -158,7 +169,7 @@ describe("a row that does not repeat it", () => {
   }, 120_000);
 
   it("passes in an agent without a review of its own, which is not judged", async () => {
-    const r = await check(makeRoot({ oas: flow([question, wrap(), extract("check", "artifactId", REVIEWED), readOf(), send(BODY)], [`question.answer > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN]) }));
+    const r = await check(makeRoot({ oas: flow([question, wrap(), extract("check", { artifactId: REVIEWED }), readOf(), send(BODY)], [`question.answer > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN]) }));
     expect(r.ok, text(r)).toBe(true);
     expect(r.counts).toMatchObject({ agentsRead: 1, agentsJudged: 0, rowsRead: 0 });
   }, 120_000);
@@ -170,7 +181,8 @@ describe("a content read in another form", () => {
   const BESIDE = '[{"artifactId": {{ other | tojson }}, "representationRevisionId": {{ revision | tojson }}}]';
   it.each([
     ["an address from a start value", notice({ edges: ["start.id > read.artifactId", SHOWN] })],
-    ["the revision alone from the answer", notice({ edges: [...TO_CHECK, "start.id > read.artifactId", "check.artifactId > read.revision", SHOWN] })],
+    // The output `revision` has the listed query, so nothing but the input it goes to tells it from the address.
+    ["the revision alone from the answer", notice({ outputs: { revision: REVIEWED }, edges: [...TO_CHECK, "start.id > read.artifactId", "check.revision > read.revision", SHOWN] })],
     ["a query with another space", notice({ query: ` ${REVIEWED}` })],
     ["a query that goes on behind the address", notice({ query: `${REVIEWED} | .[0:8]` })],
     ["a query of its own", notice({ query: "(.answer | fromjson) | .review.targets[0].artifactId" })],
@@ -188,9 +200,10 @@ describe("a content read in another form", () => {
     ["an address that is written out", notice({ read: readOf({ artifactId: "made-up-id" }) })],
     ["data that is written as text", notice({ read: readOf(ONE, true) })],
     ["data that is a text before rendering", notice({ read: { ...readOf(), data: '{"tool": "artifact_content_read", "input": {{ input | tojson }}}' } })],
+    ["data that is a text with placeholders inside its texts", notice({ read: readText('{"input": {"artifactId": "{{ row["id"] }}", "note": "a \\"{{ note }}\\"", "rest": {{ rest }}}, "tool": "artifact_content_read"}') })],
     ["a batch of the reviewed items", several("{{ artifactId | tojson }}")],
     ["a batch in a written list", several([{ artifactId: "{{ artifactId }}", representationRevisionId: "{{ revision }}" }])],
-    ["a batch of another item as text, its revision from the answer", several(BESIDE, ["start.id > read.other", "check.artifactId > read.revision"])],
+    ["a batch of another item as text, its revision from the answer", several(BESIDE, ["start.id > read.other", "check.revision > read.revision"], { revision: REVIEWED })],
     ["a batch beside an address", notice({ read: readOf({ ...ONE, references: "{{ references }}" }) })],
     ["a list row over the text of the approved item", notice({ rows: TEXTS }), 1],
     ["a text row over the output `contents` of the approved read", notice({ edges: [...ADDRESS, "read.contents > send.body"] }), 1],
@@ -217,6 +230,12 @@ describe("the list and the packs", () => {
     const otherForm = await check(makeRoot({ oas: notice({ query: ` ${REVIEWED}` }), list: listed }));
     expect(otherForm.ok, text(otherForm)).toBe(true);
     expect(otherForm.lines).toContain(OTHER_FORM);
+    // The read is gone, though its name still stands in an argument, or the tool is not written any more.
+    for (const data of ['{"tool": "example_lookup", "input": {"about": "artifact_content_read", "row": {{ row | tojson }}}}', '{"tool": {{ tool | tojson }}, "input": {"about": "artifact_content_read"}}']) {
+      const named = await check(makeRoot({ oas: notice({ read: readText(data) }), list: listed }));
+      expect(named.ok, text(named)).toBe(false);
+      expect(text(named)).toContain(`recorded items that are gone (remove them from ${LIST}):\n  - ${ITEM}`);
+    }
     const bare = await check(makeRoot({ oas: notice(), list: [{ item: ITEM }] }));
     expect(bare.ok).toBe(false);
     expect(text(bare)).toContain("names no issue");

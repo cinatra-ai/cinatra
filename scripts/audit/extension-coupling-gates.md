@@ -2552,7 +2552,7 @@ may only shrink.
     content read, with no step between;
   - that read: a passthrough step whose `data` is an object with the tool
     `artifact_content_read`, no `references`, and an `artifactId` that is one
-    placeholder and nothing else;
+    placeholder and nothing else but spaces around it;
   - the extract step that gives this `artifactId`. It is one of the whole steps in
     `scripts/audit/card-content-row-gate.steps.json`: the query of the output and
     the template that writes the text of the step, both character for character,
@@ -2566,10 +2566,18 @@ may only shrink.
   straight from a content read in another form is listed on the run as "not read
   in this stage" and does not fail: an address from an extract step with another
   query or another template, also one that differs in a space, or from another step
-  or a start value; an `artifactId` that is more than one placeholder or is written
+  or a start value; an answer that takes another way into the extract step; an
+  `artifactId` that is more than one placeholder or is written
   out; a batch (`references`); `data` written as text. A recorded item in such a
-  form stays on the list.
-- **Not seen in this stage.** A text that passes another step on its way to the
+  form stays on the list. A step is a content read by the value of the key `tool`
+  of its `data`, where the product takes the tool from; the name in an argument of
+  another tool does not count. A text that is JSON only once it is rendered is read
+  with a mark in place of each `{{ }}`, up to its first `}}`.
+- **Not seen in this stage.** A step whose `tool` is a template itself, whole or in
+  part, or whose `data` is a text that is no JSON object with these marks in it, for
+  example one with `{% if %}`, one with a `}}` inside an expression, or one that is
+  a single placeholder: it is no content read here, its row is not named, and
+  a recorded item of it counts as gone. A text that passes another step on its way to the
   row. A step that is written into the list `nodes` itself, where the product's
   own walk does not go. A text the agent files as an item in the same run, and
   the record of an

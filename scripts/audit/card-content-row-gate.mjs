@@ -15,7 +15,7 @@
  *     content read, with no step between.
  *   - THE READ: a passthrough step whose `data` is an object with the tool
  *     `artifact_content_read`, no `references`, and an `artifactId` that is one placeholder
- *     `{{ name }}` and nothing else.
+ *     `{{ name }}` and nothing else but spaces around it.
  *   - THE ADDRESS: the input `name` of that read comes from an output of an extract step
  *     that is one of the whole steps in `scripts/audit/card-content-row-gate.steps.json`:
  *     the query of the output and the template that writes the text of the step, both
@@ -30,8 +30,13 @@
  * `text` or `contents` straight from any other content read is named on the run as "not
  * read in this stage" and does not fail: an address from an extract step with another query
  * or another template, also one that differs in a space, or from another step or a start
- * value; an `artifactId` that is more than one placeholder or is written out; a batch
- * (`references`); `data` that is written as text. Not seen at all: a step that is written into the list `nodes` itself, where the product's own walk does not go; a text
+ * value; an answer that takes another way into the extract step; an `artifactId` that is more than one placeholder or is written out; a batch
+ * (`references`); `data` that is written as text. Whether a step is a content read is
+ * decided by the value of the key `tool` of its `data`; a text that is JSON only once it is
+ * rendered is read with a mark in place of each `{{ }}`, up to its first `}}`. Not seen at
+ * all: a step whose `tool` is a template itself, whole or in part, or whose text is no JSON
+ * object with these marks in it (one with `{% if %}`, one with a `}}` inside an expression,
+ * one that is a single placeholder); a step that is written into the list `nodes` itself, where the product's own walk does not go; a text
  * that passes another step on its way to the row; a text the agent files as an item in the
  * same run (`artifact_materialize`, `contentFrom`); the record of an item
  * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
@@ -83,12 +88,26 @@ export async function loadProduct() {
 /** The extract steps that give the address of the approved item, each whole, as the pinned agents write them. */
 const STEPS = JSON.parse(readFileSync(new URL("card-content-row-gate.steps.json", import.meta.url), "utf8")).steps;
 
-/** Whether a step reads the content of items, in any form of its `data`. */
-function isContentRead(step) {
-  if (step.component_type !== "ApiNode" || !isPassthroughUrl(step.url)) return false;
-  const { data } = readStepData(step.data);
-  return data ? data.tool === "artifact_content_read" : typeof step.data === "string" && step.data.includes("artifact_content_read");
+/**
+ * The `data` of a passthrough step as an object. A text that is JSON only once it is rendered is
+ * read with a mark for each `{{ }}`, up to its first `}}`: inside a text of it as it stands, elsewhere as a text of its own.
+ */
+function dataOf(step) {
+  const { data, text } = readStepData(step.data);
+  if (data || !text) return data;
+  const MARK = "\uFFFF";
+  let quoted = false;
+  let filled = "";
+  for (const [n, part] of step.data.split(/\{\{[\s\S]*?\}\}/).entries()) {
+    if (n > 0) filled += quoted ? MARK : `"${MARK}"`;
+    for (const [sign] of part.matchAll(/\\[\s\S]|"/g)) if (sign === '"') quoted = !quoted;
+    filled += part;
+  }
+  return readStepData(filled).data;
 }
+
+/** Whether a step reads the content of items: by the value of the key `tool` of its `data`, where the product takes it from. */
+const isContentRead = (step) => step.component_type === "ApiNode" && isPassthroughUrl(step.url) && dataOf(step)?.tool === "artifact_content_read";
 
 /** The input that names the one item a content read reads, when its `data` is an object that writes just that. */
 function addressInput({ data }) {
