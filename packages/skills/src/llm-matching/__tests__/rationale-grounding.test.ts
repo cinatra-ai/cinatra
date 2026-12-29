@@ -138,7 +138,7 @@ describe("checkRationaleGrounding", () => {
     // semantic surface. Confirm a rationale that ONLY uses identifier-derived
     // tokens (not the actual skill/agent names) does NOT trivially ground.
     const synthAgent: AgentForMatching = {
-      packageId: "@cinatra-ai/web-research-agent",
+      packageId: "@example/desk-research-agent",
       name: "Z",
       description: "Q",
       tags: [],
