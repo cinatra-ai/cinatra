@@ -445,3 +445,39 @@ it("12 the id of a project tool's capability, written out, counts like its const
   expect(allowed.ok).toBe(false);
   expect(text(allowed)).toContain("can only be recorded");
 }, 120_000);
+
+const table = (name) => `import { pgSchema } from "drizzle-orm/pg-core";\nconst s = pgSchema("c");\nexport const t = s.table("${name}", {});\n`;
+const TABLE = { file: FILE, imports: ["table project_leases"], issue: "cinatra#1" };
+
+it("13 a table of core's own for a project tool can only be recorded, with its issue", () => {
+  for (const name of ["agent_run_pm_links", "project_instances", "project_leases", "project_dispatch_attempts"]) {
+    const unlisted = check({ [FILE]: table(name) });
+    expect(unlisted.ok, text(unlisted)).toBe(false);
+    expect(text(unlisted)).toContain(`+ ${FILE} table ${name}`);
+  }
+  const other = check({ [FILE]: table("project_settings") });
+  expect(other.ok, text(other)).toBe(true);
+  const recorded = check({ [FILE]: table("project_leases") }, { recorded: [TABLE] });
+  expect(recorded.ok, text(recorded)).toBe(true);
+  const allowed = check({ [FILE]: table("project_leases") }, { allowed: [{ ...ALLOWED, imports: TABLE.imports }] });
+  expect(allowed.ok).toBe(false);
+  expect(text(allowed)).toContain("can only be recorded");
+  const gone = check({}, { recorded: [TABLE] });
+  expect(gone.ok).toBe(false);
+  expect(text(gone)).toContain(`- ${FILE} table project_leases`);
+}, 120_000);
+
+it("14 against the base branch a table record passes only for a declaration the base holds", () => {
+  const run = (baseFiles) => {
+    const f = makeFloorRepo({ base: { ...coreFiles(baseFiles), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: table("project_leases") }, { recorded: [TABLE] }) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  const held = run({ [FILE]: table("project_leases") });
+  expect(held.ok, text(held)).toBe(true);
+  for (const base of [{}, { [FILE]: table("project_settings") }]) {
+    const added = run(base);
+    expect(added.ok, text(added)).toBe(false);
+    expect(text(added)).toContain("GREW");
+  }
+}, 120_000);

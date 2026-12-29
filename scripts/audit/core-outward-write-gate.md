@@ -15,7 +15,7 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import, and by two written-out ids. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, by two written-out ids and by four table names. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
@@ -33,6 +33,11 @@ workspace packages.
 - **Written-out ids** (`PROJECT_IDS`): a string that is exactly `pm-provider` or `pm-work-store`, the
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
+
+- **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle under `src/` or
+  `packages/<name>/src` with the database name `agent_run_pm_links`, `project_instances`,
+  `project_leases` or `project_dispatch_attempts`, read with the border check's reader
+  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -57,7 +62,8 @@ does a source file that git tracks and the working tree does not hold: the failu
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
 - `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
-  may only shrink: against the base branch a new import fails.
+  may only shrink: against the base branch a new import fails. A table's record is no growth when
+  the base file declares that table already.
 
 An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
 
@@ -79,13 +85,16 @@ Each row is one test with the same number.
 | 10 | a file imports a contract of a project tool or a project template / a type of core's own with the same name | fails / passes |
 | 11 | such an import, or the whole file that declares one, under `recorded` / under `allowed` | passes / fails |
 | 12 | the id of a project tool's capability written out in core; other ids and a comment / under `recorded`, under `allowed` | fails, passes / passes, fails |
+| 13 | a declaration of one of the four tables / under `recorded` / under `allowed`, another table name, a record whose declaration is gone | fails / passes / fails, passes, fails |
+| 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
 
 ## Next stage
 
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
-- A table or a type of core's own for the tasks of a project is not seen when it uses no contract of
-  the SDK.
+- A type or a function of core's own for the tasks of a project is not seen when it uses no contract
+  of the SDK. Neither is a table for them under another name than the four, a name that is not written
+  out in the declaration, or a table made by `CREATE TABLE` text.
 - A file that only passes a writer or a contract on is not followed when it is taken as a whole
   (`import * as m`, `const m = await import("...")`, `import("...").then((m) => m.a)`,
   `export * from`). A name taken from it is.
