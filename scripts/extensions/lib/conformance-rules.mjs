@@ -4,11 +4,11 @@
 // reads the values the rules compare with from the SDK source files, and asks
 // npm which files the published package holds.
 
-import { readFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import {
   candidateFile as candidateFileOfTree,
   checkConnectorManifestBorder as checkConnectorManifestBorderOfTree,
@@ -442,8 +442,8 @@ export function loadLiveRules(sdkRepoRoot) {
 // run (cinatra#2469, codex round-8). `npm pack --dry-run` is the only thing that
 // resolves the FULL rule stack — `files`, root and NESTED `.npmignore`, npm's
 // built-in ignores, glob semantics, symlink handling — none of which the
-// `isInScope` heuristic models. Two checks consume it now (`checkPacklist` and
-// `checkDeclaredLogo`), and `npm pack` is the slowest thing this gate does, so
+// `isInScope` heuristic models. Several checks consume it (`checkPacklist`,
+// `checkDeclaredLogo`, the name rules of the gate), and `npm pack` is the slowest thing this gate does, so
 // the result is computed once.
 //
 // Returns `{ files: string[] }` on success or `{ files: null, error }` — never
@@ -524,6 +524,19 @@ export function packlistRunRefusal(pkgDir) {
   return null;
 }
 
+/** A path as npm writes it into its report: a UUID and what looks like an npm token are masked. */
+const maskedByNpm = (path) => path.replace(/\bnpms?_[a-zA-Z0-9]{36,48}\b/gi, "npm_***").replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, "***");
+/** The listed paths, a masked one by the files of the folder that npm writes so. One that no file has stays as it is. A file that npm leaves out counts too when its name differs from a listed one only in the masked part: the report does not tell them apart. */
+function unmasked(pkgDir, listed) {
+  const isMasked = (path) => path.includes("***") && !existsSync(join(pkgDir, path));
+  if (!listed.some(isMasked)) return listed;
+  const byMask = Map.groupBy(
+    readdirSync(pkgDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => relative(pkgDir, join(e.parentPath, e.name)).split(sep).join("/")),
+    maskedByNpm,
+  );
+  return [...new Set(listed.flatMap((path) => (isMasked(path) ? (byMask.get(path) ?? [path]) : [path])))];
+}
+
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
   if (_packlistCache.has(pkgDir)) {
@@ -550,8 +563,12 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
       maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
       windowsHide: true,
     });
-    const report = JSON.parse(out);
-    result = { files: (report[0]?.files ?? []).map((f) => f.path), error: null };
+    const listed = JSON.parse(out)?.[0]?.files;
+    // npm always publishes package.json, so an empty list is no list either.
+    if (!Array.isArray(listed) || listed.length === 0 || !listed.every((f) => typeof f?.path === "string" && f.path !== "")) {
+      throw new Error("the run ended well and its report holds no valid list of files");
+    }
+    result = { files: unmasked(pkgDir, listed.map((f) => f.path)), error: null };
   } catch (err) {
     result = { files: null, error: err instanceof Error ? err.message : String(err) };
   } finally {

@@ -6,13 +6,14 @@
 // PATH inside each test's temp folder, so no real package manager is needed;
 // one case also runs the real one when it is installed.
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { checkDeclaredLogo, checkManifest, loadLiveRules, resolvePacklist } from "../lib/conformance-rules.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
+import { PRIVATE_ORG_REPO_SLUGS, checkDeclaredLogo, checkManifest, loadLiveRules, resolvePacklist } from "../lib/conformance-rules.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const ORIGINAL_PATH = process.env.PATH;
@@ -136,6 +137,91 @@ describe("the packlist run's time limit (cinatra#6387)", () => {
     fakeNpm({ output: "not a report" });
     const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0" }) });
     expect(resolvePacklist(dir).files).toBeNull();
+  });
+});
+
+describe("a run that ends well and gives no list of files (cinatra#7012)", () => {
+  it.each([
+    ["an empty report", "[]"],
+    ["a report without a list", "[{}]"],
+    ["a report that is no list", "{}"],
+    ["an empty list", '[{"files":[]}]'],
+    ["a list that is none", '[{"files":"package.json"}]'],
+    ["a file without a path", '[{"files":[{"path":"package.json"},{}]}]'],
+    ["a file with an empty path", '[{"files":[{"path":"package.json"},{"path":""}]}]'],
+  ])("%s fails the package", (_, output) => {
+    fakeNpm({ output });
+    const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0" }) });
+    const { files, error } = resolvePacklist(dir);
+    expect(files).toBeNull();
+    expect(error).toMatch(/no valid list of files/);
+    expect(runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT }).blocking.map((f) => f.rule)).toContain("packlist.pack-dry-run-failed");
+  });
+});
+
+describe("the published files that the name rules read (cinatra#7012)", () => {
+  /** The check over a package that npm says ships `ships`; the file LEGAL holds a private name. */
+  const run = (ships, prepare = () => {}) => {
+    fakeNpm({ ships: ["package.json", ...ships] });
+    const dir = pkgFolder({ "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", files: ["NOTICE", "LEGAL"] }), LEGAL: `${PRIVATE_ORG_REPO_SLUGS[0]}\n` });
+    prepare(dir);
+    const { infra, message, blocking = [] } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    return infra ? message : blocking.filter((f) => f.rule.startsWith("hygiene.")).map((f) => f.file);
+  };
+
+  it("a listed file is read, and one that is not listed is not", () => {
+    expect(run(["LEGAL"])).toEqual(["LEGAL"]);
+    expect(run([])).toEqual([]);
+  });
+
+  it("a listed file that is gone ends the check with its name", () => {
+    expect(run(["NOTICE", "LEGAL"])).toBe("cannot read the published file NOTICE (ENOENT)");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a listed file that cannot be read ends the check with its name", () => {
+    const locked = (dir) => {
+      writeFileSync(join(dir, "NOTICE"), "text");
+      chmodSync(join(dir, "NOTICE"), 0o000);
+    };
+    expect(run(["NOTICE", "LEGAL"], locked)).toBe("cannot read the published file NOTICE (EACCES)");
+  });
+
+  it("a link in the list is not followed, also when the file it leads to holds a private name", () => {
+    const link = (dir) => symlinkSync("LEGAL", join(dir, "NOTICE"));
+    expect(run(["NOTICE"], link)).toEqual([]);
+    expect(run(["NOTICE", "LEGAL"], link)).toEqual(["LEGAL"]);
+  });
+
+  it("a link in the list that leads nowhere is not read and no failure", () => {
+    expect(run(["NOTICE"], (dir) => symlinkSync("gone", join(dir, "NOTICE")))).toEqual([]);
+  });
+});
+
+describe("a file name that npm masks in its report (cinatra#7012)", () => {
+  const ID = ["0d1f2a3b", "1111", "4222", "8333", "444455556666"].join("-");
+  const PICTURE = `assets/${ID}.png`;
+  const NOTES = `assets/notes-${ID.replace("0d", "1e")}.md`;
+  const TOKEN = `assets/npm_${"a1B2".repeat(9)}.txt`;
+  const files = { "package.json": JSON.stringify({ name: "made-up", version: "1.0.0", files: ["assets"] }), [PICTURE]: "PNG", [NOTES]: `${PRIVATE_ORG_REPO_SLUGS[0]}\n`, [TOKEN]: "text", "assets/plain.md": "text", "draft.md": "" };
+  const real = ["package.json", PICTURE, NOTES, TOKEN, "assets/plain.md"].sort();
+
+  it("is given back, each once", () => {
+    fakeNpm({ ships: ["package.json", "assets/***.png", "assets/notes-***.md", "assets/npm_***.txt", "assets/plain.md", "assets/***.png"] });
+    expect(resolvePacklist(pkgFolder(files)).files.sort()).toEqual(real);
+  });
+
+  it("is given back from the report of the real package manager, and the name rules read the file", () => {
+    process.env.PATH = ORIGINAL_PATH;
+    const dir = pkgFolder(files);
+    expect(resolvePacklist(dir).files.sort()).toEqual(real);
+    const { infra, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+    expect(infra).toBe(false);
+    expect(blocking.filter((f) => f.rule.startsWith("hygiene.")).map((f) => f.file)).toEqual([NOTES]);
+  }, 60_000);
+
+  it("stays as it is listed when a file of that very name, or none, is there", () => {
+    fakeNpm({ ships: ["package.json", "***.md", "gone-***.md"] });
+    expect(resolvePacklist(pkgFolder({ "package.json": "{}", "***.md": "", [`${ID}.md`]: "" })).files).toEqual(["package.json", "***.md", "gone-***.md"]);
   });
 });
 
