@@ -52,10 +52,7 @@ export const WRITERS = Object.freeze({
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
   deliverMentionWebhook: "src/lib/assistant-webhook.ts",
   publishBlogPostDraftToWordPress: "src/lib/blog/wordpress.ts",
-  startWordPressDraftCreation: "src/lib/blog/generation.ts",
-  runWordPressDraftCreationJob: "src/lib/blog/generation.ts",
   deleteWordPressDraft: "src/lib/blog/generation.ts",
-  runLinkedInDraftPublishJob: "src/lib/blog/generation.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
