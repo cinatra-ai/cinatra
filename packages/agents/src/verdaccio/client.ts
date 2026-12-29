@@ -14,7 +14,7 @@ import "server-only";
 // resolved config down. NO global module-init facility is used here because it
 // creates fragile import-order coupling and tighter architectural coupling.
 
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, lstat, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -25,9 +25,10 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { judgeLicenseEntry, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { readPackageManifest } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
-import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
+import { createRedactingPacote, ensureConfig, isSafePathSegment, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
  * Redacting facade over pacote — see @cinatra-ai/registries verdaccio/registry-auth.
@@ -54,7 +55,7 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = Omit<BuildAgentPackageInput, "license">;
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -439,6 +440,42 @@ export async function isVersionPublished(
   }
 }
 
+const TEMPLATE_LICENSE_REFUSAL =
+  "This license cannot be published from a stored template yet. State an open-source SPDX identifier without copyleft terms, such as MIT.";
+
+/**
+ * The license name a publish from a stored template carries (cinatra#6986): the `license` entry of the package.json
+ * in the package's own source folder, when it names open-source licenses without copyleft terms. No file is sent.
+ */
+async function templateLicense(name: string | null | undefined): Promise<string | undefined> {
+  const [, vendor, slug] = /^@([^/]+)\/([^/]+)$/.exec(name ?? "") ?? [];
+  if (!isSafePathSegment(vendor) || !isSafePathSegment(slug)) return undefined;
+  const { resolveDevExtensionSourceRoot } = await import("../agent-runtime-mount");
+  const entryAt = (at: string) =>
+    lstat(at).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    });
+  let dir = resolveDevExtensionSourceRoot();
+  // Below the source root the folders are taken as they lie there: a link is not followed.
+  for (const part of [vendor, slug]) {
+    dir = path.join(dir, part);
+    const folder = await entryAt(dir);
+    if (folder?.isSymbolicLink()) throw new Error(`The source folder of ${name} is a link. Put the files in the folder itself.`);
+    if (!folder?.isDirectory()) return undefined;
+  }
+  const file = await entryAt(path.join(dir, "package.json"));
+  if (file?.isFile() && file.size > 1_048_576) throw new Error(`The package.json of ${name} is larger than 1 MiB.`);
+  const manifest = file?.isFile() ? await readPackageManifest(dir) : null;
+  if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
+  const license = manifest?.license;
+  if (license === undefined || license === null || license === "") return undefined;
+  // Identifiers of the open-source list and the words that join them; every other entry is refused.
+  const verdict = typeof license === "string" && /^[A-Za-z0-9.+() -]{1,255}$/.test(license) ? judgeLicenseEntry(license) : null;
+  if (!verdict?.ok || verdict.class !== "open-source" || verdict.copyleft) throw new Error(TEMPLATE_LICENSE_REFUSAL);
+  return license as string;
+}
+
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -448,7 +485,7 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -459,6 +496,9 @@ export async function publishAgentPackage(
       alreadyPublished: true,
     };
   }
+
+  const license = await templateLicense(input.template.packageName);
+  if (license !== undefined) packageFiles = buildAgentPackageFiles({ ...input, license }, resolvedConfig);
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
