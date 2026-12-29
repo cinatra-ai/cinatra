@@ -695,6 +695,7 @@ vi.mock("@/lib/extension-install-ops", async (importOriginal) => {
       return out(op);
     },
     advanceInstallOpPhase: advance,
+    failInstallOp: async (id: string) => advance({ installOpId: id, phase: "failed" }),
     finalizeInstallOp: async (id: string) => {
       const self = byId(id);
       for (const o of mem.ops) {
