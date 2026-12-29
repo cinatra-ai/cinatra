@@ -520,7 +520,7 @@ SELECT 1 / count(*) AS written FROM written WHERE $${n + 4}::boolean OR NOT crea
  *     are SET-ONCE (an established non-null value is never reassigned or cleared
  *     by a later write). Codex convergence (PR2 team-axis extension): team_id is
  *     an authz axis, NOT a mutable projection like project_id — a wholesale
- *     overwrite would let ANY partial-shaped writer (saveChatThread, an internal
+ *     overwrite would let ANY partial-shaped writer (a save, an internal
  *     send path) that omits teamId silently NULL a team thread's ownership. The
  *     same reasoning applies to owner_user_id. A distinct trusted
  *     ownership-transition operation is the only way an established owner/team

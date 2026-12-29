@@ -332,8 +332,8 @@ function nonUuidUniqueTail(rawId: string): string {
 }
 
 /** True when a sync-runner error is a container slug-uniqueness violation (the
- *  index the allocator retries against). The sync worker surfaces the pg error
- *  as a plain message string (no `.code`), so match the constraint name. */
+ *  index the allocator retries against). The constraint name is what tells this
+ *  violation from another one, so it is matched in the message. */
 export function isContainerSlugUniqueViolation(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return (
