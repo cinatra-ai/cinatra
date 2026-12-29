@@ -640,6 +640,15 @@ export class ConnectionAvailabilityUnknownError extends Error {
   constructor() { super("Connection availability could not be confirmed. Try again later."); }
 }
 
+/**
+ * The saved records of every connection, by connection key, straight from the
+ * database: no cache, no default. A fault or a broken value throws.
+ */
+export async function readStoredConnectionRecords(): Promise<unknown> {
+  const { readConnectorConfigurationForPreflight } = await import("@/lib/database-metadata");
+  return (await readConnectorConfigurationForPreflight("nango_connections"))?.connections;
+}
+
 /** Required start predicate, separate from token fetching. Caller has already
  * authorized the connector PACKAGE. Discovery uses trusted human/runAs and the
  * existing grant/ceiling predicate, before any provider metadata query. */
@@ -733,10 +742,8 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     }
     const accountRows = authorized.filter(row => row.connectorKey !== "externalMcp");
     if (accountRows.length) {
-      const { readConnectorConfigurationForPreflight } = await import("@/lib/database-metadata");
       const { getNangoSystem,listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
-      const store = await readConnectorConfigurationForPreflight("nango_connections");
-      const records = store?.connections;
+      const records = await readStoredConnectionRecords();
       if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) throw new ConnectionAvailabilityUnknownError();
       if (ownPrimary && authorizedOwn.length > 1) {
         const primaryOrder = (records as Record<string,unknown> | undefined)?.[ownPrimary.connectorKey];

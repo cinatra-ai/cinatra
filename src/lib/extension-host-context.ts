@@ -592,6 +592,7 @@ async function registerConnectorSavedConnectionIdentity(input: {
   connectionId: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
   scope: "app" | "user";
+  leftRegistrationId: string | null;
 }): Promise<void> {
   const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
   const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
@@ -644,7 +645,24 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
+    leftRegistrationId: input.leftRegistrationId,
   });
+}
+
+/**
+ * The registration this connection left behind when its saved record went
+ * (cinatra#5114), looked up before the save. A lookup that fails finds none: the
+ * save goes on, and a registration of another person refuses it as before.
+ */
+async function leftRegistrationBeforeSave(connectorKey: unknown, record: unknown): Promise<string | null> {
+  const connectionId = (record as { connectionId?: unknown } | null | undefined)?.connectionId;
+  if (typeof connectorKey !== "string" || typeof connectionId !== "string") return null;
+  try {
+    const { findLeftRegistration } = await import("@/lib/connection-identity-seam");
+    return await findLeftRegistration(connectorKey, connectionId);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -669,6 +687,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
+      const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -694,6 +713,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
               ? (record as { connectionId?: unknown }).connectionId
               : undefined,
           scope: effectiveSavedScope(record, options),
+          leftRegistrationId,
         });
       } catch (error) {
         console.error(
