@@ -78,6 +78,7 @@ import {
 // The ONE renderer of `publish_decision` (cinatra#4150), by its own subpath for the same reason.
 import {
   PublishDecisionCard,
+  publishDecisionIsSettled,
   publishGateIsOpen,
   usePublishDecisionCardRead,
   usePublishDecisionDecide,
@@ -823,7 +824,12 @@ function AgentRunTurnSlot({
   // THE DECIDE DOOR (cinatra#4758) for the host's transport: the session action on /chat, the broker answer with the
   // widget's own credential on the site widget.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
-  const publishCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  // In the turn of a settled schedule the open card stands in the screen's own place below; once answered it stands
+  // directly above the run's box, which goes on from it (cinatra#7954).
+  const publishAboveTheRun =
+    turnCarriesSettledSchedule && publishDecisionIsSettled(publishRead) && !panelDrawsReview;
+  const publishDecisionCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  const publishCard = publishAboveTheRun ? null : publishDecisionCard;
   // ONE HELD-RUN CARD PER TURN (cinatra#4150), by the run panels' own rule (`publishGateIsOpen`): a run parked at its
   // publish gate is parked there and nowhere else, so while the shared read POSITIVELY answers `pending` the hitl
   // screen for this run is a stale reading (its own read landed first, or a failed re-read kept its last answer) and
@@ -866,6 +872,9 @@ function AgentRunTurnSlot({
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
+  // Once the person answered the publish card, the run's box shows that the run goes on and how it ended, also in a
+  // turn that stood it down before (cinatra#7954).
+  const showsRunPanel = turnOwesTheReaderAReview || publishDecisionIsSettled(publishRead);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -1070,12 +1079,13 @@ function AgentRunTurnSlot({
           reports no result" and is "replaced, in place, by the review", and a
           run's steps and what each did are read on the run page (Agent run &
           review §I). */}
+      {publishAboveTheRun ? publishDecisionCard : null}
       {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
         <div
-          hidden={!turnOwesTheReaderAReview}
-          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
+          hidden={!showsRunPanel}
+          aria-hidden={showsRunPanel ? undefined : true}
           data-inline-run-panel-stood-down={
-            turnOwesTheReaderAReview ? undefined : runId
+            showsRunPanel ? undefined : runId
           }
         >
           {runPanel}

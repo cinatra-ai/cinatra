@@ -56,6 +56,9 @@ export default defineConfig({
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
+      "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
+      // cinatra#7009: a tool reads the caller's rights for the organization of the call.
+      "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
@@ -66,6 +69,8 @@ export default defineConfig({
       // throw. Escape hatch, for a deliberate no-DB smoke of the config itself:
       //   X2928_ALLOW_SKIP=1 pnpm test:lifecycle-moment
       CINATRA_LIFECYCLE_MOMENT_REALDB: "1",
+      // The dashboard run access test skips itself without this flag.
+      CINATRA_DB_INTEGRATION_TESTS: "1",
       SUPABASE_SCHEMA: TEST_SCHEMA,
       // The writer half imports the real store primitive, whose module graph
       // reaches the app's auth config and refuses to load unbound. Nothing in

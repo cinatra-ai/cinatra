@@ -99,14 +99,14 @@ const SCRAPED = { items: [{ sourceUrl: "https://a.test", name: "Acme" }], source
 const ANSWERS = [
   {
     of: "list curator, proposed schema",
-    filled: { seedUrls: [], outputSchema: { type: "object", properties: { name: TEXT } }, plan: "p" },
-    bad: { seedUrls: [], outputSchema: "name", plan: "p" },
+    filled: { seedUrls: [], outputSchema: { type: "object", properties: { name: TEXT } }, plan: "p", listName: "Founders", instructions: "" },
+    bad: { seedUrls: [], outputSchema: "name", plan: "p", listName: "Founders", instructions: "" },
     says: "outputSchema is of type string, not object",
   },
   {
     of: "list curator, member rows",
-    filled: { candidateMembers: [{ name: "Ada" }, { name: "Bo" }], dispatchedRuns: [{ runId: "r", agent: "a", status: "done" }], failures: [] },
-    bad: { candidateMembers: [{ name: "Ada" }, {}], dispatchedRuns: [], failures: [] },
+    filled: { candidateMembers: [{ name: "Ada" }, { name: "Bo" }], dispatchedRuns: [{ runId: "r", agent: "a", status: "done" }], failures: [], listName: "Founders" },
+    bad: { candidateMembers: [{ name: "Ada" }, {}], dispatchedRuns: [], failures: [], listName: "Founders" },
     says: "candidateMembers[1] is an entry without any field",
   },
   {

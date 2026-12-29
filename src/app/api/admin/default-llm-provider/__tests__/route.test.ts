@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
+import {
+  madeUpLlmProviderDeclaration,
+  recordLlmProviderDeclarations,
+} from "../../../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 
 const getActorContext = vi.fn<() => Promise<ActorContext | undefined>>();
 // STATEFUL default-provider seam: the S3 Administration transition verifies
@@ -99,13 +103,22 @@ function putReq(body: unknown, headers?: Record<string, string>): Request {
   });
 }
 
+let deactivateConnectors = () => {};
+
 describe("default-llm-provider PUT", () => {
   beforeEach(() => {
+    deactivateConnectors = recordLlmProviderDeclarations(
+      (["openai", "anthropic", "gemini"] as const).map((provider) => ({
+        packageName: `@example/made-up-${provider}-connector`,
+        declaration: madeUpLlmProviderDeclaration(provider, { defaultCapable: true }),
+      })),
+    );
     logAuditEventStrict.mockResolvedValue({ id: "audit-1" });
     storedDefault.value = "openai";
     metadataStore.clear();
   });
   afterEach(() => {
+    deactivateConnectors();
     vi.clearAllMocks();
   });
 
@@ -220,6 +233,23 @@ describe("default-llm-provider PUT", () => {
       provenance: "administration",
     });
     expect(storedDefault.value).toBe("anthropic");
+  });
+
+  it("400 when the connector is not active; the default and the commitment stay", async () => {
+    getActorContext.mockResolvedValue(platformAdmin());
+    const { PUT } = await import("../route");
+    expect((await PUT(putReq({ provider: "anthropic" }))).status).toBe(200);
+    const commitment = metadataStore.get("setup_provider_commit");
+    deactivateConnectors();
+
+    const res = await PUT(putReq({ provider: "gemini" }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "The provider was not changed: its connector is not installed or active.",
+    });
+    expect(storedDefault.value).toBe("anthropic");
+    expect(metadataStore.get("setup_provider_commit")).toBe(commitment);
   });
 
   it("rejects a cross-origin request 403 before auth runs", async () => {

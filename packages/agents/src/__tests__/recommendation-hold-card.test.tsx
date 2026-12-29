@@ -1596,7 +1596,7 @@ describe("finding 2 — a settled chip prints the SAME display name a held chip 
       skillNames: ["Blog writing"],
       decided: [
         {
-          skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+          skillId: "@example/article-writing-skill:blog-writing",
           name: "Blog writing",
           mark: "confirmed",
         },
@@ -1610,9 +1610,9 @@ describe("finding 2 — a settled chip prints the SAME display name a held chip 
     // The id is machine-readable on the chip, and printed nowhere: §V draws a
     // name and no second, package-qualified line beside it.
     expect(chip.getAttribute("data-skill-id")).toBe(
-      "@cinatra-ai/blog-writing-skill:blog-writing",
+      "@example/article-writing-skill:blog-writing",
     );
-    expect(container.textContent).not.toContain("@cinatra-ai/blog-writing-skill");
+    expect(container.textContent).not.toContain("@example/article-writing-skill");
   });
 
   /**
@@ -1635,14 +1635,14 @@ describe("finding 2 — a settled chip prints the SAME display name a held chip 
 
   it("the HELD and the SETTLED reading label the same skill identically", async () => {
     // The graded defect stated exactly: held chips read `blog-writing`, settled
-    // chips read `@cinatra-ai/blog-writing-skill:blog-writing`.
+    // chips read `@example/article-writing-skill:blog-writing`.
     holdStateMock.mockImplementation(async () => ({
       state: "held",
       agentPackageName: "@cinatra-test/hold-fixture-agent",
       promptText: "{}",
       recommendations: [
         {
-          skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+          skillId: "@example/article-writing-skill:blog-writing",
           skillRevisionId: "rev-b",
           recommended: true,
           name: "Blog writing",
@@ -1660,7 +1660,7 @@ describe("finding 2 — a settled chip prints the SAME display name a held chip 
       skillNames: ["Blog writing"],
       decided: [
         {
-          skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+          skillId: "@example/article-writing-skill:blog-writing",
           name: "Blog writing",
           mark: "confirmed",
         },
