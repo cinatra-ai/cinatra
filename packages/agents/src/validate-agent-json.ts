@@ -197,7 +197,21 @@ function matchJwtShape(value: string): [string] | null {
 // value as one whole unit before what is left is judged, so that its name is
 // never scored as a value.
 const PLACEHOLDER_UNITS =
-  /\{\{\s*[A-Za-z_][\w.\-[\]]*\s*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?:(?<![^\s,;:|()[\]<>{}"'`/?=&#@*\\])|(?<=\\[bfnrtv]))(?:\$[A-Z0-9_]+)+(?![A-Za-z0-9_])/g;
+  /\{\{\s*\$?[A-Za-z_][\w.:\-[\]]*(?:\s*\|\s*[A-Za-z_]\w*)*\s*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?:(?<![^\s,;:|()[\]<>{}"'`/?=&#@*\\])|(?<=\\[bfnrtv]))(?:\$[A-Z0-9_]+)+(?![A-Za-z0-9_])/g;
+
+// A `${NAME}` or `<NAME>` of capital letters alone is a setting, not a key that
+// happens to begin like one.
+const SETTING_NAME_UNITS = /\$\{[A-Z_]+\}|<[A-Z_]+>/g;
+
+// A placeholder word set off from a value at its start or its end.
+const WORD_PREFIX_RE = /(^|=)(?:[A-Za-z]{1,8}[-_.]){0,3}(?:example|redacted|placeholder)[-_.]+/i;
+const WORD_SUFFIX_RE = /[-_.](?:example|redacted|placeholder)$/i;
+
+// The name before the `=` of a query.
+const QUERY_NAME_RE = /^[\w.-]*=(?=[^=])/;
+
+// The name of an environment setting before its `=`.
+const SETTING_ASSIGNMENT_RE = /^[A-Z][A-Z0-9_]*=(?=[^=])/;
 
 // A run of stars masks a value. It is a placeholder unless it joins two texts.
 const STAR_RUN_RE = /(?<!\*)\*{3,}/g;
@@ -238,6 +252,16 @@ function computeShannonEntropy(s: string): number {
   return h;
 }
 
+// Whole-value placeholder check — matches only the explicit placeholder
+// patterns (no EXAMPLE/REDACTED substring check). The substring check is
+// applied at the token level after known-prefix matching so that genuine
+// AWS example keys (e.g. AKIAIOSFODNN7EXAMPLE) are still flagged but
+// `Bearer sk-EXAMPLE` is not.
+function isPlaceholderValue(v: string): boolean {
+  const trimmed = v.trim();
+  return withoutPlaceholders(trimmed).trim().length === 0;
+}
+
 // A placeholder word excuses a part only when what is left of the part without
 // the word is too short to be a key of its own.
 function isPlaceholderPart(part: string): boolean {
@@ -264,14 +288,27 @@ function withoutPlaceholders(value: string): string {
   });
 }
 
-// A known key is told by its own form. A full stop or an exclamation mark that
-// ends a sentence is not part of it.
+// The marks that may join a known key to a word or a sentence.
+const JOINING_MARKS = "-_.!";
+
+function withoutJoiningMarks(part: string): string {
+  let start = 0;
+  let end = part.length;
+  while (start < end && JOINING_MARKS.includes(part[start])) start++;
+  while (end > start && JOINING_MARKS.includes(part[end - 1])) end--;
+  return part.slice(start, end);
+}
+
+// A known key is told by its own form. It is looked for as it stands before the
+// end of a sentence, and again without the marks and the placeholder word that
+// join it to a text.
 function detectKnownKey(part: string): string | null {
   let end = part.length;
   while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
-  const bare = part.slice(0, end);
+  const joined = withoutJoiningMarks(part).replace(WORD_PREFIX_RE, "$1").replace(WORD_SUFFIX_RE, "");
+  const forms = [part.slice(0, end), joined];
   for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-    if (re.test(bare)) return name;
+    if (forms.some((form) => re.test(form))) return name;
   }
   const jwt = matchJwtShape(part);
   return jwt && !isPlaceholderPart(jwt[0]) ? "jwt" : null;
@@ -279,9 +316,9 @@ function detectKnownKey(part: string): string | null {
 
 // The values of a token that are judged whole. A token without a part that a
 // placeholder word excuses is one value. Such a part is taken out together with
-// the marks beside it, and every other mark stays. In an address, the marks of a
-// query and of a fragment also part its values, and the name before `=` belongs
-// to none.
+// the marks beside it, every other mark stays, and the name of a setting before
+// a value that is left belongs to none. An address that holds a placeholder word
+// is judged value by value.
 function wholeValuesOf(token: string, marks: RegExp): string[] {
   const pieces = token.split(marks);
   const stretches: string[] = [];
@@ -295,8 +332,32 @@ function wholeValuesOf(token: string, marks: RegExp): string[] {
     else stretches.push(pieces[i]);
     open = true;
   }
-  if (stretches[0] === token || !ADDRESS_RE.test(token)) return stretches;
-  return stretches.flatMap((stretch) => stretch.split(/[?&#]/).map((v) => v.replace(/^[\w.-]*=/, "")));
+  const whole = stretches[0] === token;
+  if (!ADDRESS_RE.test(token) || (whole && token.search(PLACEHOLDER_WORDS) === -1)) {
+    return whole ? stretches : stretches.map((stretch) => stretch.replace(SETTING_ASSIGNMENT_RE, ""));
+  }
+  // Behind a host that is a placeholder, the parts of the path stand alone.
+  const hostExcused = isPlaceholderPart(pieces[0] || (pieces[2] ?? ""));
+  return stretches.flatMap((stretch) => addressValuesOf(stretch, hostExcused));
+}
+
+// The path of a piece of an address, then each value of its query and fragment.
+function addressValuesOf(text: string, pathByPart: boolean): string[] {
+  const [path, ...values] = queryValuesOf(text);
+  return [...(pathByPart ? path.split("/") : [path]), ...values];
+}
+
+// What stands between the marks of a query and of a fragment.
+function queryValuesOf(text: string): string[] {
+  return text.split(/[?&#]/).map((value, i) => (i === 0 ? value : value.replace(QUERY_NAME_RE, "")));
+}
+
+// A token without the placeholder word that is set off at its start or its end.
+// Addresses are left to their own parts.
+function withoutSetOffWord(token: string): string[] {
+  if (ADDRESS_RE.test(token)) return [];
+  const bare = token.replace(WORD_PREFIX_RE, "$1").replace(WORD_SUFFIX_RE, "");
+  return bare === token ? [] : [bare];
 }
 
 // Inspect a single scanned string value and return the first detected
@@ -316,26 +377,37 @@ export function detectCredentialPattern(value: string): string | null {
     return "jwt";
   }
 
-  // Known keys are looked for in the value as it is written. Their forms
-  // already require sufficient length, so short placeholder tokens like
-  // `sk-EXAMPLE` (10 chars) won't match. Real AWS example keys like
-  // `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match — they are intentionally flagged
-  // as positive fixtures even though they contain the substring "EXAMPLE",
-  // because the AKIA prefix + length is high-signal enough on its own.
-  for (const part of tokensOf(value).flatMap(partsOf)) {
-    const found = detectKnownKey(part);
-    if (found) return found;
+  // Known keys are looked for in the value as it is written.
+  const tokens = tokensOf(value.replace(SETTING_NAME_UNITS, " "));
+  for (const token of tokens) {
+    // Known prefix match — flag immediately regardless of entropy. The
+    // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
+    // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
+    // Real AWS example keys like `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match
+    // — they are intentionally flagged as positive fixtures even though
+    // they contain the substring "EXAMPLE", because the AKIA prefix +
+    // length is high-signal enough on its own.
+    for (const part of partsOf(token)) {
+      const found = detectKnownKey(part);
+      if (found) return found;
+    }
   }
 
+  // A value of well-formed placeholders alone holds nothing to score.
+  if (isPlaceholderValue(value)) return null;
+
   // Random-looking values are looked for with the placeholders taken out: in
-  // each part on its own, and in each value as a whole. A placeholder word is
-  // looked for between any two marks and again between the marks of a path
-  // alone, so that a mark inside a value does not cut it.
+  // each part on its own, in each value of a query, and in each value as a
+  // whole. A placeholder word is looked for between any two marks, between the
+  // marks of a path alone and at the two ends of a token, so that a mark inside
+  // a value does not cut it.
   for (const token of tokensOf(withoutPlaceholders(value))) {
     const candidates = [
       ...partsOf(token).filter((part) => !isPlaceholderPart(part)),
       ...wholeValuesOf(token, PART_SPLIT_RE),
       ...wholeValuesOf(token, PATH_SPLIT_RE),
+      ...withoutSetOffWord(token),
+      ...(token.includes("?") ? queryValuesOf(token).slice(1) : []),
     ];
     if (candidates.some(isRandomLooking)) return "high-entropy-token";
   }

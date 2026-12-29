@@ -99,7 +99,7 @@ describe("a placeholder excuses only itself", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   }, 60_000);
 
-  it.each([["*", "x"], ["$A", "x"], ["{{ ", "x"], ["<A", ">"], ["example/", "x"], ["a?b=", ""]])(
+  it.each([["*", "x"], ["$A", "x"], ["{{ ", "x"], ["<A", ">"], ["example/", "x"], ["a?b=", ""], ["=-", "x"], ["-_.", "x"], ["{{a|", "x"]])(
     "takes a long run of %j in its stride",
     (piece, end) => {
       const started = Date.now();
@@ -126,7 +126,7 @@ describe("a placeholder is one whole unit, and what is left is judged whole", ()
   const VALUES: Array<[string, string]> = [
     ["github-pat", KEY],
     ["high-entropy-token", OPAQUE],
-    ...["*", "#", "@", "=", "&", "?", "\\"].map((mark): [string, string] => ["high-entropy-token", HALVES.join(mark)]),
+    ...["*", "#", "@", "=", "&", "?", "\\", "/"].map((mark): [string, string] => ["high-entropy-token", HALVES.join(mark)]),
   ];
   const QUOTED: Array<(text: string) => string> = [(t) => t, (t) => `"${t}"`, (t) => `'${t}'`, (t) => `\`${t}\``];
   const missed = (texts: Array<[string, string]>) => texts.filter(([label, text]) => detectCredentialPattern(text) !== label);
@@ -162,8 +162,43 @@ describe("a placeholder is one whole unit, and what is left is judged whole", ()
 
   it("finds each value that a placeholder word is written against", () => {
     const random = VALUES.filter(([label]) => label === "high-entropy-token").map(([, v]) => v);
-    const texts = random.flatMap((v) => ["example-", "your-example.", "sk-EXAMPLE-"].flatMap((w) => [`${w}${v}`, `${v}-${w}`]));
+    const before = ["example-", "your-example.", "sk-EXAMPLE-", "key=example_"];
+    const after = ["-example", ".placeholder", "_REDACTED"];
+    const texts = random.flatMap((v) => [...before.map((w) => `${w}${v}`), ...after.map((w) => `${v}${w}`)]);
     expect(texts.filter((text) => detectCredentialPattern(text) === null)).toEqual([]);
+  });
+
+  it("finds a known key that marks and a word join to a text", () => {
+    const [, aws] = KEYS[4];
+    const texts = [`\${AWS_KEY:-${aws}}`, `{{env}}-${aws}`, `example-${aws}`, `your-example.${aws}`, `__${aws}__`, `${aws}-`, `id_${KEY}`];
+    expect(texts.filter((text) => detectCredentialPattern(text) === null)).toEqual([]);
+  });
+
+  it("finds a value with a mark in the path of an address and in the query behind a placeholder", () => {
+    const long = `{{BASE_URL}}/api/internal/agents/settings/tenants/internal/agents/in?sig=${HALVES.join("*")}`;
+    for (const address of [`https://example.invalid/${HALVES.join("=")}`, `https://example.invalid/${OPAQUE.slice(0, 23)}=`, long]) {
+      expect(detectCredentialPattern(address)).toBe("high-entropy-token");
+    }
+  });
+
+  it("accepts a setting that begins like a key and a template name with a filter", () => {
+    const name = "S3_BUCKET_PREFIX_0123456789ABCDEF";
+    const texts = ["${ASIAPACIFICREGION}", "<ASIAPACIFICREGION>", `{{ $env.${name} }}`, `{{env:${name}}}`, `{{ ${name} | trim }}`];
+    expect(texts.filter((text) => detectCredentialPattern(text) !== null)).toEqual([]);
+  });
+
+  it.each([
+    "https://www.example.com/wp-content/uploads/2024/05/hero-image-1200x630.jpg",
+    "https://docs.example.com/API/Reference/v3/Webhooks/Quick-Start-Guide.html",
+    "https://accounts.google.com/o/oauth2/v2/auth?client_id=CLIENT_ID&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback",
+    "LANTERN_SECRET_ACCESS_KEY=q7Xk2mZr9LpT/4vBn8WcY/yzEXAMPLEKEY",
+  ])("accepts the ordinary text %s", (text) => {
+    expect(detectCredentialPattern(text)).toBeNull();
+  });
+
+  it("finds a known key that a placeholder word follows", () => {
+    const [, aws] = KEYS[4];
+    expect([`${aws}-example`, `${aws}_REDACTED`].map(detectCredentialPattern)).toEqual(["aws-access-key", "aws-access-key"]);
   });
 
   // In an address, the marks of a query and of a fragment part its values.
