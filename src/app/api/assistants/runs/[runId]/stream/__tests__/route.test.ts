@@ -117,6 +117,23 @@ describe("GET /api/assistants/runs/[runId]/stream", () => {
     expect(res.status).toBe(404);
   });
 
+  it("404s the structured-row fallback for a platform admin on another person's thread", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    loadChatThreadForActorAccess.mockReturnValue(null);
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "someone-else", orgId: null });
+    const res = await GET(...req("r1"));
+    expect(res.status).toBe(404);
+    expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
+  });
+
+  it("keeps the structured-row fallback open to a platform admin without a personal owner", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    loadChatThreadForActorAccess.mockReturnValue(null);
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: null, orgId: null });
+    const res = await GET(...req("r1"));
+    expect(res.status).toBe(200);
+  });
+
   it("passes a VALID Last-Event-ID through as the resume cursor and drops junk", async () => {
     await (await GET(...req("r1", "42-7"))).text();
     expect(subscribeToAgUiEventsWithId).toHaveBeenCalledWith(

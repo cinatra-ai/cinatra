@@ -64,7 +64,7 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
-  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (org: string, user: string) => listOf(org, user)),
+  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (...args: unknown[]) => listOf(...args)),
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
@@ -185,6 +185,15 @@ describe("without a signed-in person", () => {
   );
 });
 
+describe("another person's chat and an administrator of the platform", () => {
+  it.each(Object.entries(CHANGES))("%s writes nothing", async (_title, { name, args }) => {
+    // red-first-expect: to be
+    reads.isPlatformAdmin.mockReturnValue(true);
+    await run(name, args(OF_ANOTHER));
+    expect(nothingWritten()).toBe(true);
+  });
+});
+
 describe("a chat that this person may not use", () => {
   const cases = CALLS.flatMap(([title, name, args]) => [OF_ANOTHER, OF_A_COLLEAGUE, OF_ANOTHER_TEAM].map((id) => [title, id, name, args] as const));
   it.each(cases)("%s leaves %s as it is", async (_title, id, name, args) => {
@@ -250,7 +259,6 @@ describe("a chat that this person may use", () => {
     [title, MINE, "the person", { ownerUserId: "user-1", teamId: null }] as const,
     [title, OF_MY_TEAM, "the person", { ownerUserId: null, teamId: "team-1" }] as const,
     [title, OF_NOBODY, "the person", { ownerUserId: null, teamId: null }] as const,
-    [title, OF_ANOTHER, "an administrator of the platform", { ownerUserId: "user-2", teamId: null }] as const,
     [title, OF_ANOTHER_TEAM, "an administrator of the platform", { ownerUserId: null, teamId: "team-2" }] as const,
   ]);
   it.each(cases)("%s changes exactly %s for %s", async (title, id, person, checked) => {
@@ -277,7 +285,7 @@ describe("the actions without the id of a chat", () => {
     const row = { id: MINE, title: "Mine", createdAt: "2026-01-01", updatedAt: "2026-01-02" };
     listOf.mockReturnValue([{ ...row, ownerUserId: "user-1" }]);
     expect(await run("fetchChatThreads", ["user-2"])).toEqual([row]);
-    expect(listOf).toHaveBeenCalledExactlyOnceWith(ORG, "user-1");
+    expect(listOf).toHaveBeenCalledExactlyOnceWith(ORG, "user-1", 200, { forOwner: true });
   });
 
   it("deletes the chats of the signed-in person only", async () => {

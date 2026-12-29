@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
-  loadChatThreadForActorAccess: vi.fn(),
+  storedAxes: vi.fn(),
   getAssistantThread: vi.fn(),
   reconstructThreadPayload: vi.fn(),
 }));
@@ -39,12 +39,11 @@ vi.mock("@/lib/chat-route-resolver", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chat-route-resolver")>()),
   resolveChatRouteForCurrentActor: mocks.resolve,
 }));
-vi.mock("@/lib/chat-thread-store", () => ({
-  loadChatThreadForActorAccess: mocks.loadChatThreadForActorAccess,
-}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: mocks.getAssistantThread,
-  reconstructThreadPayload: mocks.reconstructThreadPayload,
+  // The store asks the reader's rule about the row it read (cinatra#7807).
+  reconstructThreadPayload: (id: string, reader: { admits: (thread: object) => boolean }) =>
+    reader.admits({ orgId: null, ...mocks.storedAxes() }) ? mocks.reconstructThreadPayload(id) : null,
 }));
 vi.mock("@/lib/assistants-directory.server", () => ({
   resolveRemoteChatForBoundRoute: vi.fn(async () => null),
@@ -72,7 +71,7 @@ beforeEach(() => {
     threadId: THREAD_ID,
   });
   // A legacy thread: no owner, no team.
-  mocks.loadChatThreadForActorAccess.mockReturnValue({
+  mocks.storedAxes.mockReturnValue({
     ownerUserId: null,
     teamId: null,
     isActorTeamMember: false,

@@ -88,7 +88,7 @@ export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id).map((t) => ({
+  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true }).map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,

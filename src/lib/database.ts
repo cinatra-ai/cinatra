@@ -1101,8 +1101,9 @@ export function readChatThreadForClassifier(input: {
   // tenant-sensitive TOCTOU between "read ownership" and "check membership").
   // The team-membership EXISTS keys on the mirror's OWN team_id column, evaluated
   // on the same snapshot as the ownership fields. chat_threads is NO LONGER read:
-  // the messages are reconstructed from the durable assistant_turns.content below
-  // (a message-only TOCTOU is harmless — messages are not an authz input).
+  // the messages are reconstructed from the durable assistant_turns.content below,
+  // and only from a thread that still has this owner, team and organization, and
+  // only while the actor is still on its team in the active organization.
   const [threadRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
@@ -1168,7 +1169,11 @@ export function readChatThreadForClassifier(input: {
   // sync-leaf assistant-thread-store out of the import-time graph.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const threadStore = require("@/lib/assistant-thread-store") as typeof import("@/lib/assistant-thread-store");
-  const reconstructed = threadStore.reconstructThreadPayload(input.threadId);
+  const reconstructed = threadStore.reconstructThreadPayload(input.threadId, {
+    actorUserId: input.actorUserId, // the messages of the very thread that was authorized above
+    activeOrgId: input.activeOrgId,
+    admits: (t) => t.ownerUserId === (ownerUserId ?? null) && t.teamId === (teamId ?? null) && t.orgId === (row.mirror_org_id ?? null) && (!t.teamId || t.isActorOnTeamInActiveOrg),
+  });
   const rawMessages = Array.isArray(reconstructed?.messages) ? reconstructed.messages : [];
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const leaf = require("@cinatra-ai/objects/classifier-signals") as typeof import("@cinatra-ai/objects/classifier-signals");

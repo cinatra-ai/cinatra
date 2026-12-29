@@ -1,7 +1,6 @@
 import "server-only";
 
 import { reconstructThreadPayload } from "@/lib/assistant-thread-store";
-import { loadChatThreadForActorAccess } from "@/lib/chat-thread-store";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 
 // ---------------------------------------------------------------------------
@@ -15,7 +14,9 @@ import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 //
 // THE RULE, in order:
 //   1. ACCESS: the shared owner / team / admin / legacy-ownerless matrix
-//      (`evaluateChatThreadAccess`) over the row's access axes.
+//      (`evaluateChatThreadAccess`) over the access axes of the row that is read.
+//      A credential that is bound to one organization names it, and then reads
+//      only a thread anchored there.
 //   2. DURABLE CONTENT (the PR2 cutover, cinatra#1037 P5.6): the payload is
 //      reconstructed from the structured store. A thread with no durable turn
 //      content (a content-less mirror shadow minted before PR1 EXPAND, or an
@@ -30,17 +31,13 @@ export function readAssistantThreadPayloadForActor(input: {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
+  orgId?: string;
 }): Record<string, unknown> | null {
-  const { threadId, actorUserId, isPlatformAdmin: admin } = input;
-  const info = loadChatThreadForActorAccess({ threadId, actorUserId, isPlatformAdmin: admin });
-  if (!info) return null;
-  const allowed = evaluateChatThreadAccess({
-    ownerUserId: info.ownerUserId,
-    teamId: info.teamId,
+  const { threadId, actorUserId, isPlatformAdmin, orgId } = input;
+  return reconstructThreadPayload(threadId, {
     actorUserId,
-    isPlatformAdmin: admin,
-    isActorTeamMember: info.isActorTeamMember,
+    admits: (thread) =>
+      (orgId === undefined || thread.orgId === orgId) &&
+      evaluateChatThreadAccess({ ...thread, actorUserId, isPlatformAdmin }),
   });
-  if (!allowed) return null;
-  return reconstructThreadPayload(threadId);
 }

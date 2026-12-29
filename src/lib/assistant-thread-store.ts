@@ -1198,7 +1198,8 @@ export function listAssistantThreadsForOrgVisibleTo(
  *  creates one if absent); the most-recently-updated match is returned defensively
  *  via the partial team index (`assistant_threads_team_updated_idx`, team_id +
  *  updated_at DESC WHERE team_id IS NOT NULL). NO durable-content filter — this is
- *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found;
+ *  an EXISTENCE/ownership probe, so a freshly-minted (empty) team thread is found.
+ *  A person's own thread that names the team is not the team's (cinatra#7807);
  *  NO authorization — callers apply their own active-org membership policy. Returns
  *  null when the team has no thread. */
 export function getAssistantThreadByTeamId(teamId: string): AssistantThread | null {
@@ -1211,6 +1212,7 @@ export function getAssistantThreadByTeamId(teamId: string): AssistantThread | nu
         text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
                FROM "${schema}"."assistant_threads"
                WHERE team_id = $1
+                 AND owner_user_id IS NULL
                ORDER BY updated_at DESC, id
                LIMIT 1`,
         values: [teamId],
@@ -1797,16 +1799,21 @@ export type AssistantThreadSummary = {
  *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
  *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. Excludes PRE-CUTOVER threads — a thread is listable iff it
+ *  to the acting org. A person's own thread that names a team is listed with
+ *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
+ *  without an anchor, where the team's organization is. Only the owner's own list
+ *  asks for that. Excludes
+ *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
  *  scope + content gate + ordering are one indexed scan). Team threads
- *  (owner_user_id NULL / team_id set) never enter an owner-scoped list. Ordered
+ *  (owner_user_id NULL, team_id set) never enter an owner-scoped list. Ordered
  *  createdAt DESC to match the PINNED legacy sidebar ordering (#1037 PR2). */
 export function listAssistantThreadSummariesForOwnerInOrg(
   orgId: string,
   ownerUserId: string,
   limit = 200,
+  { forOwner = false }: { forOwner?: boolean } = {},
 ): AssistantThreadSummary[] {
   ensurePostgresSchema();
   const schema = schemaIdent();
@@ -1817,8 +1824,10 @@ export function listAssistantThreadSummariesForOwnerInOrg(
       {
         text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
                FROM "${schema}"."assistant_threads" at
-               WHERE at.org_id = $1
-                 AND at.owner_user_id = $2
+               WHERE at.owner_user_id = $2
+                 AND ((at.org_id = $1 AND ($4::boolean OR at.team_id IS NULL))
+                      OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
+                          (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
                  AND EXISTS (
                    SELECT 1 FROM "${schema}"."assistant_turns" tt
                    WHERE tt.thread_id = at.id
@@ -1828,7 +1837,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
                  )
                ORDER BY at.created_at DESC, at.id
                LIMIT $3`,
-        values: [orgId, ownerUserId, limit],
+        values: [orgId, ownerUserId, limit, forOwner],
       },
     ],
   });
@@ -2910,6 +2919,45 @@ export function assembleThreadPayloadFromParts(
   return payload;
 }
 
+/** The columns of a thread that decide who may read it, and whether the reader is
+ *  in the organization its team belongs to. */
+export type ThreadReadAxes = {
+  ownerUserId: string | null;
+  teamId: string | null;
+  orgId: string | null;
+  isActorTeamMember: boolean;
+  /** On the thread's team itself, and that team is in the reader's `activeOrgId`. */
+  isActorOnTeamInActiveOrg: boolean;
+};
+
+/** Who reads a thread, and the rule for it. */
+export type ThreadReader = { actorUserId: string; activeOrgId?: string; admits: (thread: ThreadReadAxes) => boolean };
+
+/** The thread's own row and, for a reader, their memberships as of that row. */
+function threadRowQuery(schema: string, threadId: string, reader?: ThreadReader) {
+  return {
+    text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at${
+      reader
+        ? `,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
+              WHERE t.id = assistant_threads.team_id AND m."userId" = $2) AS reader_in_team_org,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."teamMember" tm ON tm."teamId" = t.id
+              WHERE t.id = assistant_threads.team_id AND tm."userId" = $2 AND t."organizationId" = $3) AS reader_on_team`
+        : ""
+    }
+    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
+    values: reader ? [threadId, reader.actorUserId, reader.activeOrgId ?? null] : [threadId],
+  };
+}
+
+function readerIsAdmitted(reader: ThreadReader, row: Record<string, unknown>): boolean {
+  return reader.admits({
+    ...mapAssistantThreadRow(row),
+    isActorTeamMember: row.reader_in_team_org === true,
+    isActorOnTeamInActiveOrg: row.reader_on_team === true,
+  });
+}
+
 /**
  * Reconstruct the full /chat thread payload for a thread from the STRUCTURED
  * store (cinatra#1037 P5.6 PR2 CUTOVER) — the authoritative read source
@@ -2923,11 +2971,28 @@ export function assembleThreadPayloadFromParts(
  * Returns null when the thread is absent OR pre-cutover (content-less) — callers
  * 404 / exclude. Which run-bound turns reach the transcript, and where, is
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
+ *
+ * With a `reader`, the rule is asked first about the thread's row alone: for a
+ * thread it does not admit then, no content is read. It is asked again about the
+ * very row this snapshot holds, so there is no moment between the permission and
+ * the content; content read for a thread that changed meanwhile is dropped there
+ * and given to nobody (cinatra#7807).
  */
-export function reconstructThreadPayload(threadId: string): Record<string, unknown> | null {
+export function reconstructThreadPayload(
+  threadId: string,
+  reader?: ThreadReader,
+): Record<string, unknown> | null {
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
+  if (reader) {
+    const [first] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      queries: [threadRowQuery(schema, threadId, reader)],
+    });
+    const row = first?.rows?.[0] as Record<string, unknown> | undefined;
+    if (!row || !readerIsAdmitted(reader, row)) return null;
+  }
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -2935,11 +3000,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
       // Snapshot isolation for the multi-statement read (BEGIN was issued by the
       // runner; SET TRANSACTION must precede the first query in the tx).
       { text: `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, values: [] },
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
-               FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-        values: [threadId],
-      },
+      threadRowQuery(schema, threadId, reader),
       {
         // BOTH representations, in ONE snapshot (cinatra#2823 S9j): the
         // legacy-mirror spine AND the run-bound durable turns the stream route
@@ -3021,6 +3082,7 @@ export function reconstructThreadPayload(threadId: string): Record<string, unkno
   const threadRow = threadRes?.rows?.[0] as Record<string, unknown> | undefined;
   if (!threadRow) return null;
   const thread = mapAssistantThreadRow(threadRow);
+  if (reader && !readerIsAdmitted(reader, threadRow)) return null;
   const scalars = toContentOrNull(threadRow.scalars);
   const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
   const pausedParticipants = (pauseRes?.rows ?? []).map(

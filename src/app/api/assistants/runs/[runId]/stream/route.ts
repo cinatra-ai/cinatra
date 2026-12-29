@@ -138,7 +138,8 @@ export async function GET(request: Request, context: RouteContext) {
       const structured = getAssistantThread(turn.threadId);
       allowed =
         structured !== null &&
-        (isAdmin || (structured.ownerUserId !== null && structured.ownerUserId === actorUserId));
+        // The owner comes before every role, as in the shared table.
+        (structured.ownerUserId !== null ? structured.ownerUserId === actorUserId : isAdmin);
     }
     if (!allowed) {
       return new Response("Not Found", { status: 404 });
