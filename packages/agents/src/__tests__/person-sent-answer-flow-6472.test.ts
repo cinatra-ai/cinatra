@@ -144,7 +144,7 @@ describe("the person is asked about the answer it files, and about nothing else"
     ["has a connection that cannot be read", question((_refs, document) => { (document.data_flow_connections as unknown[]).push("x"); }), false],
   ])("the question %s", async (_name, source, expected) => {
     const { readQuestionAboutAnswer } = await import("../person-sent-answer");
-    expect(readQuestionAboutAnswer(source, "ask", new Set(["write"]))).toEqual(expected ? ["title", "summary"] : null);
+    expect(readQuestionAboutAnswer(source, "ask", new Set(["write"]))?.shown ?? null).toEqual(expected ? ["title", "summary"] : null);
   });
 
   it("is read in a moment when many steps rewrite the same texts one after the other", { timeout: 2_000 }, async () => {
@@ -159,7 +159,7 @@ describe("the person is asked about the answer it files, and about nothing else"
       for (const id of steps) refs[id] = { id, component_type: "PluginTemplateNode", inputs: input("title", "summary") };
       document.nodes = Object.keys(refs).map(ref);
     }, wires, [...chain, ...AFTER]);
-    expect(readQuestionAboutAnswer(source, "ask", new Set(["write"]))).toEqual(["title", "summary"]);
+    expect(readQuestionAboutAnswer(source, "ask", new Set(["write"]))?.shown).toEqual(["title", "summary"]);
   });
 
   it("the question about one of two answers is not the question about both", async () => {

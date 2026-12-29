@@ -148,6 +148,8 @@ let POST: (req: Request) => Promise<Response>;
 type Run = { id: string; ctx: string; attempt: string; task: string; flow: string };
 type Story = { flow?: string; draft?: typeof DRAFT; answeredIn?: string; pausedAt?: string; signature?: string; pause?: "unknown" | "not stored";
   inputs?: Record<string, unknown>;
+  /** A change of the stored pause, as SQL. */
+  stored?: string;
   waited?: string | null; answers?: Array<Record<string, unknown> | null>; template?: string };
 
 /** A run whose model step answered, that waited for the person, and that runs again after the person's answers. */
@@ -174,10 +176,30 @@ async function seedRun(story: Story = {}): Promise<Run> {
   expect((await admin.query(`SELECT status, a2a_task_id, human_wait_attempt_id FROM ${S}."agent_runs" WHERE id = $1`, [run.id])).rows)
     .toEqual([{ status: "pending_approval", a2a_task_id: run.task, human_wait_attempt_id: run.attempt }]);
   if (story.pause === "not stored") await admin.query(`DELETE FROM ${S}."agent_run_hitl_gates" WHERE run_id = $1`, [run.id]);
+  if (story.stored) await admin.query(`UPDATE ${S}."agent_run_hitl_gates" SET ${story.stored} WHERE run_id = $1`, [run.id]);
   await admin.query(`UPDATE ${S}."agent_runs" SET status = 'running', human_wait_attempt_id = $2 WHERE id = $1`,
     [run.id, story.waited === undefined ? run.attempt : story.waited]);
   for (const submittedValues of story.answers ?? [{ decision: "send" }]) await answer(run, submittedValues);
   return run;
+}
+/** Another connection takes the run's lock and lets it go three seconds later. The run's time ends in between. */
+async function lockedPastItsDeadline<T>(run: Run, act: () => T | Promise<T>): Promise<T> {
+  const holder = new Client({ connectionString: DB_URL });
+  await holder.connect();
+  try {
+    await admin.query(`UPDATE ${S}."agent_runs" SET execution_deadline_at = clock_timestamp() + interval '1500 milliseconds' WHERE id = $1`, [run.id]);
+    await holder.query("BEGIN");
+    await holder.query(`SELECT 1 FROM ${S}."agent_runs" WHERE id = $1 FOR UPDATE`, [run.id]);
+    // One message to the database: it lets the lock go by itself, also while the save blocks this process.
+    const released = holder.query("SELECT pg_sleep(3); COMMIT");
+    const started = Date.now();
+    const result = await act();
+    expect(Date.now() - started, "it waited for the lock until the time was over").toBeGreaterThan(1_500);
+    await released;
+    return result;
+  } finally {
+    await holder.end();
+  }
 }
 const answer = (run: Run, submittedValues: Record<string, unknown> | null) =>
   prompts.writeHitlPrompt({ runId: run.id, agentId: AUTHOR_AGENT, stepKey: run.task, message: "", submittedValues, excluded: true });
@@ -322,6 +344,27 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     expect(await uses(run)).toHaveLength(1);
   });
 
+  it("the save writes nothing when it got the run's lock only after the run's time was over", async () => {
+    const { createAgentCreationRequest } = await import("@/lib/agent-creation-requests-store");
+    const run = await seedRun();
+    const onlyWith = consumption.usedSendSql({ gateId: `person_send:${run.id}/${run.task}`, runId: run.id, orgId: ORG, taskId: run.task,
+      stepId: "propose", executionAttemptId: run.attempt, toolIdentity: { toolName: TOOL }, executedSourceSha256: "a".repeat(64) });
+    expect(await lockedPastItsDeadline(run, () => createAgentCreationRequest({ orgId: ORG, authorId: USER, packageSlug: "x",
+      packageName: "@example-org/x", packageVersion: "0.1.0", proposalSnapshot: { oas: {}, packageJson: {} }, onlyWith }))).toBeNull();
+    expect([await proposals(), await uses(run)]).toEqual([[], []]);
+  });
+
+  it("the run is not taken as running when its lock came only after its time was over", async () => {
+    const run = await seedRun();
+    const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: run.flow });
+    const { parseVerifiedExecutedRunSource } = await import("@cinatra-ai/sdk-extensions");
+    const proof = parseVerifiedExecutedRunSource({ contextId: run.ctx, stepId: "propose", executionAttemptId: run.attempt,
+      sourceSha256, executedSourceSha256, declarationSourceSha256 })!;
+    const lock = () => dbMod.db.transaction((tx) => consumption.lockCurrentRunSource(tx as never, { orgId: ORG, runId: run.id, proof }));
+    await expect(lock()).resolves.toMatchObject({ run: { id: run.id } });
+    await expect(lockedPastItsDeadline(run, lock)).rejects.toMatchObject({ code: "action_run_source_stale" });
+  });
+
   it("is filed once when the step calls twice at the same time", async () => {
     const run = await seedRun();
     const answers = await Promise.all([file(run), file(run)]);
@@ -345,6 +388,17 @@ describe.skipIf(!HAS_DB)("the author agent's draft (cinatra#6472)", () => {
     ["the answer holds a field the question does not have", { answers: [{ decision: "send", place: "Berlin" }] }, NOT_SENT],
     ["the step that asked is not known", { pause: "unknown" }, NOT_SENT],
     ["the pause is not stored", { pause: "not stored" }, NOT_SENT],
+    ["a shown text is missing in the stored pause", { stored: "gate_values = gate_values - 'whatItDoes'" }, NOT_SENT],
+    ["a shown text is missing in the stored pause and an input of the run has its name",
+      { stored: "gate_values = gate_values - 'whatItDoes'", inputs: { whatItDoes: "Something else." } }, NOT_SENT],
+    ["a shown text is null in the stored pause", { stored: "gate_values = jsonb_set(gate_values, '{agentName}', 'null')" }, NOT_SENT],
+    ["a shown text is blank in the stored pause", { stored: `gate_values = jsonb_set(gate_values, '{agentName}', '"  "')` }, NOT_SENT],
+    ["the stored form has the titles of its answers swapped", { stored: `input_schema = jsonb_set(input_schema, '{properties,decision,oneOf}',
+      '[{"const":"send","title":"Do not send"},{"const":"do_not_send","title":"Send to the administrator"}]')` }, NOT_SENT],
+    ["the stored form has one more answer", { stored: `input_schema = jsonb_set(input_schema, '{properties,decision,oneOf,2}',
+      '{"const":"later","title":"Ask me later"}', true)` }, NOT_SENT],
+    ["the stored form gives a shown text another title", { stored: `input_schema = jsonb_set(input_schema, '{properties,agentName,title}',
+      '"What It Does"', true)` }, NOT_SENT],
     ["an input of the run answered the decision in advance", { inputs: { decision: "send" } }, NOT_SENT],
     ["the step that asked is not signed", { signature: "0".repeat(64) }, NOT_SENT],
     ["the flow has a way past the person", { flow: flowOf([...WAYS, ["author", "propose"]]) }, NOT_SENT],

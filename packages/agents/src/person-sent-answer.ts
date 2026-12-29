@@ -142,15 +142,19 @@ const STEP_DECLARATION_KEYS: ReadonlySet<string> = new Set(["description", "risk
 const FORM_KEYS: ReadonlySet<string> = new Set(["type", "title", "description", "properties", "required"]);
 const hasOnly = (value: Json, keys: ReadonlySet<string>): boolean => Object.keys(value).every((key) => keys.has(key));
 
-/** True when core draws this pause as the texts `shown`, each a read-only fact, and one decision that has the answer `send`
- * and that nothing answered in advance: the reader is the one the screens use. A name the host sets itself would show the
- * person the host's own value. */
-function drawsTheQuestion(pause: { schema: Json; values: Json; reviewTaskId: string }, shown: readonly string[]): boolean {
-  const fields = readSchemaFieldGateForm(pause)?.fields;
-  if (fields === undefined || fields.length !== new Set(shown).size + 1 || shown.some((name) => HOST_TRANSPORT_KEYS.includes(name))) return false;
-  return fields.every((field) => field.name === DECISION_FIELD
+/** The form core draws for this pause, when it is the question about the texts `shown`: each a read-only fact, and one
+ * decision that has the answer `send` and that nothing answered in advance; null otherwise. The reader is the one the
+ * screens use. A name the host sets itself would show the person the host's own value. The form is given as one text of
+ * everything it says except the values of the facts, so that two forms can be compared. */
+function readQuestionForm(pause: { schema: Json; values: Json; reviewTaskId: string }, shown: readonly string[]): string | null {
+  const form = readSchemaFieldGateForm(pause);
+  if (!form || form.fields.length !== new Set(shown).size + 1 || shown.some((name) => HOST_TRANSPORT_KEYS.includes(name))) return null;
+  const asks = form.fields.every((field) => field.name === DECISION_FIELD
     ? field.kind === "decision" && field.options.some(({ value }) => value === SEND)
     : field.kind === "fact" && shown.includes(field.name));
+  // The database keeps the fields of a stored form in an order of its own.
+  const fields = form.fields.map((field) => ({ ...field, seed: null })).sort((a, b) => (a.name < b.name ? -1 : 1));
+  return asks ? JSON.stringify([form.heading, form.description, fields]) : null;
 }
 
 /** True when the document names the step `gate` in its own place only: it is listed under its id, that id is the value of
@@ -175,12 +179,12 @@ function isNamedOnce(flow: Json, gate: string): boolean {
 /** The steps that only make text from the text they are given. The host does not compare their words with the answer. */
 const TEXT_STEPS: ReadonlySet<unknown> = new Set(["PluginTemplateNode", "PluginExtractNode"]);
 
-/** The texts the paused step `gate` shows the person, when it asks about the answer of `answering` and about nothing
+/** The texts the paused step `gate` shows the person, and its form (`readQuestionForm`), when it asks about the answer of `answering` and about nothing
  * else; null otherwise. The step shows its inputs. Every input comes, directly or through steps that only rewrite text,
  * from an answering step, and every answering step is shown. Each step on the way of a text stands on every way to the step
  * that reads it, so the text shown is made from the newest answer. Core draws each text as a read-only fact, and the
- * decision is the one other field (`drawsTheQuestion`). An edge that cannot be read gives null. */
-export function readQuestionAboutAnswer(source: string, gate: string, answering: ReadonlySet<string>): string[] | null {
+ * decision is the one other field. An edge that cannot be read gives null. */
+export function readQuestionAboutAnswer(source: string, gate: string, answering: ReadonlySet<string>): { shown: string[]; form: string } | null {
   let flow: unknown;
   try { flow = JSON.parse(source); } catch { return null; }
   if (!isRecord(flow) || !Array.isArray(flow.data_flow_connections)) return null;
@@ -204,7 +208,8 @@ export function readQuestionAboutAnswer(source: string, gate: string, answering:
   const schema = isRecord(declared?.inputMessageSchema) && hasOnly(declared.inputMessageSchema, FORM_KEYS) ? declared.inputMessageSchema : null;
   if (shown === null || declared?.surfaceGateInputs !== true || schema === null || shown.includes(DECISION_FIELD)) return null;
   if (!(node!.inputs as Json[]).every(({ type }) => type === "string")) return null;
-  if (!drawsTheQuestion({ schema, values: {}, reviewTaskId: "question" }, shown) || !isNamedOnce(flow, gate)) return null;
+  const form = readQuestionForm({ schema, values: {}, reviewTaskId: "question" }, shown);
+  if (form === null || !isNamedOnce(flow, gate)) return null;
 
   const origins = new Set<string>();
   const onWay = new Set<string>();
@@ -226,7 +231,7 @@ export function readQuestionAboutAnswer(source: string, gate: string, answering:
       return all;
     });
   };
-  return shown.every((input) => comesFromAnswer(gate, input)) && origins.size === answering.size ? shown : null;
+  return shown.every((input) => comesFromAnswer(gate, input)) && origins.size === answering.size ? { shown, form } : null;
 }
 
 /** The use of one send, to be saved with the proposal it files (`createAgentCreationRequest`): it holds only while the
@@ -261,13 +266,16 @@ export async function provePersonSentAnswer(input: { orgId: string; runId: strin
     if (gate === null || !flowAsksBeforeFiling(source, gate, answering, proof.stepId)) {
       return refuse("passthrough_step_answer_not_sent");
     }
-    const shown = readQuestionAboutAnswer(source, gate, answering);
-    if (shown === null) return refuse("passthrough_step_answer_not_sent");
+    const question = readQuestionAboutAnswer(source, gate, answering);
+    if (question === null) return refuse("passthrough_step_answer_not_sent");
+    const { shown, form } = question;
     // The question as the person saw it: the stored pause, with the run's inputs under its values, as the screens read it.
+    // It is the form of the bound flow, answer for answer and title for title, and the pause itself holds each shown text.
     const pause = await readDurableHitlGateForContinue(runId, `wayflow-${taskId}`);
-    if (pause === null || pause.xRenderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID || !drawsTheQuestion({ schema: pause.inputSchema,
-      values: { ...runInputsForGate(isRecord(paused.inputs) ? paused.inputs : {}, pause.inputSchema), ...pause.values },
-      reviewTaskId: pause.reviewTaskId }, shown)) {
+    if (pause === null || pause.xRenderer !== SCHEMA_FIELD_FALLBACK_RENDERER_ID ||
+        !shown.every((name) => typeof pause.values[name] === "string" && pause.values[name].trim() !== "") ||
+        readQuestionForm({ schema: pause.inputSchema, values: { ...runInputsForGate(isRecord(paused.inputs) ? paused.inputs : {}, pause.inputSchema), ...pause.values },
+          reviewTaskId: pause.reviewTaskId }, shown) !== form) {
       return refuse("passthrough_step_answer_not_sent");
     }
     const gateId = `person_send:${runId}/${taskId}`;

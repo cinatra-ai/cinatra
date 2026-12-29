@@ -237,8 +237,9 @@ export async function lockCurrentRunSource(tx: RunActionPolicyTx, input: { orgId
   proof: VerifiedExecutedRunSource }) {
   const { orgId, runId, proof: p } = input;
   // cinatra#6224: the run's authority was made while its attempt was live, and it does not expire with the attempt. So
-  // the locked read takes the run only while the attempt's deadline is still ahead, by the database's own clock (the
-  // clock that wrote the deadline): a call made after it finds no run and uses nothing up.
+  // the run is taken only while the attempt's deadline is still ahead, by the database's own clock (the clock that wrote
+  // the deadline): a call made after it finds no run and uses nothing up. `now()` is the start of the transaction, so the
+  // deadline is read a second time, against the real clock, once this read has the run's lock.
   const [run] = await tx.select().from(agentRuns)
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), sql`${agentRuns.executionDeadlineAt} > now()`))
     .for("update");
@@ -247,7 +248,8 @@ export async function lockCurrentRunSource(tx: RunActionPolicyTx, input: { orgId
     refuse("action_run_source_stale");
   }
   const [binding] = await tx.select().from(agentRunOutwardActionPolicies)
-    .where(and(eq(agentRunOutwardActionPolicies.runId, runId), eq(agentRunOutwardActionPolicies.orgId, orgId)))
+    .where(and(eq(agentRunOutwardActionPolicies.runId, runId), eq(agentRunOutwardActionPolicies.orgId, orgId),
+      sql`${run!.executionDeadlineAt?.toISOString() ?? null}::timestamptz > clock_timestamp()`))
     .for("update");
   if (!binding || binding.runId !== runId || binding.orgId !== orgId ||
       binding.executionAttemptId !== run.executionAttemptId) refuse("action_run_source_stale");
@@ -325,7 +327,8 @@ async function readCallDecision(tx: RunActionPolicyTx, input: { orgId: string; r
  * The single use of a person's send on a paused step (cinatra#6472), as the SQL that writes it. Unlike a released
  * decision it is used up in the statement that saves what the person sent (`createAgentCreationRequest`), so a refusal
  * before the save leaves it unused. It writes nothing, and the save then saves nothing, when the send was used before or
- * the run no longer runs the attempt the person was asked in. The row's primary key is the fence between two uses.
+ * the run no longer runs the attempt the person was asked in, inside its deadline: the real clock is read once the run is
+ * locked, so a save that waited for the lock past the deadline writes nothing. The row's primary key is the fence between two uses.
  * `first` is the number of the statement's next free parameter.
  */
 export function usedSendSql(use: { gateId: string; runId: string; orgId: string; taskId: string; stepId: string;
@@ -334,12 +337,14 @@ export function usedSendSql(use: { gateId: string; runId: string; orgId: string;
   return (schema, first) => {
     const p = (offset: number) => `$${first + offset}::text`;
     return {
-      text: `INSERT INTO "${schema}"."artifact_review_action_consumptions"
-  (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
-SELECT ${p(0)}, run.id, run.org_id, ${p(1)}, ${p(2)}::jsonb, ${p(3)} FROM "${schema}"."agent_runs" AS run
+      text: `WITH locked AS MATERIALIZED (SELECT run.id, run.org_id, run.execution_deadline_at FROM "${schema}"."agent_runs" AS run
 WHERE run.id = ${p(4)} AND run.org_id = ${p(5)} AND run.status = 'running' AND run.a2a_task_id = ${p(6)}
-  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)} AND run.execution_deadline_at > now()
-FOR UPDATE
+  AND run.execution_attempt_id = ${p(7)} AND run.human_wait_attempt_id = ${p(7)}
+FOR UPDATE)
+INSERT INTO "${schema}"."artifact_review_action_consumptions"
+  (gate_id, run_id, org_id, step_id, tool_identity, executed_source_sha256)
+SELECT ${p(0)}, locked.id, locked.org_id, ${p(1)}, ${p(2)}::jsonb, ${p(3)} FROM locked
+WHERE locked.execution_deadline_at > clock_timestamp()
 ON CONFLICT DO NOTHING RETURNING gate_id`,
       values: [use.gateId, use.stepId, JSON.stringify(use.toolIdentity), use.executedSourceSha256, use.runId, use.orgId,
         use.taskId, use.executionAttemptId],
