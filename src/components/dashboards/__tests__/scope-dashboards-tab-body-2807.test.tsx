@@ -38,6 +38,7 @@ import { Button } from "@/components/ui/button";
 import {
   ScopeDashboardsTab,
   ScopeDashboardsTabError,
+  ScopeDashboardsTabLoading,
 } from "@/components/dashboards/scope-dashboards-tab";
 import { ScopeAddDashboardButton } from "@/components/dashboards/scope-add-dashboard-button";
 import { ScopeAddSourcesProvider } from "@/components/dashboards/scope-add-sources";
@@ -272,8 +273,8 @@ describe("row anatomy", () => {
 });
 
 describe("the look of each part, in the default theme and in the retro theme", () => {
-  /** The list, the empty box, the workspace caption, the error with Retry and
-   *  the two Add buttons. */
+  /** The list, the empty box, the workspace caption, the error with Retry, the
+   *  loading bars and the two Add buttons. */
   function renderEveryState() {
     const caption = { kind: "entity", entityLabel: "Team: Growth" } as const;
     return render(
@@ -298,7 +299,8 @@ describe("the look of each part, in the default theme and in the retro theme", (
             }
           />
         </div>
-        <ScopeDashboardsTabError onRetry={() => {}} />
+        <ScopeDashboardsTabError />
+        <ScopeDashboardsTabLoading />
       </>,
     ).container;
   }
@@ -311,6 +313,7 @@ describe("the look of each part, in the default theme and in the retro theme", (
     '[data-theme="retro"] [data-slot="scope-list"], [data-theme="retro"] [data-slot="scope-list"] > li, [data-theme="retro"] [data-slot="scope-empty"] { border-color: var(--line); }',
     '[data-theme="retro"] [data-slot="scope-list"] { background-color: var(--card); }',
     '[data-theme="retro"] [data-slot="scope-icon"] { color: var(--primary); background-color: color-mix(in oklab, var(--primary) 10%, transparent); }',
+    '[data-theme="retro"] [data-slot="scope-loading"] > [data-slot="skeleton"] { border-radius: var(--radius-lg); }',
     '[data-theme="retro"] [data-slot="scope-meta"] { margin-top: calc(var(--spacing) * 0.5); }',
     '[data-theme="retro"] [data-slot="scope-empty"] p:first-child { font-size: 12.5px; }',
     '[data-theme="retro"] [data-slot="scope-empty"] p + p { font-size: 11px; margin-top: calc(var(--spacing) * 1.5); }',
@@ -355,6 +358,7 @@ describe("the look of each part, in the default theme and in the retro theme", (
     ['[data-slot="scope-empty"] b', "font-medium text-foreground"],
     ['[data-slot="scope-error"]', "rounded-2xl border border-destructive/34 bg-destructive/6 px-3 py-3.5 text-center"],
     ['[data-slot="scope-error"] p', "text-sm font-medium text-foreground"],
+    ['[data-slot="scope-loading"] > [data-slot="skeleton"]', "animate-pulse rounded-2xl bg-muted h-[38px]"],
   ])("draws %s with the default classes and no other", (part, classes) => {
     const drawn = Array.from(renderEveryState().querySelector(part)?.classList ?? []);
     expect(drawn.sort()).toEqual(classes.split(" ").sort());

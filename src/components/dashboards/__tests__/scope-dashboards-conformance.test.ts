@@ -112,7 +112,7 @@ describe("§IX conformance id: scope-dashboards-tab (the scope's Dashboards tab)
     expect(TAB).toContain("rounded-lg bg-surface-muted text-muted-foreground");
     expect(TAB).toContain("mt-0.75 text-xs text-muted-foreground");
     expect(TAB).toContain("border-destructive/34 bg-destructive/6");
-    expect(TAB).toMatch(/size="xs"\s+className="mt-2\.25"\s+onClick=\{onRetry\}/);
+    expect(TAB).toMatch(/size="xs"\s+className="mt-2\.25"\s+onClick=\{\(\) => startTransition\(\(\) => router\.refresh\(\)\)\}/);
     const retro = read("../../../packages/design/src/retro.css");
     // Each colour is read in the rule of its own slot; other rules use the same ones.
     const rule = (slot: string) => retro.split(`\n[data-theme="retro"] [data-slot="${slot}"] {`)[1]?.split("}")[0] ?? "";

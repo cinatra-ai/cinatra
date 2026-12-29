@@ -370,15 +370,19 @@ function RemoveListingButton({
  */
 export function ScopeDashboardsTabLoading() {
   return (
-    <div data-state="loading" className="grid gap-2" aria-busy>
-      <Skeleton className="h-[38px] rounded-lg" />
-      <Skeleton className="h-[38px] rounded-lg opacity-70" />
-      <Skeleton className="h-[38px] rounded-lg opacity-45" />
+    <div data-slot="scope-loading" data-state="loading" className="grid gap-2" aria-busy>
+      <Skeleton className="h-[38px]" />
+      <Skeleton className="h-[38px] opacity-70" />
+      <Skeleton className="h-[38px] opacity-45" />
     </div>
   );
 }
 
-export function ScopeDashboardsTabError({ onRetry }: { onRetry?: () => void }) {
+/** Retry is part of the drawn state: it reads the page's data again, and no page
+ *  hands it in, so none can leave it out. */
+export function ScopeDashboardsTabError() {
+  const router = useRouter();
+  const [, startTransition] = useTransition();
   return (
     <div
       data-slot="scope-error"
@@ -388,17 +392,15 @@ export function ScopeDashboardsTabError({ onRetry }: { onRetry?: () => void }) {
       <p className="text-sm font-medium text-foreground">
         Couldn’t load this scope’s dashboards
       </p>
-      {onRetry ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="mt-2.25"
-          onClick={onRetry}
-        >
-          Retry
-        </Button>
-      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="mt-2.25"
+        onClick={() => startTransition(() => router.refresh())}
+      >
+        Retry
+      </Button>
     </div>
   );
 }

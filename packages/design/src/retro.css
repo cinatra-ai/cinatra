@@ -2557,6 +2557,9 @@
   color: var(--primary);
   background-color: color-mix(in oklab, var(--primary) 10%, transparent);
 }
+[data-theme="retro"] [data-slot="scope-loading"] > [data-slot="skeleton"] {
+  border-radius: var(--radius-lg);
+}
 [data-theme="retro"] [data-slot="scope-meta"] {
   margin-top: calc(var(--spacing) * 0.5);
 }
