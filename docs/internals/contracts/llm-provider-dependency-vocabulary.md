@@ -38,9 +38,21 @@ An agent package may state its need in `package.json` too, as
 and no other key. The shared extension check gives an advisory finding when a
 written entry has another form, whether or not the package ships a flow. It does
 not ask for the entry, does not compare it with the flow and does not ask whether
-a provider of that name exists. The flow stays the source of truth: nothing in
-the product reads the entry yet, and packaging does not carry it into the
-published package.
+a provider of that name exists. The flow stays the source of truth.
+
+The two packaging steps of the product write the entry from the flow: one item for
+each different need at the root of the flow (`metadata.cinatra.llm`) and at its
+model steps (`data.cinatra_llm`), subflows included, sorted and without
+duplicates. A model name is not copied. A flow that states neither a provider nor a
+capability gets no entry, and an entry that the author wrote is replaced by what
+the flow says. A stated need that cannot be read stops the packaging step, which
+names its place; so does a condition or a placeholder of a template anywhere in the
+settings, since the need is not certain before the run then. A template is not
+interpreted: in step data that is written as a text, a statement (`{% … %}`) anywhere
+beside the settings stops the step too, and a placeholder (`{{ … }}`) that is neither
+a whole value nor part of a text. Write such data as an object. The entry
+states a need: nothing in the product picks a model from it, and it is no
+dependency on a connector.
 
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 

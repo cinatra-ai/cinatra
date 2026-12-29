@@ -1204,7 +1204,7 @@ What the check reads.
   read with `JSON.parse`; its passthrough
   steps are read by the check's own step reader (`collectPassthroughSteps` in
   `scripts/ci/lib/passthrough-steps.mjs`): the nodes the product's own traversal reaches
-  (`walkFlowComponents` of `packages/agents/src/validate-oas-runtime-invariants.ts`, mirrored:
+  (`walkFlowComponents` of `packages/extensions/check/src/agent-flow.mjs`, mirrored:
   `$referenced_components`, a node's `subflow`, a ParallelFlowNode's `subflows`); a node's payload
   (`data`, `metadata`, `inputs`, `outputs`) is not entered. Of these, an `ApiNode` is a step when its
   `url` is exactly `{{CINATRA_BASE_URL}}/api/agents/passthrough`, the one form the product counts as
