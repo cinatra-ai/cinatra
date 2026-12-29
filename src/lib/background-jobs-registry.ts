@@ -1017,57 +1017,8 @@ const looseObject = () => z.object({}).passthrough();
 export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
   // `BLOG_POST_IDEA_GENERATION` and `BLOG_POST_DRAFT_GENERATION` handlers are
   // retired; replacements live in `blog-pipeline-agent`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION]: {
-    // Writes org-tagged `objects` rows via writeStore (store.ts:903,:1291) +
-    // notification; external WordPress REST. Org from the enqueuer actor
-    // context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        wordpressInstanceId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runWordPressDraftCreationJob } = await import("@/lib/blog");
-      await runWordPressDraftCreationJob(
-        job.data as { projectId: string; postId: string; wordpressInstanceId: string },
-        jobId,
-      );
-    },
-  },
   // `BLOG_POST_LINKEDIN_DRAFT_CREATION` handler is retired; the replacement is
   // `blog-linkedin-writer-agent` `linkedin_flow`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_LINKEDIN_DRAFT_PUBLISH]: {
-    // Same writeStore path (store.ts:968,:1540); external LinkedIn publish.
-    // Org from the enqueuer actor context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        draftId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runLinkedInDraftPublishJob } = await import("@/lib/blog");
-      await runLinkedInDraftPublishJob(
-        job.data as { projectId: string; postId: string; draftId: string },
-        jobId,
-      );
-    },
-  },
   [BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC]: {
     // Upserts platform `model_pricing` only (no org column). External GitHub fetch.
     authority: { authorityKind: "no-org-write", actorSource: "none" },
