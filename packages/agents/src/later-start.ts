@@ -22,6 +22,7 @@ import { readAgentRunById } from "./store";
 import { cancelTriggerSchedule } from "./trigger-schedule";
 import { withTriggerClaim } from "./trigger-claim";
 import { createOrUpdateRunTrigger, deleteRunTriggerByRunId, readRunTriggerByRunId } from "./trigger-store";
+import { START_AT_PAST, START_REFUSAL } from "./run-status";
 import { laterStartJobId } from "./later-start-job";
 import { BACKGROUND_JOB_NAMES, enqueueBackgroundJob, ensureBackgroundJobRuntime } from "@/lib/background-jobs";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
@@ -31,8 +32,7 @@ const START_AT = z.string().datetime({ offset: true });
 
 export const START_AT_INVALID =
   "startAt must be one exact instant: an ISO date and time with its offset and at most three digits for the fraction of a second, for example 2027-03-01T09:00:00Z. Nothing was started.";
-export const START_AT_PAST =
-  "startAt is in the past or less than a second away. A run can only be set to start later. Nothing was started.";
+export { START_AT_PAST };
 export const START_AT_NEEDS_A_PERSON =
   "A start at a later time needs a person the run belongs to. Nothing was started.";
 export const START_AT_OTHER_PERSON =
@@ -60,9 +60,9 @@ export function startAtInputRefusal(startAt: unknown, userId: string | null | un
 }
 
 /** The refusal of a `startAt` that is over, or null. A repeated start with a key still learns its first run. */
-export function startAtPastRefusal(startAt: unknown, now: number = Date.now()): { error: string } | null {
+export function startAtPastRefusal(startAt: unknown, now: number = Date.now()): { error: string; code: string } | null {
   const at = startAt === undefined ? null : readStartAt(startAt);
-  return at && at.getTime() - now < LEAST_NOTICE_MS ? { error: START_AT_PAST } : null;
+  return at && at.getTime() - now < LEAST_NOTICE_MS ? { error: START_AT_PAST, code: START_REFUSAL.past } : null;
 }
 
 /**
@@ -234,9 +234,9 @@ export async function answerLaterStart(
 
   try {
     await setSchedule(runId, asked, input);
-  } catch (err) {
-    // The reason can carry a store's or a queue's own text: it goes to the log, never into the answer.
-    console.warn("[agent_run] the schedule of a later start could not be set, for run", runId, err);
+  } catch {
+    // Store errors can include the statement and its inputs.
+    console.warn("[agent_run] the schedule of a later start could not be set, for run", runId);
     return { error: `The schedule could not be set. Run ${runId} exists. Stop that run before you start the same work in another way.`, runId };
   }
   const stored = await read(runId);
@@ -278,15 +278,15 @@ async function answerRepeat(runId: string, at: Date, asked: LaterStart): Promise
   try {
     if (!stored) throw new Error("the run could not be read");
     if ((stored.run.projectId ?? null) !== asked.projectId) {
-      return { error: `${KEY_TAKEN} in another project. ${UNCHANGED} Use another key for this project.` };
+      return { code: START_REFUSAL.otherScope, error: `${KEY_TAKEN} in another project. ${UNCHANGED} Use another key for this project.` };
     }
     ceiling = await askedCeiling(asked);
   } catch (err) {
     console.warn("[agent_run] a repeated later start could not be compared with its first run", runId, err);
-    return { error: `${KEY_TAKEN} that could not be compared with this call. ${UNCHANGED}` };
+    return { code: START_REFUSAL.notCompared, error: `${KEY_TAKEN} that could not be compared with this call. ${UNCHANGED}` };
   }
   if (ceilingText(stored.run.oboCeiling) !== ceiling) {
-    return { error: `${KEY_TAKEN} with another scope limit. ${UNCHANGED} Use another key for this scope.` };
+    return { code: START_REFUSAL.otherScope, error: `${KEY_TAKEN} with another scope limit. ${UNCHANGED} Use another key for this scope.` };
   }
 
   const { says, state, run, ...facts } = stored;
