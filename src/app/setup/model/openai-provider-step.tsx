@@ -22,7 +22,8 @@
 
 import Link from "next/link";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Field, FieldLabel } from "@/components/ui/field";
 
 import { SetupProviderKeyInput } from "@/app/setup/model/provider-key-input";
@@ -53,14 +54,14 @@ export async function SetupOpenAIProviderStep({ keyReopened }: { keyReopened?: b
     // host. Render an explanatory state instead of a connection form that
     // could never validate or save.
     return (
-      <Alert>
+      <StatusAlert>
         <AlertTitle>OpenAI connector unavailable</AlertTitle>
         <AlertDescription>
           The OpenAI connector extension is not installed or active on this instance, so the
           default LLM provider cannot be configured here. Install/activate it (or configure a
           different provider in Administration) and reload this step.
         </AlertDescription>
-      </Alert>
+      </StatusAlert>
     );
   }
   const connection = readOpenAIConnection();

@@ -45,9 +45,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
@@ -254,9 +254,23 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # ----- real smoke path: everything below is gated on dashboards==true -----
-      - name: Checkout
+      # A fetch that gets no answer is ended by the step's own limit and tried once more.
+      - id: checkout
+        name: Checkout
         if: ${{ needs.detect.outputs.run_real == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          # The real smoke runs untrusted fork-PR code (a fork PR touching a
+          # dashboard path takes this branch). Don't leave the ephemeral
+          # GITHUB_TOKEN persisted in the git config for that code to reuse —
+          # the smoke does no git operations that need it.
+          persist-credentials: false
+      - name: Check out again (the first try did not finish)
+        if: ${{ (needs.detect.outputs.run_real == 'true') && steps.checkout.outcome != 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4
         with:
           # The real smoke runs untrusted fork-PR code (a fork PR touching a
           # dashboard path takes this branch). Don't leave the ephemeral

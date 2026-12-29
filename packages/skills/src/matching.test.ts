@@ -55,14 +55,14 @@ describe("evaluateSkillMatchRules - declarative rules", () => {
       [
         "---",
         "match_when:",
-        '  - agent_id: "@cinatra-ai/email-outreach-agent"',
+        '  - agent_id: "@example/outreach-agent"',
         "---",
         "body",
       ].join("\n"),
     );
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-outreach-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-recipient-selection-agent" })).toBe(false);
-    expect(evaluateSkillMatchRules(skill, { agentId: "email-outreach" })).toBe(false);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/outreach-agent" })).toBe(true);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/guest-selection-agent" })).toBe(false);
+    expect(evaluateSkillMatchRules(skill, { agentId: "outreach" })).toBe(false);
   });
 
   it("agent_has_tag rule with quoted YAML matches only when context.agentTags includes the tag", () => {
@@ -81,15 +81,15 @@ describe("evaluateSkillMatchRules - multi-rule OR semantics", () => {
       [
         "---",
         "match_when:",
-        '  - agent_id: "@cinatra-ai/email-outreach-agent"',
-        '  - agent_id: "@cinatra-ai/email-delivery-agent"',
+        '  - agent_id: "@example/outreach-agent"',
+        '  - agent_id: "@example/letter-delivery-agent"',
         "---",
         "body",
       ].join("\n"),
     );
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-outreach-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-delivery-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-recipient-selection-agent" })).toBe(false);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/outreach-agent" })).toBe(true);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/letter-delivery-agent" })).toBe(true);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/guest-selection-agent" })).toBe(false);
   });
 
   it("skill with always + agent_id rules matches every agent", () => {

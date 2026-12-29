@@ -91,7 +91,7 @@ const ITEMS_NOT_SHOWN = {
   message: "The items of this change could not be shown, so it cannot be allowed. You can still choose Do not allow.",
 };
 
-const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
+const reviewSeam = { listReviewsOfRevisions: async () => [], releaserMayReadArtifacts: vi.fn(async () => true), listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const previousSeam = seamSlot.__cinatraArtifactReviewGateSeam;
 beforeAll(() => { seamSlot.__cinatraArtifactReviewGateSeam = reviewSeam; });
@@ -115,7 +115,7 @@ const TEMPLATE = { id: "tmpl-1", packageName: "@acme/poster", sourceType: "inter
 function decision(overrides: Record<string, unknown> = {}) {
   return {
     id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", gateTaskId: "task-1", a2aContextId: "ctx-1",
-    status: "parked", surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" }, declaredRows: [TEXT_ROW, ARTIFACTS_ROW],
+    status: "parked", runGeneration: 0, surfacedValues: { reviewTargets: TARGETS, pageTitle: "About us" }, declaredRows: [TEXT_ROW, ARTIFACTS_ROW],
     decidedBy: null, decidedAt: null, decisionNote: null,
     createdAt: new Date("2026-11-01T00:00:00Z"), expiresAt: new Date("2026-11-02T00:00:00Z"), ...overrides,
   };
@@ -135,6 +135,7 @@ beforeEach(() => {
   reviewSeam.listReviews.mockResolvedValue([{ id: "gate-1", status: "resolved", disposition: "approve",
     createdAt: new Date("2026-11-01T00:00:00Z"), runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null }]);
   reviewSeam.hasPendingProducedReview.mockResolvedValue(false);
+  reviewSeam.releaserMayReadArtifacts.mockResolvedValue(true);
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue(TEMPLATE);
   storeMock.transitionRunStatus.mockResolvedValue(undefined);
@@ -287,9 +288,13 @@ describe("Allow on a decision whose items could not be shown (cinatra#5203)", ()
     expect(revs.readers).toEqual(["tx"]);
   });
 
-  it("Do not allow still declines a decision whose Allow was refused for its items", async () => {
-    revs.rows = [];
-    expect(await approvePublishDecision({ runId: "run-1", actorContext: ACTOR })).toEqual(ITEMS_NOT_SHOWN);
+  it("Do not allow still works when the person cannot read a run-made item", async () => {
+    // Every read is refused, also one that Do not allow would make.
+    reviewSeam.releaserMayReadArtifacts.mockResolvedValue(false);
+    const answer = await approvePublishDecision({ runId: "run-1", actorContext: ACTOR });
+    // red-first-expect: An unreadable item keeps the decision parked
+    expect(answer, "An unreadable item keeps the decision parked").toEqual(ITEMS_NOT_SHOWN);
+    expect(decisions.decide).not.toHaveBeenCalled();
     expect(await declinePublishDecision({ runId: "run-1", actorContext: ACTOR, note: "not what I expected" })).toEqual({ ok: true, runStopped: true });
     expect(decisions.decide).toHaveBeenCalledWith("d1", { from: "parked", to: "declined", actor: "user-a", note: "not what I expected" });
     expect(storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(0, 3))).toEqual([["run-1", "pending_approval", "stopped"]]);

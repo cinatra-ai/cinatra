@@ -78,6 +78,7 @@ import {
 // The ONE renderer of `publish_decision` (cinatra#4150), by its own subpath for the same reason.
 import {
   PublishDecisionCard,
+  publishDecisionIsSettled,
   publishGateIsOpen,
   usePublishDecisionCardRead,
   usePublishDecisionDecide,
@@ -823,7 +824,12 @@ function AgentRunTurnSlot({
   // THE DECIDE DOOR (cinatra#4758) for the host's transport: the session action on /chat, the broker answer with the
   // widget's own credential on the site widget.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
-  const publishCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  // In the turn of a settled schedule the open card stands in the screen's own place below; once answered it stands
+  // directly above the run's box, which goes on from it (cinatra#7954).
+  const publishAboveTheRun =
+    turnCarriesSettledSchedule && publishDecisionIsSettled(publishRead) && !panelDrawsReview;
+  const publishDecisionCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  const publishCard = publishAboveTheRun ? null : publishDecisionCard;
   // ONE HELD-RUN CARD PER TURN (cinatra#4150), by the run panels' own rule (`publishGateIsOpen`): a run parked at its
   // publish gate is parked there and nowhere else, so while the shared read POSITIVELY answers `pending` the hitl
   // screen for this run is a stale reading (its own read landed first, or a failed re-read kept its last answer) and
@@ -866,6 +872,9 @@ function AgentRunTurnSlot({
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
+  // Once the person answered the publish card, the run's box shows that the run goes on and how it ended, also in a
+  // turn that stood it down before (cinatra#7954).
+  const showsRunPanel = turnOwesTheReaderAReview || publishDecisionIsSettled(publishRead);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -1070,12 +1079,13 @@ function AgentRunTurnSlot({
           reports no result" and is "replaced, in place, by the review", and a
           run's steps and what each did are read on the run page (Agent run &
           review §I). */}
+      {publishAboveTheRun ? publishDecisionCard : null}
       {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
         <div
-          hidden={!turnOwesTheReaderAReview}
-          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
+          hidden={!showsRunPanel}
+          aria-hidden={showsRunPanel ? undefined : true}
           data-inline-run-panel-stood-down={
-            turnOwesTheReaderAReview ? undefined : runId
+            showsRunPanel ? undefined : runId
           }
         >
           {runPanel}
@@ -1889,7 +1899,8 @@ function UserMessageBubble({
   mentionables = [],
 }: {
   message: UiMessage;
-  onEdit: (messageId: string, newContent: string) => void;
+  /** `false`: the edit was not taken, so the field stays open with its text. */
+  onEdit: (messageId: string, newContent: string) => void | false;
   disabled?: boolean;
   isSlackMode?: boolean;
   editRequested?: boolean;
@@ -1945,8 +1956,7 @@ function UserMessageBubble({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }
             if (e.key === "Escape") {
@@ -1971,8 +1981,7 @@ function UserMessageBubble({
             type="button"
             onClick={() => {
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }}
             className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
@@ -2641,6 +2650,8 @@ function MessageCitations({ message }: { message: UiMessage }) {
 
 export type ChatMessagesViewProps = {
   messages: UiMessage[];
+  /** The conversation that `messages` belong to. A row keeps nothing (an open edit) for a message of another one. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -2661,7 +2672,7 @@ export type ChatMessagesViewProps = {
   hasActiveStream: boolean;
   /** True while `messageId` has an in-flight stream (abort-controller registry). */
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: React.RefObject<WidgetSubmitHandle | null>;
@@ -2691,6 +2702,7 @@ export type ChatMessagesViewComponent = ComponentType<ChatMessagesViewProps>;
 
 export function ChatMessagesView({
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -2801,6 +2813,8 @@ export function ChatMessagesView({
     }
   }, []);
 
+  const rowKey = (messageId: string) => `${messagesOf ?? ""}/${messageId}`;
+
   // The signed-in person's avatar ground (cinatra#4292): their persisted
   // accent, else one derived from their stable id. Assistants keep their own.
   const sessionUserAccent = userAvatarAccent({
@@ -2841,7 +2855,7 @@ export function ChatMessagesView({
           const assistantIcon = !isUser ? getAssistantProviderIcon(messageHandle ?? undefined) : null;
           return (
             <div
-              key={message.id}
+              key={rowKey(message.id)}
               className={cn(
                 "group flex flex-col gap-1",
                 animating && "animate-slack-slide-left",
@@ -3111,7 +3125,7 @@ export function ChatMessagesView({
         const nmAssistantIcon = !isUser ? getAssistantProviderIcon(nmHandle ?? undefined) : null;
         const nmInitials = !isUser ? getParticipantInitials(nmHandle ?? undefined) : nmUserInitials;
         return (
-          <div key={message.id} className={cn("flex flex-col gap-1", isUser && "items-end")}>
+          <div key={rowKey(message.id)} className={cn("flex flex-col gap-1", isUser && "items-end")}>
             {showParticipantHeaders && (
               isUser ? (
                 <div className="flex items-center gap-2">
