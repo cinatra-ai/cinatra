@@ -799,11 +799,14 @@ export class ConnectionAvailabilityUnknownError extends Error {
 
 /**
  * The saved records of every connection, by connection key, straight from the
- * database: no cache, no default. A fault or a broken value throws.
+ * database: no cache, no default. Undefined when none are stored. A fault or a
+ * value that is no object by connection key throws.
  */
-export async function readStoredConnectionRecords(): Promise<unknown> {
+export async function readStoredConnectionRecords(): Promise<Record<string, unknown> | undefined> {
   const { readConnectorConfigurationForPreflight } = await import("@/lib/database-metadata");
-  return (await readConnectorConfigurationForPreflight("nango_connections"))?.connections;
+  const records = (await readConnectorConfigurationForPreflight("nango_connections"))?.connections;
+  if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) throw new ConnectionAvailabilityUnknownError();
+  return records as Record<string, unknown> | undefined;
 }
 
 /** Required start predicate, separate from token fetching. Caller has already
@@ -901,9 +904,8 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     if (accountRows.length) {
       const { getNangoSystem,listNangoConnectionAddressesForPreflight } = await import("@/lib/nango-system");
       const records = await readStoredConnectionRecords();
-      if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) throw new ConnectionAvailabilityUnknownError();
       if (ownPrimary && authorizedOwn.length > 1) {
-        const primaryOrder = (records as Record<string,unknown> | undefined)?.[ownPrimary.connectorKey];
+        const primaryOrder = records?.[ownPrimary.connectorKey];
         if (Array.isArray(primaryOrder)) {
           const first = (primaryOrder as SavedNangoConnection[]).find(record => authorizedOwn.some(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === record.connectionId));
           if (first) ownPrimary = authorizedOwn.find(row => row.connectorKey === ownPrimary.connectorKey && row.connectionId === first.connectionId) ?? ownPrimary;
@@ -912,7 +914,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
       const surface = getNangoSystem();
       if (!surface) throw new ConnectionAvailabilityUnknownError();
       const addresses = accountRows.flatMap(identity => {
-        const entries = (records as Record<string,unknown> | undefined)?.[identity.connectorKey];
+        const entries = records?.[identity.connectorKey];
         if (entries !== undefined && !Array.isArray(entries)) throw new ConnectionAvailabilityUnknownError();
         const record = (entries as SavedNangoConnection[] | undefined)?.find(r => r.connectionId === identity.connectionId);
         const providerConfigKey = record?.providerConfigKey || surface.providerConfigKeys[identity.connectorKey];

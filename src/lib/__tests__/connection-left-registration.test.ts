@@ -80,6 +80,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 
 import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import { findLeftRegistration } from "@/lib/connection-identity-seam";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 
@@ -182,6 +183,23 @@ it.each<[string, () => void]>([
   expect(state.saved).toEqual([ID]);
   expect(live()).toEqual([["row-1", "admin-a"]]);
   expect(logged).toHaveBeenCalledOnce();
+});
+
+it.each<[string, string, unknown]>([
+  ["a list", "0", [[]]],
+  ["an empty list", "0", []],
+  ["a text", "0", "saved"],
+  ["a number", "0", 1],
+  ["true", "0", true],
+  ["null", "0", null],
+  ["an object that only inherits the name", "constructor", {}],
+  ["an object that only inherits the name of its prototype", "__proto__", {}],
+])("reads no missing record out of %s in the place of the lists (connection key %s)", async (_, key, connections) => {
+  state.rows[0].connector_key = key;
+  state.stored = () => JSON.stringify({ connections });
+  expect(await findLeftRegistration(key, ID).catch(() => null)).toBeNull();
+  state.stored = () => `{"connections":{"${key}":[]}}`;
+  expect(await findLeftRegistration(key, ID)).toBe("row-1");
 });
 
 it("needs only the id of each entry to see that the saved record is missing", async () => {

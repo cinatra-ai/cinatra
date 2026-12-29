@@ -89,7 +89,7 @@ export async function findLeftRegistration(connectorKey: string, connectionId: s
   const row = await readNangoConnectionByNaturalKey(connectorKey, connectionId);
   if (!row) return null;
   const stored = await readStoredConnectionRecords();
-  const records: unknown = (stored as Record<string, unknown> | null | undefined)?.[connectorKey];
+  const records = stored && Object.hasOwn(stored, connectorKey) ? stored[connectorKey] : undefined;
   if (!Array.isArray(records)) return null;
   const ids = records.map(savedConnectionId);
   return ids.every((id) => id !== undefined && id !== connectionId) ? row.id : null;
