@@ -725,7 +725,7 @@ describe.skipIf(!hasDb)("S5 upload-on-install outbox + consent projection (real 
 describe.skipIf(!hasDb)("catalog write guards on the personal skill and the generation", () => {
   const { buildPrivateSkillUnchangedGuard } = skillPackages;
   const S = "cinatra_test_catalog_guard_6807";
-  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "Original.", content: "Text." };
+  const read = { id: "s1", ownerUserId: "u1", agentId: "note-agent", name: "Mine", description: "Original.", content: "Text.", packageId: "p1" };
   const policy = (...tokens: string[]) => ({ runListVisibility: tokens });
   let one: Client;
   let two: Client;
@@ -756,7 +756,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     }
     await one.query(`INSERT INTO "${S}"."skill_packages" VALUES ('p1', $1)`, [JSON.stringify(pkg)]);
     await one.query(`INSERT INTO "${S}"."skills" VALUES ('s1', $1)`, [
-      JSON.stringify({ ...read, packageId: "p1", level: "personal", ...skill }),
+      JSON.stringify({ ...read, level: "personal", ...skill }),
     ]);
     if (coOwner) await one.query(`INSERT INTO "${S}"."skill_co_owners" VALUES ('s1', $1)`, [coOwner]);
   }
@@ -797,6 +797,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["has another name", { name: "Other" }, {}, undefined],
     ["has another agent", { agentId: "other-agent" }, {}, undefined],
     ["has another owner", { ownerUserId: "u2" }, {}, undefined],
+    ["is in another package", { packageId: "p2" }, {}, undefined],
     ["is at team level", { level: "team" }, {}, undefined],
     ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
     ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
@@ -1168,10 +1169,13 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
     } }, refused],
     ["edited", { content: "Use lists." }, changed],
+    ["moved to a package", { packageId: "custom:notes", packageName: "Notes", packageSlug: "notes" }, changed],
   ])("a run leaves a skill that was %s between the check and the write", async (word, patch, answer) => {
     const { id } = await draft("Concurrent draft " + word);
     const catalog = await skillPackages.readSkillsCatalogSnapshot();
-    const next = { ...stored(id), ...patch };
+    const before = stored(id);
+    const next = { ...before, ...patch };
+    const file = await readFile(String(before.sourcePath));
     beforeNextReplace = () => {
       db.replaceSkillCatalogInDatabase({
         skillPackages: catalog.skillPackages,
@@ -1179,7 +1183,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       });
     };
     expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(answer);
-    expect(stored(id)).toMatchObject(patch);
+    expect(stored(id)).toEqual(next);
+    expect(await readFile(String(before.sourcePath))).toEqual(file);
   }, 120_000);
 
   it("outside a run the owner edits a shared skill, which keeps its owner and its agent", async () => {

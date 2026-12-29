@@ -230,7 +230,7 @@ async function guardPrivateSkillWrite(
   const { postgresSchema } = await import("@/lib/database");
   return buildPrivateSkillUnchangedGuard(postgresSchema, {
     id: read.id, ownerUserId, agentId: read.agentId ?? "", name: read.name, content: read.content,
-    description: read.description,
+    description: read.description, packageId: read.packageId,
   });
 }
 

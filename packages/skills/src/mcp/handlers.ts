@@ -1052,6 +1052,7 @@ export function createSkillsPrimitiveHandlers() {
         const guard = buildPrivateSkillUnchangedGuard(postgresSchema, {
           id: existing.id, ownerUserId: existing.ownerUserId, agentId: existing.agentId ?? "",
           name: existing.name, content: existing.content, description: existing.description,
+          packageId: existing.packageId,
         });
         try {
           updated = await retryWhileSkillCatalogMoves(() =>

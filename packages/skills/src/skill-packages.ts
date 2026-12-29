@@ -1031,18 +1031,18 @@ export async function runSkillGuard(queries: Array<{ text: string; values: unkno
 /**
  * Statements a catalog write runs first, under its own lock (cinatra#6807): the
  * write is aborted unless the skill is still the row that was read (owner,
- * agent, name, description, text) and is still read by its owner alone (access labels, access
+ * agent, name, description, text, package) and is still read by its owner alone (access labels, access
  * policy of its own or its package's, co-owners). The row lock also holds back a
  * new co-owner row, which references the skill row, until the write commits.
  */
 export function buildPrivateSkillUnchangedGuard(
   schema: string,
-  read: { id: string; ownerUserId: string; agentId: string; name: string; content: string; description: string },
+  read: { id: string; ownerUserId: string; agentId: string; name: string; content: string; description: string; packageId: string },
 ): Array<{ text: string; values: unknown[] }> {
   const s = `"${schema.replaceAll('"', '""')}"`;
   const asRead =
     `k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
-    `AND COALESCE(r.j->>'description', '') = $6`;
+    `AND COALESCE(r.j->>'description', '') = $6 AND r.j->>'packageId' = $7`;
   return [
     { text: `SELECT id FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [read.id] },
     {
@@ -1058,7 +1058,7 @@ export function buildPrivateSkillUnchangedGuard(
         `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
         `) THEN 1 WHEN EXISTS (SELECT 1 FROM ${s}."skills" k CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r WHERE ${asRead}) ` +
         `THEN current_setting('${PRIVATE_SKILL_SHARED}')::int ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
-      values: [read.id, read.ownerUserId, read.agentId, read.name, read.content, read.description ?? ""],
+      values: [read.id, read.ownerUserId, read.agentId, read.name, read.content, read.description ?? "", read.packageId],
     },
   ];
 }
