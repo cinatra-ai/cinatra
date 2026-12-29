@@ -39,6 +39,18 @@ if (job) {
       await writeFile(path.join(dir, "ready"), "");
       while (!existsSync(path.join(dir, "go"))) await sleep(20);
     };
+    if (task.action === "install with few connections") {
+      process.env.SUPABASE_DB_URL = task.url;
+      await import("@/lib/extensions");
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      const result = await installExtensionWithDependencies({ packageName: task.pkg, version: "1.0.0", actor })
+        .catch((error: unknown) => error);
+      if (result instanceof Error) {
+        expect(result.message).toContain("too many connections");
+        expect((result as { compensationFailures?: unknown[] }).compensationFailures ?? []).toEqual([]);
+      } else expect(result).toMatchObject({ rootPackage: task.pkg });
+      return pause();
+    }
     const db = new Client({ connectionString });
     await db.connect();
     // One turn: at each step the same transaction has the lock.
@@ -495,6 +507,34 @@ if (job) {
         await release();
       }
     }
+
+    // The lock needs one connection more. With too few the installation fails, at another place for each number.
+    it.each([2, 3, 4])("an installation with %i database connections leaves nothing half done", async (limit) => {
+      const id = randomUUID();
+      const role = `lock_${id.slice(0, 8)}`;
+      const extra = await publish(`@x7108/few-extra-${limit}`);
+      const root = await publish(`@x7108/few-root-${limit}`, [extra.packageName]);
+      const { rows: [{ admin }] } = await db.query("SELECT quote_ident(current_user) AS admin");
+      await db.query(`CREATE ROLE ${role} LOGIN PASSWORD '${id}' CONNECTION LIMIT ${limit} IN ROLE ${admin}`);
+      try {
+        const url = Object.assign(new URL(connectionString!), { username: role, password: id });
+        await withLockChild({ action: "install with few connections", pkg: root.packageName, url: url.href }, async (release) => {
+          expect(await lockHolder(db)).toBeUndefined();
+          await release();
+        });
+      } finally {
+        await db.query(`DROP ROLE ${role}`);
+      }
+      const states = async () => [...await rows(extra.packageName), ...await rows(root.packageName)].map((row) => row.status);
+      const left = await states();
+      if (limit === 2) expect(left).toEqual([]);
+      if (left.length > 0) expect(left).toEqual(["active", "active"]);
+      const { listActiveInstallBatches } = await import("@/lib/extension-install-batch-ops");
+      expect((await listActiveInstallBatches()).filter((batch) => batch.rootPackage === root.packageName)).toEqual([]);
+      const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+      await installExtensionWithDependencies({ packageName: root.packageName, version: "1.0.0", actor });
+      expect(await states()).toEqual(["active", "active"]);
+    });
 
     it("waits for the dependent's archive before archiving its dependency", async () => {
       const dep = await install("@x7108/archive-dep");

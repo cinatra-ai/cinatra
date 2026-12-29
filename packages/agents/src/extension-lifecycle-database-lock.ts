@@ -22,8 +22,10 @@ const lockKey = () => "cinatra:extension-lifecycle:" + postgresSchema;
 
 /**
  * The lock keeps one connection, and the operation needs another. Behind a pooler with
- * a single database connection it would wait for itself without end, so this is tried
- * before the operation starts. Afterwards it cannot be ended without leaving half a change.
+ * a single database connection it would wait for itself without end and without an error,
+ * so this is tried before the operation starts. This does not count what an operation
+ * needs: when the database refuses it a connection later, it gets that error and undoes
+ * its work, as it would without the lock.
  */
 async function requireSecondConnection() {
   const refused = (cause?: unknown) => {
