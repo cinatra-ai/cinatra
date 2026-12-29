@@ -549,6 +549,12 @@ describe("embedded context slots", () => {
         "v3 unreadable / missing": allMissing,
         "v3 unreadable / present": allMissing,
         "v3 unreadable / altered": allMissing,
+        "v3 bare / missing": allMissing,
+        "v3 bare / present": allMissing,
+        "v3 bare / altered": allMissing,
+        "v3 without colon / missing": allMissing,
+        "v3 without colon / present": allMissing,
+        "v3 without colon / altered": allMissing,
       };
       const results: Record<string, unknown> = {};
       const expected: Record<string, unknown> = {};
@@ -574,6 +580,8 @@ describe("embedded context slots", () => {
               if (proof === "v1") headers.set(header, `v1:${computeContextAttestation(KEY, CTX_ID, node)}`);
               if (proof === "v2") headers.set(header, attestedHeaders({}, node)[header]);
               if (proof === "v3 unreadable") headers.set(header, "v3:x");
+              if (proof === "v3 bare") headers.set(header, "v3");
+              if (proof === "v3 without colon") headers.set(header, headers.get(header)!.replace(":", ""));
               const data = await signed.json();
               if (record === "missing") delete data.contextRecord;
               if (record === "altered") data.contextRecord = altered;

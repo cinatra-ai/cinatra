@@ -245,8 +245,9 @@ export async function deriveContextRouteContext(
   expectedKind: ContextNodeKind,
 ): Promise<DerivedContext> {
   // A v3 proof requires a signed record. The run id may be empty because the token names the run.
+  // Whatever begins as v3 is one, so a cut-off proof is refused and never read as an older one.
   const attestationHeader = req.headers.get(CONTEXT_ATTESTATION_HEADER);
-  const embedded = attestationHeader?.startsWith("v3:");
+  const embedded = attestationHeader?.startsWith("v3");
   if (!embedded && !body.parentRunId) {
     throw new ContextRouteError(400, "invalid_body", "parentRunId is required");
   }
