@@ -11,6 +11,10 @@ import {
   replaceConnectionOwner,
   softDeleteNangoConnection,
 } from "@cinatra-ai/extensions/connection-identity-store";
+import {
+  installExtensionManifest,
+  recordExtensionConnectorConnectionDeclaration,
+} from "@cinatra-ai/extensions/lifecycle-primitive";
 import { readExtensionAccessPolicy, writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import { ConnectionIdentityConflictError, registerSavedConnectionIdentity } from "@/lib/connection-identity-seam";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
@@ -21,6 +25,7 @@ if (!DB_URL && process.env.CINATRA_CONNECTION_USE_FOR_CALL_REALDB === "1") {
   throw new Error("SUPABASE_DB_URL is required for the connection-use real-database suite.");
 }
 const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra_x7169";
+const PACKAGE = "@example/made-up-connector";
 const KEY = "madeUp";
 const [ORGANIZATION, ADMIN_A, ADMIN_B, ADMIN_C] = Array.from({ length: 4 }, () => randomUUID());
 let db: Client;
@@ -53,12 +58,17 @@ describe.skipIf(!DB_URL)("a registration that was left behind, in the database",
     for (const user of [ADMIN_A, ADMIN_B, ADMIN_C]) {
       await db.query('INSERT INTO public."user"(id, name, email, "emailVerified") VALUES ($1, $1, $2, false)', [user, `${user}@example.test`]);
     }
-    await db.query(
-      `INSERT INTO "${SCHEMA}".installed_extension
-         (id, package_name, version, owner_level, owner_id, kind, source, connector_connection_declaration)
-       VALUES ($1, '@example/made-up-connector', '1.0.0', 'platform', '__platform__', 'connector', '{"type":"bundled"}', $2)`,
-      [randomUUID(), { connectionKeys: [KEY] }],
+    const change = { actor: { source: "dispatcher" as const, userId: ADMIN_A }, reason: "the connector of this suite" };
+    const connector = await installExtensionManifest(
+      {
+        id: randomUUID(), packageName: PACKAGE, kind: "connector",
+        ownerLevel: "workspace", ownerId: "__platform__", organizationId: null,
+        source: { type: "verdaccio", packageName: PACKAGE, version: "1.0.0", registryUrl: "https://registry.example.test", integrity: "sha512-made-up" },
+        requiredInProd: false, dependencies: [], manifestHash: null,
+      },
+      change,
     );
+    await recordExtensionConnectorConnectionDeclaration(connector.id, { connectionKeys: [KEY] }, change);
   });
 
   afterAll(async () => {
