@@ -11,6 +11,10 @@
  * Neither the flow runtime nor a model runs. We judge neither the arguments
  * a model writes nor the status of a changed post. Only pinned versions.
  *
+ * A step that passes its values on may send only what the approved item shows. For such a step the item is the page
+ * the flow's own check step makes: its templates and check programs are run as written, and every read and model
+ * answers plain sample words. The same rule holds for every agent. An item that records another change is refused.
+ *
  * Stand-ins in this file:
  * - expireRunStream skips Redis stream expiry after a terminal transition.
  * - The root database stub keeps its helpers but uses the real Postgres URL and schema.
@@ -20,6 +24,7 @@
  * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
  */
 import { createHmac, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
@@ -219,17 +224,18 @@ async function writableTextForm() {
 }
 
 type Item = { artifactId: string; representationRevisionId: string };
+type Page = { title: string; content: string; objectType: string; declaredMime: string };
 
 /** `count` different items of one run, all approved in one review. */
-async function reviewedItems(runId: string, count: number): Promise<Item[]> {
+async function reviewedItems(runId: string, count: number, page?: Page): Promise<Item[]> {
   const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
   const items: Item[] = [];
   for (let i = 0; i < count; i++) {
     const { artifactId, representationRevisionId } = await createSemanticArtifact({
-      ...await writableTextForm(),
+      ...(page ? { objectType: page.objectType, declaredMime: page.declaredMime } : await writableTextForm()),
       orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
       title: `Reviewed item ${i + 1}`, originKind: "agent_generated", skipFallbackClassification: true,
-      stream: Readable.from([Buffer.from(`Reviewed words ${i + 1} of ${runId}`)]),
+      stream: Readable.from([Buffer.from(page ? page.content : `Reviewed words ${i + 1} of ${runId}`)]),
     });
     items.push({ artifactId, representationRevisionId });
   }
@@ -317,7 +323,87 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
   }));
 }
 
-async function exercise(t: Trial, allow: boolean) {
+type Port = { title: string; type?: string; default?: unknown; json_schema?: { properties?: Record<string, unknown> } };
+type Part = {
+  component_type?: string; inputs?: Port[]; outputs?: Port[]; template?: string;
+  output_values?: Record<string, string>; data?: { tool?: string; input?: Record<string, string> };
+};
+type Flow = {
+  $referenced_components: Record<string, Part>;
+  data_flow_connections?: { source_node: { $component_ref: string }; source_output: string;
+    destination_node: { $component_ref: string }; destination_input: string }[];
+};
+
+const edgesInto = (flow: Flow, ref: string) =>
+  (flow.data_flow_connections ?? []).filter(edge => edge.destination_node.$component_ref === ref);
+
+/** What the data edges hand to one step, over its declared defaults. */
+function handed(flow: Flow, ref: string, words: string): Values {
+  const values: Values = {};
+  for (const port of flow.$referenced_components[ref]?.inputs ?? []) {
+    if (port.default !== undefined) values[port.title] = port.default;
+  }
+  for (const edge of edgesInto(flow, ref)) {
+    values[edge.destination_input] = made(flow, edge.source_node.$component_ref, edge.source_output, words);
+  }
+  return values;
+}
+
+/** One output of the flow: a template and a check program run as written; everything else answers sample words. */
+function made(flow: Flow, ref: string, output: string, words: string): unknown {
+  const part = flow.$referenced_components[ref]!;
+  const program = part.output_values?.[output];
+  if (program) {
+    const run = spawnSync("jq", ["-c", program], { input: String(handed(flow, ref, words).text), encoding: "utf8" });
+    if (run.status !== 0) throw new Error(`${ref}.${output}: ${run.error ?? run.stderr}`);
+    return JSON.parse(run.stdout);
+  }
+  if (part.template !== undefined) {
+    const values = handed(flow, ref, words);
+    const text = part.template.replace(/\{#[\s\S]*?#\}/g, "")
+      .replace(/\{\{\s*(\w+)\s*\|\s*tojson[^}]*\}\}/g, (_, name: string) => JSON.stringify(values[name] ?? ""));
+    if (/\{[{%]/.test(text)) throw new Error(`${ref} holds a template this test cannot fill`);
+    return text;
+  }
+  const start = Object.values(flow.$referenced_components).find(p => p.component_type === "StartNode");
+  const declared = start?.inputs?.find(p => p.title === output)?.default;
+  if (typeof declared === "string" && declared !== "") return declared;
+  const port = (part.outputs?.length ? part.outputs : part.inputs)?.find(p => p.title === output);
+  if (port?.type === "array") return [];
+  if (port?.type === "object") return Object.fromEntries(Object.keys(port.json_schema?.properties ?? {}).map(k => [k, words]));
+  return "42";
+}
+
+/** For a step that passes its values on: the page the flow files for its items row, and the values its check step
+ * hands to the publishing step. Nothing when the step shows no item of a filing step. */
+function filed(t: Pick<Trial, "flow" | "rows" | "nodeId" | "kind">, words: string) {
+  if (t.kind !== "passthrough") return undefined;
+  const flow = t.flow as Flow;
+  const into = edgesInto(flow, t.nodeId);
+  for (const row of t.rows[t.nodeId] ?? []) {
+    if (row.kind !== "artifacts") continue;
+    const source = into.find(edge => edge.destination_input === row.input)?.source_node.$component_ref;
+    const filing = source ? flow.$referenced_components[source]?.data : undefined;
+    if (filing?.tool !== "artifact_materialize") continue;
+    const member = /\{\{\s*(\w+)\s*\|\s*tojson/.exec(filing.input?.content ?? "")?.[1];
+    const first = (handed(flow, source!, words)[member ?? ""] as { title: string; content: string }[] | undefined)?.[0];
+    if (!first) throw new Error(`${t.nodeId}: the flow's check step files nothing for the sample words`);
+    const page: Page = { title: first.title, content: first.content,
+      objectType: filing.input!.objectTypeId!, declaredMime: filing.input!.declaredMime! };
+    const values: Values = {};
+    for (const edge of into) {
+      const from = edge.source_node.$component_ref;
+      if (flow.$referenced_components[from]?.output_values) {
+        values[edge.destination_input] = made(flow, from, edge.source_output, words);
+      }
+    }
+    return { page, values };
+  }
+  return undefined;
+}
+
+/** `other` seeds the approved item with another change than the one the step sends, which must be refused. */
+async function exercise(t: Trial, allow: boolean, other = false) {
   calls.length = 0;
   const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
   await admin.query(`INSERT INTO "${schema}".agent_runs
@@ -335,7 +421,10 @@ async function exercise(t: Trial, allow: boolean) {
   const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
   const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId, orgId, executionAttemptId });
   expect(orgWriteAuthority).toBeDefined();
-  const { values, args } = inputs(t, await reviewedItems(runId, itemCount(t)), configs.get(t.tool));
+  const sent = filed(t, "New words");
+  const shown = other ? filed(t, "Other words") : sent;
+  const { values, args } = inputs(t, await reviewedItems(runId, itemCount(t), shown?.page), configs.get(t.tool));
+  Object.assign(values, sent?.values);
   const actions = await import("../../../../packages/agents/src/publish-decision-actions");
   const { readAgentRunById } = await import("../../../../packages/agents/src/store");
   const run = await readAgentRunById(runId);
@@ -375,9 +464,11 @@ async function exercise(t: Trial, allow: boolean) {
     expect(result.isError === true, JSON.stringify(result.content)).toBe(!allow);
   } else {
     const response = await passthrough(t, proof, runId, decisionId, values);
-    expect(response.status, await response.text()).toBe(allow ? 200 : 403);
+    const body = await response.text();
+    expect(response.status, body).toBe(allow && !other ? 200 : 403);
+    if (other) expect(body).toContain("passthrough_step_argument_not_shown");
   }
-  expect(calls).toEqual(allow ? [t.tool] : []);
+  expect(calls).toEqual(allow && !other ? [t.tool] : []);
   if (!allow) expect(await status()).toBe("stopped");
 }
 
@@ -479,11 +570,16 @@ it.skipIf(!enabled)("each pinned writer stops without delivery on Do not allow a
         const writes = listed.filter(call => outward.has(call.tool));
         if (!writes.length) failures.push(`${name} ${nodeId} names no outward tool`);
         for (const call of writes) {
-          for (const allow of [false, true]) {
-            const label = [name, nodeId, call.stepId, call.tool, allow ? "Allow" : "Do not allow"].join(" ");
+          const trial = { ...call, nodeId, gate: refs[nodeId]!, step: steps.get(call.stepId)!,
+            templateId, flow, rows: compiled.rows };
+          const answers = [["Do not allow", false, false], ["Allow", true, false],
+            // Only a step whose item is the flow's own page can be handed a page that records another change.
+            ...(call.kind === "passthrough" ? [["Allow of another item", true, true]] as const : [])] as const;
+          for (const [answer, allow, other] of answers) {
+            const label = [name, nodeId, call.stepId, call.tool, answer].join(" ");
             try {
-              await exercise({ ...call, nodeId, gate: refs[nodeId]!, step: steps.get(call.stepId)!,
-                templateId, flow, rows: compiled.rows }, allow);
+              if (other && !filed(trial, "New words")) continue;
+              await exercise(trial, allow, other);
             } catch (error) {
               failures.push(`${label} — ${String(error)}`);
             }
