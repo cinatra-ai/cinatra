@@ -512,6 +512,9 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
    *  module performs no read. Absent means the caller cannot name them, and
    *  the snapshot then carries no team layer. */
   creatorTeamIds?: readonly string[] | null;
+  /** The assistant the chat is created with, as the server resolved it for the
+   *  creator (cinatra#7877). Never a payload field. */
+  creationHome?: { assistantPackage: string; instanceId: string | null } | null;
   /** Team ownership axis (cinatra#1037 P5.6 PR2, coordinator-authorized Fork-B
    *  extension). SET-ONCE on conflict (authz axis, never wholesale-cleared). */
   teamId: string | null;
@@ -524,9 +527,9 @@ export function buildAssistantThreadMirrorUpsertQuery(args: {
 }): { text: string; values: unknown[] } {
   const schema = args.schemaName.replaceAll('"', '""');
   return {
-    text: `INSERT INTO "${schema}"."assistant_threads" (id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot)
-VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb)
--- The frozen assignment scopes are written on INSERT and are NAMED BY NO CLAUSE
+    text: `INSERT INTO "${schema}"."assistant_threads" (id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot, assistant_package, instance_id)
+VALUES ($1, $2, $3, $4, $5, 'legacy-chat', $6::jsonb, $7, COALESCE($8::timestamptz, now()), COALESCE($9::timestamptz, now()), $10::jsonb, $11, $12)
+-- The assistant of the chat (cinatra#7877) and the frozen assignment scopes are written on INSERT and are NAMED BY NO CLAUSE
 -- below (cinatra#2815 S3): they belong to the moment the row is created, and a
 -- later write carries the project the conversation may since have moved to.
 ON CONFLICT (id) DO UPDATE SET
@@ -565,6 +568,8 @@ ON CONFLICT (id) DO UPDATE SET
         projectId: args.projectId,
         creatorTeamIds: args.creatorTeamIds ?? null,
       }),
+      args.creationHome?.assistantPackage ?? null,
+      args.creationHome?.instanceId ?? null,
     ],
   };
 }
@@ -807,6 +812,8 @@ export function buildAssistantThreadMirrorQueries(args: {
    *  S3), resolved by the route from its own membership read. Read by the
    *  thread upsert alone, and only on the INSERT that creates the row. */
   creatorTeamIds?: readonly string[] | null;
+  /** The assistant a new chat is created with, resolved by the route. */
+  creationHome?: { assistantPackage: string; instanceId: string | null } | null;
   /** The TRANSPORT-VERIFIED acting writer, from the route's own session /
    *  principal — NEVER a payload field. Only the tombstone reads it, and only
    *  to refuse itself on a thread this actor does not personally own. */
@@ -833,6 +840,7 @@ export function buildAssistantThreadMirrorQueries(args: {
       // field: a team list a request could name would be a scope the caller
       // granted itself, frozen for the life of the conversation.
       creatorTeamIds: args.creatorTeamIds ?? null,
+      creationHome: args.creationHome ?? null,
       // Team ownership axis (cinatra#1037 P5.6 PR2 team-axis extension): same
       // trimmed source as the org-null resolution above (resolveAssistantMirrorOrgId
       // reads payload.teamId). SET-ONCE at the SQL layer, so a write that omits

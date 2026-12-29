@@ -212,7 +212,7 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
 
   it("targets assistant_threads with the expected parameter order (incl. project_id + team_id + origin + scalars)", () => {
     expect(q.text).toContain(`INSERT INTO "${SCHEMA}"."assistant_threads"`);
-    expect(q.text).toContain("(id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot)");
+    expect(q.text).toContain("(id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, created_at, updated_at, assignment_scope_snapshot, assistant_package, instance_id)");
     // origin is a SQL LITERAL ('legacy-chat'), not a bound parameter, so the
     // scalars/title/timestamp param positions are UNSHIFTED ($6::jsonb).
     expect(q.text).toContain("$5, 'legacy-chat', $6::jsonb");
@@ -235,6 +235,9 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
         teamIds: [],
         originatingHumanUserId: "u1",
       }),
+      // No assistant named by the server (cinatra#7877).
+      null,
+      null,
     ]);
   });
 

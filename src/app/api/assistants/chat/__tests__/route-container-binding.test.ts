@@ -444,6 +444,40 @@ describe("the assistant that answers a turn", () => {
     expect(createAssistantThread).not.toHaveBeenCalled();
   });
 
+  // The assistant is one that this person may use, the site of the chat is not.
+  describe("in a stored chat whose site this person may not use any more", () => {
+    const site = { assistantPackage: REMOTE, instanceId: "site-1" };
+    beforeEach(() => {
+      stored(site);
+      authorizeInstance.mockResolvedValue(false);
+      readVisibleRegistry.mockResolvedValue([
+        entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own,
+        entry({ packageName: REMOTE, assistantUserId: "au-site", handle: "site", launch: { kind: "remote", targetProvider: "wordpress" } }),
+      ]);
+    });
+
+    it.each([
+      ["the message names nobody", { chatContainer: site }],
+      ["the page sends the assistant of the chat as the one that answers", { chatContainer: site, assistant: "site" }],
+      ["the request names no chat", {}],
+      ["the request names another chat", { chatContainer: { assistantPackage: LOCAL } }],
+    ])("is nobody when %s", async (_when, over) => {
+      // red-first-expect: expected 200 to be 404
+      const res = await run({ ...turn, ...over });
+      expect(res.status).toBe(404);
+      expect(runChatTurn).not.toHaveBeenCalled();
+      expect(runAssistantTurn).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
+
+    it("is another assistant that the message names, and the chat keeps its home", async () => {
+      const res = await run({ ...turn, chatContainer: site, assistant: "helper" });
+      expect(res.status).toBe(200);
+      expect(answeredBy()).toBe("au-helper");
+      expect(bindThreadContainerIfUnbound.mock.calls.every((call) => (call[1] as { assistantPackage: string }).assistantPackage === REMOTE)).toBe(true);
+    });
+  });
+
   it("is nobody when the assistant of the chat is not available: the turn is refused", async () => {
     stored({ assistantPackage: LOCAL });
     readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);

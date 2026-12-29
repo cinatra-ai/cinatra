@@ -224,10 +224,13 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // The creator's teams for the creation-time scope freeze. Read above from
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
+    // In the write that creates the row, so no chat is stored without its assistant.
+    // A chat of a team is not bound to one, as in the store's own rule.
+    creationHome: !existing && ownerUserId && home?.ok ? home.container : null,
   });
-  // A turn binds the conversation too, but an assistant that answers through an
-  // outside service gets no turn here. Only while nothing is bound.
-  if (home?.ok) bindThreadContainerIfUnbound(body.id, home.container, { userId: callerId, orgId });
+  // A chat that was stored without an assistant takes this one. Where the store
+  // refuses that, the chat stays as it is, as for a turn.
+  if (existing && home?.ok) bindThreadContainerIfUnbound(body.id, home.container, { userId: callerId, orgId });
   return Response.json({ ok: true });
 }
 

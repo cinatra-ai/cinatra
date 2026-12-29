@@ -14,7 +14,6 @@ import {
 } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
-import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import { readUserIsPlatformAdmin, resolveAssistantHandles } from "@/lib/better-auth-db";
 import { isBuiltinAssistantByPackage } from "@/lib/assistant-registry-reader";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
@@ -22,7 +21,7 @@ import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
-import { assistantForTurn, homeOfStoredChat } from "@/lib/assistant-for-turn";
+import { assistantForTurn } from "@/lib/assistant-for-turn";
 import {
   isSelectedAssistantVisible,
   sessionSelectorCaller,
@@ -779,23 +778,17 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // client's own URL builder and for #2649's alias, so behaviour is unchanged
   // for every caller that does not assert one.
   //
-  // A chat that is STORED with an assistant keeps that home, whatever this caller
-  // may use today. There the assertion binds nothing, so it does not refuse a turn
-  // that names who answers (cinatra#7877): the named one is checked below.
-  const resolvedContainer = await resolveChatContainerForCurrentActor(
-    parsed.data.chatContainer
-      ? {
-          assistantPackage: parsed.data.chatContainer.assistantPackage,
-          instanceId: parsed.data.chatContainer.instanceId ?? null,
-        }
-      : null,
-  );
-  const container = resolvedContainer.ok
-    ? resolvedContainer.container
-    : parsed.data.assistant !== undefined
-      ? homeOfStoredChat(threadId)
-      : null;
-  if (!container) {
+  // A chat that is STORED with an assistant keeps that home, whatever the request
+  // says. WHO ANSWERS is decided with it, in one place (cinatra#7877), and a null
+  // is final.
+  const asserted = parsed.data.chatContainer;
+  const answering = await assistantForTurn({
+    named: parsed.data.assistant,
+    threadId,
+    asserted: asserted ? { assistantPackage: asserted.assistantPackage, instanceId: asserted.instanceId ?? null } : null,
+    person: { userId, sessionOrgId, platformRole },
+  });
+  if (!answering) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
@@ -832,16 +825,6 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
       { error: runtimeUnavailable, code: LLM_PROVIDER_UNAVAILABLE_CODE },
       { status: 400 },
     );
-  }
-
-  const answering = await assistantForTurn({
-    named: parsed.data.assistant,
-    threadId,
-    assertedPackage: container.assistantPackage,
-    person: { userId, sessionOrgId, platformRole },
-  });
-  if (!answering) {
-    return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
   // Producer selection (cinatra#1823, epic #1037 P4.1). NO handle keeps
@@ -939,6 +922,6 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     producerAssistantUserId,
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
-    container,
+    container: answering.home,
   });
 }

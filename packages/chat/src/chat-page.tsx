@@ -984,7 +984,9 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // reader may have opened another one, in this page or in one built after it, or
     // edited the message, meanwhile. The turns below name the conversation themselves.
     const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
+    const refused = routing.externalMentions?.length ? await stored.then(() => null, refusedAnswer) : null; // an outside service is told by a save, so a refused message leaves nothing for it
     if (isGone()) return;
+    if (refused) return setMessages(threadId, (prev) => [...prev, refused]);
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
@@ -1012,8 +1014,6 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         // (removes the visible gap before the cinatra thinking indicator).
         if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
       });
-      // A new chat that was refused reaches nobody: the refusal stands in the answer's place and ends the wait.
-      stored.catch((err) => { const refused = refusedAnswer(err); if (refused && !isGone()) setMessages(threadId, (prev) => [...prev, refused]); });
       return;
     }
 

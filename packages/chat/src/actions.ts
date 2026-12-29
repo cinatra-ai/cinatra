@@ -14,6 +14,7 @@ import {
 } from "@/lib/auth-session";
 import { canDo } from "@/lib/authz/enforce";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
+import { homeOfChat } from "@/lib/assistant-for-turn";
 import { ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import {
   getAssistantThread,
@@ -335,7 +336,7 @@ export async function resolveMessageRouting(
 
   const ownAssistant = await readOwnAssistant(
     threadId,
-    chatContainer?.assistantPackage ?? null,
+    chatContainer ?? null,
     resolver,
   );
 
@@ -350,17 +351,18 @@ export async function resolveMessageRouting(
   });
 }
 
-/** The assistant the conversation belongs to, looked up among the ones this
- *  person may use; null when it is Cinatra. */
+/** The assistant the conversation belongs to, looked up among the ones this person
+ *  may use, in the home of the chat; null when it is Cinatra. */
 async function readOwnAssistant(
   threadId: string | null,
-  assertedPackage: string | null,
+  asserted: { assistantPackage: string; instanceId: string | null } | null,
   resolver: AudienceScopedAssistantResolver,
 ): Promise<ChatOwnAssistant | null> {
   const session = await requireAuthSession();
+  const thread = threadId ? getAssistantThread(threadId) : null;
   const packageName = ownAssistantPackageOfChat({
-    thread: threadId ? getAssistantThread(threadId) : null,
-    assertedPackage,
+    thread,
+    assertedPackage: asserted?.assistantPackage ?? null,
     actor: {
       userId: session.user.id,
       orgId:
@@ -371,7 +373,9 @@ async function readOwnAssistant(
   });
   if (!packageName) return null;
   const found = await resolver.byPackageRef(packageName);
-  return found ? { kind: "assistant", ...found } : { kind: "unavailable" };
+  if (!found) return { kind: "unavailable" };
+  const { open } = await homeOfChat(thread, asserted);
+  return open ? { kind: "assistant", ...found } : { kind: "unavailable", assistantUserId: found.assistantUserId };
 }
 
 /**

@@ -77,7 +77,8 @@ export type RoutingBroadcastContext = {
  *  (cinatra#7877). `unavailable`: the person can not use it any more. */
 export type ChatOwnAssistant =
   | { kind: "assistant"; assistantUserId: string; handle: string; packageName: string | null }
-  | { kind: "unavailable" };
+  /** With an id: the person may use the assistant, but not in the home of this chat. */
+  | { kind: "unavailable"; assistantUserId?: string };
 
 export type RouteDecisionInput = {
   /** The audience-scoped classification of the message's mention tokens. */
@@ -164,6 +165,12 @@ function routeToOwnAssistant(
 export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingResult {
   const { classified, deliveryFor, cinatraHostId, broadcastContext, ownAssistant } = input;
   const assistants = assistantMentions(classified);
+
+  // Named or not, the assistant of a chat that this person may not use does not answer.
+  // The turn goes out without a name, and the server refuses it: nobody is told.
+  if (ownAssistant?.kind === "unavailable" && assistants.some((a) => a.assistantUserId === ownAssistant.assistantUserId)) {
+    return { shouldCallLlm: true };
+  }
 
   if (assistants.length > 0) {
     // @cinatra is the host default, NOT a planner directive — split it out so the

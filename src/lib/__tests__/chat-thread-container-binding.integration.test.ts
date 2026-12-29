@@ -27,7 +27,7 @@
 //     pnpm exec vitest run src/lib/__tests__/chat-thread-container-binding.integration.test.ts
 //
 // The suite owns a lane-unique schema, dropped in `afterAll`.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import { Client } from "pg";
 import { randomUUID } from "node:crypto";
@@ -283,6 +283,58 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
   // -------------------------------------------------------------------------
   // AC#3 — the binding comes ONLY from the server-resolved container.
   // -------------------------------------------------------------------------
+
+  it("the first save of a new chat stores it with the assistant it was opened with, or not at all; a stored chat keeps its own (cinatra#7877)", async () => {
+    let allowed = true;
+    vi.doMock("@/lib/auth-session", () => ({
+      getAuthSession: async () => ({ user: { id: OWNER.userId }, session: { activeOrganizationId: null } }),
+      isPlatformAdmin: () => false,
+      resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [] }),
+    }));
+    vi.doMock("@/lib/chat-route-resolver", () => ({
+      resolveChatContainerForCurrentActor: async (container: unknown) => (allowed ? { ok: true, container } : { ok: false }),
+    }));
+    // The unit-test config puts a stub in the place of this module. This one runs its real statements.
+    const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+    vi.doMock("@/lib/database", () => ({
+      upsertChatThreadInDatabase: (thread: { id: string }, options: { creationHome?: ThreadContainer | null }) =>
+        runPostgresQueriesSync({
+          connectionString: CONNECTION, transaction: true,
+          queries: inheritance.buildAssistantThreadMirrorQueries({ schemaName: SCHEMA, thread, explicitMirrorOrgId: null, creationHome: options.creationHome }),
+        }),
+    }));
+    const { handleSaveAssistantThread } = await import("@/lib/assistant-thread-http");
+    const save = async (id: string, chatContainer: ThreadContainer) =>
+      (await handleSaveAssistantThread(new Request("https://app.example.test/api/assistants/threads", {
+        method: "POST", body: JSON.stringify({ id, title: "T", messages: [], assistantPackage: DEFAULT_PACKAGE, chatContainer }),
+      }))).status;
+    const home = async (id: string) => {
+      const stored = await row(id);
+      return stored && { assistantPackage: stored.assistant_package, instanceId: stored.instance_id };
+    };
+    try {
+      const id = randomUUID();
+      expect(await save(id, REMOTE_CONTAINER)).toBe(200);
+      expect(await home(id)).toEqual(REMOTE_CONTAINER);
+      expect(await save(id, OTHER_CONTAINER)).toBe(200);
+      expect(await home(id)).toEqual(REMOTE_CONTAINER);
+
+      const unbound = randomUUID();
+      await mirrorSave({ id: unbound, title: "T", ownerUserId: OWNER.userId, messages: [] });
+      // This chat is in an organization that the session is not in: it is saved, and stays as it is.
+      expect(await save(unbound, OTHER_CONTAINER)).toBe(200);
+      expect(await home(unbound)).toEqual({ assistantPackage: null, instanceId: null });
+
+      allowed = false;
+      const refused = randomUUID();
+      expect(await save(refused, OTHER_CONTAINER)).toBe(404);
+      expect(await home(refused)).toBeUndefined();
+    } finally {
+      vi.doUnmock("@/lib/auth-session");
+      vi.doUnmock("@/lib/chat-route-resolver");
+      vi.doUnmock("@/lib/database");
+    }
+  });
 
   it("a mirror payload NAMING a different package cannot move the binding — the mirror is package-blind by construction", async () => {
     const id = randomUUID();

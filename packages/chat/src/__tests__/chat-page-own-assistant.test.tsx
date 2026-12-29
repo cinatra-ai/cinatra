@@ -243,6 +243,28 @@ describe("the page in the chat of another assistant", () => {
     for (const save of saves) expect(save.chatContainer).toEqual(CONTAINER);
   });
 
+  it("leaves nothing of a refused message for an outside assistant", async () => {
+    // red-first-expect: to deeply equal
+    refusing = true;
+    resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "other", externalMentions: [mention("other")] });
+    const view = await mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await send(view, "@other the first");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(view.getByText("Chat request failed.")).toBeTruthy();
+    refusing = false;
+    await send(view, "@other the second");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(EXTERNAL_TAKEOVER_MS + 100);
+    });
+    // Every message that any save handed over for an outside service.
+    const handedOver = saves.flatMap((save) => (save.messages as Array<{ content: string; mentions?: unknown; mentionState?: unknown }>)
+      .filter((m) => m.mentions || m.mentionState).map((m) => JSON.stringify([m.content, m.mentionState])));
+    expect([...new Set(handedOver)]).toEqual([JSON.stringify(["@other the second", { "id-other": "pending" }])]);
+  });
+
   it("shows after an edit that it waits for an outside assistant, and stops when the time is over", async () => {
     // red-first-expect: to be null
     resolveMessageRouting.mockResolvedValue({ shouldCallLlm: false, activeHandle: "acme", externalMentions: [mention("acme")] });
