@@ -65,15 +65,20 @@ page with the form of a server action:
    too), `export { x }` and `export { x as y }` are read. A name means what the scopes of
    the language say, so a parameter with the name of a helper is not the helper. A helper
    can be a member of an object (`handlers.send()`), be taken out of one
-   (`const { send } = handlers`) or get its value later (`send = …`). When the object is
+   (`const { send } = handlers`) or get its value later (`send = …`,
+   `({ send } = handlers)`). When the object is
    written in the file, only the member that is named counts; an object that is handed on,
-   spread, changed later or that uses `this`, a class, a list and what a call returns count
-   as a whole. What stands in a type only, a type and a type-only export are none.
+   spread, changed later or that uses `this`, an object in an object that is taken out, a
+   class, a list and what a call returns count as a whole. What stands in a type only, a type and a type-only export are none.
 
    Then, in the files of point 4, every place where such a name stands, as a name or as a
    whole text in quotes; an import counts too. Left out are the file that exports the name,
-   a type-only import and every other type, and a name that the file declares itself as a
-   function, class, constant, parameter, field or type.
+   a type-only import and every other type, and a name that the file declares itself: a
+   function, class, enum, constant, parameter, a prop that a component takes, a field of an
+   object or a class, a type, an entry of a list (`const [x] = …`) and a new name for a value
+   (`const { y: x } = …`). A name that is taken out of an object under its own name counts
+   (`const { x } = …`, and in `.then(({ x }) => …)`), and so does a field that is read
+   through a type (`props.x`): its value can come from another file.
 
 `through` lists these places in the same form and under the same rules as `uses`. The
 name is compared, not the file it is imported from.
@@ -149,7 +154,8 @@ for themselves.
 - Which files and pages of core use a function in `stays`.
 - A page that reaches a function in `leaving` over more than one file: a page that draws a
   recorded component, such as the button with the form of a server action.
-- What a file with a use exports as its default or by `export =`.
+- What a file with a use exports as its default, by `export =`, by `module.exports` or
+  `exports.x = …`, and a helper inside a `namespace`.
 - A helper that gets its value inside another call, such as `Object.assign(handlers, …)`.
 - A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a

@@ -141,11 +141,13 @@ function declarationsIn(sf) {
   const host = {
     getSourceFile: (name) => (name === sf.fileName ? sf : undefined), fileExists: (name) => name === sf.fileName, readFile: () => undefined, writeFile: () => {},
     getDefaultLibFileName: () => "lib.d.ts", getCurrentDirectory: () => "", getCanonicalFileName: (name) => name, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n",
+    // An import is never followed, also when it could mean this file itself.
+    resolveModuleNameLiterals: (names) => names.map(() => ({ resolvedModule: undefined })),
   };
   const checker = ts.createProgram([sf.fileName], { noLib: true, noResolve: true, allowJs: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest }, host).getTypeChecker();
   return (n) => {
     const listed = ts.isExportSpecifier(n) ? n : ts.isExportSpecifier(n.parent) ? n.parent : undefined;
-    const symbol = listed ? checker.getExportSpecifierLocalTargetSymbol(listed) : ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n);
+    const symbol = listed ? checker.getExportSpecifierLocalTargetSymbol(listed) : ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n ? checker.getShorthandAssignmentValueSymbol(n.parent) : checker.getSymbolAtLocation(n);
     return symbol?.declarations ?? [];
   };
 }
@@ -169,11 +171,28 @@ function exportedWays(sf, functions) {
 
   // What is given to a name, or to a member of it, after its declaration.
   const given = [];
+  const give = (target, value, name) => {
+    let to = bare(target);
+    if (ts.isBinaryExpression(to)) {
+      give(to.left, to.right);
+      give(to.left, value, name);
+    } else if (ts.isArrayLiteralExpression(to)) {
+      for (const e of to.elements) give(ts.isSpreadElement(e) ? e.expression : e, value);
+    } else if (ts.isObjectLiteralExpression(to)) {
+      // Of an object in an object the whole value counts.
+      for (const p of to.properties) {
+        if (ts.isSpreadAssignment(p)) give(p.expression, value);
+        else give(ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer, value, name === undefined && !ts.isComputedPropertyName(p.name) ? p.name.text : undefined);
+        if (p.objectAssignmentInitializer) give(p.name, p.objectAssignmentInitializer);
+      }
+    } else {
+      while (isMemberAccess(to)) to = bare(to.expression);
+      if (ts.isIdentifier(to)) given.push({ to: declarationsOf(to), value, name });
+    }
+  };
   const findGiven = (n) => {
     if (ts.isBinaryExpression(n) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(n.operatorToken.kind)) {
-      let to = bare(n.left);
-      while (isMemberAccess(to)) to = bare(to.expression);
-      if (ts.isIdentifier(to)) given.push({ to: declarationsOf(to), value: n.right });
+      give(n.left, n.right);
     }
     ts.forEachChild(n, findGiven);
   };
@@ -240,7 +259,7 @@ function exportedWays(sf, functions) {
   for (let before = -1; before !== reached.size; ) {
     before = reached.size;
     for (const d of declared) if (ts.isBindingElement(d) ? takenReaches(d) : reaches(d)) reached.add(d);
-    for (const { to, value } of given) if (to.some((d) => declared.includes(d)) && reaches(value)) for (const d of to) reached.add(d);
+    for (const { to, value, name } of given) if (to.some((d) => declared.includes(d)) && (functions.has(name) || reaches(memberOf(value, name) ?? value))) for (const d of to) reached.add(d);
   }
 
   const isExported = (n) => (ts.getCombinedModifierFlags(n) & (ts.ModifierFlags.Export | ts.ModifierFlags.Default)) === ts.ModifierFlags.Export;
@@ -251,13 +270,35 @@ function exportedWays(sf, functions) {
   ];
 }
 
+/** The declarations that give a name in a file, other than taking it out of a value. A field of a type is none: the value can come from another file. */
+const OWN_KINDS = new Set(
+  ["FunctionDeclaration", "FunctionExpression", "ClassDeclaration", "ClassExpression", "EnumDeclaration", "EnumMember", "InterfaceDeclaration", "TypeAliasDeclaration", "PropertyAssignment", "PropertyDeclaration",
+    "MethodDeclaration", "GetAccessor", "SetAccessor", "VariableDeclaration", "Parameter"].map((kind) => ts.SyntaxKind[kind]),
+);
+
 /** What is no place in a file where a way in is looked for: the name in a type only, and a name that this file declares itself. */
 function notReached(sf) {
   const declarationsOf = declarationsIn(sf);
-  const isOwn = (d) => ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isPropertyAssignment(d) || ts.isMethodDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name));
+  // A name taken out of an object is the object's, as in `const { x } = await import(…)`; a prop, an entry of a list and a new name are the file's own.
+  const isOwnTaken = (d) => {
+    if (ts.isArrayBindingPattern(d.parent) || d.propertyName) return true;
+    let top = d;
+    while (ts.isBindingElement(top)) top = top.parent.parent;
+    const call = ts.isParameter(top) ? top.parent.parent : undefined;
+    return call !== undefined && !(ts.isCallExpression(call) && isMemberAccess(call.expression) && memberName(call.expression) === "then");
+  };
+  /** Whether a name is taken out of an object by an assignment: `({ x } = …)`. */
+  const isTakenLater = (node) => {
+    let n = node.parent;
+    if (n.name !== node || !(ts.isShorthandPropertyAssignment(n) || ts.isPropertyAssignment(n))) return false;
+    while (ts.isObjectLiteralExpression(n.parent) || ts.isArrayLiteralExpression(n.parent) || ts.isPropertyAssignment(n.parent)) n = n.parent;
+    return ts.isBinaryExpression(n.parent) && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && n.parent.left === n;
+  };
+  const isOwn = (d) => OWN_KINDS.has(d.kind) || (ts.isBindingElement(d) && isOwnTaken(d));
   return (node) => {
     for (let n = node; n; n = n.parent) if (isType(n)) return true;
-    const at = ts.isIdentifier(node) ? declarationsOf(node) : [];
+    if (isTakenLater(node)) return false;
+    const at = ts.isIdentifier(node) || node.parent.name === node ? declarationsOf(node) : [];
     return at.length > 0 && at.every(isOwn);
   };
 }
