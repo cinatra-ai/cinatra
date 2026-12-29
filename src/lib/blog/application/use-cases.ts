@@ -62,14 +62,6 @@ export function createBlogContentUseCases(
       imageRepresentationRevisionId?: string;
     }) => draftGenerationPort.updateDraftRefs(input),
 
-    startWordPressDraftCreation: (input: {
-      projectId: string;
-      postId: string;
-      wordpressInstanceId: string;
-    }) => publishingPort.startWordPressDraftCreation(input),
-
-    stopWordPressDraftCreation: (projectId: string) => publishingPort.stopWordPressDraftCreation(projectId),
-
     deleteWordPressDraft: (input: {
       projectId: string;
       postId: string;
@@ -112,8 +104,6 @@ export function createBlogContentUseCases(
       contentArtifactId: string;
       contentRepresentationRevisionId: string;
     }) => publishingPort.updateLinkedInDraft(input),
-
-    stopLinkedInDraftPublish: (projectId: string) => publishingPort.stopLinkedInDraftPublish(projectId),
 
     saveImageToMediaLibrary: (input: {
       projectId: string;
