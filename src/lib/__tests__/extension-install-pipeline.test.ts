@@ -853,10 +853,77 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
       installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps),
     ).rejects.toThrow("no write");
     expect(restored).toEqual([
-      { packageName: "@cinatra-ai/foo", orgId: null, tokenConfigKey: "acme.key", status: "approved", manifestBindingHash: "h", approvedBy: "u1" },
       { packageName: "@cinatra-ai/foo", orgId: null, status: "approved", approvedPorts: ["settings"], requestedPortsHash: "copy-hash", approvedBy: "u1" },
+      { packageName: "@cinatra-ai/foo", orgId: null, tokenConfigKey: "acme.key", status: "approved", manifestBindingHash: "h", approvedBy: "u1" },
     ]);
   });
+
+  // The rights a package has at one place, in memory, with the rules of the real stores:
+  // a changed request resets the approval, a signed version approves its own.
+  function rightsOfACopy(ports: { orgId: null; status: string; approvedPorts: string[]; requestedPortsHash: string; approvedBy: string | null }, over: Partial<InstallPipelineDeps>) {
+    const keys = new Map<string, string>([["acme.kept", "pending"]]);
+    const rights = { ports, keys };
+    const seen: string[] = [];
+    const deps = updateBaseDeps({
+      readInstallOp: async () => COPY_OP,
+      readRequestedPorts: async () => ["settings", "mcp"],
+      readGrantForScope: async () => ({ ...rights.ports }) as never,
+      recordRequestedGrant: async (g) => {
+        rights.ports = { ...ports, status: "pending", approvedPorts: [], requestedPortsHash: g.requestedPorts.join(), approvedBy: null };
+      },
+      approveGrant: async (g) => {
+        rights.ports = { ...rights.ports, status: "approved", approvedPorts: [...g.approvedPorts], approvedBy: g.approvedBy };
+      },
+      restoreGrant: async (g) => {
+        rights.ports = { orgId: g.orgId, status: g.status, approvedPorts: [...g.approvedPorts], requestedPortsHash: g.requestedPortsHash, approvedBy: g.approvedBy } as never;
+      },
+      readWidgetAuthTokenKeys: async () => ["acme.kept", "acme.added"],
+      readOwnershipGrant: async (_p, _o, key) => (keys.has(key) ? { status: keys.get(key), manifestBindingHash: "h", approvedBy: null } : null) as never,
+      recordRequestedOwnershipGrant: async (g) => void (keys.has(g.tokenConfigKey) || keys.set(g.tokenConfigKey, "pending")),
+      approveOwnershipGrant: async (g) => void keys.set(g.tokenConfigKey, "approved"),
+      restoreOwnershipGrant: async (g) => void keys.set(g.tokenConfigKey, g.status),
+      revokeOwnershipGrant: async (g) => void keys.set(g.tokenConfigKey, "revoked"),
+      activateInProcess: async () => (seen.push(rights.ports.status), { activated: false, reason: "register-threw" }),
+      ...over,
+    });
+    return { rights, keys, seen, deps };
+  }
+  const install = (deps: InstallPipelineDeps) =>
+    installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null, actorUserId: "u1" }, deps);
+
+  for (const signed of [true, false]) {
+    const signature = () => {
+      const kp = generateExtensionSigningKeyPair();
+      process.env.CINATRA_EXTENSION_SIGNING_PUBLIC_KEYS = kp.publicKeyDerB64;
+      return signExtension({ packageName: "@cinatra-ai/foo", version: "2.0.0", integrity: "sha512-new" }, kp.privateKeyPkcs8DerB64);
+    };
+    // Signed: nobody approved the ports of the copy. Not signed: a person did.
+    const before = { orgId: null, status: signed ? "pending" : "approved", approvedPorts: signed ? [] : ["settings"], requestedPortsHash: "settings", approvedBy: signed ? null : "admin" };
+    const road = (): Partial<InstallPipelineDeps> =>
+      signed ? { resolveIntegrity: async () => ({ integrity: "sha512-new", registryUrl: REGISTRY, signature: signature() }) } : {};
+
+    it.each<[string, Partial<InstallPipelineDeps>]>([
+      ["answers that it failed", {}],
+      ["throws", { activateInProcess: async () => { throw new Error("start threw"); } }],
+    ])(`a ${signed ? "signed" : "not signed"} default beside a copy whose start %s leaves no rights behind (cinatra#8353)`, async (_how, over) => {
+      const { rights, keys, seen, deps } = rightsOfACopy(before, { ...road(), ...over });
+      expect(await install(deps)).toMatchObject({ installed: true, activated: false });
+      // The new version really had other rights when it was started.
+      if (!over.activateInProcess) expect(seen).toEqual([signed ? "approved" : "pending"]);
+      expect(rights.ports).toEqual(before);
+      expect([...keys]).toEqual([["acme.kept", "pending"], ["acme.added", "revoked"]]);
+    });
+
+    it.each<[string, Partial<InstallPipelineDeps>]>([
+      ["that starts", { activateInProcess: async () => ({ activated: true }) }],
+      ["that has nothing to start", { activateInProcess: async () => ({ activated: false, nothingToStart: true, reason: "metadata-only-kind" }) }],
+    ])(`a ${signed ? "signed" : "not signed"} default beside a copy %s keeps its own rights (cinatra#8353)`, async (_how, over) => {
+      const { rights, keys, deps } = rightsOfACopy(before, { ...road(), ...over });
+      await install(deps);
+      expect(rights.ports).toMatchObject({ requestedPortsHash: "settings,mcp", status: signed ? "approved" : "pending", approvedPorts: signed ? ["settings", "mcp"] : [] });
+      expect(keys.get("acme.added")).toBe(signed ? "approved" : "pending");
+    });
+  }
 
   it("UPDATE with a GOOD new digest → activated:true, NOT rolledBack", async () => {
     const deps = updateBaseDeps({

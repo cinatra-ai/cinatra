@@ -186,6 +186,7 @@ describe("a SUPPLIED row carrying a content digest is driven, not refused", () =
 describe("other bytes over an earlier finalized supplied install", () => {
   type UpdateDeps = {
     activateUpdateWithRollback?: (i: unknown) => Promise<{ activated: boolean; rolledBack?: boolean; reason?: string }>;
+    activateInProcess?: () => Promise<{ activated: boolean; nothingToStart?: true; reason?: string }>;
   };
   const supplied = { type: "local", path: "x.tgz", resolvedCommitOrTreeHash: DIGEST, contentDigest: DIGEST };
 
@@ -202,6 +203,8 @@ describe("other bytes over an earlier finalized supplied install", () => {
     });
     rmSync(storeRoot, { recursive: true, force: true });
     expect(answer).toEqual({ activated: false, reason: "metadata-only-kind" });
+    // Beside a copy this kind is not started on purpose, which is no failed start (cinatra#8353).
+    expect(await deps.activateInProcess?.()).toEqual({ activated: false, nothingToStart: true, reason: "metadata-only-kind" });
   });
 
   it("connector: a rolled back update is reported as rolled back", async () => {

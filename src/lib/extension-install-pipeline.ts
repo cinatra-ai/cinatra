@@ -972,6 +972,38 @@ async function runInstallPipelineCore(
   const priorGrant = grantsInUse ? (await deps.readGrantForScope?.(input.packageName, input.orgId)) ?? null : null;
   // Prior ownership + widget-metadata grants (per declared claim) for durable rollback of a failed update.
   const priorOwnershipGrants = await capturePriorOwnershipGrants(deps, { isUpdate: grantsInUse, packageName: input.packageName, orgId: input.orgId, declaredTokenKeys, widgetMetadataClaims });
+  // Puts the grants back as they were before this attempt: the host-port grant to its
+  // captured row, each ownership / widget-metadata grant to its captured row, and one
+  // this attempt added is revoked or deleted. Best-effort + isolated per step.
+  const giveGrantsBack = async (onFailure: (step: "grant" | "ownership-grant", e: unknown) => void) => {
+    if (priorGrant && deps.restoreGrant) {
+      try {
+        await deps.restoreGrant({
+          packageName: input.packageName,
+          orgId: input.orgId,
+          status: priorGrant.status as "pending" | "approved" | "revoked",
+          approvedPorts: priorGrant.approvedPorts,
+          requestedPortsHash: priorGrant.requestedPortsHash,
+          approvedBy: priorGrant.approvedBy ?? null,
+        });
+      } catch (e) {
+        onFailure("grant", e);
+      }
+    }
+    await unwindOwnershipGrants({
+      deps,
+      packageName: input.packageName,
+      orgId: input.orgId,
+      declaredTokenKeys, widgetMetadataClaims,
+      priorOwnershipGrants,
+      onFailure: (e) => onFailure("ownership-grant", e),
+    });
+  };
+  const reportGrantFailure = (scope: InstallDurableRestoreFailureEvent["scope"]) =>
+    (step: InstallDurableRestoreFailureEvent["step"], e: unknown) =>
+      emitDurableRestoreFailure(deps, {
+        packageName: input.packageName, orgId: input.orgId, step, scope, reason: e instanceof Error ? e.message : String(e),
+      });
   // (d) the prior canonical row's persisted dependency EDGES (#180) — the NEW
   // manifest's edges land at the finalize seam below, so a failed update must
   // restore these on BOTH unwind paths or every closure gate reads the failed
@@ -1191,46 +1223,9 @@ async function runInstallPipelineCore(
     // existed) RESTORE the captured OLD provenance/grant/edges. Best-effort +
     // isolated; each FAILED step emits a structured operational event (cinatra#158
     // (d)) AND logs, never masking the original error. A FRESH install captured none.
-    // Undo this attempt's capability-grant writes (ownership + widget metadata) —
-    // OUTSIDE the isUpdate guard: a fresh install auto-approved ownership grants
-    // too and must revoke them, else a failed install leaves an approved owner.
-    await unwindOwnershipGrants({
-      deps,
-      packageName: input.packageName,
-      orgId: input.orgId,
-      declaredTokenKeys, widgetMetadataClaims,
-      priorOwnershipGrants,
-      onFailure: (e) =>
-        emitDurableRestoreFailure(deps, {
-          packageName: input.packageName,
-          orgId: input.orgId,
-          step: "ownership-grant",
-          scope: "pre-finalize",
-          reason: e instanceof Error ? e.message : String(e),
-        }),
-    });
-    // ALSO restore the OLD host-port grant — `recordRequestedGrant`/`approveGrant`
-    // may have reset/re-approved it against the new ports before the throw.
-    if (priorGrant && deps.restoreGrant) {
-      try {
-        await deps.restoreGrant({
-          packageName: input.packageName,
-          orgId: input.orgId,
-          status: priorGrant.status as "pending" | "approved" | "revoked",
-          approvedPorts: priorGrant.approvedPorts,
-          requestedPortsHash: priorGrant.requestedPortsHash,
-          approvedBy: priorGrant.approvedBy ?? null,
-        });
-      } catch (restoreErr) {
-        emitDurableRestoreFailure(deps, {
-          packageName: input.packageName,
-          orgId: input.orgId,
-          step: "grant",
-          scope: "pre-finalize",
-          reason: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
-        });
-      }
-    }
+    // Give the grants back OUTSIDE the isUpdate guard: a fresh install auto-approved
+    // ownership grants too and must revoke them, else a failed install leaves an approved owner.
+    await giveGrantsBack(reportGrantFailure("pre-finalize"));
     if (isUpdate) {
       // RESTORE THE OLD RECORDED WIDGET-AUTH TOKEN KEYS **BEFORE** the provenance
       // restore below (owner ruling 2026-07-23, codex round-2). Re-pinning the OLD
@@ -1450,33 +1445,9 @@ async function runInstallPipelineCore(
       } catch (e) {
         recordFailure("journal", e);
       }
-      // (i-c) restore the OLD host-port grant's exact captured state.
-      if (priorGrant && deps.restoreGrant) {
-        try {
-          await deps.restoreGrant({
-            packageName: input.packageName,
-            orgId: input.orgId,
-            status: priorGrant.status as "pending" | "approved" | "revoked",
-            approvedPorts: priorGrant.approvedPorts,
-            requestedPortsHash: priorGrant.requestedPortsHash,
-            approvedBy: priorGrant.approvedBy ?? null,
-          });
-        } catch (e) {
-          recordFailure("grant", e);
-        }
-      }
-      // (i-c2) unwind the capability grants (ownership + widget metadata): re-pin
-      // each captured OLD row; revoke/delete any NEW key/slug this attempt added —
-      // so the re-pinned OLD install keeps its exact prior grant state and no
-      // failed key leaks authority.
-      await unwindOwnershipGrants({
-        deps,
-        packageName: input.packageName,
-        orgId: input.orgId,
-        declaredTokenKeys, widgetMetadataClaims,
-        priorOwnershipGrants,
-        onFailure: (e) => recordFailure("ownership-grant", e),
-      });
+      // (i-c) re-pin the grants, so the re-pinned OLD install keeps its exact prior
+      // grant state and no failed key leaks authority.
+      await giveGrantsBack(recordFailure);
       // (i-d) restore the OLD dependency EDGES (#180): the finalize seam above
       // persisted the NEW manifest's edges; with the OLD version re-pinned,
       // leaving them would corrupt every closure gate that reads the canonical row.
@@ -1551,6 +1522,7 @@ async function runInstallPipelineCore(
       ? "metadata-only-no-in-process-activation"
       : "untrusted-no-in-process-activation";
   } else if (deps.activateInProcess) {
+    let nothingToStart = false;
     try {
       const res = await deps.activateInProcess({
         packageName: input.packageName,
@@ -1559,10 +1531,16 @@ async function runInstallPipelineCore(
         ...(input.storeRoot ? { storeRoot: input.storeRoot } : {}),
       });
       activated = res.activated;
+      nothingToStart = res.nothingToStart === true;
       activationReason = res.reason;
     } catch (err) {
       activated = false;
       activationReason = `activate-threw:${err instanceof Error ? err.message : String(err)}`;
+    }
+    // A start that fails beside a copy leaves no rights behind: the grants go back to
+    // what the copy had (cinatra#8353). A kind that has nothing to start did not fail.
+    if (!activated && grantsInUse && !isUpdate && !nothingToStart) {
+      await giveGrantsBack(reportGrantFailure("post-commit-rollback"));
     }
   }
 

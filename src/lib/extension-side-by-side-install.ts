@@ -993,6 +993,7 @@ async function runLocked(input: {
       // finalized row is durable; the S4 loader slice makes it addressable.
       activateInProcess: async () => ({
         activated: false,
+        nothingToStart: true,
         reason: "side-by-side version — activation deferred to versioned loader anchors (cinatra#1040 S4)",
       }),
     };

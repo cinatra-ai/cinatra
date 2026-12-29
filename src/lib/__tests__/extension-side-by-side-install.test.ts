@@ -264,7 +264,8 @@ describe("installExtensionVersionSideBySide — pipeline wiring", () => {
     versionOps["0.3.0"] = null;
     expect(await (pipeDeps.readInstallOp as (p: string, o: null) => Promise<unknown>)(PKG, null)).toBeNull();
     // Activation is inert (versioned activation = S4).
-    const act = await (pipeDeps.activateInProcess as () => Promise<{ activated: boolean; reason?: string }>)();
+    const act = await (pipeDeps.activateInProcess as () => Promise<{ activated: boolean; nothingToStart?: true; reason?: string }>)();
+    expect(act.nothingToStart).toBe(true);
     expect(act.activated).toBe(false);
     expect(act.reason).toContain("S4");
   });

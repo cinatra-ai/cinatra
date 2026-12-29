@@ -267,7 +267,8 @@ export type InstallPipelineDeps = {
     orgId: string | null;
     storeDir: string;
     storeRoot?: string;
-  }) => Promise<{ activated: boolean; reason?: string }>;
+    /** `nothingToStart`: not started on purpose, which is no failed start. */
+  }) => Promise<{ activated: boolean; nothingToStart?: true; reason?: string }>;
   /**
    * POST-COMMIT activation for an UPDATE (atomic hot-update with
    * durable-rollback-first). Called AFTER finalize when the just-materialized digest

@@ -1237,7 +1237,7 @@ async function applyNoInProcessModule(
   //     these kinds on `finalized` ONLY.
   const { METADATA_ONLY_STORE_KINDS } = await import("@/lib/extension-package-store-core");
   if (METADATA_ONLY_STORE_KINDS.has(kind)) {
-    deps.activateInProcess = async () => ({ activated: false, reason: "metadata-only-kind" });
+    deps.activateInProcess = async () => ({ activated: false, nothingToStart: true, reason: "metadata-only-kind" });
     deps.activateUpdateWithRollback = async (i) => {
       const storeRoot =
         i.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
