@@ -43,6 +43,19 @@ field says in a few words what it carries. Under `leaving` it is the number of t
 fields, 0 when there are none, and it can only go down. Functions that share an
 input type each record its fields.
 
+It also reads where core uses a function in `leaving`:
+
+4. Every `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` and `.jsx` file under
+   `src/` and `packages/` that the core border check takes as product code: no tests,
+   fixtures, stories or generated files. The client package itself is left out. A use is the name of
+   the function anywhere in the code, as a name or as a whole text in quotes:
+   `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
+   declaration of that name. A comment, a longer name and a longer text are none.
+
+`uses` lists them: each file, the issue that removes it, and how often it uses each
+function. A use that is not recorded fails, also one more in a recorded file, and so
+does a recorded use that is gone. Against the base branch the list can only shrink.
+
 ## What it refuses
 
 - **Every other call with the name `callMarketplaceTool` in what it calls**, also
@@ -86,6 +99,9 @@ for themselves.
   says under `fields` of its function in `stays`; a note to the reviewer is such a
   field. A function in `leaving` gets no new field.
 - **A recorded name is gone.** Remove its entry.
+- **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
+  the marketplace. It is never recorded, also when it only moves to another file.
+- **A recorded use is gone.** Lower its number under `uses`, or remove its entry.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -102,7 +118,10 @@ for themselves.
 - A field that is added in `src/http-client.ts` where the request is sent.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
-- Which files and pages of core use a function.
+- Which files and pages of core use a function in `stays`.
+- A page that reaches a function in `leaving` through another file of core, such as a
+  server action that is recorded for its own use.
+- A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is
   not refused either. A value is also the function handed to another function
