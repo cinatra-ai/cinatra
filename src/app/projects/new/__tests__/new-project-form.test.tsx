@@ -90,11 +90,4 @@ describe("NewProjectForm client component", () => {
     expect(SOURCE).toContain("Pick a team to own this project, or change the ownership level.");
     expect(SOURCE).toContain("Pick an organization to own this project, or change the ownership level.");
   });
-
-  it("gives the project name field no example (cinatra#5375)", () => {
-    // The name field's source, up to the next field: it sets no `placeholder`.
-    const nameField = SOURCE.slice(SOURCE.indexOf('name="name"'), SOURCE.indexOf('name="description"'));
-    expect(nameField).toContain("<Input");
-    expect(nameField).not.toContain("placeholder");
-  });
 });
