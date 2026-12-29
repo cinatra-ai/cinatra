@@ -136,6 +136,48 @@ describe("a declared decision at the continue road (cinatra#6390)", () => {
     });
   });
 
+  const file = {
+    artifactId: "file", representationRevisionId: "rev", digest: "sha256:x", mime: "text/plain", originKind: "upload",
+  } as const;
+
+  it.each([false, true])("checks the decision before dispatch with files %s", async (attached) => {
+    const schema = declaration();
+    Object.assign(schema.properties, { text: { type: "string" }, attachments: { type: "array" } });
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({
+      reviewTaskId: TASK, inputSchema: schema, xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, values: {},
+    });
+    const submit = (decision: string) => approveReviewTaskInternal(
+      TASK, "actor-1", { userResponse: JSON.stringify({ decision }) },
+      undefined, undefined, undefined, undefined, attached ? [file] : [],
+    );
+    await expect(submit("other")).rejects.toThrow(/not one of its declared answers/);
+    expect(claimPause).not.toHaveBeenCalled();
+    await submit("approve");
+    const answer = { decision: "approve" };
+    expect(JSON.parse(sentText()!)).toEqual(attached ? { text: JSON.stringify(answer), attachments: [file] } : answer);
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: answer }));
+  });
+
+  it.each([false, true])("records userResponseFiles as a form field with files %s", async (attached) => {
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({
+      reviewTaskId: TASK, inputSchema: { type: "object", properties: { userResponse: { type: "string" }, userResponseFiles: { type: "string" } } },
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID, values: {},
+    });
+    await approveReviewTaskInternal(TASK, "actor-1", { userResponse: "yes", userResponseFiles: "report" },
+      undefined, undefined, undefined, undefined, attached ? [file] : []);
+    expect(sentText()).toBe(attached ? JSON.stringify({ text: "yes", attachments: [file] }) : "yes");
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues: { userResponseFiles: "report" } }));
+  });
+
+  it("records the text and files when there are no form fields", async () => {
+    gateMock.readDurableHitlGateForContinue.mockResolvedValue({ reviewTaskId: TASK, inputSchema: {}, values: {} });
+    await approveReviewTaskInternal(TASK, "actor-1", { userResponse: "go on" },
+      undefined, undefined, undefined, undefined, [file]);
+    const submittedValues = { text: "go on", attachments: [file] };
+    expect(JSON.parse(sentText()!)).toEqual(submittedValues);
+    expect(storeMock.writeHitlPrompt).toHaveBeenCalledWith(expect.objectContaining({ submittedValues }));
+  });
+
   it("refuses a decision of spaces only, even a declared one: nothing is claimed and nothing reaches the flow", async () => {
     const values = { decision: " ", approved: true, userResponse: JSON.stringify({ decision: " " }) };
     expect(await outcome(values)).toMatch(/"decision" is not one of its declared answers/);

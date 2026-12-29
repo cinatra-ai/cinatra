@@ -274,6 +274,17 @@ describe("approveReviewTask — actor-aware HITL authorization (cinatra#2485 A+B
     });
   });
 
+  it("forwards files separately from form fields", async () => {
+    const values = { userResponse: "yes", userResponseFiles: "report" };
+    const file = {
+      artifactId: "file", representationRevisionId: "rev", digest: "sha256:x", mime: "text/plain", originKind: "upload",
+    } as const;
+    await approveReviewTask("wayflow-task-9", values, undefined, undefined, [file]);
+    const call = approveReviewTaskInternalMock.mock.calls[0];
+    expect(call[2]).toEqual(values);
+    expect(call[7]).toEqual([file]);
+  });
+
   it("threads the actorContext on the wayflow- prefix too (run resolution stays in the gated helper)", async () => {
     await approveReviewTask("wayflow-task-9");
 

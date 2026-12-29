@@ -1,4 +1,7 @@
+import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import "server-only";
+import { pickLegacyResumeText } from "./attachment-envelope-payload";
+import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
@@ -276,6 +279,7 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  attachments?: readonly LlmAttachmentRef[],
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -1049,35 +1053,6 @@ export async function approveReviewTaskInternal(
     if (foundThroughReverseMap ? latestTaskId !== taskId : latestTaskId != null && latestTaskId !== taskId) {
       throw refuse(run.status, `is no longer the pause the run waits at`);
     }
-    // Precedence for the WayFlow resume message:
-    //   1. values.userResponse (string, non-empty after trim)  — structured-form path
-    //      Renderers wanting structured round-trip MUST set this to JSON.stringify
-    //      of the original payload. Passed through UNCHANGED to preserve JSON
-    //      formatting; the receiving InputMessageNode has a single string output
-    //      per the OAS spec, and downstream nodes parse the JSON.
-    //   2. values.approvalNote (string, non-empty after trim)   — legacy bare-approval
-    //      Trimmed before sending. Used by approval cards that only carry a free-text
-    //      note (no structured form data). Backward-compatible with pre-userResponse
-    //      callers.
-    //   3. fallback                                              — bare click-to-approve
-    //      No values, or both keys absent/empty/whitespace. Sends the canonical
-    //      "[Approved by operator]" marker so WayFlow always gets a non-empty message.
-    //
-    // userResponse wins over approvalNote when both are present — once a renderer
-    // opts into structured round-trip, the JSON payload is the canonical message
-    // and any free-text note must be embedded INSIDE the JSON.
-    //
-    // The WayFlow user envelope is the canonical wire format for a
-    // structured-form submission that ALSO carries artifact attachments:
-    //   userResponse = JSON.stringify({ text: string, attachments?: LlmAttachmentRef[] })
-    // The sendTask.parts payload below STAYS text-only by A2A design; the
-    // envelope rides as the text content. WayFlow's agent_loader.py is
-    // expected to forward this body verbatim to /api/llm-bridge with
-    // body.user_envelope=true so the bridge opt-in parser extracts the
-    // embedded attachments and the LLM sees only `text`. Without that
-    // downstream flag the bridge passes the JSON
-    // string through VERBATIM — that is the byte-identical legacy
-    // invariant, NOT a bug.
     const valuesObj =
       values && typeof values === "object" && !Array.isArray(values)
         ? (values as { userResponse?: unknown; approvalNote?: unknown })
@@ -1086,14 +1061,7 @@ export async function approveReviewTaskInternal(
     const approvalNoteRaw = valuesObj?.approvalNote;
     const trimmedNote = typeof approvalNoteRaw === "string" ? approvalNoteRaw.trim() : "";
 
-    let resumeText: string;
-    if (typeof userResponseRaw === "string" && userResponseRaw.trim().length > 0) {
-      resumeText = userResponseRaw;
-    } else if (trimmedNote.length > 0) {
-      resumeText = trimmedNote;
-    } else {
-      resumeText = "[Approved by operator]";
-    }
+    const resumeText = pickLegacyResumeText(valuesObj ?? {});
 
     // A DECLARED DECISION TAKES EXACTLY ONE OF ITS ANSWERS (cinatra#6390): the
     // text the flow will receive is checked before the pause is claimed, so a
@@ -1102,6 +1070,7 @@ export async function approveReviewTaskInternal(
     if (decisionRefused !== null) {
       throw new Error(decisionRefusalMessage(decisionRefused));
     }
+    const wire = wrapUserResponseWithAttachments(resumeText, attachments);
     const claim = await claimPause(
       { runId: run.id, orgId: run.orgId, generation: run.pauseGeneration as number },
       resumeAuthority,
@@ -1114,10 +1083,8 @@ export async function approveReviewTaskInternal(
     }
     const claimRef = { runId: run.id, orgId: run.orgId, token: claim.token };
 
-    // Extract structured submission payload: a named single text answer under
-    // its field (cinatra#4244), else parsed userResponse JSON, else values minus
-    // userResponse, else null. The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
+    // Keep the wire envelope only when the answer has no fields to record.
+    const submittedValues = readWayflowSubmittedValues(values) ?? (wire.wrapped ? wire.envelope : null);
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
@@ -1149,7 +1116,7 @@ export async function approveReviewTaskInternal(
       // cinatra#5290: an answer of a step that declares a choice fits that
       // choice, whichever screen or caller sent it. Read before the fence, so a
       // refusal sends nothing and gives the claim back.
-      // The very text sent below (`resumeText`) is what is checked.
+      // Validate the same answer with or without files.
       const choiceRefusal = await choiceAnswerRefusalForPause({ run, taskId, resumeText, values, templateSteps: template.approvalPolicy?.steps });
       if (choiceRefusal !== null) throw new Error(choiceRefusal);
       // The shared WayFlow resume (cinatra#4150) is prepared before the fence and
@@ -1291,7 +1258,7 @@ export async function approveReviewTaskInternal(
       const task = await sendWayflowResume({
         run,
         contextId: run.a2aContextId,
-        text: resumeText,
+        text: wire.userResponse,
         authority: resumeAuthority,
         prepared,
         pauseClaimToken: claim.token,

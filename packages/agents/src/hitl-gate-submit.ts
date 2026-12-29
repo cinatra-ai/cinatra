@@ -494,9 +494,7 @@ export function liftRendererApprovalNote(
  *  - everything else is a mid-run / WayFlow gate → needs approved +
  *    approvedAt + userResponse (WayFlow resume-text contract:
  *    review-task-actions picks values.userResponse → approvalNote →
- *    fallback). The `userResponse` text is wrapped with the WayFlow
- *    user_envelope when paperclip attachments are pending; with no
- *    attachments the wrapper returns byte-identical text.
+ *    fallback). Files travel separately until dispatch.
  *
  * `now` is injectable for tests; defaults to the current time.
  */
@@ -507,7 +505,7 @@ export function buildChatGateSubmitPayload(args: {
   buffered: Record<string, unknown>;
   pendingAttachments: ReadonlyArray<LlmAttachmentRef>;
   now?: string;
-}): { payload: Record<string, unknown>; payloadFieldName: string | undefined } {
+}): { payload: Record<string, unknown>; payloadFieldName: string | undefined; attachments: readonly LlmAttachmentRef[] } {
   const { reviewTaskId, fieldName, value, buffered, pendingAttachments } = args;
   const isSetupGate = isSetupGateTaskId(reviewTaskId);
   if (isSetupGate && fieldName) {
@@ -519,6 +517,7 @@ export function buildChatGateSubmitPayload(args: {
         ? (value as Record<string, unknown>)[fieldName]
         : value;
     return {
+      attachments: [],
       payload: { ...buffered, [fieldName]: raw },
       payloadFieldName: fieldName,
     };
@@ -529,11 +528,8 @@ export function buildChatGateSubmitPayload(args: {
       : {};
   if (isSetupGate) {
     // Grouped setup form — field object over the buffer, no WayFlow metadata.
-    return { payload: { ...buffered, ...obj }, payloadFieldName: undefined };
+    return { attachments: [], payload: { ...buffered, ...obj }, payloadFieldName: undefined };
   }
-  // Compute the `userResponse` text first, then wrap with the WayFlow
-  // envelope when paperclip attachments are pending. No attachments means
-  // the wrapper returns the text verbatim (back-compat invariant).
   const legacyUserResponseText = JSON.stringify(
     Object.keys(obj).length > 0
       ? obj
@@ -543,11 +539,8 @@ export function buildChatGateSubmitPayload(args: {
         ? value
         : { approved: true },
   );
-  const wrapped = wrapUserResponseWithAttachments(
-    legacyUserResponseText,
-    pendingAttachments,
-  );
   return {
+    attachments: pendingAttachments,
     payload: {
       ...buffered,
       ...obj,
@@ -555,7 +548,7 @@ export function buildChatGateSubmitPayload(args: {
       approvedAt: args.now ?? new Date().toISOString(),
       // WayFlow resume-text contract — without userResponse the server
       // forwards only "[Approved by operator]" to the flow.
-      userResponse: wrapped.userResponse,
+      userResponse: legacyUserResponseText,
     },
     payloadFieldName: undefined,
   };
@@ -594,33 +587,6 @@ export function choiceGateAnswerFromAction(action: { context: Record<string, unk
     picked.push({ id, title });
   }
   return { selected: picked };
-}
-
-/**
- * AgenticRunPanel's visible-Continue attachment wrap. Only enters the wrap
- * when attachments are pending; PRESERVES a renderer-authored string
- * `userResponse`, else falls back to the server default text
- * ("[Approved by operator]" — mirrors review-task-actions).
- *
- * DELIBERATELY narrower than `applyAttachmentEnvelope`
- * (attachment-envelope-payload.ts), which the orchestrator panel uses and
- * which also consults `approvalNote` (pickLegacyResumeText precedence).
- * The two panels' precedence divergence is pre-existing behavior; unifying
- * it would change the WayFlow resume text for AgenticRunPanel gates whose
- * renderer buffered an approvalNote without a userResponse. Keep them
- * distinct until that alignment is decided deliberately.
- */
-export function applyAttachmentEnvelopeUserResponseOnly(
-  payload: Record<string, unknown>,
-  attachments: ReadonlyArray<LlmAttachmentRef>,
-): Record<string, unknown> {
-  if (attachments.length === 0) return payload;
-  const existing =
-    typeof payload.userResponse === "string"
-      ? (payload.userResponse as string)
-      : "[Approved by operator]";
-  const wrapped = wrapUserResponseWithAttachments(existing, attachments);
-  return { ...payload, userResponse: wrapped.userResponse };
 }
 
 // ---------------------------------------------------------------------------
@@ -1630,27 +1596,22 @@ export function withGateBoxAnswer(buffered: Record<string, unknown>, answer: Gat
  *    the fields the question declares (`buildSchemaFieldGatePayload`).
  *  - Nothing answered: the payload as it is.
  *
- * `attachments` join an answer that is put into words here. A payload that
- * cannot be put into words (a number that is not finite) is returned as it is,
- * and the server refuses it.
+ * Non-finite numbers pass through for the server to refuse.
  */
 export function carryGateAnswer(args: {
   reviewTaskId: string;
   schema: unknown;
   payload: unknown;
-  attachments?: ReadonlyArray<LlmAttachmentRef>;
   now?: string;
 }): unknown {
-  const { reviewTaskId, schema, payload, attachments = [] } = args;
+  const { reviewTaskId, schema, payload } = args;
   if (isSetupGateTaskId(reviewTaskId)) return payload;
   const given = isPlainSchemaObject(payload) ? payload : {};
   if (isText(given.userResponse) || isText(given.approvalNote)) return payload;
-  const attach = (sent: Record<string, unknown>, words: string): Record<string, unknown> =>
-    attachments.length === 0 ? sent : { ...sent, userResponse: wrapUserResponseWithAttachments(words, attachments).userResponse };
   if (asksForOneValue(schema) || declaresNoField(schema)) {
     if (isPlainSchemaObject(payload) || isBlankRendererValue(payload) || holdsNonFiniteNumber(payload)) return payload;
     const words = typeof payload === "string" ? payload : JSON.stringify(payload);
-    return attach({ approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words }, words);
+    return { approved: true, approvedAt: args.now ?? new Date().toISOString(), userResponse: words };
   }
   const { userResponse: _blank, ...answer } = given;
   void _blank;
@@ -1661,7 +1622,7 @@ export function carryGateAnswer(args: {
     return payload;
   }
   // What the payload already holds is kept, a declared `approved` included.
-  return isText(built.userResponse) ? attach({ ...built, ...answer }, built.userResponse) : payload;
+  return isText(built.userResponse) ? { ...built, ...answer } : payload;
 }
 
 /**

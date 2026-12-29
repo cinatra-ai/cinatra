@@ -110,12 +110,16 @@ describe("wrapUserResponseWithAttachments", () => {
     ]);
   });
 
-  it("caps at 20 refs (mirroring the bridge parser's max)", () => {
+  it("ignores a non-array file list", () => {
+    expect(wrapUserResponseWithAttachments("x", {} as LlmAttachmentRef[])).toEqual({ wrapped: false, userResponse: "x" });
+  });
+
+  it("counts each file revision once toward the limit", () => {
     const many: LlmAttachmentRef[] = Array.from({ length: 25 }, (_, i) => ({
       ...REF_A,
       artifactId: `art-${i}`,
     }));
-    const r = wrapUserResponseWithAttachments("x", many);
+    const r = wrapUserResponseWithAttachments("x", [many[0], ...many]);
     const parsed = JSON.parse(r.userResponse) as {
       attachments: LlmAttachmentRef[];
     };

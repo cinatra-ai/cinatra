@@ -154,7 +154,6 @@ import {
 } from "./a2ui-surface-renderer";
 import { ReviewGateBlocked } from "./review-gate-states";
 import {
-  applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
@@ -1051,9 +1050,6 @@ export function AgentHitlScreenContinue({
           approved: true,
           approvedAt: new Date().toISOString(),
         };
-        if (!isSetupGateTaskId(gate.reviewTaskId)) {
-          payload = applyAttachmentEnvelopeUserResponseOnly(payload, []);
-        }
         payload = withContextSelectorEnvelope(gate.xRenderer, gate.currentValues, payload);
         // cinatra#3380 — a key the gate declares and the renderer wrote is sent as
         // the renderer wrote it, over approved, approvedAt and the wraps above.
@@ -1760,7 +1756,11 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = {
+  payload: Record<string, unknown>;
+  attachments: readonly LlmAttachmentRef[];
+  clearAttachmentsOnSuccess: boolean;
+};
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1798,18 +1798,18 @@ export function gateSurfaceAnswer(args: {
   } else {
     if (!Object.prototype.hasOwnProperty.call(action.context, "selected")) {
       const retry = Object.prototype.hasOwnProperty.call(action.context, "retry") ? action.context.retry : undefined;
-      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), clearAttachmentsOnSuccess: false } : null;
+      return typeof retry === "string" ? { payload: choiceRetryPayload(retry), attachments: [], clearAttachmentsOnSuccess: false } : null;
     }
     answer = choiceGateAnswerFromAction(action);
     if (answer === null) return "refused";
   }
-  const { payload } = buildChatGateSubmitPayload({
+  const { payload, attachments } = buildChatGateSubmitPayload({
     reviewTaskId: gate.reviewTaskId,
     value: answer,
     buffered: {},
     pendingAttachments: args.pendingAttachments,
   });
-  return { payload, clearAttachmentsOnSuccess: true };
+  return { payload, attachments, clearAttachmentsOnSuccess: true };
 }
 
 // The create frame of each surface drawn, by identity, numbered in the order it

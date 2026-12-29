@@ -118,10 +118,6 @@ import { approveReviewTask } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
-// Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
-// shape when paperclip attachments are pending. Refs persist attachments
-// captured at Suggest time; consumed at gate Continue.
-import { applyAttachmentEnvelope } from "./attachment-envelope-payload";
 // Shared gate-submit payload builders (cinatra#853) — gate classification,
 // the setup-loop primitive wrap, the renderer approvalNote lifts, and the
 // #817 context-selector envelope synthesis are shared with
@@ -204,10 +200,6 @@ const EMPTY_SUBMISSION_ENTRIES: SubmissionMapEntries = [];
 const EMPTY_RAIL_EXTRAS: readonly RunStepRailEntry[] = [];
 
 // runStatusPillStatus is shared with AgenticRunPanel — see ./run-surface-status.
-
-// `pickLegacyResumeText` / `applyAttachmentEnvelope` live in the leaf module
-// `./attachment-envelope-payload` so the precedence rules can be unit-tested
-// without dragging this panel's client-only imports.
 
 // cinatra#3219 — THE STALE-GATE REFUSAL IS NO LONGER A MESSAGE TO MATCH.
 //
@@ -751,11 +743,7 @@ function HitlApprovalCard({
   // authoring a message.
   const [gateBlocked, setGateBlocked] = useState<"no-longer-pending" | null>(null);
 
-  // Pending paperclip attachments are captured at Suggest time, persisted
-  // across Suggest invocations, and consumed at gate Continue time. The main
-  // `approveReviewTask` site below wraps the legacy `userResponse` text with
-  // the envelope. Ref (not state) because the submit path reads at click time,
-  // not on render; the panel owns its own visible-state copy.
+  // Files accumulate across suggestions until the gate is answered.
   const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
 
   // Hoisted from useRef so onApply merges trigger a re-render.
@@ -857,17 +845,6 @@ function HitlApprovalCard({
     pendingAttachmentsRef.current = [];
   }, [currentReviewTaskId]);
 
-  // This panel has three approveReviewTask submit paths: main handleContinue
-  // plus two renderer-owned inline submits. Without wrapping all three,
-  // attachments captured by the visible paperclip can be silently dropped if
-  // the user submits via a renderer-inline button. This helper applies the same
-  // envelope rules at each call site: only enter the wrap on non-setup gates
-  // AND attachments.length > 0; PRESERVE renderer-authored userResponse;
-  // fallback "[Approved by operator]" mirrors the server default. Returns the
-  // possibly modified payload; passes through primitive/array payloads unchanged
-  // because those paths emit no userResponse.
-  // The person's answer goes into the text the run resumes with first
-  // (cinatra#5649), so the envelope is wrapped around it and not the marker.
   const withAnswer = (payload: unknown): unknown =>
     interruptContext
       ? carryGateAnswer({
@@ -876,21 +853,16 @@ function HitlApprovalCard({
           payload,
         })
       : payload;
-  const withAttachmentEnvelope = (handedOver: unknown): unknown => {
-    const payload = withAnswer(handedOver);
-    if (pendingAttachmentsRef.current.length === 0) return payload;
-    if (!interruptContext) return payload;
-    if (isSetupGateTaskId(interruptContext.reviewTaskId)) return payload;
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      // Primitive / array payloads are renderer-shaped and don't have
-      // a userResponse channel here; attachments captured under this path are
-      // intentionally not mirrored into the payload.
-      return payload;
-    }
-    return applyAttachmentEnvelope(
-      payload as Record<string, unknown>,
-      pendingAttachmentsRef.current,
-    );
+  const submitAnswer = (
+    payload: unknown,
+    fieldName?: string,
+    attachments: readonly LlmAttachmentRef[] = pendingAttachmentsRef.current,
+  ) => {
+    const { reviewTaskId, schema } = interruptContext;
+    const snapshot = schema as Record<string, unknown> | undefined;
+    return attachments.length && !isSetupGateTaskId(reviewTaskId)
+      ? approveReviewTask(reviewTaskId, payload, fieldName, snapshot, attachments)
+      : approveReviewTask(reviewTaskId, payload, fieldName, snapshot);
   };
 
   // THE WINDOW'S OWN MOUNT (cinatra#3188 item 3). The target used to be
@@ -1121,23 +1093,6 @@ function HitlApprovalCard({
       interruptContext.values,
       nextBuffered,
     );
-    // Wrap the legacy `userResponse` text with the WayFlow envelope when
-    // paperclip attachments are pending. Skip wrap for setup gates because the
-    // server path doesn't read userResponse there; only enter the wrap when
-    // attachments.length > 0. PRESERVE any renderer-authored userResponse
-    // already on nextBuffered; clobbering it would change WayFlow text.
-    // Fallback "[Approved by operator]" mirrors review-task-actions.ts
-    // server default when no userResponse text exists.
-    const isSetupGate = isSetupGateTaskId(interruptContext.reviewTaskId);
-    if (!isSetupGate && pendingAttachmentsRef.current.length > 0) {
-      // Share the precedence-and-wrap pure helper with the renderer-inline
-      // submits. Server-side precedence userResponse → approvalNote → default
-      // is mirrored inside `pickLegacyResumeText`.
-      nextBuffered = applyAttachmentEnvelope(
-        nextBuffered,
-        pendingAttachmentsRef.current,
-      );
-    }
     // cinatra#3380 — on a mid-run gate, a key the gate declares and the renderer
     // wrote is sent as the renderer wrote it, over approved, approvedAt and every
     // lift and wrap above.
@@ -1146,7 +1101,7 @@ function HitlApprovalCard({
     }
     let didApprove = false;
     try {
-      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, nextBuffered, undefined, interruptContext.schema as Record<string, unknown> | undefined));
+      const outcome = readApproveOutcome(await submitAnswer(nextBuffered));
       if (!outcome.ok) {
         // The run moved on before the click landed. Draw the blocked state and
         // stop: the submitted values were never recorded, so nothing is
@@ -1191,7 +1146,7 @@ function HitlApprovalCard({
     setIsApproving(true);
     const schema = interruptContext.schema as Record<string, unknown> | undefined;
     try {
-      const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, send.payload, undefined, schema));
+      const outcome = readApproveOutcome(await submitAnswer(send.payload, undefined, send.attachments));
       if (!outcome.ok) {
         onApproveRejected?.();
         setGateBlocked(outcome.blocked);
@@ -1337,7 +1292,7 @@ function HitlApprovalCard({
   // THE ONE SUBMIT CORE OF THE SETUP-LOOP PATH (cinatra#3532). Lifted verbatim
   // out of the change road below so the product's Continue and a renderer that
   // still owns its own send submit byte-identical payloads through byte-identical
-  // handling — the envelope wrap, the blocked outcome, the already-resolved
+  // handling — the blocked outcome, the already-resolved
   // swallow and the replay-map notification are all this one place.
   // WHAT THE CORE ANSWERS (cinatra#3532, fix leg 3): "accepted" for an answer
   // the run took (an already-resolved gate included — the gate really is gone),
@@ -1348,21 +1303,9 @@ function HitlApprovalCard({
     payload: unknown,
     payloadFieldName: string | undefined,
   ): Promise<"accepted" | "blocked"> => {
-    // Wrap setup-loop fallback submit with the attachment envelope.
-    // Setup-* gates short-circuit inside the helper because the
-    // paperclip is hidden there; for any non-setup path that
-    // resolves here we mirror the envelope rather than drop a
-    // pending chat-prompt attachment.
-    const wrappedPayload = withAttachmentEnvelope(payload);
+    const answer = withAnswer(payload);
     try {
-      const outcome = readApproveOutcome(
-        await approveReviewTask(
-          interruptContext.reviewTaskId,
-          wrappedPayload,
-          payloadFieldName,
-          interruptContext.schema as Record<string, unknown> | undefined,
-        ),
-      );
+      const outcome = readApproveOutcome(await submitAnswer(answer, payloadFieldName));
       if (!outcome.ok) {
         // The setup loop had already moved past this field.
         // The blocked panel replaces the form — it never
@@ -1371,8 +1314,8 @@ function HitlApprovalCard({
         return "blocked";
       }
       pendingAttachmentsRef.current = [];
-      if (wrappedPayload && typeof wrappedPayload === "object" && !Array.isArray(wrappedPayload)) {
-        onApprovalSubmitted?.(wrappedPayload as Record<string, unknown>, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
+      if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+        onApprovalSubmitted?.(answer as Record<string, unknown>, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
       }
       return "accepted";
     } catch (err) {
@@ -1649,14 +1592,7 @@ function HitlApprovalCard({
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
                         }
-                        // Wrap renderer-inline submit with the attachment
-                        // envelope. The helper is a no-op on setup-* gates
-                        // because the paperclip is hidden there, but guards
-                        // against any non-setup grouped-form path where a
-                        // chat-prompt attachment could otherwise be dropped.
-                        const wrappedApprovalPayload =
-                          withAttachmentEnvelope(approvalPayload) as Record<string, unknown>;
-                        const outcome = readApproveOutcome(await approveReviewTask(interruptContext.reviewTaskId, wrappedApprovalPayload, undefined, interruptContext.schema as Record<string, unknown> | undefined));
+                        const outcome = readApproveOutcome(await submitAnswer(approvalPayload));
                         if (!outcome.ok) {
                           // Same rollback as handleContinue: this path called
                           // `onApproved?.()` above, so the card is unmounted
@@ -1666,7 +1602,7 @@ function HitlApprovalCard({
                           return;
                         }
                         pendingAttachmentsRef.current = [];
-                        onApprovalSubmitted?.(wrappedApprovalPayload, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
+                        onApprovalSubmitted?.(approvalPayload, interruptContext.schema as Record<string, unknown> | undefined, interruptContext.xRenderer);
                       } catch (err) {
                         const m = err instanceof Error ? err.message : "unknown";
                         if (isAlreadyResolvedError(m)) return;

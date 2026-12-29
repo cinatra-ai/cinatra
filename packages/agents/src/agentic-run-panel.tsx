@@ -87,13 +87,7 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION, ReviewGateCard } from "./review-gate-car
 import { ReviewGateBlocked, ReviewGatePlaceholder, shortRunReference } from "./review-gate-states";
 import { toast } from "@/lib/cinatra-toast";
 import { approveReviewTask } from "./hitl-actions";
-// Shared gate-submit payload builders (cinatra#853) — the WayFlow
-// user_envelope attachment wrap, the setup/grouped/mid-run resume-payload
-// discrimination, and the #817 context-selector envelope synthesis all
-// live in the pure module so this panel and the orchestrator stepper
-// submit byte-identical payloads.
 import {
-  applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   carryGateAnswer,
   GATE_ANSWER_MISSING_TEXT,
@@ -745,13 +739,7 @@ export function AgenticRunPanel({
       setIsRetrying(false);
     }
   }, [runId]);
-  // Pending paperclip attachments captured at Suggest time
-  // (HitlConversationPanel passes them via the 2nd onSubmit arg), persisted
-  // across Suggest invocations, and consumed at gate Continue time (both the
-  // active-gate submit and the visible Continue button wrap `userResponse`
-  // text with the envelope). A ref (not state) because `submitActiveGate` has
-  // dep array `[]` and reads at submit time, not on render — the panel owns
-  // its own visible-state copy.
+  // Files accumulate across suggestions until the gate is answered.
   const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
   // State-backed so onApply merges trigger re-render, matching HitlApprovalCard.
   // Include values from the renderer when the user clicks Continue.
@@ -1319,6 +1307,7 @@ export function AgenticRunPanel({
       trackApproving: boolean;
       suppressGate: boolean;
       clearAttachmentsOnSuccess: boolean;
+      attachments?: readonly LlmAttachmentRef[];
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
     }) => {
@@ -1353,19 +1342,18 @@ export function AgenticRunPanel({
           }),
         );
       }
-      // The person's answer is put into the text the run resumes with
-      // (cinatra#5649), for every road into this submit; an answer put into
-      // words here takes the pending attachments with it.
       const asking = latestHitlContextRef.current;
       const sent = carryGateAnswer({
         reviewTaskId: args.reviewTaskId,
         schema: asking?.reviewTaskId === args.reviewTaskId ? asking.inputSchema : undefined,
         payload: args.payload,
-        attachments: pendingAttachmentsRef.current,
       });
+      const attachments = isSetupGateTaskId(args.reviewTaskId) ? [] : args.attachments ?? pendingAttachmentsRef.current;
       try {
         const outcome = readApproveOutcome(
-          await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
+          attachments.length
+            ? await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName, undefined, attachments)
+            : await approveReviewTask(args.reviewTaskId, sent, args.payloadFieldName),
         );
         if (!outcome.ok) {
           // cinatra#3219 — the gate moved on under this submit. It is a
@@ -1379,7 +1367,7 @@ export function AgenticRunPanel({
           setGateBlocked(outcome.blocked);
           return;
         }
-        if (args.clearAttachmentsOnSuccess || sent !== args.payload) pendingAttachmentsRef.current = [];
+        if (args.clearAttachmentsOnSuccess || attachments.length > 0) pendingAttachmentsRef.current = [];
       } catch (err) {
         const msg = err instanceof Error ? err.message : "unknown";
         if (!isAlreadyResolvedError(msg)) {
@@ -1521,7 +1509,7 @@ export function AgenticRunPanel({
       // as the Continue drawn for the gate does.
       const gateKey = hitlGateIdentityKey(ctx);
       if (gateValidity.isHeld(gateKey)) return;
-      const { payload, payloadFieldName } = buildChatGateSubmitPayload({
+      const { payload, payloadFieldName, attachments } = buildChatGateSubmitPayload({
         reviewTaskId: ctx.reviewTaskId,
         fieldName: ctx.fieldName,
         value,
@@ -1554,6 +1542,7 @@ export function AgenticRunPanel({
         xRenderer: ctx.xRenderer,
         payload: heldByTheRule ? withDeclaredRendererValues(ctx.inputSchema, answer, payload) : payload,
         payloadFieldName,
+        attachments,
         trackApproving: true,
         suppressGate: true,
         clearAttachmentsOnSuccess: true,
@@ -1587,6 +1576,7 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
+        attachments: send.attachments,
         trackApproving: true,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
@@ -2189,7 +2179,7 @@ export function AgenticRunPanel({
     prompt: string,
     // HitlConversationPanel passes paperclip-uploaded refs as the 2nd arg.
     // Persist them in the panel-level ref so the gate Continue
-    // (`submitActiveGate`) can wrap its `userResponse` with the WayFlow envelope.
+    // (`submitActiveGate`) can send them alongside the answer.
     attachments?: LlmAttachmentRef[],
   ) => {
     if (attachments && attachments.length > 0) {
@@ -2239,7 +2229,7 @@ export function AgenticRunPanel({
 
   // cinatra#2444 — the shared decision row, parameterized so the bare
   // tool-call-gate fallback branch can render the SAME approve machinery
-  // (identical envelope: {approved, approvedAt}, attachment wrap,
+  // (identical envelope: {approved, approvedAt}, pending files,
   // context-selector synthesis, performGateSubmit plumbing) with an
   // additional inline Reject and gate-appropriate labels. Every existing
   // call site keeps the zero-arg `approvalActionsRow` below — byte-identical
@@ -2275,7 +2265,7 @@ export function AgenticRunPanel({
             // the marker only fills when absent.
             setIsRejecting(true);
             try {
-              let nextBuffered: Record<string, unknown> = {
+              const nextBuffered: Record<string, unknown> = {
                 ...bufferedHitlValue,
                 approved: false,
                 approvedAt: new Date().toISOString(),
@@ -2285,12 +2275,6 @@ export function AgenticRunPanel({
                 (nextBuffered.userResponse as string).trim().length === 0
               ) {
                 nextBuffered.userResponse = "[Rejected by operator]";
-              }
-              if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
-                nextBuffered = applyAttachmentEnvelopeUserResponseOnly(
-                  nextBuffered,
-                  pendingAttachmentsRef.current,
-                );
               }
               await performGateSubmit({
                 reviewTaskId: effectiveHitlContext.reviewTaskId,
@@ -2341,38 +2325,17 @@ export function AgenticRunPanel({
             }
             answered = withGateBoxAnswer(bufferedHitlValue, box);
           }
-          // The visible Continue may need to wrap the WayFlow `userResponse`
-          // with the envelope when paperclip attachments are pending, but must
-          // preserve any renderer-authored `userResponse` already on
-          // `bufferedHitlValue` (the renderer writes it via
-          // `onChange({userResponse: ...})` — see auditor / campaign /
-          // email-drafts renderers). Three cases:
-          //   1. setup gate => no userResponse at all;
-          //   2. non-setup, no attachments => keep whatever the renderer wrote
-          //      (or omit if it wrote none; review-task-actions falls back to
-          //      "[Approved by operator]");
-          //   3. non-setup, attachments present => wrap the renderer's text (or
-          //      the server's default text) with the envelope
-          //      (applyAttachmentEnvelopeUserResponseOnly).
           // Compute payload synchronously from current state to avoid a setState read race.
           let nextBuffered: Record<string, unknown> = {
             ...answered,
             approved: true,
             approvedAt: new Date().toISOString(),
           };
-          // cinatra#5649: the fields' answer goes in before the attachments are
-          // wrapped around the text, or they would be wrapped around the marker.
           nextBuffered = carryGateAnswer({
             reviewTaskId: effectiveHitlContext.reviewTaskId,
             schema: effectiveHitlContext.inputSchema,
             payload: nextBuffered,
           }) as Record<string, unknown>;
-          if (!isSetupGateTaskId(effectiveHitlContext.reviewTaskId)) {
-            nextBuffered = applyAttachmentEnvelopeUserResponseOnly(
-              nextBuffered,
-              pendingAttachmentsRef.current,
-            );
-          }
           // #817: context-selector gate — synthesize the selection envelope
           // when the renderer emitted none (zero-candidate slot). A real
           // toggle already set bufferedHitlValue.userResponse — the helper

@@ -1,3 +1,4 @@
+import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import "server-only";
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
@@ -265,6 +266,7 @@ export async function approveReviewTask(
   values?: unknown,
   fieldName?: string,
   schemaSnapshot?: Record<string, unknown> | null,
+  attachments?: readonly LlmAttachmentRef[],
 ): Promise<void> {
   "use server";
   // Core logic lives in approveReviewTaskInternal so the external
@@ -314,6 +316,7 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
+    attachments,
   );
 }
 

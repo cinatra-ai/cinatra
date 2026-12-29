@@ -1248,11 +1248,9 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     // The road is live: the press on the task the file was attached on carries it.
     fireEvent.click(outerContinue()!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(1));
-    const [, firstPayload] = hitlActions.approveReviewTask.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(JSON.stringify(firstPayload)).toContain("art-3562-attached");
+    const first = hitlActions.approveReviewTask.mock.calls[0] as unknown[];
+    expect(JSON.stringify(first[1])).not.toContain(ATTACHMENT.artifactId);
+    expect(first[4]).toEqual([ATTACHMENT]);
     await waitFor(() => expect(document.querySelector(BLOCKED)).not.toBeNull());
 
     view.advanceTo({
@@ -1263,12 +1261,9 @@ describe("OrchestratorStepperPanel — a renderer that reports its value unsenda
     await waitFor(() => expect(outerContinue()).not.toBeNull());
     fireEvent.click(outerContinue()!);
     await waitFor(() => expect(hitlActions.approveReviewTask).toHaveBeenCalledTimes(2));
-    const [taskId, payload] = hitlActions.approveReviewTask.mock.calls[1] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(taskId).toBe("review-run-3562-attach-b");
-    expect(JSON.stringify(payload)).not.toContain("art-3562-attached");
+    const second = hitlActions.approveReviewTask.mock.calls[1] as unknown[];
+    expect(second[0]).toBe("review-run-3562-attach-b");
+    expect(JSON.stringify(second)).not.toContain(ATTACHMENT.artifactId);
   });
 });
 

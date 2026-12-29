@@ -71,6 +71,22 @@ describe("selectGateSurface", () => {
 });
 
 describe("gateSurfaceAnswer", () => {
+  it("sends files beside a selection and omits them on retry", () => {
+    const file = {
+      artifactId: "file", representationRevisionId: "rev", digest: "sha256:x", mime: "text/plain", originKind: "upload",
+    } as const;
+    const args = { surface: "choice", gate: gate("step-c"), pendingAttachments: [file] } as const;
+    const selection = shared.gateSurfaceAnswer({
+      ...args, action: { name: "submit", context: { selected: ["row-a"], rows: ROWS } },
+    });
+    expect(selection).toMatchObject({
+      attachments: [file],
+      payload: { userResponse: JSON.stringify({ selected: [ROWS[0]] }) },
+    });
+    const retry = shared.gateSurfaceAnswer({ ...args, action: { name: "retry", context: { retry: "again" } } });
+    expect(retry).toMatchObject({ attachments: [], clearAttachmentsOnSuccess: false, payload: { userResponse: "again" } });
+  });
+
   it("answers a choice with the picked rows as the run card's step approval", () => {
     const action = { name: "submit", context: { selected: ["row-a"], rows: ROWS } };
     const sent = shared.gateSurfaceAnswer({ surface: "choice", gate: gate("step-c"), action, pendingAttachments: [] });

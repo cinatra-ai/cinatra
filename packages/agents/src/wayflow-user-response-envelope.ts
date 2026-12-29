@@ -31,7 +31,7 @@ export type WrappedUserResponse =
   // No attachments → byte-identical legacy `payloadText`.
   | { wrapped: false; userResponse: string }
   // With attachments → JSON-stringified `{text, attachments}` envelope.
-  | { wrapped: true; userResponse: string };
+  | { wrapped: true; userResponse: string; envelope: { text: string; attachments: LlmAttachmentRef[] } };
 
 /**
  * Wrap (or pass through) a HITL renderer's `userResponse` text with the
@@ -59,7 +59,7 @@ export function wrapUserResponseWithAttachments(
   payloadText: string,
   attachments?: ReadonlyArray<LlmAttachmentRef> | null,
 ): WrappedUserResponse {
-  if (!attachments || attachments.length === 0) {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
     // Back-compat invariant: NO attachments ⇒ the exact `payloadText` is
     // returned VERBATIM. Tests pin this.
     return { wrapped: false, userResponse: payloadText };
@@ -80,7 +80,9 @@ export function wrapUserResponseWithAttachments(
   const valid: LlmAttachmentRef[] = [];
   for (const r of attachments) {
     const sanitized = sanitizeAttachmentRefForEmit(r);
-    if (sanitized) {
+    if (sanitized && !valid.some((ref) =>
+      ref.artifactId === sanitized.artifactId && ref.representationRevisionId === sanitized.representationRevisionId
+    )) {
       valid.push(sanitized);
       if (valid.length >= MAX_ATTACHMENTS) break;
     }
@@ -88,10 +90,8 @@ export function wrapUserResponseWithAttachments(
   if (valid.length === 0) {
     return { wrapped: false, userResponse: payloadText };
   }
-  return {
-    wrapped: true,
-    userResponse: JSON.stringify({ text: payloadText, attachments: valid }),
-  };
+  const envelope = { text: payloadText, attachments: valid };
+  return { wrapped: true, userResponse: JSON.stringify(envelope), envelope };
 }
 
 const ORIGIN_KINDS = new Set<LlmAttachmentRef["originKind"]>([

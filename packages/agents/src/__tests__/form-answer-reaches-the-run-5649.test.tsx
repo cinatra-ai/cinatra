@@ -116,9 +116,9 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 // The session read of the action is stood in for; the approve core is the real one.
 vi.mock("../actions", () => ({
-  approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?]) => {
+  approveReviewTask: async (...args: Parameters<typeof approveReviewTask>) => {
     const { approveReviewTaskInternal } = await import("../review-task-actions");
-    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
+    await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3], undefined, undefined, args[4]);
   },
   rejectReviewTask: vi.fn(async () => undefined),
 }));
@@ -585,7 +585,7 @@ describe("the server never turns a missing answer into an approval", () => {
     representationRevisionId: "r",
     digest: "sha256:x",
     mime: "text/plain",
-    originKind: "upload",
+    originKind: "upload" as const,
   };
   const refused = async (values: unknown) => {
     expect(await approveReviewTask(TASK, values)).toEqual({ ok: false, answerMissing: true });
@@ -717,16 +717,28 @@ describe("the server never turns a missing answer into an approval", () => {
     expect(sentText()).toBe(MARKER);
   });
 
-  // The call names no renderer: the code before cinatra#5291 read one for the list step.
-  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
-  it("files join the answer, and never the approval marker in its place", () => {
-    const sent = carryGateAnswer({
-      reviewTaskId: TASK,
-      schema: ONE_FIELD,
-      payload: { topic: "Winter travel" },
-      attachments: [FILE as never],
-    }) as { userResponse: string };
-    expect(JSON.parse(sent.userResponse)).toEqual({ text: "Winter travel", attachments: [FILE] });
+  it("sends a named answer with one copy of each file revision", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ONE_FIELD);
+    const values = carryGateAnswer({ reviewTaskId: TASK, schema: ONE_FIELD, payload: { topic: "Winter travel" } });
+    const next = { ...FILE, representationRevisionId: "next" };
+    await approveReviewTask(TASK, values, undefined, undefined, [FILE, FILE, next]);
+    expect(JSON.parse(sentText()!)).toEqual({ text: "Winter travel", attachments: [FILE, next] });
+  });
+
+  it.each([
+    [{ approvalNote: "  note  " }, "note"],
+    [null, MARKER],
+    [{ userResponse: " " }, MARKER],
+  ] as const)("sends files with the resume text for %j", async (values, text) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, {});
+    await approveReviewTask(TASK, values, undefined, undefined, [FILE]);
+    expect(JSON.parse(sentText()!)).toEqual({ text, attachments: [FILE] });
+  });
+
+  it("sends files with an empty optional form", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...ONE_FIELD, required: [] });
+    await approveReviewTask(TASK, PRESS, undefined, undefined, [FILE]);
+    expect(JSON.parse(sentText()!)).toEqual({ text: "{}", attachments: [FILE] });
   });
 
   it("the refusal is a plain sentence", async () => {

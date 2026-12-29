@@ -13,7 +13,6 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
 import * as gateSubmit from "../hitl-gate-submit";
 import {
-  applyAttachmentEnvelopeUserResponseOnly,
   buildChatGateSubmitPayload,
   createGateValidityStore,
   hitlRendererFieldName,
@@ -407,25 +406,20 @@ describe("buildChatGateSubmitPayload", () => {
     expect(payload.userResponse).toBe(JSON.stringify({ approved: true }));
   });
 
-  it("mid-run with attachments: wraps the legacy text in the user_envelope", () => {
-    const { payload } = buildChatGateSubmitPayload({
+  it("keeps files separate from the serialized answer", () => {
+    const { payload, attachments } = buildChatGateSubmitPayload({
       reviewTaskId: "rt-9",
       value: { note: "hi" },
       buffered: {},
       pendingAttachments: [ATTACHMENT],
       now: NOW,
     });
-    const envelope = JSON.parse(payload.userResponse as string) as {
-      text: string;
-      attachments: unknown[];
-    };
-    // Legacy text is preserved BYTE-IDENTICAL inside the envelope.
-    expect(envelope.text).toBe(JSON.stringify({ note: "hi" }));
-    expect(envelope.attachments).toHaveLength(1);
+    expect(payload.userResponse).toBe(JSON.stringify({ note: "hi" }));
+    expect(attachments).toEqual([ATTACHMENT]);
   });
 
-  it("setup gates never wrap attachments (the setup-loop server ignores userResponse)", () => {
-    const { payload } = buildChatGateSubmitPayload({
+  it("omits files on setup gates", () => {
+    const { payload, attachments } = buildChatGateSubmitPayload({
       reviewTaskId: "setup-run-1",
       fieldName: "postTitle",
       value: "Hello",
@@ -434,31 +428,7 @@ describe("buildChatGateSubmitPayload", () => {
       now: NOW,
     });
     expect(payload.userResponse).toBeUndefined();
-  });
-});
-
-describe("applyAttachmentEnvelopeUserResponseOnly", () => {
-  it("no attachments → identical payload reference", () => {
-    const payload = { approved: true };
-    expect(applyAttachmentEnvelopeUserResponseOnly(payload, [])).toBe(payload);
-  });
-
-  it("wraps a renderer-authored userResponse", () => {
-    const out = applyAttachmentEnvelopeUserResponseOnly(
-      { userResponse: '{"campaignId":"c1"}' },
-      [ATTACHMENT],
-    );
-    const envelope = JSON.parse(out.userResponse as string) as { text: string };
-    expect(envelope.text).toBe('{"campaignId":"c1"}');
-  });
-
-  it("falls back to the server default text when none was buffered — and does NOT consult approvalNote (pre-existing divergence from the orchestrator's pickLegacyResumeText)", () => {
-    const out = applyAttachmentEnvelopeUserResponseOnly(
-      { approvalNote: "should not be used" },
-      [ATTACHMENT],
-    );
-    const envelope = JSON.parse(out.userResponse as string) as { text: string };
-    expect(envelope.text).toBe("[Approved by operator]");
+    expect(attachments).toEqual([]);
   });
 });
 
