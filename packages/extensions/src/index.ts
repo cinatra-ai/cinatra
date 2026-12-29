@@ -790,16 +790,17 @@ export async function findUpdateTarget(ref: PackageRef, actor: Actor, selector?:
  * version there: at the place of the row that resolves, else at the person's own (null).
  */
 async function readDependencyAnchor(packageName: string, actor: Actor): Promise<InstallRowOwnership | null> {
-  try {
-    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { resolveLifecycleScope, lifecycleRowAnchor } = await import("./lifecycle-target-resolver");
-    const resolution = resolveLifecycleScope(await readInstalledExtensionsByPackageName(packageName), actor);
-    return resolution.ok ? lifecycleRowAnchor(resolution.row) : null;
-  } catch {
-    // The row step reads again and fails loud.
-    return null;
-  }
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const { resolveLifecycleScope, lifecycleRowAnchor } = await import("./lifecycle-target-resolver");
+  const resolution = resolveLifecycleScope(await readInstalledExtensionsByPackageName(packageName), actor);
+  return resolution.ok ? lifecycleRowAnchor(resolution.row) : null;
 }
+
+/** Why an update can find no row to rewrite. Any other error says nothing about the rows. */
+const NO_UPDATE_TARGET = new Set([
+  "NO_ADDRESSABLE_ROW", "AMBIGUOUS_LIFECYCLE_TARGET", "ARCHIVED_UPDATE_TARGET",
+  "SUPERSEDED_UPDATE_TARGET", "BUNDLED_UPDATE_TARGET", "SUPPLIED_UPDATE_TARGET",
+]);
 
 /** Every check of an install or update that needs no change to be made first. */
 async function preflightHostInstall(
@@ -818,8 +819,8 @@ async function preflightHostInstall(
   if (!pin.ok) throw new Error(pin.reason);
 
   const target = op === "update"
-    ? await findUpdateTarget(ref, actor, options?.rowSelector).catch((err: unknown) => {
-        if (options?.dependencyOfBatch) return null;
+    ? await findUpdateTarget(ref, actor, options?.rowSelector).catch((err: { code?: string }) => {
+        if (options?.dependencyOfBatch && NO_UPDATE_TARGET.has(err.code ?? "")) return null;
         throw err;
       })
     : null;

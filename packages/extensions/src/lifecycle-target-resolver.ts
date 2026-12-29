@@ -1175,6 +1175,8 @@ export async function resolveUpdateTarget(
   const rows = await readInstalledExtensionsByPackageName(packageName);
   // A version installed beside the default one is never what an update rewrites.
   const row = pickLifecycleTargetRow(rows.filter((r) => r.isDefault !== false), actor, selector, packageName);
+  // A person without an organization addresses the rows of the workspace as their own scope.
+  if (row.organizationId == null) assertActorWriteStandingOverRow(actor, row);
   if (row.status === "archived") {
     throw Object.assign(new Error(`"${packageName}" is archived. Activate it first, then update it.`), {
       code: "ARCHIVED_UPDATE_TARGET",

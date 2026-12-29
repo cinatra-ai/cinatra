@@ -334,6 +334,13 @@ async function installAndRegisterSkills(
         ...(nativeOwnership.ownerLevel ? { ownerLevel: nativeOwnership.ownerLevel } : {}),
         ...(nativeOwnership.ownerId ? { ownerId: nativeOwnership.ownerId } : {}),
       };
+  // An agent of the whole workspace names the organization that installed it only as its
+  // owner. The agents it needs belong there; without one, to the person's organization.
+  const dependencyOrgId = update && registeredBefore
+    ? registeredBefore.orgId ??
+      (registeredBefore.ownerLevel === "organization" ? registeredBefore.ownerId : null) ??
+      actor.orgId ?? undefined
+    : undefined;
   let skillsTouched = false;
   const overInstalled = registeredBefore
     ? {
@@ -384,6 +391,7 @@ async function installAndRegisterSkills(
           // finalized store payload; transitive deps keep the registry extract.
           anchorOrgId,
           ...owner,
+          ...(dependencyOrgId ? { dependencyOrgId } : {}),
           installedRowId: update?.installedRowId ?? writtenRowId,
           requireStorePayloadForRoot: true,
           ...overInstalled,

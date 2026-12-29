@@ -1145,20 +1145,15 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     },
     updateFindsRow: async (packageName, actor) => {
       // Mirrors `readDependencyAnchor` in the dispatcher: a resolved row
-      // is updated in place; no row (or a failed read, where the dispatcher
-      // falls back to the actor's scope) means a fresh install.
-      try {
-        const { readInstalledExtensionsByPackageName } = await import(
-          "@cinatra-ai/extensions/canonical-store"
-        );
-        const { resolveLifecycleScope } = await import(
-          "@cinatra-ai/extensions/lifecycle-target-resolver"
-        );
-        const rows = await readInstalledExtensionsByPackageName(packageName);
-        return resolveLifecycleScope(rows, actor).ok;
-      } catch {
-        return false;
-      }
+      // is updated in place; no row means a fresh install.
+      const { readInstalledExtensionsByPackageName } = await import(
+        "@cinatra-ai/extensions/canonical-store"
+      );
+      const { resolveLifecycleScope } = await import(
+        "@cinatra-ai/extensions/lifecycle-target-resolver"
+      );
+      const rows = await readInstalledExtensionsByPackageName(packageName);
+      return resolveLifecycleScope(rows, actor).ok;
     },
     readLiveRowVersion: async (packageName, orgId) => {
       const { readInstalledExtensionsByPackageName } = await import(

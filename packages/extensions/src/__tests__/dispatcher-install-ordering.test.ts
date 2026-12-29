@@ -672,6 +672,44 @@ describe("dispatcher host-install ordering + rollback", () => {
     expect(fireExtensionActivate).not.toHaveBeenCalled();
   });
 
+  it("a failed read of the installed rows ends the update of a batch's dependency", async () => {
+    const handler = makeHandler("artifact");
+    extensionRegistry.register(handler);
+    rows = [{
+      id: "iext_shared", packageName: "@v/shared", kind: "artifact", status: "active", organizationId: "org-1",
+      source: { type: "verdaccio", integrity: "sha512-s" },
+    }];
+    readInstalledExtensionsByPackageName.mockRejectedValueOnce(new Error("canonical store unreachable"));
+    const error = await extensionRegistry
+      .update("artifact", { ...makeRef("@v/shared"), version: "2.0.0" }, orgActor, { dependencyOfBatch: true })
+      .catch((err) => err);
+    expect(error).toMatchObject({ message: "canonical store unreachable" });
+    expect(fireExtensionActivate).not.toHaveBeenCalled();
+    expect(handler.update).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "refuses to update the workspace's row for a person without an organization and without platform standing (in a batch: %s)",
+    async (dependencyOfBatch) => {
+      const handler = makeHandler("artifact");
+      extensionRegistry.register(handler);
+      rows = [{
+        id: "iext_workspace", packageName: "@v/shared", kind: "artifact", status: "active",
+        organizationId: null, ownerLevel: "workspace", ownerId: "__platform__",
+        source: { type: "verdaccio", integrity: "sha512-s" },
+      }];
+      const ref = { ...makeRef("@v/shared"), version: "2.0.0" };
+      const person: Actor = { ...orgActor, orgId: null };
+      const error = await extensionRegistry.update("artifact", ref, person, { dependencyOfBatch }).catch((err) => err);
+      expect(error).toMatchObject({ code: "NO_LIFECYCLE_WRITE_STANDING" });
+      expect(fireExtensionActivate).not.toHaveBeenCalled();
+      expect(handler.update).not.toHaveBeenCalled();
+      fireExtensionActivate.mockResolvedValue({ finalized: true, activated: true });
+      await extensionRegistry.update("artifact", ref, { ...person, platformRole: "platform_admin" }, { dependencyOfBatch });
+      expect(handler.update).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("allows a rowless GitHub skill update but refuses a rowless registry update", async () => {
     const handler = makeHandler("skill");
     extensionRegistry.register(handler);

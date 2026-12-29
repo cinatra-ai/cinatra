@@ -694,6 +694,36 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
     },
   );
 
+  it("a workspace agent updated from another organization gets the agents it needs where it was installed", async () => {
+    const pkg = nameOf("agent");
+    const added = nameOf("agent");
+    const foreign = nameOf("agent");
+    const needs = (packageName: string) => ({
+      packageName, kind: "agent" as const, edgeType: "runtime" as const, requirement: "required" as const,
+      versionConstraint: { kind: "semver-range" as const, range: "^1.0.0" },
+    });
+    await publish("agent", pkg, "1.0.0");
+    await install("agent", pkg, ORG_A, WORKSPACE);
+    const [before] = await templateOf(pkg);
+    expect(before).toMatchObject({ org_id: null, owner_id: ORG_A });
+
+    await publish("agent", added, "1.0.0");
+    await publish("agent", pkg, "2.0.0", { dependencies: [needs(added)] });
+    await update("agent", pkg, "2.0.0", ORG_B);
+    expect(await templateOf(added)).toMatchObject([{ org_id: ORG_A, owner_level: "organization", owner_id: ORG_A }]);
+    expect(await templateOf(pkg)).toEqual([{ ...before, package_version: "2.0.0" }]);
+
+    await publish("agent", foreign, "1.0.0");
+    await install("agent", foreign, ORG_B);
+    const foreignBefore = await templateOf(foreign);
+    await publish("agent", pkg, "3.0.0", { dependencies: [needs(added), needs(foreign)] });
+    const error = await update("agent", pkg, "3.0.0", ORG_B).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ message: expect.stringContaining("already claimed by another organization") });
+    expect(await templateOf(foreign)).toEqual(foreignBefore);
+    expect(await templateOf(pkg)).toEqual([{ ...before, package_version: "2.0.0" }]);
+    expect(await rowsOf(pkg)).toMatchObject([{ source: { version: "2.0.0" } }]);
+  });
+
   it.each(KINDS)("%s: an organization's installation keeps its owner, the other organization's stays as it is", async (kind) => {
     const pkg = nameOf(kind);
     await publish(kind, pkg, "1.0.0");

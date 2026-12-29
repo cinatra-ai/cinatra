@@ -453,6 +453,8 @@ export type InstallAgentPackageWithDependenciesInput = {
   anchorOrgId?: string | null;
   /** The existing template claims its name in this organization. */
   claimantOrgId?: string;
+  /** Where an update plans the agents the root needs, when the root itself has no organization. */
+  dependencyOrgId?: string;
   /** cinatra#793: require the ROOT node's finalized store payload (the
    *  dispatcher path); transitive dependency nodes always keep the registry
    *  extract (they never routed through the dispatcher pipeline). */
@@ -544,7 +546,8 @@ async function _installAgentPackageWithDependenciesImpl(
   // PLATFORM scope and never see its own org rows). Deliberately decoupled
   // from the TEMPLATE-ROW stamping below, which keeps forwarding the caller's
   // literal `orgId`/owner tier so org/owner columns behave exactly as before.
-  const scopeOrgId = input.orgId ?? input.anchorOrgId ?? input.claimantOrgId ?? null;
+  const rootOrgId = input.orgId ?? input.anchorOrgId ?? input.claimantOrgId ?? null;
+  const scopeOrgId = rootOrgId ?? input.dependencyOrgId ?? null;
   const rowOwnership = agentRowOwnershipFromInstallInput({
     ...(scopeOrgId !== null ? { orgId: scopeOrgId } : {}),
     ...(input.ownerLevel !== undefined ? { ownerLevel: input.ownerLevel } : {}),
@@ -685,7 +688,7 @@ async function _installAgentPackageWithDependenciesImpl(
         // without it a transitive node (which never receives `anchorOrgId`)
         // would claim as the instance operator and launder a takeover through
         // a dependency edge.
-        claimantOrgId: scopeOrgId,
+        claimantOrgId: isRootNode ? rootOrgId : scopeOrgId,
         creatorId: input.creatorId,
         status: input.status,
         // cinatra#793: only the ROOT node is dispatcher-routed (its store
@@ -701,8 +704,12 @@ async function _installAgentPackageWithDependenciesImpl(
         // (member.rowOwnership === the derived root tuple — the planner forces
         // it), so the input owner tier is forwarded verbatim to every
         // transitive install, exactly as before the reroute.
-        ownerLevel: input.ownerLevel,
-        ownerId: input.ownerId,
+        // An update names no owner, because the root keeps its own. An agent it adds
+        // belongs to the organization it was planned for; one that is there keeps its owner.
+        ...(!isRootNode && input.dependencyOrgId && scopeOrgId &&
+            !(await readAgentTemplateByPackageName(member.packageName))
+          ? { ownerLevel: "organization" as const, ownerId: scopeOrgId }
+          : { ownerLevel: input.ownerLevel, ownerId: input.ownerId }),
       },
       resolvedConfig,
     );
