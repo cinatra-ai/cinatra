@@ -177,7 +177,9 @@ export function resultsOrThrow(payload: {
   error?: PostgresWorkerErrorPayload;
 }): QueryResult[] {
   if (payload.error) {
-    const error = new Error(describeWorkerError(payload.error));
+    const error: Error & { code?: string } = new Error(describeWorkerError(payload.error));
+    // The SQLSTATE goes with it, so that a caller need not read the message.
+    if (payload.error.code) error.code = payload.error.code;
     if (payload.error.stack) {
       error.stack = payload.error.stack;
     }

@@ -479,9 +479,17 @@ const GUARD_MARK = "cinatra-thread-guard";
 /** One over a set that has rows; over an empty one the cast of the mark fails. */
 const ONE_OR_ABORT = `CAST(CASE WHEN count(*) > 0 THEN '1' ELSE '${GUARD_MARK}:' || count(*) END AS integer)`;
 
-/** Did a chat guard stop this transaction? Only the guard's own failed cast counts. */
+/** The mark as the database quotes it, in whatever quote marks its language uses. */
+const QUOTED_MARK = new RegExp(`["\\p{Pi}\\p{Pf}\\p{Ps}]\\s?${GUARD_MARK}:0\\s?["\\p{Pi}\\p{Pf}\\p{Pe}]`, "u");
+
+/**
+ * Did a chat guard stop this transaction? Only the guard's own failed cast counts.
+ * It is known by its SQLSTATE and its mark, not by the words of the message, which
+ * follow the server's language.
+ */
 export function isThreadGuardAbort(error: unknown): boolean {
-  return error instanceof Error && error.message === `invalid input syntax for type integer: "${GUARD_MARK}:0"`;
+  if (!(error instanceof Error) || (error as { code?: unknown }).code !== "22P02") return false;
+  return error.message.includes("integer") && QUOTED_MARK.test(error.message);
 }
 
 /** Who a chat belongs to: its person, its team, and the organization it is stored under. */

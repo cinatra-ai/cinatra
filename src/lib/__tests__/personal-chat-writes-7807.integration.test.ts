@@ -343,19 +343,34 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     const replacing = new Client({ connectionString: DB_URL });
     await Promise.all([holding.connect(), replacing.connect()]);
     try {
-      // Both run in the database by themselves. The rename starts while the first membership is held; then the
-      // chat becomes one of the other team, and the membership there is being withdrawn when it is written.
-      const held = holding.query(`BEGIN; UPDATE public."member" SET role = role WHERE id = '${member}'; SELECT pg_sleep(3); COMMIT`);
+      // Both run in the database by themselves, each waiting for what it sees there and not for a time.
+      const [holder, replacer] = await Promise.all(
+        [holding, replacing].map(async (client) => Number((await client.query(`SELECT pg_backend_pid() AS pid`)).rows[0].pid)),
+      );
+      const until = (seen: string) => `WHILE NOT EXISTS (${seen}) LOOP
+          IF clock_timestamp() > statement_timestamp() + interval '15 seconds' THEN RAISE EXCEPTION 'waited too long'; END IF;
+          PERFORM pg_sleep(0.05); PERFORM pg_stat_clear_snapshot();
+        END LOOP;`;
+      // The first membership is held until the other transaction has switched the team and is withdrawing the second.
+      const held = holding.query(
+        `BEGIN; UPDATE public."member" SET role = role WHERE id = '${member}';
+         DO $$ BEGIN ${until(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = ${replacer}`)} END $$; COMMIT`,
+      );
+      // Once the rename waits for that membership: the chat becomes one of the other team, and the membership
+      // there is withdrawn, not yet committed while the rename goes on.
       const replaced = replacing.query(
-        `BEGIN; SELECT pg_sleep(1.5); UPDATE "${schema}".assistant_threads SET team_id = '${elsewhere}' WHERE id = '${id}'; COMMIT;
-         BEGIN; DELETE FROM public."member" WHERE id = '${second}'; SELECT pg_sleep(4); COMMIT`,
+        `DO $$ BEGIN
+           ${until(`SELECT 1 FROM pg_stat_activity WHERE ${holder} = ANY(pg_blocking_pids(pid))`)}
+           UPDATE "${schema}".assistant_threads SET team_id = '${elsewhere}' WHERE id = '${id}';
+           COMMIT;
+           DELETE FROM public."member" WHERE id = '${second}';
+           PERFORM pg_advisory_xact_lock(7807);
+           PERFORM pg_sleep(3);
+         END $$`,
       );
       await vi.waitFor(async () => {
-        const asleep = await db.query(
-          `SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE '%' || $1 || '%'`,
-          [id],
-        );
-        expect(asleep.rowCount).toBe(1);
+        const waiting = await db.query(`SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'PgSleep'`, [holder]);
+        expect(waiting.rowCount).toBe(1);
       });
       expect(await change("rename", id, "member")).toBe(false);
       await Promise.all([held, replaced]);
