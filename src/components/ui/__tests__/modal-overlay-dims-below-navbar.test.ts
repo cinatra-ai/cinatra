@@ -24,13 +24,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement as h, type ReactElement } from "react";
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { Sidebar, SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { Sidebar, SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import {
   AlertDialog as SdkAlertDialog,
   AlertDialogContent as SdkAlertDialogContent,
@@ -180,6 +180,26 @@ describe("the edge the grounds start at is the edge of the drawn sidebar", () =>
   it("the shell draws that sidebar, with nothing between it and the page content", () => {
     expect(read("src/components/app-shell.tsx")).toMatch(/<AppSidebar\b[^<]*\/>\s*<SidebarInset\b/);
     expect(read("src/components/app-sidebar.tsx")).toMatch(/return \(\s*<Sidebar collapsible="icon">/);
+  });
+});
+
+describe("the ground of the phone's sidebar panel", () => {
+  // The host finds this ground by the panel that follows it, and keeps it at
+  // the height of the header: `[data-slot="sheet-overlay"]:has(+ [data-mobile="true"])`.
+  // red-first-pin: stands right before the panel that the host's rule looks for
+  it("stands right before the panel that the host's rule looks for", () => {
+    vi.stubGlobal("innerWidth", 500);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    render(h(SidebarProvider, { children: [h(Sidebar, { key: "sidebar" }), h(SidebarTrigger, { key: "trigger" })] }));
+    fireEvent.click(document.querySelector('[data-slot="sidebar-trigger"]')!);
+    const grounds = document.querySelectorAll('[data-slot="sheet-overlay"]');
+    expect(grounds).toHaveLength(1);
+    expect(grounds[0].nextElementSibling?.getAttribute("data-mobile")).toBe("true");
   });
 });
 

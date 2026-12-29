@@ -100,6 +100,25 @@ const PLACED = "a.cinatra-forgot-password-link";
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
+/** The stylesheets of the application: the host stylesheet and each design sheet that it imports. */
+const SHEETS = [
+  HOST,
+  ...[...read(HOST).matchAll(/@import "\.\.\/\.\.\/(packages\/design\/src\/[a-z-]+\.css)"/g)].map((sheet) => sheet[1]),
+];
+
+/** Each rule of a stylesheet, in a layer or not: its selector and its declarations, as one line each. */
+function rulesOf(file: string): { file: string; selector: string; body: string }[] {
+  return [...read(file).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((rule) => ({
+    file,
+    selector: rule[1].replace(/\s+/g, " ").trim(),
+    body: rule[2].replace(/\s+/g, " ").trim(),
+  }));
+}
+
+/** A declaration that moves an element or changes its size. */
+const PLACES =
+  /(?:^|;)\s*(?:top|right|bottom|left|inset[a-z-]*|position|display|(?:min-|max-)?(?:width|height|inline-size|block-size)|margin[a-z-]*|translate|transform|scale|rotate)\s*:/;
+
 /** Each rule outside a cascade layer and outside an at-rule: its selector list. */
 function unlayeredSelectors(css: string): string[] {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -277,21 +296,46 @@ describe("a host rule outside a layer on a component slot", () => {
       `@media (width >= 48rem) { ${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width); } ` +
         `${SIDEBAR_EDGE("collapsed")} { --app-sidebar-edge: var(--app-sidebar-width-icon); } }`,
     );
-    // Those two are the only ones: an edge set elsewhere would also hold on a phone and on a page without a sidebar.
-    const edges = (sheet: string) => sheet.replace(/\/\*[\s\S]*?\*\//g, "").match(/--app-sidebar-edge\s*:/g) ?? [];
-    expect(edges(css), `${HOST} sets the edge outside that block`).toHaveLength(2);
-    expect(edges(read("packages/design/src/retro.css")), "the retro stylesheet sets the edge").toHaveLength(0);
     const provider = read("src/components/app-shell.tsx").match(/<SidebarProvider\b[\s\S]*?<AppSidebar\b/)?.[0];
     expect(provider).toContain('"--sidebar-width": "var(--app-sidebar-width)"');
     expect(provider).toContain('"--sidebar-width-icon": "var(--app-sidebar-width-icon)"');
   });
 
+  // An edge set elsewhere would also hold on a phone and on a page without a
+  // sidebar. A width set elsewhere would draw the sidebar apart from the ground.
+  // red-first-expect: to deeply equal
+  it("no other rule of a stylesheet sets the edge or a width of the sidebar, or places the sidebar", () => {
+    expect(SHEETS).toEqual(expect.arrayContaining(["packages/design/src/tokens.css", "packages/design/src/retro.css"]));
+    const rules = SHEETS.flatMap(rulesOf);
+    const values = rules.flatMap(({ selector, body }) =>
+      [...body.matchAll(/--(?:app-)?sidebar-(?:edge|width|width-icon)\s*:[^;]*/g)].map((value) => `${selector} { ${value[0]} }`),
+    );
+    expect(values.sort()).toEqual(
+      [
+        ":where(:root) { --app-sidebar-width: 16rem }",
+        ":where(:root) { --app-sidebar-width-icon: 3rem }",
+        `${SIDEBAR_EDGE("expanded")} { --app-sidebar-edge: var(--app-sidebar-width) }`,
+        `${SIDEBAR_EDGE("collapsed")} { --app-sidebar-edge: var(--app-sidebar-width-icon) }`,
+        '[data-theme="retro"] { --app-sidebar-width-icon: 3.5rem }',
+        '[data-theme="retro"] [data-slot="sidebar-wrapper"] { --sidebar-width-icon: var(--app-sidebar-width-icon) !important }',
+      ].sort(),
+    );
+    const placed = rules.filter(
+      ({ selector, body }) => /\[data-slot[^\]]*sidebar-(?:wrapper|gap|container)/.test(selector) && PLACES.test(body),
+    );
+    expect(placed.map(({ selector }) => selector), "only the banner rule places the sidebar").toEqual([BANNER]);
+  });
+
+  // red-first-pin: the header has the height and the top that the offset of the ground is made of
+  it("the header has the height and the top that the offset of the ground is made of", () => {
+    const header = read("src/components/app-shell.tsx").match(/data-testid="app-shell-topbar"[\s\S]*?\n\s*>/)?.[0] ?? "";
+    expect(header).toContain('style={{ top: "var(--banner-height, 0px)" }}');
+    expect(header.match(/[\w:[\]-]*\bh-[\w.[\]-]+/g)).toEqual(["h-16"]);
+  });
+
   // red-first-expect: to deeply equal
   it("no other rule places the ground of a dialog: a later one would win against the edge or the header offset", () => {
-    const rules = (file: string) =>
-      [...read(file).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .map((rule) => ({ selector: rule[1].replace(/\s+/g, " ").trim(), body: rule[2].replace(/\s+/g, " ").trim() }))
-        .filter(({ selector }) => /\[data-slot="(?:dialog|alert-dialog|sheet)-overlay"\]/.test(selector));
+    const rules = (file: string) => rulesOf(file).filter(({ selector }) => /\[data-slot[^\]]*overlay/.test(selector));
     const below = "top: calc(4rem + var(--banner-height, 0px));";
     expect(rules(HOST).map(({ selector, body }) => `${selector} { ${body} }`).sort()).toEqual(
       [
@@ -305,11 +349,9 @@ describe("a host rule outside a layer on a component slot", () => {
         `${SCRIMS} { left: var(--app-sidebar-edge, 0px); transition: left 200ms linear; }`,
       ].sort(),
     );
-    // The retro look may draw the ground in its own colour, but it does not place it.
-    const placed = rules("packages/design/src/retro.css").filter(({ body }) =>
-      /(?:^|;)\s*(?:top|right|bottom|left|inset[a-z-]*)\s*:/.test(body),
-    );
-    expect(placed).toEqual([]);
+    // A design sheet may draw the ground in its own colour, but it does not place it.
+    const design = SHEETS.filter((sheet) => sheet !== HOST);
+    expect(design.flatMap(rules).filter(({ body }) => PLACES.test(body))).toEqual([]);
   });
 
   it("a placement rule of the host holds the display or the order, and nothing more", () => {
