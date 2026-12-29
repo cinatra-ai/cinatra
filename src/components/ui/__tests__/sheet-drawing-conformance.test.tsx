@@ -88,7 +88,9 @@ describe('clause: "Overlay top: 4rem so it doesn\'t cover the navbar"', () => {
     // The sheet is the stock shadcn file (cinatra#5902): its scrim covers the
     // window. The host stylesheet starts it below the app header, in each pack.
     expect(overlay.className).toContain("inset-0");
-    expect(hostRule('[data-slot="sheet-overlay"]:where([data-state])')).toBe("top: 4rem;");
+    expect(hostRule('[data-slot="sheet-overlay"]:where([data-state])')).toBe(
+      "top: calc(4rem + var(--banner-height, 0px));",
+    );
   });
 });
 

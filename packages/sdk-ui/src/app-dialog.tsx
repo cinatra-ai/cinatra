@@ -41,19 +41,20 @@ export function AppDialog({
   dismissible = true,
   showCloseButton = true,
 }: AppDialogProps) {
-  // Manual portal overlay covers only the main content area (below top nav, right of sidebar).
+  // Manual portal overlay with the slot of the stock overlay: the host stylesheet starts it
+  // below the header and beside the sidebar, as it does for each dialog.
   // modal={false} keeps nav and sidebar interactive. Dismissible via onInteractOutside / onEscapeKeyDown.
   const [mounted, setMounted] = React.useState(false);
   React.useEffect(() => { setMounted(true); }, []);
 
   return (
     <>
-      {mounted && open && createPortal(<div className="fixed top-16 left-0 md:left-64 right-0 bottom-0 z-[145] bg-black/50" />, document.body)}
+      {mounted && open && createPortal(<div data-slot="dialog-overlay" data-state="open" className="fixed inset-0 z-[145] bg-black/50" />, document.body)}
       <Dialog open={open} onOpenChange={onOpenChange} modal={false}>
         <DialogContent
           // This dialog is not modal, so the stock overlay does not render:
           // the library draws the overlay of a modal dialog only. The scrim
-          // above covers the content area (left-64 keeps the sidebar live).
+          // above covers the content area.
           showCloseButton={showCloseButton}
           // The width from 640 px up is geometry of the application: the
           // stock dialog is narrower there, and each dialog of the application
