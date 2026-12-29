@@ -245,6 +245,8 @@ const FORMER_DRAWING = [
     'width: auto; height: auto; padding: 5px 10px; border-radius: 5px; font-family: inherit; font-size: inherit; line-height: inherit;', 12],
   ['[data-conformance-id="notifications-list-pager"] button',
     'border-color: var(--line); background-color: var(--surface-strong);', 10],
+  ['[data-conformance-id="notifications-list-pager"] button:focus-visible',
+    'border-color: var(--ring);', 10],
   ['[data-conformance-id="notifications-list-pager"] button:is(.dark *, [data-mode="dark"] *):hover',
     'background-color: color-mix(in oklab, var(--muted) 50%, transparent);', 5],
   ['[data-conformance-id="notifications-list-pager"] button[data-action]',
@@ -271,10 +273,10 @@ it("keeps the former drawing of each part in the retro theme", async () => {
     </div>,
   );
   await act(async () => { fireEvent.click(within(screen.getByTestId("chosen")).getByText("Unread")); });
-  // The document has no pointer, so a rule for the pointer is read without that condition.
+  // The document has no pointer and no focus, so a rule for one of them is read without that condition.
   const found = RULES.map(({ selector }) => {
     const part = selector.replace('[data-theme="retro"] ', "");
-    return [part, container.querySelectorAll(selector.replace(/:not\(:hover\)|:hover/g, "")).length];
+    return [part, container.querySelectorAll(selector.replace(/:not\(:hover\)|:hover|:focus-visible/g, "")).length];
   });
   expect(Array.from(container.querySelectorAll("[data-slot=feed-title]"), (title) => title.textContent)).toEqual(
     ["Update", "Request", "Publish", "Run", "Update", "Request", "Publish"],

@@ -2753,11 +2753,12 @@
   color: var(--warning);
 }
 
-/* Numbered pages and arrows. */
+/* The empty state. */
 [data-theme="retro"] [data-conformance-id="notifications-empty"] [data-slot="empty-icon"] {
   margin-bottom: calc(var(--spacing) * 2);
   color: var(--foreground);
 }
+/* Numbered pages and arrows. */
 [data-theme="retro"] [data-conformance-id="notifications-list-pager"] {
   margin-top: 4px;
   gap: 8px;
@@ -2778,6 +2779,9 @@
 [data-theme="retro"] [data-conformance-id="notifications-list-pager"] button {
   border-color: var(--line);
   background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-conformance-id="notifications-list-pager"] button:focus-visible {
+  border-color: var(--ring);
 }
 [data-theme="retro"] [data-conformance-id="notifications-list-pager"] button:is(.dark *, [data-mode="dark"] *):hover {
   background-color: color-mix(in oklab, var(--muted) 50%, transparent);
