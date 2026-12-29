@@ -531,11 +531,6 @@ export type InstalledExtension = {
 
 export const PLATFORM_OWNER_SENTINEL = "__platform__" as const;
 
-/** The owner id as the canonical store writes it: an installation without an owner has the sentinel. */
-export function platformizeOwnerId(ownerLevel: string, ownerId: string | null): string {
-  return ownerLevel === "platform" ? PLATFORM_OWNER_SENTINEL : (ownerId ?? PLATFORM_OWNER_SENTINEL);
-}
-
 export function isExtensionKind(value: unknown): value is ExtensionKind {
   return typeof value === "string" && (EXTENSION_KINDS as readonly string[]).includes(value);
 }

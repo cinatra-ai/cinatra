@@ -769,47 +769,53 @@ export async function reinstallLatestExtensionPackage(
     // null (no addressable row — e.g. a package the actor's scope never
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
-    const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
-    // The install below refuses a version that stands beside the default one
-    // (cinatra#7308). Ask first, or the uninstall would leave it archived.
-    const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
-    const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
-    const { actorDerivedRowAnchor } = await import("./install-access-target");
-    assertNoVersionInstalledBeside(
-      packageName,
-      latestVersion,
-      await readInstalledExtensionsByPackageName(packageName),
-      priorRowAnchor ?? actorDerivedRowAnchor(actor.orgId ?? null),
-    );
-    // Step 1: uninstall (archive or hard-delete per predicate)
-    await extensionRegistry.uninstall(
-      typeId,
-      { registryUrl: "", packageName, version: latestVersion },
-      actor,
-    );
-    // Step 2: install at the latest resolved version, AT THE PRIOR ROW'S ANCHOR
-    try {
-      await extensionRegistry.install(
+    //
+    // The package lock is held from here to the end (cinatra#7308): a version that
+    // is installed beside this one in between would leave it archived.
+    const { withInstallLock } = await import("@cinatra-ai/agents");
+    return await withInstallLock(packageName, async () => {
+      const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+      // The install below refuses a version that stands beside the default one
+      // (cinatra#7308). Ask first, or the uninstall would leave it archived.
+      const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+      const { assertNoVersionInstalledBeside } = await import("./dependency-closure");
+      const { actorDerivedRowAnchor } = await import("./install-access-target");
+      assertNoVersionInstalledBeside(
+        packageName,
+        latestVersion,
+        await readInstalledExtensionsByPackageName(packageName),
+        priorRowAnchor ?? actorDerivedRowAnchor(actor.orgId ?? null),
+      );
+      // Step 1: uninstall (archive or hard-delete per predicate)
+      await extensionRegistry.uninstall(
         typeId,
         { registryUrl: "", packageName, version: latestVersion },
         actor,
-        ...(priorRowAnchor ? [{ rowOwnership: priorRowAnchor }] : []),
       );
-    } catch (installErr) {
-      // Surface the underlying install error so the user can act on it
-      // (Verdaccio unreachable, manifest validation, skill registration crash,
-      // etc.). A fixed string would also incorrectly assume the prior uninstall
-      // took the archive path; uninstall is predicate-driven, so for unused
-      // extensions it hard-deletes and there is nothing in the Archived tab to
-      // recover from.
-      const detail =
-        installErr instanceof Error ? installErr.message : String(installErr);
-      return {
-        success: false,
-        error: `Reinstall failed after uninstall step: ${detail}. Try reinstalling from the marketplace.`,
-      };
-    }
-    return { success: true };
+      // Step 2: install at the latest resolved version, AT THE PRIOR ROW'S ANCHOR
+      try {
+        await extensionRegistry.install(
+          typeId,
+          { registryUrl: "", packageName, version: latestVersion },
+          actor,
+          ...(priorRowAnchor ? [{ rowOwnership: priorRowAnchor }] : []),
+        );
+      } catch (installErr) {
+        // Surface the underlying install error so the user can act on it
+        // (Verdaccio unreachable, manifest validation, skill registration crash,
+        // etc.). A fixed string would also incorrectly assume the prior uninstall
+        // took the archive path; uninstall is predicate-driven, so for unused
+        // extensions it hard-deletes and there is nothing in the Archived tab to
+        // recover from.
+        const detail =
+          installErr instanceof Error ? installErr.message : String(installErr);
+        return {
+          success: false,
+          error: `Reinstall failed after uninstall step: ${detail}. Try reinstalling from the marketplace.`,
+        };
+      }
+      return { success: true };
+    });
   } catch (err) {
     return {
       success: false,

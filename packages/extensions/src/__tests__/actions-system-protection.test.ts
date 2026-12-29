@@ -35,6 +35,9 @@ const registry = vi.hoisted(() => ({
   forceDelete: vi.fn(async () => ({ danglingReferences: {} })),
 }));
 vi.mock("../index", () => ({ extensionRegistry: registry }));
+vi.mock("@cinatra-ai/agents", () => ({
+  withInstallLock: async (_packageName: string, fn: () => Promise<unknown>) => fn(),
+}));
 
 // #1039 Option B (update-time): updateExtensionPackage routes through the
 // planner/batch on the dev/non-gatekept path (the `@/lib/gatekept-install`

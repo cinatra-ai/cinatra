@@ -3,10 +3,20 @@ import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
-// The per-package install lock is not under test, and its module needs the
-// app's sign-in settings.
-vi.mock("@cinatra-ai/agents", () => ({
-  withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
+// The package's index needs the app's sign-in settings. The install lock is the
+// real one; every extension counts as used, so an uninstall archives it.
+vi.mock("@cinatra-ai/agents", async () => ({
+  withInstallLock: (await import("@cinatra-ai/agents/materialize-agent-package")).withInstallLock,
+  readAgentTemplateByPackageName: async () => ({ id: "template-7308" }),
+  countRunsForTemplate: async () => 1,
+  readAgentTemplatesDependingOn: async () => [],
+}));
+// The reinstall action runs without a browser session and without a registry.
+vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({ user: { id: "u-7308" }, session: {} }) }));
+vi.mock("../../../packages/extensions/src/handler-bootstrap", () => ({}));
+vi.mock("../../../packages/extensions/src/utils", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveExtensionPackageForLifecycle: async () => ({ resolvedVersion: "3.0.0", typeId: "agent" }),
 }));
 
 // The real store, except that a test can let the next reads of a package fail.
@@ -186,12 +196,14 @@ const PLATFORM_ADMIN = { ...ORG_ADMIN, platformRole: "platform_admin" } as const
 
 const refTo = (version: string) => ({ registryUrl: "http://localhost:4873", packageName: PKG, version });
 
-/** A second version of the same installation that is not the default one. */
+/** A second version beside the default one, with the owner the side-by-side
+ *  installer writes: the organization, or the platform when there is none. */
 async function installBeside(id: string, version: string, status = "active"): Promise<void> {
   const table = `"${q(TEST_SCHEMA)}"."installed_extension"`;
   await client.query(
     `INSERT INTO ${table} (id, package_name, owner_level, owner_id, organization_id, kind, status, source, version, is_default, required_in_prod, manifest_hash)
-     SELECT $2, package_name, owner_level, owner_id, organization_id, kind, $4, jsonb_set(source::jsonb, '{version}', to_jsonb($3::text)), $3, false, required_in_prod, manifest_hash
+     SELECT $2, package_name, CASE WHEN organization_id IS NULL THEN 'platform' ELSE 'organization' END,
+       coalesce(organization_id, '__platform__'), organization_id, kind, $4, jsonb_set(source::jsonb, '{version}', to_jsonb($3::text)), $3, false, required_in_prod, manifest_hash
      FROM ${table} WHERE id = $1`,
     [id, `${id}-beside`, version, status],
   );
@@ -355,6 +367,29 @@ describe.skipIf(!HAS_DB)("cinatra#7308 — the source and the version field name
     ).rejects.toThrow(/3\.0\.0 is already installed beside it/);
     expect(stored).toEqual([]);
     expect(await rawRows(PKG)).toEqual(before);
+  });
+
+  it("a side installation that starts during a reinstall waits, and the extension stays installed", async () => {
+    const { withInstallLock } = await import("@cinatra-ai/agents");
+    const { reinstallLatestExtensionPackage } = await import("@cinatra-ai/extensions/actions");
+    const id = await installAt("1.0.0", "agent");
+    const { extensionRegistry } = await wireDispatcher("agent", [], async () => {});
+    const started = Promise.withResolvers<void>();
+    // Registered here, so it does not run inside the lock of the reinstall.
+    const side = started.promise.then(() => withInstallLock(PKG, () => installBeside(id, "3.0.0")));
+    const settled = Promise.allSettled([side]);
+    const uninstall = extensionRegistry.uninstall.bind(extensionRegistry);
+    const spy = vi.spyOn(extensionRegistry, "uninstall").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await new Promise((done) => setImmediate(done));
+      return uninstall(...args);
+    });
+    const res = await reinstallLatestExtensionPackage(PKG, PLATFORM_ADMIN as never);
+    spy.mockRestore();
+    expect(res).toEqual({ success: true });
+    // The version is the default one now, so the database refuses it beside.
+    expect((await settled)[0]).toMatchObject({ status: "rejected", reason: { code: "23505" } });
+    expect((await rowsOf()).map((r) => [r.status, r.version, r.isDefault])).toEqual([["active", "3.0.0", true]]);
   });
 
   it("a version installed beside another organization's row does not stop this one's update", async () => {

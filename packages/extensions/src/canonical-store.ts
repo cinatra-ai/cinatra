@@ -26,7 +26,7 @@ import type {
   ResolvedDependencyEdge,
   VersionConstraint,
 } from "./canonical-types";
-import { PLATFORM_OWNER_SENTINEL, findReanchorConflict, platformizeOwnerId } from "./canonical-types";
+import { PLATFORM_OWNER_SENTINEL, findReanchorConflict } from "./canonical-types";
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
 const canonicalSchema = pgSchema(schemaName);
@@ -247,6 +247,10 @@ export type CanonicalIdentity = {
   ownerId: string | null;
   packageName: string;
 };
+
+function platformizeOwnerId(ownerLevel: ExtensionOwnerLevel, ownerId: string | null): string {
+  return ownerLevel === "platform" ? PLATFORM_OWNER_SENTINEL : (ownerId ?? PLATFORM_OWNER_SENTINEL);
+}
 
 // The drizzle handle both the module-level db and a transaction expose.
 type CanonicalDbLike = Pick<CanonicalDb, "select" | "insert" | "update" | "delete">;
