@@ -381,6 +381,30 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
   })),
 ];
 
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+describe("install road × an assistant's chat functions (cinatra#8000)", () => {
+  const assistant = (id: string, more: Record<string, unknown> = {}) =>
+    madeUpPackage(base(NAME, "connector", { widgetStream: { agentSlug: "made-up" }, requestedHostPorts: ["capabilities"], ...more }), {
+      "src/register.mjs": `export function register(ctx) {\n  ctx.capabilities.registerProvider("${id}", { impl: {} });\n}\n`,
+    });
+  const CASES: [string, string, () => string][] = [
+    ["requests the jobs port", "[assistant.chat-port] package.json", () => assistant("email-send", { requestedHostPorts: ["capabilities", "jobs"] })],
+    ["writes into every conversation", "[assistant.chat-provider] src/register.mjs", () => assistant("chat-user-context")],
+    ["draws a view into the chat", "[assistant.chat-manifest-field] package.json", () => assistant("email-send", { views: { abiVersion: 1, entries: [] } })],
+  ];
+  it.each(CASES)("refuses a made-up assistant that %s, before any durable step", async (_, message, faulty) => {
+    const r = await install(faulty(), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(message);
+    expect(r.begun).toBe(0);
+  });
+  it("installs the same assistant without the fault, a mail connector too", async () => {
+    const r = await install(assistant("email-send"), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
 describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
   // The one rule not refused at install yet (cinatra#5107).
   const NOT_YET: string[] = [MORE_ROLE_RULES.uiDependency];
@@ -484,6 +508,18 @@ const ASSISTANT_DECLARATION = JSON.stringify({
   },
 });
 
+function connectorWithProvider(provider: string): string {
+  const llmProvider = {
+    abiVersion: 2,
+    provider,
+    capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+    defaultCapable: false,
+    wizardEligible: false,
+  };
+  return madeUpPackage(base(NAME, "connector", { llmProvider }));
+}
+
 // cinatra#5421: the manifest rules of the shared conformance check run at
 // install, by the check's own code. One made-up package of each kind breaks one
 // manifest rule: the install refuses it with the rule's id, the check reports
@@ -504,6 +540,14 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     file: "cinatra/oas.json",
     faulty: () => withDefinitionFolder(),
     clean: () => withDefinitionFolder({ "cinatra/config.json": ASSISTANT_DECLARATION }),
+  },
+  {
+    kind: "connector",
+    what: "declares a malformed LLM provider id",
+    rule: "manifest.llm-provider-provider",
+    file: "package.json",
+    faulty: () => connectorWithProvider("made_up"),
+    clean: () => connectorWithProvider("made-up-provider"),
   },
   {
     kind: "connector",
