@@ -991,6 +991,17 @@ export function closeBundledExtensionIdentity(packageName: string): void {
 }
 
 /**
+ * Whether nothing but a package's image copy ran in this process: no install of
+ * it was put into service and nothing of it was taken down since the start. What is
+ * registered under the package name is then the image copy's. After any such
+ * event the answer stays no until a restart. It speaks of this process only: the
+ * install records say whether an install exists.
+ */
+export function onlyImageCopyRanHere(packageName: string): boolean {
+  return !loadedIdentities.bundledClosed.has(packageName);
+}
+
+/**
  * Make a pending stamp current, after its attempt fully activated. A no-op when
  * a newer stamp exists for the same (package, version) or the stamp was
  * retired meanwhile (a failure, a teardown), so a retired stamp never returns.

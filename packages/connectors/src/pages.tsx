@@ -28,6 +28,7 @@ import { readExtensionAccessPolicies } from "@cinatra-ai/extensions/permissions-
 // Readiness comes from the registry's per-connector probes; importing the
 // built-in probe module registers them (side effect).
 import "@/lib/connector-readiness.server";
+import { readConnectorCardReadiness } from "@/lib/connector-card-readiness.server";
 import {
   listConnectorRegistryEntries,
 } from "@/lib/connectors-registry.server";
@@ -127,7 +128,9 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
 
   // Readiness resolves through each registry entry's probe (registered by the
   // built-in probe module or at runtime); a connector without a probe reports
-  // not connected. Probes run only for the cards the actor can see.
+  // not connected. A bundled connector's own answer stands in for the probe in
+  // the one case `readConnectorCardReadiness` names. Read only for the cards the
+  // actor can see.
   const readinessContext = { userId: session.user?.id ?? null };
   // cinatra#658 (F1): the card filter is now RUNTIME-SOURCED (the #657 payoff).
   // A catalog connector is shown iff it is "installed" for THIS actor — a live
@@ -176,7 +179,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
       // FAIL-SOFT per connector (cinatra#110): one throwing probe degrades its
       // own card to "not connected" instead of 500-ing the whole index.
       const readiness: ReadinessSnapshot = await resolveReadinessFailSoft(entry.slug, () =>
-        entry.readinessProbe(readinessContext),
+        readConnectorCardReadiness(entry.packageId, readinessContext, entry.readinessProbe),
       );
       // Prefer the extension's own self-describing identity (manifest
       // displayName + sanitized logo data URI) over the static host catalog, so
