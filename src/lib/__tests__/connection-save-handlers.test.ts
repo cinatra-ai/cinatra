@@ -12,7 +12,10 @@
 // In the run with only the required extensions on disk, the keys of the
 // connectors that are there are judged; everywhere else a missing one fails the
 // test, or skips it where the extensions are not required.
-// Not checked here: what is written after the request is answered; whether a
+// Not checked here: a handler that core registers in a module which the server's start
+// does not import as `@/lib/register-*`; whether the service awaits every handler,
+// and whether it refuses a save because one failed or none took it; what a handler is
+// handed beside the scope; what is written after the request is answered; whether a
 // failed save of a key that the save request takes leaves a connection record;
 // what a row holds after the save, or whether it is still there, so also whether
 // an entry saved before is still whole; a handler that goes together with the call that hands its key on;
@@ -21,6 +24,7 @@
 // verdict or a list kept about a site is fresh after it; whether a personal save
 // reaches its owner's handler; the service's records of other keys, keys saved
 // without this request, webhooks and the hooks that run after a save.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -186,20 +190,11 @@ async function keysOf(handle: Handle): Promise<string[]> {
 }
 
 async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
-  await import("@/lib/register-host-connector-services");
-  await import("@/lib/register-extension-action-guard");
-  await import("@/lib/register-extension-connector-config-store");
-  await import("@/lib/register-extension-mcp-oauth-client-store");
-  await import("@/lib/register-a2a-connection-provider");
-  await import("@/lib/register-email-providers");
-  await import("@/lib/register-google-oauth-provider");
-  await import("@/lib/register-crm-request-actor");
-  await import("@/lib/register-objects-provider");
-  await import("@/lib/register-crm-providers");
-  await import("@/lib/register-pm-providers");
-  await import("@/lib/register-pm-work-store-providers");
-  await import("@/lib/register-blog-providers");
-  await import("@/lib/register-run-wait-notifier");
+  // Core's own registrations, as the server's start imports them.
+  const start = readFileSync(join(root, "src/instrumentation.node.ts"), "utf8");
+  const modules = [...start.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)].map(([, name]) => name!);
+  expect(modules).toContain("@/lib/register-host-connector-services");
+  for (const name of modules) await import(/* @vite-ignore */ name);
 
   const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
   const results = await loadStaticBundleExtensions();
