@@ -806,8 +806,9 @@ export function extractR4Rules(registryText) {
  *  that uses the real TypeScript resolver against the repo tsconfig — paths
  *  aliases AND workspace-package `exports`/subpaths are handled by ts, then
  *  realpath-canonicalized so symlinked / exports-map detours cannot dodge the
- *  `module` comparison. node_modules / out-of-repo resolutions return null. */
-export function makeTsResolver(repoRoot = REPO_ROOT) {
+ *  `module` comparison. node_modules / out-of-repo resolutions return null.
+ *  `settings`: compiler options that come before those of the tsconfig. */
+export function makeTsResolver(repoRoot = REPO_ROOT, settings = {}) {
   const configPath = join(repoRoot, "tsconfig.json");
   const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
   // Fail-closed on a missing/unreadable/malformed tsconfig. A swallowed error
@@ -835,7 +836,7 @@ export function makeTsResolver(repoRoot = REPO_ROOT) {
         .join("; ")}`,
     );
   }
-  const options = parsed.options;
+  const options = { ...parsed.options, ...settings };
   const cache = ts.createModuleResolutionCache(repoRoot, (x) => x, options);
   return (specifier, containingFileAbs) => {
     const r = ts.resolveModuleName(specifier, containingFileAbs, options, ts.sys, cache);

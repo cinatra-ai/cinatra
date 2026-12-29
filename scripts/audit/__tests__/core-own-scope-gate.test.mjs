@@ -167,6 +167,8 @@ describe("the uses of a constant that holds the scope", () => {
     ["an open name", 'const OWN = "@cinatra-ai/";', `use(OWN, ${T}\${OWN}\${slug}${T});`, ["OWN", `${T}\${OWN}\${slug}${T}`]],
     ["a value with its type", 'const OWN = ("@cinatra-ai" as const) satisfies string;', "use(OWN);", ["OWN"]],
     ["a constant of a function", "", 'function f(scope) { const OWN = "@cinatra-ai"; return scope === OWN; }', ["OWN"]],
+    ["a constant with its type in front", 'const OWN = <const>"@cinatra-ai";', "use(OWN);", ["OWN"]],
+    ["a call with a type behind it", 'const OWN = "@cinatra-ai";', "const made = make(OWN)<Kind>;", ["OWN"]],
     ["a constant beside a type of its name", 'type OWN = "@acme";\nconst OWN = "@cinatra-ai";', "use(OWN);", ["OWN"]],
     ["a constant made of another one", `${SCOPE}const OPEN = ${T}\${SCOPE}/${T};`, "name.startsWith(OPEN);", ["OPEN", `${T}\${SCOPE}/${T}`]],
     ["a text before the scope", `${SCOPE}const NPM = "npm:" + SCOPE;`, `use(${T}\${NPM}/\${slug}${T});`, [`${T}\${NPM}/\${slug}${T}`]],
@@ -248,6 +250,29 @@ describe("the uses of a constant that holds the scope", () => {
       expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
     });
 
+    it.each([
+      ["in a folder of their own", { ".": { types: "./types/index.d.ts", default: "./src/index.mjs" } }, "packages/made-up/types/index.d.ts", "packages/made-up/src/index.mjs"],
+      ["beside a source of another kind", { ".": { types: "./src/index.d.ts", default: "./src/index.mjs" } }, "packages/made-up/src/index.d.ts", "packages/made-up/src/index.mjs"],
+      ["in the source, beside a built file that is not there", { ".": { types: "./src/index.ts", default: "./dist/index.js" } }, "packages/made-up/src/more.d.ts", "packages/made-up/src/index.ts"],
+    ])("reads the source of a package whose types stand %s", async (_what, exports, types, source) => {
+      const files = {
+        "packages/made-up/package.json": JSON.stringify({ name: "@example-org/made-up", exports }),
+        [types]: "export declare const SCOPE: string;\nexport declare function make(): void;\n",
+        [source]: `${SCOPE}export function make() {}\n`,
+        "src/lib/a.ts": 'import { SCOPE, make } from "@example-org/made-up";\nmake();\nuse(SCOPE);\n',
+      };
+      expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
+    });
+
+    it("reads a source whose name ends like a style sheet", async () => {
+      expect(await usesOf({ "src/lib/theme.css.ts": SCOPE, "src/lib/a.ts": 'import { SCOPE } from "./theme.css";\nuse(SCOPE);\n' })).toEqual(["src/lib/a.ts: SCOPE"]);
+    });
+
+    it.each(["css", "module.scss", "less", "json", "svg", "png", "webp", "woff2", "txt", "md", "wasm", "svg?url"])("passes a member of a file .%s, which is no code", async (ending) => {
+      const code = `import * as file from "./a.${ending}";\nimport { part } from "@/lib/a.${ending}";\nasync function f() { const { default: one } = await import("./a.${ending}"); return [one, (await import("./a.${ending}")).default]; }\nuse(file.SCOPE, part);\n// cinatra-ai\n`;
+      expect(await usesOf({ "src/lib/scope.ts": SCOPE, [`src/lib/a.${ending.split("?")[0]}`]: "{}", "src/lib/a.ts": code })).toEqual([]);
+    });
+
     it("reads a module of the kinds .cts and .cjs", async () => {
       for (const [ending, name] of [["cts", "./scope.cjs"], ["cjs", "./scope.cjs"]]) {
         expect(await usesOf({ "src/lib/a.ts": `import { SCOPE } from "${name}";\nuse(SCOPE);\n`, [`src/lib/scope.${ending}`]: SCOPE }), ending).toEqual(["src/lib/a.ts: SCOPE"]);
@@ -297,7 +322,7 @@ describe("the uses of a constant that holds the scope", () => {
         "src/lib/scope.ts": `${SCOPE}export type Shape = string;\n`,
         "src/lib/b.ts": 'export { SCOPE as OWN, type SCOPE as Kind, type Shape } from "./scope";\n',
         "src/lib/a.ts": 'import { OWN, type Shape } from "./b";\nimport { type SCOPE as Own } from "./scope";\nuse(OWN);\nexport { type OWN as Kind, Own };\n',
-        "src/lib/c.ts": 'import { Kind } from "./b";\nuse(Kind);\n',
+        "src/lib/c.ts": 'import { Kind } from "./b";\nuse(Kind); // cinatra-ai\n',
       };
       expect(await usesOf(files)).toEqual(["src/lib/a.ts: OWN"]);
     });

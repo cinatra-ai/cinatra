@@ -166,14 +166,14 @@ export function scanSource(rel, text) {
 /** A text that a constant can bring in: it ends in core's scope, so what stands behind the constant decides. */
 const ENDS_IN_SCOPE = /cinatra-ai\/?$/;
 
-/** The endings of an import that brings no code. */
-const NO_CODE = /\.(?:css|json)$/;
-/** The endings of a file of types; the letter of its kind, if any, is taken out. */
-const TYPES = /\.d\.([cm]?)ts$/;
+/** The endings of an import that brings no code: a style sheet, data, a picture, a font, a text. */
+const NO_CODE = /\.(?:css|scss|sass|less|json|ya?ml|sql|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|txt|mdx?|html|wasm)(?:\?.*)?$/;
+/** The ending of a file of types. */
+const TYPES = /\.d\.(?:[^./]+\.)?[cm]?ts$/;
 
 /** The expression without its brackets, its type and its `await`. */
 function bare(node) {
-  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) node = node.expression;
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) node = node.expression;
   return node;
 }
 
@@ -234,7 +234,7 @@ function constantReader(repoRoot) {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) return node.arguments[0].text;
     const declared = ts.isIdentifier(node) ? declaredAs(symbolOf(rel, node)) : undefined;
     if (!declared) return undefined;
-    if (ts.isNamespaceImport(declared) && !ts.isTypeOnlyImportOrExportDeclaration(declared)) return declared.parent.parent.moduleSpecifier.text;
+    if (ts.isNamespaceImport(declared)) return declared.parent.parent.moduleSpecifier.text;
     return moduleBehind(rel, declared);
   };
 
@@ -245,13 +245,17 @@ function constantReader(repoRoot) {
    * null, it would pass what the check cannot see.
    */
   let resolve;
+  let resolveSource;
   const fileOf = (from, specifier) => {
-    if (NO_CODE.test(specifier)) return null;
     resolve ??= makeTsResolver(repoRoot);
-    const found = resolve(specifier, join(repoRoot, from));
-    // Types written by hand beside a source: the value stands in the source.
-    const source = found && TYPES.test(found) ? ["js", "jsx"].map((ending) => found.replace(TYPES, (_all, kind) => `.${kind}${ending}`)).find((rel) => existsSync(join(repoRoot, rel))) : found;
-    if (source) return source.startsWith("extensions/") ? null : source;
+    let found = resolve(specifier, join(repoRoot, from));
+    if (!found || TYPES.test(found)) {
+      // Types written by hand: the value stands in a source, there or elsewhere. This setting makes TypeScript leave out types.
+      resolveSource ??= makeTsResolver(repoRoot, { noDtsResolution: true });
+      found = resolveSource(specifier, join(repoRoot, from));
+    }
+    if (NO_CODE.test(found ?? specifier)) return null;
+    if (found) return found.startsWith("extensions/") ? null : found;
     const inside = /^(?:[.#]|@\/)/.test(specifier) || context.packages().has(/^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0]);
     if (inside) throw new Error(`${from}: the import "${specifier}" leads to no file of source code`);
     return null;
@@ -357,9 +361,9 @@ function constantReader(repoRoot) {
       const uses = [];
       const done = new Set();
       const visit = (node) => {
-        // A type is no use: only the class behind `extends` is a value.
+        // A type is no use. A call or a class with types behind it is a value, but not behind `implements`.
         if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return;
-        if (ts.isTypeNode(node) && !(ts.isExpressionWithTypeArguments(node) && ts.isClassLike(node.parent.parent) && node.parent.token === ts.SyntaxKind.ExtendsKeyword)) return;
+        if (ts.isExpressionWithTypeArguments(node) ? node.parent.token === ts.SyntaxKind.ImplementsKeyword : ts.isTypeNode(node)) return;
         const joins = ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
         if (!done.has(node) && (joins || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) {
           if (runs(rel, node, new Set(), done).some((one) => one.constant && OWN_SCOPE.test(one.text))) uses.push(node.getText(source));

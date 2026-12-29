@@ -75,10 +75,11 @@ A name that is imported or exported as a type (`import type`, `export type`,
 An import is resolved by TypeScript with the project's own `tsconfig.json`: a
 relative path, `@/...`, a workspace package and its inner paths, whether its
 `exports` or the `paths` of the settings name them. Where types are written by
-hand beside a source, the source is read. An import inside core that a use
+hand, the source is read. An import inside core that a use
 depends on and that leads to no source ends the run red (exit 2); it is never
-taken as clean. An outside package, an extension and a style sheet are not
-followed.
+taken as clean; a `#name` of a package's own `imports` counts as inside core. An
+outside package, an extension and a file that is no code (a style sheet, JSON, a
+picture, a font, a text) are not followed.
 
 A template or a `+` is read as one text with the constants filled in. With
 `const SCOPE = "@cinatra-ai"`:
