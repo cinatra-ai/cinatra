@@ -779,6 +779,7 @@ Parentheses, `as`, `satisfies`, `<T>` and `!` around the string, the list or the
 | `agent-maple-summary`, a short name of two words and a further word | `maple-agent` | no, one ordinary word says too little |
 | `maple-notes`, the short name without the word for its kind, in any order, and no other word: as a role, see below | `maple-notes-agent` | yes |
 | `maple-notes-summary`, without the kind and with a further word | `maple-notes-agent` | no, the words may be plain ones |
+| `maple-draft`, without an earlier word that is the same as the kind | `skill-maple-draft-skill` | no, only the last word is the kind |
 | `maple`, one word without the kind | `maple-agent` | no, one ordinary word says too little |
 | `skill-maple-draft`: a word that the short name holds twice has to stand once | `skill-maple-draft-skill` | yes |
 

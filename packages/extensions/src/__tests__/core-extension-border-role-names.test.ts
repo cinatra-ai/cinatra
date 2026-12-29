@@ -30,7 +30,7 @@ const RULE = "role-named-after-pack";
 /** The same name written as a value; the cases mark its findings with `[value]`. */
 const VALUE_RULE = "role-value-named-after-pack";
 const FILE = "src/lib/roles.ts";
-const PACKS = ["maple-notes-agent", "reed-agent", "harbor-chart-artifact", "quill-mail-connector", "form-birch-agent", "birch-form-agent", "skill-fern-draft-skill"];
+const PACKS = ["maple-notes-agent", "reed-agent", "harbor-chart-artifact", "quill-mail-connector", "form-birch-agent", "birch-form-agent", "skill-fern-draft-skill", "skill-prefill-generation-skill"];
 const NOTES = "agent-maple-notes (@example-org/maple-notes-agent)";
 
 beforeEach(() => {
@@ -190,7 +190,8 @@ describe("which name is reported", () => {
     ["Notes_Maple", "maple-notes-agent"],
     ["harbor-chart", "harbor-chart-artifact"],
     ["quill-mail", "quill-mail-connector"],
-    ["fern-draft", "skill-fern-draft-skill"],
+    ["skill-fern-draft", "skill-fern-draft-skill"],
+    ["skill-prefill-generation", "skill-prefill-generation-skill"],
   ])("%s is made of the words of %s without its kind", (role, owner) => {
     expect(owners(role)).toEqual([owner]);
     const place = `1 ${role} (@example-org/${owner})`;
@@ -207,7 +208,7 @@ describe("which name is reported", () => {
     expect(found('requireAgentRole("agent-birch-form");')).toEqual(["1 agent-birch-form (@example-org/birch-form-agent, @example-org/form-birch-agent)"]);
   });
 
-  it.each(["new-agent-rule-check", "artifact-dashboard-twin", "rule-check", "agent-reed-summary", "reed", "maple-notes-summary", "new-maple-notes", "maple", "agent-maple", "agent-maples-notes", "agentmaplenotes", ""])(
+  it.each(["new-agent-rule-check", "artifact-dashboard-twin", "rule-check", "agent-reed-summary", "reed", "maple-notes-summary", "new-maple-notes", "maple", "agent-maple", "agent-maples-notes", "agentmaplenotes", "fern-draft", "prefill-generation", ""])(
     "%j passes",
     (role) => expect(owners(role)).toEqual([]),
   );

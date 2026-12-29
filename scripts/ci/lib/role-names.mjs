@@ -42,13 +42,14 @@ export function packagesOfRoleName(name, packs) {
     .sort();
 }
 
-/** The packages whose own words `name` consists of: the words of the short name without the word for its kind.
+/** The packages whose own words `name` consists of: the words of the short name without the last one, the word for its kind.
+ *  An earlier word that is the same stays: `skill-maple-draft`, not `maple-draft`, for `skill-maple-draft-skill`.
  *  They have to be two at least, and `name` must have no other word: `maple-notes` for `maple-notes-agent`. */
 export function packagesOfRoleNameWithoutKind(name, packs) {
   const held = new Set(wordsOf(name));
   return [...packs].filter((pack) => {
     const kind = KIND_SUFFIX_RE.exec(pack)?.[1];
-    const own = new Set(wordsOf(pack.replace(/^@[^/]+\//, "")).filter((word) => word !== kind));
+    const own = new Set(wordsOf(pack.replace(/^@[^/]+\//, "").replace(KIND_SUFFIX_RE, "")));
     return kind !== undefined && own.size > 1 && own.size === held.size && [...own].every((word) => held.has(word));
   });
 }
