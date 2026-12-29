@@ -22,7 +22,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
-import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { StatusAlert } from "@/components/status-alert";
 
 import { RETRO_RULES, retroAdditiveOn, retroRemap, retroRemapOn } from "./retro-stylesheet-rules";
@@ -124,12 +124,42 @@ describe('clause: "icon-led"', () => {
   });
 
   it("collapses the icon column to zero when the caller leads with text", () => {
-    const { alert } = renderAlert("info", false);
+    const { getByRole } = render(
+      <Alert>
+        <AlertTitle>Approval expired.</AlertTitle>
+        <AlertDescription>The hold window closed at 15:30.</AlertDescription>
+      </Alert>,
+    );
+    const alert = getByRole("alert");
     expect(alert.querySelector("svg")).toBeNull();
     // Without an icon the stock alert has one column: no class opens a second one.
     expect(alert.className).not.toMatch(/(^|\s)grid-cols-/);
     // The retro stylesheet states the first column without a width.
     expect(retroAdditiveOn('[data-slot="alert"]:not(:has(> svg))')).toBe("grid-template-columns: 0 1fr;");
+  });
+
+  it.each([
+    ["default", "info"],
+    ["info", "info"],
+    ["success", "circle-check"],
+    ["warning", "triangle-alert"],
+    ["destructive", "octagon-x"],
+  ] as const)("draws the %s icon", (tone, glyph) => {
+    const { alert } = renderAlert(tone, false);
+    expect(alert.querySelectorAll("svg")).toHaveLength(1);
+    const icon = alert.firstElementChild!;
+    expect(icon.matches(`svg.lucide-${glyph}[data-slot="alert-icon"]`)).toBe(true);
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+    expect(icon.classList.contains("size-4")).toBe(true);
+    expect(icon.getAttribute("stroke")).toBe("currentColor");
+  });
+
+  it("hides the first icon when a caller supplies a sibling svg", () => {
+    const { alert } = renderAlert();
+    const fallback = alert.firstElementChild!;
+    expect(fallback.matches('svg[data-slot="alert-icon"]')).toBe(true);
+    expect(fallback.classList.contains("has-[~svg]:hidden")).toBe(true);
+    expect(fallback.nextElementSibling?.getAttribute("data-testid")).toBe("alert-icon");
   });
 
   it("puts the title and the description in the text column, beside the icon", () => {

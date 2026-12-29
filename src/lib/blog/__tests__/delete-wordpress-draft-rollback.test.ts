@@ -71,11 +71,6 @@ vi.mock("@/lib/background-jobs", () => ({
 }));
 
 vi.mock("@/lib/notifications", () => ({ createNotification: vi.fn() }));
-// generation.ts routes LinkedIn through the social-media-connector facade,
-// so this package must be mocked for the import to resolve.
-vi.mock("@cinatra-ai/social-media-connector", () => ({
-  publishSocialMediaPostThroughSystem: vi.fn(),
-}));
 vi.mock("../wordpress", () => ({ publishBlogPostDraftToWordPress: vi.fn() }));
 vi.mock("../mcp/handlers", () => ({ createBlogContentPrimitiveHandlers: vi.fn() }));
 vi.mock("@cinatra-ai/mcp-client", () => ({ createInProcessPrimitiveTransport: vi.fn() }));

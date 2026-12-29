@@ -490,7 +490,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   // cinatra#6341 — a blocker of the fixed rule check stops the filing itself.
   const ruleBlocker = {
-    source: "agent-lint-policy", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
+    source: "rule-check", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
@@ -545,7 +545,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
     reviewWith({
-      warnings: [{ source: "agent-lint-policy", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
+      warnings: [{ source: "rule-check", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
       blockers: [{ source: "agent-security-reviewer", severity: "blocker", code: "SEC-ADVICE", message: "consider a narrower tool list" }],
     });
 
@@ -684,7 +684,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(registry.puts).toEqual([]);
   });
 
-  // red-first-expect: Cannot read properties of null
   it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
     await propose(proposal("pending-notes-agent", "0.1.0"), author);
     const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
@@ -711,7 +710,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("a package with a newer proposed version lists, resolves and stores its approved version only", async () => {
     const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     await decide(rowOf(first), "approve", admin);
@@ -732,7 +730,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
   });
 
-  // red-first-expect: Cannot read properties of null
   it("the hourly run stores the private package of this instance's approved vendor, and no other private one", async () => {
     // The own package takes the real road to its approval and is then marked private.
     const own = "@fixture-ns/lantern-notes-agent";
@@ -768,7 +765,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
       return Object.fromEntries([...(await store.read([own, foreign, posing, unowned, open])).values()].map((entry) => [entry.packageName, [entry.latestVersion, entry.latestSdkAbiRange]]));
     };
     try {
-      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", null], [open]: ["1.4.0", "^2.4.0"] });
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", expect.stringMatching(/^\^\d+$/)], [open]: ["1.4.0", "^2.4.0"] });
       // A name that this instance only chose, without an approved vendor, opens no private package.
       expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "applied" })).toEqual({ [open]: ["1.4.0", "^2.4.0"] });
       // A package that turns private during the run: what is stored is the version whose visibility was checked.

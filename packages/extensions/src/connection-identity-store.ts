@@ -268,6 +268,31 @@ export async function insertNangoConnection(input: {
 }
 
 /**
+ * End one live identity row and write its successor for another owner, in ONE
+ * statement: when it fails the former row stands, and of two callers that name
+ * the same row the second one finds it ended and gets null.
+ */
+export async function replaceConnectionOwner(
+  id: string,
+  ownerUserId: string,
+): Promise<NangoConnectionIdentity | null> {
+  const pool = await getPool();
+  const result = await pool.query<RawRow>(
+    `WITH ended AS (
+       UPDATE ${TABLE} SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL
+       RETURNING organization_id, connector_package_id, connector_key, connection_id
+     )
+     INSERT INTO ${TABLE}
+       (organization_id, connector_package_id, connector_key, connection_id, owner_user_id)
+     SELECT organization_id, connector_package_id, connector_key, connection_id, $2 FROM ended
+     RETURNING ${COLUMNS}`,
+    [id, ownerUserId],
+  );
+  const row = result.rows[0];
+  return row ? toIdentity(row) : null;
+}
+
+/**
  * Soft-delete an identity row (next-resolution revocation reads live rows only).
  *
  * `onlyWhile` is asked ONE LAST TIME with the query already prepared, and the

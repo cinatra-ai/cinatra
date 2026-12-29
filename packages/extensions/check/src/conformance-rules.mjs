@@ -29,6 +29,7 @@
 // (exit 2), never a pass.
 
 import { createRequire } from "node:module";
+import { LOGO_FORM, MAX_LOGO_BYTES, sanitizeSvgToDataUri } from "./logo-content.mjs";
 // The assistant validator the manifest rules read (a mirror of the product's
 // assistant schema).
 import {
@@ -315,17 +316,28 @@ export const RULE_DAYS = Object.freeze({
     "connector.starts-agent",
   ],
   "2026-12-27": [
+    "assistant.chat-manifest-field",
+    "assistant.chat-port",
+    "assistant.chat-provider",
     "manifest.sdk-copy-in-package",
   ],
   "2026-12-28": [
     "manifest.agent-llm-requirements-malformed",
+    "manifest.connector-settings-owner-advisory",
+    "manifest.file-name-case",
+    "manifest.logo-not-shown",
+    "manifest.logo-too-large",
+  ],
+  "2026-12-29": [
+    "connector.undeclared-skill",
   ],
 });
 
 // ---------------------------------------------------------------------------
-// The fields a connector declares about its tools, its connection (cinatra#5317)
-// and its category (cinatra#7137), and the ONE rule that judges them. What each
-// field means is stated in ./connector-connection-fields.mjs, the module the generator, the
+// The fields a connector declares about its tools, its connection (cinatra#5317),
+// its category (cinatra#7137), the outside system it connects to and who owns its
+// settings (cinatra#7175), and the ONE rule that judges them. What each field means is
+// stated in scripts/extensions/lib/connector-connection-fields.mjs, the module the generator, the
 // install road and the runtime package store import; `checkManifest` (below)
 // judges them as rule manifest.connector-connection-fields, so the check in a
 // connector's own repository (../conformance-gate.mjs) and the install road
@@ -333,7 +345,7 @@ export const RULE_DAYS = Object.freeze({
 // ---------------------------------------------------------------------------
 
 /** The fields, in the order they are read and reported. */
-export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem"]);
+export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes", "consumesConnectionFrom", "connectionConfigurationOnly", "connectionKeys", "category", "outsideSystem", "settingsOwner", "signInMethods"]);
 
 // The scoped shape the connector handler requires of a connector's own package
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
@@ -403,6 +415,25 @@ export function connectorConnectionProblems(declaration, ownName) {
       Object.keys(outsideSystem).some((key) => key !== "name" && key !== "ordinaryWord")
     ) {
       problems.push(`cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`);
+    }
+  }
+  if (has("settingsOwner")) {
+    const owner = declaration.settingsOwner;
+    const owners = ["person", "organization", "installation"];
+    const valid = Array.isArray(owner)
+      ? owner.length >= 2 && new Set(owner).size === owner.length && owner.every((value) => owners.includes(value))
+      : typeof owner === "string" && owners.includes(owner);
+    if (!valid) {
+      problems.push(`cinatra.settingsOwner must be "person", "organization" or "installation", or a list of at least two distinct values from these three, but the declared value is ${JSON.stringify(owner)}.`);
+    }
+  }
+  // Only install asks whether the sign-in library knows each id.
+  if (has("signInMethods")) {
+    const methods = declaration.signInMethods;
+    if (!Array.isArray(methods) || methods.length === 0 || !Array.from(methods).every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(id))) {
+      problems.push(`cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(methods)}.`);
+    } else if (new Set(methods).size !== methods.length) {
+      problems.push(`cinatra.signInMethods must name each id once, but it is ${JSON.stringify(methods)}.`);
     }
   }
   return problems;
@@ -1123,6 +1154,8 @@ export const ROLE_KINDS = Object.freeze(["skill", "workflow"]);
  * `agent.json` and does not load it.
  */
 export const AGENT_DEFINITION_PATHS = Object.freeze(["cinatra/oas.json"]);
+/** A name that differs from an expected one only in capitals; the rule stands in ./file-name-case.mjs. */
+export const FILE_NAME_RULES = Object.freeze({ fileNameCase: "manifest.file-name-case" });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
 export function holdsPath(entries, p) {
@@ -1730,6 +1763,7 @@ export const MORE_ROLE_RULES = Object.freeze({
   hitlDeclaration: "roles.hitl-declaration-outside-agent",
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
   screenFile: "roles.screen-file-in-skill-or-workflow",
+  connectorSkill: "connector.undeclared-skill",
 });
 
 // ---------------------------------------------------------------------------
@@ -2116,6 +2150,36 @@ export function hitlDeclarationFindings(pkg, files) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector ships no skill it does not declare. Work that needs
+// judgement or writing is done by an agent with a skill; a connector carries a
+// call to its outside system.
+//
+// WHAT IT READS: file paths only, no file content. Every path the road gives
+// whose file name is exactly `SKILL.md`, outside `node_modules`, `__tests__` and
+// `__fixtures__`.
+// WHAT PASSES: `skills/<name>/SKILL.md` at the package root where <name> is a
+// value of `cinatra.capabilities`, the field by which core finds a skill of a
+// connector. Every other such path is refused.
+// NOT READ: whether a connector asks a model; instruction text in code or in a
+// file of another name; a `SKILL.md` inside a bundled package or a test folder.
+// ---------------------------------------------------------------------------
+
+const SKILL_NOT_READ_DIRS = new Set(["node_modules", "__tests__", "__fixtures__"]);
+
+export function connectorSkillFindings(pkg, files) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const declared = isPlainObject(pkg.cinatra.capabilities) ? Object.values(pkg.cinatra.capabilities) : [];
+  return files
+    .filter((rel) => {
+      const parts = rel.split("/");
+      if (parts.at(-1) !== "SKILL.md" || parts.some((part) => SKILL_NOT_READ_DIRS.has(part))) return false;
+      return !(parts.length === 3 && parts[0] === "skills" && declared.includes(parts[1]));
+    })
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+}
+
 /** The folder a pack keeps its own copies of the product's design primitives in. */
 export const PRIMITIVE_COPY_DIR = "src/components/ui/";
 
@@ -2141,9 +2205,120 @@ export function screenFileFindings(pkg, files) {
     .map((rel) => finding(MORE_ROLE_RULES.screenFile, rel, `a package of kind ${kindLabel(pkg)} keeps the screen file ${rel}. A skill or a workflow has no screen of its own.`));
 }
 
-/** The five rules over one package: its manifest, its regular files and their text. */
+/** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files)];
+  return [...connectorSkillFindings(pkg, files), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+}
+
+// ---------------------------------------------------------------------------
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+//
+// What is the same for every assistant (the waiting messages, the stop, the
+// failure messages, the cards of a run) is built once, in core's chat. The rule
+// was decided without a fault before it: no pinned package breaks it.
+//
+// WHICH PACKAGE: one whose manifest declares `cinatra.llmProvider` or
+// `cinatra.widgetStream`, or whose cinatra/config.json has an `assistant` block.
+// WHAT IT REFUSES: only what can carry a chat function, the three lists below.
+// Everything else passes, so an assistant can be a mail or CRM connector too.
+//   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
+//     throws on a port that is not requested.
+//   - A capability id is read in ONE FORM: the text written whole as the first
+//     argument of a call of `registerProvider` on an object,
+//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
+//     it is never a wrong finding.
+// WHICH FILES: every code file of the package, whoever loads it, but declaration
+// files, `node_modules`, and what its name or folder marks as a test:
+// `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
+// or `test/`. A code file that does not parse is an error.
+// Limits: a role that needs the jobs or objects port (a CRM, say) is refused
+// too, because no manifest field names such a role yet; another capability id
+// passes, whatever its provider does; the id of a `registerAction` is not
+// judged by its meaning; a package without one of the three marks is not an
+// assistant here.
+// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
+// put together from texts, in parentheses or with a type beside it;
+// `registerProvider` in brackets or under another name; a test the package
+// publishes; reading the capability instead of registering it.
+// ---------------------------------------------------------------------------
+
+export const ASSISTANT_RULES = Object.freeze({
+  manifestField: "assistant.chat-manifest-field",
+  port: "assistant.chat-port",
+  provider: "assistant.chat-provider",
+});
+
+/** The host ports that can carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PORTS = Object.freeze({
+  db: "it can store a conversation",
+  jobs: "it can queue the waiting messages",
+  notifications: "it can bring failure messages of its own",
+  objects: "it can store a conversation",
+});
+
+/** The capability ids that carry a chat function, each with the reason. */
+export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
+  "chat-user-context": "it carries text into every conversation",
+});
+
+const VIEWS_REASON = "it draws a card into the chat";
+const RENDERER_REASON = "it draws a step of a run";
+const CHAT_IS_CORES = "What is the same for every assistant (waiting messages, stop, failure messages, cards of a run) is built once in core's chat; an extension brings none of its own.";
+
+/** What marks the package as an assistant, or null. */
+function assistantMarkOf(pkg, files, readText) {
+  if (!isPlainObject(pkg?.cinatra)) return null;
+  for (const key of ["llmProvider", "widgetStream"]) if (!absent(pkg.cinatra[key])) return `cinatra.${key}`;
+  if (!files.includes("cinatra/config.json")) return null;
+  try {
+    return hasAssistantBlock(JSON.parse(readText("cinatra/config.json"))) ? "the assistant block of cinatra/config.json" : null;
+  } catch (err) {
+    // A config that does not parse is the finding of the config rules.
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+/** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
+function refusedRegistrations(rel, text) {
+  const ts = loadTypeScriptParser();
+  const sf = parseCodeFile(ts, rel, text, rel);
+  const found = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
+      const [id] = node.arguments;
+      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
+        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  // A chain of calls is visited from its end.
+  return found.sort((a, b) => a.line - b.line);
+}
+
+/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the one form. */
+export function assistantChatFindings(pkg, files, readText) {
+  const mark = assistantMarkOf(pkg, files, readText);
+  if (mark === null) return [];
+  const refused = (rule, file, what, reason, item) => finding(rule, file, `This package is an assistant (${mark}) and ${what}: ${reason}. ${CHAT_IS_CORES}`, item);
+  const { requestedHostPorts: ports, views } = pkg.cinatra;
+  const found = [];
+  if (!absent(views)) found.push(refused(ASSISTANT_RULES.manifestField, "package.json", "declares cinatra.views", VIEWS_REASON, "cinatra.views"));
+  for (const { entry } of rendererComponentEntries(pkg.cinatra).components ?? []) {
+    found.push(refused(ASSISTANT_RULES.manifestField, "package.json", `brings the component of ${rendererItem(entry)}`, RENDERER_REASON, rendererItem(entry)));
+  }
+  for (const port of new Set(Array.isArray(ports) ? ports : [])) {
+    if (hasOwn(ASSISTANT_REFUSED_PORTS, port)) found.push(refused(ASSISTANT_RULES.port, "package.json", `requests the host port ${port}`, ASSISTANT_REFUSED_PORTS[port], port));
+  }
+  const isTest = (rel) => isTestFile(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
+  const read = files.filter((rel) => CODE_FILE_RE.test(rel) && !DECLARATION_FILE_RE.test(rel) && !isTest(rel));
+  for (const rel of [...new Set(read)].sort()) {
+    const uses = new Map(refusedRegistrations(rel, readText(rel)).reverse().map(({ id, line }) => [id, line]));
+    for (const [id, line] of uses) found.push(refused(ASSISTANT_RULES.provider, rel, `registers the capability ${id} (line ${line})`, ASSISTANT_REFUSED_PROVIDERS[id], id));
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -2413,7 +2588,7 @@ export function declaredServerEntry(pkg) {
 }
 
 /** A relative path without `.` and empty parts, `..` applied; null when it leaves the package. */
-function normalizePackagePath(path) {
+export function normalizePackagePath(path) {
   const out = [];
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
@@ -3414,6 +3589,14 @@ export function checkManifest(tree, pkg, rules, options = {}) {
         detail: 'connector extensions SHOULD declare cinatra.sdkAbiRange (recommend "^2" or a >=2.2 floor) for minimum-minor port refinement + a green compat badge. Not required — advisory only.',
       });
     }
+    if (cinatra.uiSurface != null && !("settingsOwner" in cinatra)) {
+      findings.push({
+        rule: "manifest.connector-settings-owner-advisory",
+        file: "package.json",
+        severity: "advisory",
+        detail: 'A connector with a setup page should declare who owns its settings in cinatra.settingsOwner. Use "person", "organization" or "installation", or a list of at least two different values when each row states its owner.',
+      });
+    }
   } else if (isAgentManifest(pkg)) {
     appendAll(findings, checkAgentManifest(tree, pkg));
     appendAll(findings, checkWrittenLlmRequirements(cinatra, rules));
@@ -3452,13 +3635,9 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 // with no host generator to lean on and must reach the same verdict on the same
 // manifest.
 //
-// It deliberately does NOT reproduce the CONTENT half: the SVG sanitizer verdict
-// and the inline size budget stay solely with `resolveDeclaredLogo`, which is
-// the only producer of the data URI anything renders. So this gate is a
-// NECESSARY, not sufficient, condition — a logo that passes here can still be
-// rejected at manifest generation on content grounds, which is the correct
-// direction for the asymmetry (the gate never green-lights something the
-// generator would then render unsafely).
+// Of the CONTENT only the size refuses. Whether the host shows the file is asked of the
+// function that makes its picture, `sanitizeSvgToDataUri` (./logo-content.mjs), and the
+// answer is a hint: that function reads by patterns, so it also turns down valid files.
 //
 // The `files`-scope check has NO counterpart anywhere else, and it is the one
 // this gate uniquely can make (codex round-7). A package with
@@ -3541,6 +3720,22 @@ export function checkDeclaredLogo(tree, pkg, { unusedRules } = {}) {
       detail: `cinatra.logo "${raw}" does not resolve to a readable file inside the package.`,
     });
     return findings;
+  }
+
+  // The size is asked first: a package is untrusted, so an oversize file is never read.
+  if (tree.size(rel) > MAX_LOGO_BYTES) {
+    findings.push({
+      rule: "manifest.logo-too-large",
+      file: rel,
+      detail: `The file that cinatra.logo names is larger than ${MAX_LOGO_BYTES} bytes, so the application does not read it. Export the logo again as a smaller SVG.`,
+    });
+  } else if (sanitizeSvgToDataUri(tree.readText(rel)) === null) {
+    findings.push({
+      rule: "manifest.logo-not-shown",
+      file: rel,
+      severity: "advisory",
+      detail: `The application does not show the file that cinatra.logo names, and shows the general picture of the kind instead. It shows ${LOGO_FORM}. This is a hint and refuses nothing. To have the logo shown, export it again as a plain SVG with shapes and gradients only.`,
+    });
   }
 
   // SHIPMENT — proved against npm's OWN packlist, not a `files` heuristic
@@ -4625,7 +4820,7 @@ function checkWebhooksDeclaration(pkg) {
 // Not checked here: the platform-scope rule (an assistant installs only at
 // platform scope) is a property of the install request, not of the package; the
 // install gate (assertAssistantInstallConstraints) enforces it.
-const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
+export const OLD_AGENT_DEFINITIONS = ["cinatra/agent.json", "agent.json"];
 
 // Whether `rel` ships in the published package: npm's packlist, or the `files`
 // heuristic when the dry run is unavailable (the same rule as checkDeclaredLogo).

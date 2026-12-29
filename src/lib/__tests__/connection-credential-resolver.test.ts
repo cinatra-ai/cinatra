@@ -69,7 +69,7 @@ function row(over: Partial<NangoConnectionIdentity>): NangoConnectionIdentity {
   return {
     id: `id-${over.connectionId ?? Math.random()}`,
     organizationId: ORG,
-    connectorPackageId: "@cinatra-ai/github-connector",
+    connectorPackageId: "@example/code-host-connector",
     connectorKey: "github",
     connectionId: "c-1",
     ownerUserId: OTHER_A,
