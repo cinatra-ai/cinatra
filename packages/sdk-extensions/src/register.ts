@@ -106,6 +106,8 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.24.0: added the optional `coreRecord` on an `objectTypes` claim of an
  *   artifact manifest: the kind of core record the rows of the type stand for
  *   (cinatra#8061). Older hosts refuse the field.
+ * 2.25.0: added optional `settings` and `secrets` ports to
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
  * 2.31.0: added the optional `finishAnswer` on the function, shell and sandbox tools
  *   of an LLM adapter: the host gives the finished parts of an answer (cinatra#7758). */
 export const SDK_EXTENSIONS_ABI_VERSION = "2.31.0" as const;
