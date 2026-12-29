@@ -244,8 +244,7 @@ async function main() {
   // always goes to the backing store, never through the connector-config TTL
   // cache the write just populated. Safe to read raw here (no unseal step)
   // because CONFIG_KEY ("org_archive_activation") is not in the connector
-  // secret-field allow-map (`@/lib/connector-config-secret-fields.ts`,
-  // currently only "nango") — it never carries an at-rest-sealed value.
+  // secret fields a connector declares (`@/lib/connector-config-secret-fields.ts`) — it never carries an at-rest-sealed value.
   const { readMetadataValueInternal } = await import("@/lib/database-metadata");
   const result = await runStagingArchiveGateFlip({
     mode,

@@ -383,7 +383,7 @@ const qSchema = () => `"${SCHEMA.replaceAll('"', '""')}"`;
  */
 export async function seedFixtures(c: Client): Promise<void> {
   const orgId = await resolveUatOrgId(c);
-  // 1. The connector's instance list (a plain JSON blob in the metadata store).
+  // 1. The connector's instance list (a JSON blob in the metadata store).
   //    `value` is TEXT holding the JSON.stringify'd payload — the same encoding
   //    writeMetadataValueToDatabase uses.
   const config = {

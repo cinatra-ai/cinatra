@@ -25,7 +25,9 @@ across packages and versions. Core also seals paths named by writers or already
 sealed in the row. A list path applies to every object entry. Reads open stored
 seals even without a declaration. The cache keeps ciphertext. A plain value at a
 declared path reads as absent, like an empty field, and the warning names the
-field only.
+field only. A save with a value of the wrong form at a declared path is refused
+and names the path; such a stored value reads as absent. A save keeps a stored
+value when its field is blank or missing, and removes it when the field is null.
 
 ## Family contracts stay in the SDK and are neutral
 

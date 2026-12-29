@@ -16,6 +16,9 @@ const installed = (globalThis.__cinatraInstalledSecretSettings ??= new Map<strin
 
 export class SecretSettingsDeclarationError extends Error {}
 
+/** A save refused because a declared place holds a value of the wrong form. */
+export class SecretSettingsValueError extends Error {}
+
 /** Validate and publish together before the activation driver or update probe runs. */
 export async function registerSecretSettings({ packageName, secretSettingsFields }: {
   packageName: string;
@@ -82,15 +85,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 type Row = Record<string, unknown>;
-type Position = { row: Row; key: string; path: string };
+type Position = { row: Row; key: string; path: string; wrong?: boolean };
 
-// Arrays at the root are containers, even when their own name is declared.
+// Every top-level field, and the fields of the objects in a top-level list.
 function* positions(root: Row): Generator<Position> {
   for (const [head, value] of Object.entries(root)) {
-    if (!Array.isArray(value)) {
-      yield { row: root, key: head, path: head };
-      continue;
-    }
+    yield { row: root, key: head, path: head };
+    if (!Array.isArray(value)) continue;
     for (const entry of value) {
       const row = asRecord(entry);
       if (!row) continue;
@@ -128,31 +129,59 @@ function transformFields(
       copy[key] = list.map(entry => asRecord(entry) ? { ...entry } : entry);
     }
   }
+  // A `list[].field` path makes its head a list. A list under any other declared
+  // name, or a single value where a list is declared, is a value of the wrong form.
+  const lists = new Set([...paths].filter(path => path.includes("[].")).map(path => path.split("[].")[0]));
   for (const position of positions(copy)) {
-    if (paths.has(position.path)) visit(position);
+    const { row, key, path } = position;
+    if (Array.isArray(row[key])) {
+      if (paths.has(path) && !lists.has(path)) visit(position);
+    } else if (paths.has(path)) {
+      visit(position);
+    } else if (lists.has(path)) {
+      visit({ ...position, wrong: true });
+    }
+  }
+  // An entry of a declared list is an object or null.
+  for (const head of lists) {
+    const list = copy[head];
+    if (!Array.isArray(list)) continue;
+    list.forEach((entry, index) => {
+      if (entry !== null && !asRecord(entry)) {
+        visit({ row: list as unknown as Row, key: String(index), path: `${head}[]`, wrong: true });
+      }
+    });
   }
   return copy;
 }
 
+// A list keeps its positions: a dropped entry becomes null.
+function drop(row: Row, key: string) {
+  if (Array.isArray(row)) row[Number(key)] = null;
+  else delete row[key];
+}
+
 export function canonicalizeSealedFields(id: string, value: unknown): unknown {
-  return transformFields(id, value, ({ row, key }) => {
+  return transformFields(id, value, ({ row, key, wrong }) => {
     const field = row[key];
-    if (isSealed(field)) row[key] = canonicalSealed(field);
-    else if (field !== undefined) delete row[key];
+    if (!wrong && isSealed(field)) row[key] = canonicalSealed(field);
+    else if (field !== undefined) drop(row, key);
   });
 }
 
 export function sealSecretFields(id: string, value: unknown, named?: readonly string[]): unknown {
-  return transformFields(id, value, ({ row, key, path }) => {
+  return transformFields(id, value, ({ row, key, path, wrong }) => {
     const field = row[key];
-    if (isSealed(field)) {
+    if (field == null || field === "") return;
+    if (!wrong && isSealed(field)) {
       row[key] = canonicalSealed(field);
-    } else if (typeof field === "string" && field.length) {
+    } else if (!wrong && typeof field === "string") {
       const { ciphertext, iv } = encryptSecret(field, aadFor(id, path));
       row[key] = { __enc: 1, ciphertext, iv } satisfies SealedSecretField;
-    } else if (field != null && field !== "") {
-      delete row[key];
-      console.warn(`[connector-config-secret] dropping malformed secret at write: ${aadFor(id, path)}`);
+    } else {
+      throw new SecretSettingsValueError(
+        `[connector-config-secret] not saved: the value at ${aadFor(id, path)} was not accepted, it has the wrong form`,
+      );
     }
   }, named);
 }
@@ -172,7 +201,9 @@ export function prepareSealedWrite(
   for (const [key, prior] of Object.entries(current ?? {})) {
     if (!paths.has(key) || !isSealed(prior)) continue;
     const next = merged[key];
-    if (Array.isArray(next) || isSealed(next) || (typeof next === "string" && next.length)) continue;
+    // null removes a stored value; a blank or missing one keeps it.
+    if (next === null) delete merged[key];
+    if (next !== undefined && next !== "") continue;
     Object.defineProperty(merged, key, {
       value: canonicalSealed(prior), enumerable: true, writable: true, configurable: true,
     });
@@ -187,10 +218,10 @@ export interface UnsealResult {
 
 export function unsealSecretFields(id: string, value: unknown): UnsealResult {
   const result = { value, decryptFailed: false };
-  result.value = transformFields(id, value, ({ row, key, path }) => {
+  result.value = transformFields(id, value, ({ row, key, path, wrong }) => {
     const field = row[key];
     if (field == null || field === "") return;
-    if (isSealed(field)) {
+    if (!wrong && isSealed(field)) {
       try {
         row[key] = decryptSecret(canonicalSealed(field), aadFor(id, path));
         return;
@@ -198,7 +229,7 @@ export function unsealSecretFields(id: string, value: unknown): UnsealResult {
         // Drop unauthenticated values without logging their contents.
       }
     }
-    delete row[key];
+    drop(row, key);
     result.decryptFailed = true;
     console.warn(`[connector-config-secret] dropping unreadable secret at read: ${aadFor(id, path)}`);
   });

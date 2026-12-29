@@ -39,7 +39,7 @@ hydration all run.
 
 | Store | Purpose |
 | --- | --- |
-| `cinatra.metadata` @ `connector_config:wordpress` | the connector's instance list (a plain JSON blob — only the `nango` connector-config has sealed secret fields) |
+| `cinatra.metadata` @ `connector_config:wordpress` | the connector's instance list (a JSON blob; the declared secret field, the application password, is stored sealed) |
 | `cinatra.connector_instance_server` | the discovered-server health matrix |
 | `cinatra.connector_instance_tool_policy` | the per-instance allow/deny record |
 

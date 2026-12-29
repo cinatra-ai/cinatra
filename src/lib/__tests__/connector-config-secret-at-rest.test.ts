@@ -117,11 +117,10 @@ describe("connector-config-secret-fields — transform primitives", () => {
     expect(logged).not.toContain((corrupted.secretKey as Record<string, unknown>).ciphertext as string);
   });
 
-  it("malformed at write: a non-string/non-sealed secret field is dropped fail-closed", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const out = sealSecretFields("nango", { secretKey: { junk: true } }) as Record<string, unknown>;
-    expect("secretKey" in out).toBe(false);
-    expect(warn).toHaveBeenCalled();
+  it("malformed at write: a non-string/non-sealed secret field refuses the save", () => {
+    expect(() => sealSecretFields("nango", { secretKey: { raw: "typed_value" }, serverUrl: "u" }))
+      .toThrow("connector_config:nango.secretKey was not accepted");
+    expect(() => sealSecretFields("nango", { secretKey: 7 })).toThrow("was not accepted");
   });
 
   it("sealed-shaped value with a sidecar plaintext property is canonicalized (extras stripped, no plaintext at rest)", () => {
@@ -242,7 +241,7 @@ describe("settings paths", () => {
 
   it("keeps a declared list head and binds each seal to the path without an index", () => {
     const db = makeFakeDb();
-    const colors = [{ tint: "blue" }, { tint: "red" }, { size: 2 }, null, 3, ["plain"]];
+    const colors = [{ tint: "blue" }, { tint: "red" }, { size: 2 }, null];
     db.write("palette", { colors });
     const row = db.rawRow("palette") as { colors: unknown[] };
     expect(row.colors.slice(2)).toEqual(colors.slice(2));
@@ -257,14 +256,23 @@ describe("settings paths", () => {
     expect(db.rawRow("palette")).toEqual({ colors: [{}, { tint: "" }] });
   });
 
-  it("reads a plain value in a list as absent and leaves a non-array head alone", () => {
+  // red-first-expect: a value of the wrong form is not stored
+  it("reads a plain value in a list as absent and stores no value of the wrong form", () => {
     const db = makeFakeDb();
     db.kv.set("connector_config:case", JSON.stringify({ pens: [{ ink: "blue", cap: 1 }] }));
     expect(db.read("case", {})).toEqual({ pens: [{ cap: 1 }] });
-    const value = { pens: { ink: "green" } };
-    db.write("case", value);
-    expect(db.rawRow("case")).toEqual(value);
-    expect(db.read("case", {})).toEqual(value);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const before = db.kv.get("connector_config:case");
+    for (const pens of [{ ink: "green" }, "green", ["green"]]) {
+      expect(() => db.write("case", { pens }), "a value of the wrong form is not stored").toThrow("was not accepted");
+    }
+    expect(db.kv.get("connector_config:case")).toBe(before);
+    for (const pens of [{ ink: "green" }, "green", ["green", { ink: "plain", cap: 1 }]]) {
+      db.kv.set("connector_config:case", JSON.stringify({ pens }));
+      db.cache.clear();
+      expect(JSON.stringify(db.read("case", {}))).not.toMatch(/green|plain/);
+      expect(JSON.stringify([...db.cache])).not.toMatch(/green|plain/);
+    }
   });
 
   it("opens and reseals stored positions after the declaration disappears", async () => {
@@ -287,6 +295,34 @@ describe("settings paths", () => {
     db.write("sketch", next);
     expect(db.rawRow("sketch")).toMatchObject({ ink: sealed, pens: [{ ink: sealed }, { ink: sealed }] });
     expect(db.read("sketch", {})).toEqual(next);
+  });
+});
+
+describe("a declared field", () => {
+  it("is not stored when it holds a list and no path declares its entries", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = makeFakeDb();
+    for (const secretKey of [["first", "second"], [{ inner: "third" }], [], {}]) {
+      expect(() => db.write("nango", { secretKey, serverUrl: "u" })).toThrow("was not accepted");
+      expect(db.kv.has("connector_config:nango")).toBe(false);
+      db.kv.set("connector_config:nango", JSON.stringify({ secretKey, serverUrl: "u" }));
+      db.cache.clear();
+      expect(db.read("nango", {})).toEqual({ serverUrl: "u" });
+      expect(JSON.stringify([...db.cache])).not.toMatch(/first|third/);
+      db.kv.clear();
+      db.cache.clear();
+    }
+  });
+
+  it("is removed by null and kept by a blank or missing value", () => {
+    const db = makeFakeDb();
+    db.write("nango", { secretKey: "stored", serverUrl: "u" });
+    for (const next of [{ serverUrl: "u" }, { secretKey: undefined, serverUrl: "u" }, { secretKey: "", serverUrl: "u" }]) {
+      db.write("nango", next);
+      expect(db.read("nango", {})).toEqual({ secretKey: "stored", serverUrl: "u" });
+    }
+    db.write("nango", { secretKey: null, serverUrl: "u" });
+    expect(db.rawRow("nango")).toEqual({ serverUrl: "u" });
   });
 });
 
@@ -462,10 +498,17 @@ describe("declared fields are encrypted and never printed", () => {
     expect(db.read(id, {})).toEqual(rowWith(path, secret));
     expect(JSON.stringify([...db.cache])).not.toContain(secret);
 
-    // A value of the wrong form is dropped, and a seal nobody can open reads as absent.
-    db.write(id, rowWith(path, { nested: secret }));
-    expect(db.kv.get(`connector_config:${id}`)).not.toContain(secret);
-    db.write(id, rowWith(path, secret));
+    // A value of the wrong form refuses the save, and a seal nobody can open reads as absent.
+    const stored = db.kv.get(`connector_config:${id}`);
+    let refused: unknown;
+    try {
+      db.write(id, rowWith(path, { nested: secret }));
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toContain("was not accepted");
+    expect(String(refused)).not.toContain(secret);
+    expect(db.kv.get(`connector_config:${id}`)).toBe(stored);
     process.env.CINATRA_ENCRYPTION_KEY = ROTATED_KEY_HEX;
     db.cache.clear();
     expect(JSON.stringify(db.read(id, {}))).not.toContain(secret);

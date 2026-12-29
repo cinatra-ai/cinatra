@@ -120,9 +120,6 @@
     "src/app/artifacts/__tests__/library-import-actions.test.ts": {
       "createArtifactFromTemplate rejects malformed package shape: @cinatra-ai/foo--artifact": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
     },
-    "src/lib/__tests__/connector-config-secret-at-rest.test.ts": {
-      "connector-config at-rest orchestration — nango secretKey (e3) MF#1 cache integrity: a failed migration leaves no plaintext in cache across reads": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
-    },
     "src/lib/__tests__/launch-scope-anchor-immutability-2809.test.ts": {
       "no update path writes the anchor src/lib/assistant-thread-schema.ts carries the column in no SET list": "its expect calls sit in a loop or branch that runs zero times, with or without the extensions"
     },

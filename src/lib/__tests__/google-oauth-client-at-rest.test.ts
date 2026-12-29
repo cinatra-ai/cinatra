@@ -82,6 +82,18 @@ it("reads a plain stored value as absent without rewriting the row", async () =>
   expect(JSON.parse(rows.get(key)!)).toMatchObject({ ink: { __enc: 1 } });
 });
 
+// red-first-expect: null removes the stored value
+it("removes a stored value on null and keeps it on a blank or missing field", () => {
+  const stored = () => JSON.parse(rows.get("connector_config:google_oauth")!);
+  write("google_oauth", { clientId: "dummy-id", clientSecret: "dummy" }, { secretFields: ["clientSecret"] });
+  for (const next of [{}, { clientSecret: "" }, { clientSecret: undefined }]) {
+    write("google_oauth", next, { secretFields: ["clientSecret"] });
+    expect(stored().clientSecret.__enc).toBe(1);
+  }
+  write("google_oauth", { clientSecret: null }, { secretFields: ["clientSecret"] });
+  expect(stored(), "null removes the stored value").toEqual({});
+});
+
 // red-first-expect: OAuth writer names clientSecret
 it("names the OAuth secret on save and opens it for a plain reader", async () => {
   await saveGoogleOAuthSettings(CLIENT);
