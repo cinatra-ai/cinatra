@@ -505,6 +505,7 @@ describe("transport-DI inversion services (cinatra#151 Stage 3)", () => {
 
   it("no connector can start a content edit: the SDK names no such service and the host publishes none (cinatra#7789)", () => {
     expect(Object.keys(HOST_CONNECTOR_SERVICE_CAPABILITIES)).not.toContain("contentEditorDispatch");
+    expect(Object.values(HOST_CONNECTOR_SERVICE_CAPABILITIES)).not.toContain("@cinatra-ai/host:content-editor-dispatch");
     expect(resolveCapabilityProviders("@cinatra-ai/host:content-editor-dispatch")).toEqual([]);
   });
 
@@ -1886,10 +1887,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.25.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.26.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.25.0");
+    expect(seen.abiVersion).toBe("2.26.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });
