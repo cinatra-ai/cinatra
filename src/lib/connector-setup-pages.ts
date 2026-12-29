@@ -92,11 +92,15 @@ export function hasConnectorSettingsPage(slug: string): boolean {
   return slug in GENERATED_CONNECTOR_SETTINGS_PAGES;
 }
 
-// Parity invariant: every connector whose generated record says that it ships a
-// React setup page has a loader-map entry, and every loader entry belongs to such
-// a connector. A `schema-config` connector (per `requiresSetupPageLoader`) is
-// EXEMPT from needing a loader: it renders from `cinatra.configSchema`, not a
-// React module. Tested by connector-setup-pages-parity.test.ts.
+/**
+ * Parity invariant: every connector whose generated record says that it ships a
+ * React setup page has a loader-map entry, and every loader entry belongs to such
+ * a connector. A `schema-config` connector (per `requiresSetupPageLoader`) is
+ * EXEMPT from needing a loader: it renders from `cinatra.configSchema`, not a
+ * React module. Tested by connector-setup-pages-parity.test.ts.
+ *
+ * @internal Tests only: the check that the two generated maps agree.
+ */
 export function assertSetupPagesParityWithRecords(
   requiresSetupPageLoader: (slug: string) => boolean = () => true,
 ): void {
