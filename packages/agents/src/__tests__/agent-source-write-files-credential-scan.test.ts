@@ -259,3 +259,21 @@ describe("agent_source_write_files in-memory credential scan", () => {
     }
   });
 });
+
+describe("artifact and skill writes find a key beside a placeholder (cinatra#8339)", () => {
+  const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const oneLine = JSON.stringify({ name: "@cinatra/x", description: "Set ${TOKEN}", token: key });
+
+  it.each(["agent_source_write_files", "artifact_source_write", "skill_source_write"])("%s refuses it", async (primitive) => {
+    const handler = createAgentBuilderPrimitiveHandlers()[primitive];
+    const result = (await handler({
+      ...buildRequest({ packageSlug: TEST_SLUG, packageJson: oneLine, ...(primitive === "skill_source_write" ? { skillMd: "---\nname: x\n---\nText" } : {}) }),
+      primitiveName: primitive,
+    })) as { code?: string; blockers?: Array<{ location?: string; message?: string }> };
+
+    expect(result.code).toBe("review_blocked");
+    expect(result.blockers!.map((b) => b.location)).toEqual(["package.json:1"]);
+    expect(result.blockers![0]!.message).toContain("pattern=github-pat");
+    expect(JSON.stringify(result)).not.toContain(key);
+  });
+});

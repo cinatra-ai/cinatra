@@ -253,6 +253,51 @@ function isPlaceholderToken(token: string): boolean {
   return false;
 }
 
+// cinatra#8339: a placeholder excuses only itself. The placeholders a text may
+// hold beside other words are read here, and the known key shapes are searched
+// in every part that is left.
+const PLACEHOLDER_IN_TEXT_RE = /\{\{[^{}]*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>/g;
+// The parts of a text for that search: also what an address, an assignment or
+// an escaped line break joins.
+const PART_SPLIT_RE = /(?:\\[bfnrt]|[\s,;:|()\[\]<>{}"'`=&?#/@\\])+/;
+
+function withoutPlaceholders(value: string): string {
+  return value.replace(PLACEHOLDER_IN_TEXT_RE, " ");
+}
+
+// A known shape as a whole key: a name or a date that only starts like one is
+// none.
+function isWholeKeyShape(name: string, part: string): boolean {
+  if (name === "aws-access-key") return part.length === 20;
+  return (part.match(/[A-Za-z0-9]{12,}/g) ?? []).some((run) => /\d/.test(run) && /[A-Za-z]/.test(run));
+}
+
+// A part without the end of a sentence or Markdown bold around it. Written as
+// loops: a pattern anchored at the end is slow on a long run of dots.
+function bareWord(part: string): string {
+  let start = 0;
+  let end = part.length;
+  while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
+  if (part[0] === "*" && part[end - 1] === "*") {
+    while (part[start] === "*") start++;
+    while (end > start && part[end - 1] === "*") end--;
+  }
+  return part.slice(start, end);
+}
+
+function findWholeKey(text: string): string | null {
+  const jwtMatch = matchJwtShape(text);
+  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) return "jwt";
+  for (const part of text.split(PART_SPLIT_RE)) {
+    const key = bareWord(part);
+    if (isPlaceholderToken(key)) continue;
+    for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
+      if (re.test(key) && isWholeKeyShape(name, key)) return name;
+    }
+  }
+  return null;
+}
+
 // Inspect a single scanned string value and return the first detected
 // credential pattern label, or null when the value looks safe.
 /**
@@ -262,6 +307,9 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
+  const rest = withoutPlaceholders(value);
+  const wholeKey = findWholeKey(rest);
+  if (wholeKey) return wholeKey;
   if (isPlaceholderValue(value)) return null;
 
   // JWT scan operates on the whole value (its body fragments are not always
@@ -282,6 +330,7 @@ export function detectCredentialPattern(value: string): string | null {
 
   // Tokenize, then score each candidate token independently.
   const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
+  const outside = new Set(rest.split(TOKEN_SPLIT_RE));
   for (const token of tokens) {
     // Known prefix match — flag immediately regardless of entropy. The
     // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
@@ -290,8 +339,9 @@ export function detectCredentialPattern(value: string): string | null {
     // — they are intentionally flagged as positive fixtures even though
     // they contain the substring "EXAMPLE", because the AKIA prefix +
     // length is high-signal enough on its own.
+    // A name inside `{{...}}` that only starts like a key is a placeholder.
     for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-      if (re.test(token)) return name;
+      if (re.test(token) && (outside.has(token) || isWholeKeyShape(name, token))) return name;
     }
 
     if (isPlaceholderToken(token)) continue;
@@ -350,7 +400,8 @@ function walkOasForScannableStrings(
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
  * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
+ * "EXAMPLE" / "redacted" / "placeholder"). A key of a known shape beside a
+ * placeholder is flagged: a placeholder excuses only itself. Flags known credential prefixes,
  * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
  */

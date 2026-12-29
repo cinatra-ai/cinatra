@@ -370,3 +370,15 @@ describe("scanPackageSiblingFilesForLiteralSecrets — edge cases", () => {
     expect(JSON.stringify(r1)).toEqual(JSON.stringify(r2));
   });
 });
+
+
+describe("a package file of one line (cinatra#8339)", () => {
+  it("names the file and the line of a key beside a placeholder, never the key", async () => {
+    const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+    await write("cinatra/config.json", JSON.stringify({ url: "${BASE_URL}", token: key }));
+    const findings = await scanPackageSiblingFilesForLiteralSecrets(tmpRoot);
+    expect(findings.map((f) => [f.code, f.location])).toEqual([["literal_credential_in_sibling_file", "cinatra/config.json:1"]]);
+    expect(findings[0]!.message).toContain("pattern=github-pat");
+    expect(findings[0]!.message).not.toContain(key);
+  });
+});
