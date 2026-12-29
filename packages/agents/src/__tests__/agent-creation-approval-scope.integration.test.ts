@@ -35,7 +35,7 @@
  *
  * Skips without a real DB, like every other *.integration.test.ts here.
  */
-import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from "vitest";
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -983,6 +983,10 @@ describe.skipIf(!hasDb)("cinatra#6427 — a withdrawn proposal: one statement in
   beforeAll(async () => {
     const real = await vi.importActual<typeof import("../mcp/handlers")>("../mcp/handlers");
     road.handlers = real.createAgentBuilderPrimitiveHandlers() as Record<string, unknown>;
+  });
+  beforeEach(async () => {
+    // The limits count what the author filed in the last hour: the suite's own proposals too.
+    await pg(`DELETE FROM cinatra.agent_creation_request WHERE org_id = $1`, [ORG_ID]);
   });
   afterAll(async () => {
     road.handlers = null;
