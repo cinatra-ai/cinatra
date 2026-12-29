@@ -6,6 +6,7 @@ import {
 import { WIDGET_ATTACHMENT_UPLOAD_GRANT } from "@/lib/widget-conversation-grants";
 import { createUploadedArtifact } from "@/lib/artifacts/artifact-service";
 import { resolveChatUploadOwnership } from "@/lib/artifacts/upload-place";
+import { AuthzError } from "@/lib/authz/errors";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 // `ArtifactCreationDisabledError` is not an expected upload failure; upload
 // creation is enabled on the semantic model. BlobTooLargeError remains as the
@@ -110,6 +111,12 @@ async function resolveUploader(
   };
 }
 
+const placeRefused = () =>
+  Response.json(
+    { ok: false, error: "You cannot add files in the team or project of this chat" },
+    { status: 403 },
+  );
+
 export async function POST(request: Request): Promise<Response> {
   if (!isAllowedOrigin(request)) {
     return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
@@ -173,12 +180,7 @@ export async function POST(request: Request): Promise<Response> {
       userId,
       orgId,
     });
-    if (!ownership) {
-      return Response.json(
-        { ok: false, error: "You cannot add files in the team or project of this chat" },
-        { status: 403 },
-      );
-    }
+    if (!ownership) return placeRefused();
     const { projectId, ...owner } = ownership;
     const write = () => createUploadedArtifact({
       orgId,
@@ -199,6 +201,9 @@ export async function POST(request: Request): Promise<Response> {
       : await write();
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
+    // The project was archived or deleted while the file arrived. The writer asks
+    // again at the end of the bytes and has stored nothing.
+    if (err instanceof AuthzError) return placeRefused();
     // name-based check too: robust across module duplication / realms
     // (instanceof alone is brittle under bundler/test module isolation).
     if (

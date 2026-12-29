@@ -3,7 +3,7 @@
 // upload, the rights, the store and the route that opens the file are real; only
 // the sign-in is stated.
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
@@ -80,14 +80,15 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
     await db.query(`SET search_path TO "${SCHEMA}", public`);
     await db.query(`
       INSERT INTO projects (id, name, slug, owner_level, owner_id, organization_id) VALUES
-        ('film', 'Film', 'film', 'user', 'pia', 'studio'), ('files', 'Files', 'files', 'user', 'ann', 'office');
+        ('film', 'Film', 'film', 'user', 'pia', 'studio'), ('files', 'Files', 'files', 'user', 'ann', 'office'),
+        ('short', 'Short', 'short', 'user', 'pia', 'studio');
       INSERT INTO project_access (project_id, role, principal_level, principal_id, granted_by)
         VALUES ('film', 'read', 'user', 'rob', 'pia');
       INSERT INTO assistant_threads (id, owner_user_id, org_id, project_id, team_id) VALUES
         ('of-crew', NULL, NULL, NULL, 'crew'), ('of-film', 'pia', 'studio', 'film', NULL),
         ('of-film-rob', 'rob', 'studio', 'film', NULL), ('plain', 'ann', 'studio', NULL, NULL),
         ('of-desk', NULL, NULL, NULL, 'desk'), ('crew-in-film', NULL, NULL, 'film', 'crew'),
-        ('of-files', 'ann', 'office', 'files', NULL);
+        ('of-files', 'ann', 'office', 'files', NULL), ('of-short', 'pia', 'studio', 'short', NULL);
     `);
   }, 240_000);
 
@@ -109,7 +110,8 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
 
   const as = (userId: string) => Object.assign(signedIn, { userId, orgId: userId === "olga" ? "office" : "studio" });
 
-  async function upload(userId: string, threadId?: string) {
+  /** `whileSending` runs when the first half of the file has been sent. */
+  async function upload(userId: string, threadId?: string, whileSending?: () => Promise<unknown>) {
     as(userId);
     const { POST } = await import("@/app/api/artifacts/upload/route");
     const res = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
@@ -119,8 +121,13 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
         "x-artifact-filename": "note.pdf",
         ...(threadId ? { "x-artifact-chat-thread-id": threadId } : {}),
       },
-      body: `%PDF-1.4\n% ${randomUUID()}\n%%EOF\n`,
-    }));
+      body: (async function* () {
+        yield new TextEncoder().encode(`%PDF-1.4\n% ${randomUUID()}\n`);
+        await whileSending?.();
+        yield new TextEncoder().encode("%%EOF\n");
+      })() as unknown as BodyInit,
+      duplex: "half",
+    } as RequestInit));
     return { status: res.status, ref: (await res.json()).ref as { artifactId: string; representationRevisionId: string } };
   }
 
@@ -136,11 +143,23 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
 
   const row = async (id: string) =>
     (await db.query("SELECT owner_level, owner_id, visibility, project_id, created_by FROM objects WHERE id = $1", [id])).rows[0];
-  const count = async () => (await db.query("SELECT count(*)::int AS n FROM objects")).rows[0].n;
+  /** All that an upload can leave behind: the files on the disk and the rows. */
+  const stored = async () => ({
+    files: readdirSync(root, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => f.name).sort(),
+    ...(await db.query(`SELECT (SELECT count(*)::int FROM objects) AS objects,
+      (SELECT count(*)::int FROM resource) AS resources, (SELECT count(*)::int FROM artifact_blobs) AS blobs`)).rows[0],
+  });
 
   it("gives a file of a team's chat to the team", async () => {
+    const before = await stored();
     const { status, ref } = await upload("ann", "of-crew");
     expect(status).toBe(201);
+    // What the refusals below are measured with sees a stored file.
+    const after = await stored();
+    expect(after).toMatchObject({
+      objects: before.objects + 1, resources: before.resources + 1, blobs: before.blobs + 1,
+    });
+    expect(after.files).toHaveLength(before.files.length + 1);
     expect(await row(ref.artifactId)).toEqual({
       owner_level: "team", owner_id: "crew", visibility: "team", project_id: null, created_by: "ann",
     });
@@ -183,16 +202,26 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
     ["a person who is signed in to an organization the team is not in", "ann", "of-desk"],
     ["a person who is signed in to another organization than that of the own project", "ann", "of-files"],
   ])("refuses the file of %s and stores nothing", async (_case, userId, threadId) => {
-    const before = await count();
+    const before = await stored();
     expect((await upload(userId, threadId)).status).toBe(403);
-    expect(await count()).toBe(before);
+    expect(await stored()).toEqual(before);
   });
 
   it("refuses a file for an archived project", async () => {
     await db.query("UPDATE projects SET archived_at = now() WHERE id = 'film'");
-    const before = await count();
+    const before = await stored();
     expect((await upload("pia", "of-film")).status).toBe(403);
-    expect(await count()).toBe(before);
+    expect(await stored()).toEqual(before);
     await db.query("UPDATE projects SET archived_at = NULL WHERE id = 'film'");
+  });
+
+  it.each([
+    ["archived", "UPDATE projects SET archived_at = now() WHERE id = 'short'"],
+    ["deleted", "DELETE FROM projects WHERE id = 'short'"],
+  ])("refuses a file whose project is %s while the file is sent, and stores nothing", async (_case, change) => {
+    await db.query("UPDATE projects SET archived_at = NULL WHERE id = 'short'");
+    const before = await stored();
+    expect((await upload("pia", "of-short", () => db.query(change))).status).toBe(403);
+    expect(await stored()).toEqual(before);
   });
 });

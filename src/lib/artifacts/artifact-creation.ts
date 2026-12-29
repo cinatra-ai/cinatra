@@ -408,6 +408,20 @@ export async function createSemanticArtifact(
   // -------------------------------------------------------------------
   await assertWritableArtifactType(input.objectType, input.orgId);
 
+  // Archive gate. The resolved project is non-NULL iff the frame is active AND
+  // the type is not on the substrate exclusion list (semantic artifacts never
+  // are). It is asked at the END of the bytes: a project archived while they
+  // arrive is seen, and the store still holds only its staged copy, which it
+  // removes on a throw. So a refusal leaves no file and no row (cinatra#7751).
+  const projectIdForRow = resolveProjectInheritanceForType(
+    mcpRequestContextStorage.getStore()?.projectContext?.projectId,
+    input.objectType,
+  );
+  const bytesThenGate = async function* () {
+    yield* input.stream;
+    if (projectIdForRow !== null) assertProjectWritableSync(projectIdForRow);
+  };
+
   // -------------------------------------------------------------------
   // Pre-tx: write blob bytes to disk (orphan-safe). New writes land on the
   // org-scoped CONTENT-ADDRESSED key (cinatra#926) — a semantic dedupe
@@ -421,7 +435,7 @@ export async function createSemanticArtifact(
     orgId: input.orgId,
     artifactId,
     representationRevisionId,
-    stream: input.stream,
+    stream: bytesThenGate(),
     declaredMime: input.declaredMime,
     maxBytes,
   });
@@ -859,20 +873,6 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     }
   }
 
-  // Archive gate. Resolved projectId is non-NULL iff the frame is active
-  // AND the type is not on the substrate exclusion list (semantic artifacts
-  // are NEVER substrate, so when a frame is set this fires). When
-  // projectIdForRow is set and the target project is archived, reject before
-  // opening the held-lock tx.
-  {
-    const projectIdForRow = resolveProjectInheritanceForType(
-      mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-      input.objectType,
-    );
-    if (projectIdForRow !== null) {
-      assertProjectWritableSync(projectIdForRow);
-    }
-  }
   // The producer assertion ops (archive + insert-RETURNING per produced
   // extension) are spliced AFTER the artifact_audit INSERT. They run inside the
   // SAME held-lock Tx2 so producer assertion + creation commit atomically. (The
