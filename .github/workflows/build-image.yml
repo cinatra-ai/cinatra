@@ -4234,9 +4234,9 @@ jobs:
         shell: bash
         run: pnpm test:screen-fill
 
-      # cinatra#7964. One running answer per conversation, claimed only while the
-      # conversation is the checked one, and the migration up, down and up again:
-      # these are questions to a real Postgres, and this job has one.
+      # cinatra#7964. The table lets one answer run per conversation, and the
+      # migration goes up, down and up again on a database with rows: these are
+      # questions to a real Postgres, and this job has one.
       - name: Server-owned answer, real-DB tier (cinatra#7964)
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
