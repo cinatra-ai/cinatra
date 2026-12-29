@@ -162,38 +162,98 @@ it("does not repeat a failed read of a card that was moved with the form of the 
   expect(container.querySelector(fields)).not.toBeNull();
 });
 
-it("reads again after the card's own answer, until the next form comes", async () => {
+/** A form that hands its value on, and the form after it. */
+const typed = { ...asking, gate: { ...asking.gate, xRenderer: "typed" } };
+const next = { ...asking, gate: { ...asking.gate, xRenderer: "next" } };
+
+function registerTypedForms() {
+  vi.mocked(approveReviewTask).mockResolvedValue({ ok: true } as never);
   fieldRendererRegistry.register({
     id: "test-next",
     priority: 90,
     condition: (_field, _schema, context) => context.xRenderer === "next",
     renderer: () => <Input name="next" />,
   });
-  vi.mocked(approveReviewTask).mockResolvedValue({ ok: true } as never);
   fieldRendererRegistry.register({
     id: "test-typed",
     priority: 90,
     condition: (_field, _schema, context) => context.xRenderer === "typed",
     renderer: ({ onChange }) => <Input name="typed" onChange={(event) => onChange(event.target.value)} />,
   });
-  read
-    .mockResolvedValueOnce({ ...asking, gate: { ...asking.gate, xRenderer: "typed" } })
-    .mockResolvedValueOnce(none)
-    .mockResolvedValue({ ...asking, gate: { ...asking.gate, xRenderer: "next" } });
-  const { container } = render(card());
-  await advance(0);
+}
+
+async function typeAndSend(container: HTMLElement) {
   fireEvent.change(container.querySelector(fields)!, { target: { value: "my answer" } });
   await advance(0);
   const press = container.querySelector('[data-action="submit-hitl-screen"]');
   expect(press, "the card draws its Continue").not.toBeNull();
+  const before = vi.mocked(approveReviewTask).mock.calls.length;
   fireEvent.click(press!);
   await advance(500);
-  expect(vi.mocked(approveReviewTask)).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(approveReviewTask)).toHaveBeenCalledTimes(before + 1);
+}
+
+it("reads again after the card's own answer, until the next form comes", async () => {
+  registerTypedForms();
+  read.mockResolvedValueOnce(typed).mockResolvedValueOnce(none).mockResolvedValue(next);
+  const { container } = render(card());
+  await advance(0);
+  await typeAndSend(container);
   expect(read).toHaveBeenCalledTimes(2);
   expect(container.querySelector(fields)).toBeNull();
   await advance(3000);
   expect(read).toHaveBeenCalledTimes(3);
   expect(container.querySelector(fields)?.getAttribute("name")).toBe("next");
+});
+
+it("reads on after the card's own answer when a read fails after the form has gone", async () => {
+  registerTypedForms();
+  read
+    .mockResolvedValueOnce(typed)
+    .mockResolvedValueOnce(none)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(next);
+  const { container } = render(card());
+  await advance(0);
+  await typeAndSend(container);
+  await advance(6000);
+  expect(read).toHaveBeenCalledTimes(4);
+  expect(container.querySelector(fields)?.getAttribute("name")).toBe("next");
+});
+
+// True before the change too, when nothing was repeated.
+// red-first-pin: does not repeat a failed read after the card's own answer
+it("does not repeat a failed read after the card's own answer", async () => {
+  registerTypedForms();
+  read.mockResolvedValueOnce(typed).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(none);
+  const { container } = render(card());
+  await advance(0);
+  await typeAndSend(container);
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector(fields)?.getAttribute("name")).toBe("typed");
+});
+
+// True before the change too, when nothing was repeated.
+// red-first-pin: does not repeat a failed read after an answer to the form of the signal before
+it("does not repeat a failed read after an answer to the form of the signal before", async () => {
+  registerTypedForms();
+  read
+    .mockResolvedValueOnce(typed)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(none);
+  const { container, rerender } = render(card());
+  await advance(0);
+  rerender(card("next"));
+  await advance(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  await typeAndSend(container);
+  expect(read).toHaveBeenCalledTimes(3);
+  await advance(30000);
+  // A repeat would answer "nothing" here and take the answered form away.
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(container.querySelector(fields)?.getAttribute("name")).toBe("typed");
 });
 
 it("cancels retries when the signal clears and reads once for a null signal", async () => {

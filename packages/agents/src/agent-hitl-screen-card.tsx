@@ -487,11 +487,12 @@ const HITL_READ_RETRY_MS = 3_000;
 const HITL_READ_MAX_RETRIES = 5;
 
 /** Every event starts a read. While the signal is present and the last read brought no form, it is repeated, at most
- *  five times for one event; not after a failure when the form of this signal is on the screen. Keep the last
- *  authorized state on failure. */
+ *  five times for one event; not after a failure when the form of this signal, or the form just answered here, is on the
+ *  screen. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
+  /** Raised when the answer given on this card was sent. */
   reloadToken: number;
   auth: LifecycleCardAuth | null;
   /** The answer a previous instance of this same card already held for this
@@ -511,6 +512,8 @@ export function useAgentHitlScreenState(params: {
   const openRead = useRef<Promise<void>>(Promise.resolve());
   // The signal whose form is on the screen. A card that was moved brings both along.
   const formOf = useRef(carried?.state?.state === "asking" ? { runId, wireRef: carried.wireRef } : null);
+  // The last sending a read was started for.
+  const sending = useRef(reloadToken);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -522,6 +525,8 @@ export function useAgentHitlScreenState(params: {
   useEffect(() => {
     if (!runId) return;
     // Each start of this effect is one event, and each event has its own further reads.
+    const sent = sending.current !== reloadToken;
+    sending.current = reloadToken;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
@@ -537,8 +542,9 @@ export function useAgentHitlScreenState(params: {
         onResolved?.(state, wireRef);
         formOf.current = state.state === "asking" ? { runId, wireRef } : null;
       }
-      // A failed read leaves the form of this signal where it is. A repeat could only take it away.
-      const formStands = formOf.current?.runId === runId && formOf.current.wireRef === wireRef;
+      // A failed read leaves the form where it is. When it is the form of this signal, or the one just answered
+      // (for whichever signal it was read), a repeat could only take it away.
+      const formStands = formOf.current?.runId === runId && (sent || formOf.current.wireRef === wireRef);
       if (wireRef !== null && !formStands && retries < HITL_READ_MAX_RETRIES) {
         retries += 1;
         timer = setTimeout(start, HITL_READ_RETRY_MS);
