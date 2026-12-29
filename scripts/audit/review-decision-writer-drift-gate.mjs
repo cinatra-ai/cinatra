@@ -161,19 +161,6 @@ export const WRITER_ALLOWLIST = new Set([
   "packages/agents/src/lifecycle-review-orchestration-store.ts",
 
   // ---------------------------------------------------------------------
-  // The APPLICATION arm of the same decision (cinatra#2571, epic #2564 S6b).
-  // The suggestion ledger + the application-intent outbox are WRITTEN by the
-  // gate store above, inside the gate-CAS transaction, because the reviewer's
-  // per-item choices are part of the decision that CAS resolves. This module
-  // owns only what happens AFTER: the lease drain, the `applied_at` stamp that
-  // records an accepted suggestion actually landed, and the dead-letter
-  // transition. It cannot create a decision — it has no INSERT into the ledger
-  // and no path that changes a recorded `decision`, `decided_by` or
-  // `decision_fingerprint`. Allowlisted as the decision's delivery arm, exactly
-  // as the resume drain is allowlisted inside the gate store.
-  "packages/agents/src/suggestion-decision-store.ts",
-
-  // ---------------------------------------------------------------------
   // Self. `scripts/` is already covered by ROOT_ALLOWLIST, so this entry is
   // belt-and-braces — it is here because a guard that names the pattern it
   // bans should say so in its own allowlist, exactly like the sibling
