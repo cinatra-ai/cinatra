@@ -130,6 +130,9 @@ async function compileAgenticWorkflow(
     prompt: userPrompt,
     maxSteps: 1,
     maxTokens: 16384,
+    // One JSON answer in one step. The names of the outside tools stand in the prompt, so
+    // no outside server is attached here (cinatra#7169).
+    declaredToolboxIds: ["cinatra-mcp"],
     logLabel: "agent-builder-compile-agentic",
   });
 
