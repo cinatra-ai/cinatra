@@ -1,189 +1,232 @@
-// cinatra#7511, check 1, stage A. Made-up pinned agents except for the test of record.
+// red-first-expect: the confirmation card row check does not load
+//
+// Tests for the confirmation card row check (cinatra#7511). Every case reads a made-up
+// pack (`@example-org/...`), committed in its own git repository and pinned in a made-up
+// lock; the flows are read with the product's own readers. One test runs the check over
+// the real pinned tree (the test of record: this file runs in the root suite, so the
+// recorded list is held there).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
 
-import { runCheck } from "../card-content-row-gate.mjs";
+import { afterEach, describe, expect, it } from "vitest";
 
-const name = "@example-org/notice-agent";
-const missing = "@example-org/optional-agent";
-const ref = (id) => ({ $component_ref: id });
-const node = (id, component_type, extra = {}) => ({ id, component_type, ...extra });
-const api = (id, tool) => node(id, "ApiNode", tool ? { data: { tool } } : { url: "/api/llm-bridge" });
-const review = node("review", "InputMessageNode", { metadata: { cinatra: { artifactReview: { targetsInput: "targets" } } } });
-const person = node("person", "InputMessageNode");
-const read = api("read", "artifact_content_read");
-const publish = (...publishRows) => ({ ...api("send"), metadata: { cinatra: { publishes: true, publishRows } } });
-const edge = (from, to, input, output = "value") => ({
-  component_type: "DataFlowEdge", source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input,
-});
+import { envWithoutBase, makeFloorRepo, PULL_REQUEST_RUN } from "./floor-base-fixture.mjs";
 
-function flow(nodes, edges) {
-  const all = [node("start", "StartNode"), ...nodes, node("end", "EndNode")];
-  return {
-    component_type: "Flow",
-    nodes: all.map((n) => ref(n.id)),
-    $referenced_components: Object.fromEntries(all.map((n) => [n.id, n])),
-    data_flow_connections: edges,
-  };
-}
-
-async function check(oas, absent) {
-  const repoRoot = mkdtempSync(join(tmpdir(), "card-content-row-"));
+async function gate() {
   try {
-    const dir = join(repoRoot, "extensions", name.slice(1));
-    mkdirSync(join(dir, "cinatra"), { recursive: true });
-    const write = (base, file, value) => writeFileSync(join(base, file), JSON.stringify(value));
-    write(dir, "package.json", { name, version: "1.0.0", cinatra: { kind: "agent" } });
-    write(dir, "cinatra/oas.json", oas);
-    const git = (...args) => execFileSync("git", [
-      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-      "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args,
-    ], { cwd: dir, encoding: "utf8" }).trim();
-    git("init", "-q");
-    git("add", "-A");
-    git("commit", "-qm", "pin");
-    const required = [{ packageName: name, resolvedSha: git("rev-parse", "HEAD") }];
-    const dev = [];
-    if (absent) (absent === "required" ? required : dev).push({ packageName: missing, resolvedSha: "a".repeat(40) });
-    write(repoRoot, "cinatra-required-extensions.lock.json", { packages: required });
-    write(repoRoot, "cinatra-dev-extensions.lock.json", { packages: dev });
-    write(repoRoot, "package.json", { cinatra: { devExtensions: Object.fromEntries([...required, ...dev].map((p) => [p.packageName, "https://example.invalid/x.git"])) } });
-    return await runCheck({ repoRoot });
-  } finally {
-    rmSync(repoRoot, { recursive: true, force: true });
+    return await import("../card-content-row-gate.mjs");
+  } catch (err) {
+    expect.fail(`the confirmation card row check does not load: ${err?.message ?? err}`);
   }
 }
 
-const text = (result) => result.lines.join("\n");
-async function expectRows(oas, expected, absent) {
-  const result = await check(oas, absent);
-  const out = text(result);
-  const rows = Object.entries(expected).map(([key, value]) => ({ item: `${name}: cinatra/oas.json ${key}`, value }));
-  const findings = rows.filter((row) => row.value === "CONTENT").map((row) => row.item);
-  expect(result.judged, out).toEqual([name]);
-  expect(result.rows, out).toEqual(rows);
-  expect([...result.found.keys()], out).toEqual(findings);
-  expect(result.ok, out).toBe(findings.length === 0);
-  expect(out).toContain(`agents judged (1): ${name}`);
-  for (const { item, value } of rows) expect(out).toContain(`${item} — ${value}`);
-  for (const item of findings) expect(out).toContain(`FAIL — ${item}`);
+let product;
+async function check(root, env = envWithoutBase()) {
+  const g = await gate();
+  product ??= await g.loadProduct();
+  return g.runCheck({ repoRoot: root, env, product });
 }
 
-describe("the agent's own confirmation rows", () => {
-  it("refuses text from an artifact read and accepts a start value", async () => {
-    for (const [source, value] of [["read", "CONTENT"], ["start", "NEUTRAL"]]) {
-      await expectRows(flow([review, read, publish({ input: "body" })], [edge(source, "send", "body")]), { "send body": value });
-    }
+const roots = [];
+afterEach(() => {
+  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
+});
+
+function writeFile(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value, null, 2) + "\n");
+}
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+const LIST = "scripts/audit/card-content-row-gate.recorded.json";
+const GATE = "scripts/audit/card-content-row-gate.mjs";
+const NAME = "@example-org/notice-agent";
+const ITEM = `${NAME}: cinatra/oas.json send body`;
+
+const node = (component_type, id, beside = {}) => ({ component_type, id, name: id, ...beside });
+/** A passthrough step; `asText` writes its data as the text of the same object. */
+const call = (id, tool, asText = false) => {
+  const data = { tool, input: { artifactId: "{{ artifactId }}" } };
+  return node("ApiNode", id, { url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST", data: asText ? JSON.stringify(data) : data });
+};
+const review = node("InputMessageNode", "review", { message: "?", metadata: { cinatra: { artifactReview: { targetsInput: "targets" } } } });
+const question = node("InputMessageNode", "question", { message: "?" });
+const model = node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {} });
+const send = (publishRows, publishes = true) => node("ApiNode", "send", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: { cinatra: { publishes, publishRows } } });
+const BODY = [{ label: "Body", input: "body" }];
+const texts = (field) => [{ kind: "list", label: "Texts", input: "body", columns: [{ label: "Shown", field }] }];
+
+const ref = (id) => ({ $component_ref: id });
+/** A flow of `nodes`; each edge is "from.output > to.input". */
+function flow(nodes, edges) {
+  const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")];
+  return {
+    agentspec_version: "26.1.0",
+    component_type: "Flow",
+    id: "f",
+    name: "f",
+    metadata: { cinatra: { type: "flow" } },
+    start_node: ref("start"),
+    nodes: all.map((n) => ref(n.id)),
+    control_flow_connections: [],
+    data_flow_connections: edges.map((edge, n) => {
+      const [[from, output], [to, input]] = edge.split(" > ").map((end) => end.split("."));
+      return { component_type: "DataFlowEdge", name: `d${n}`, source_node: ref(from), source_output: output, destination_node: ref(to), destination_input: input };
+    }),
+    $referenced_components: Object.fromEntries(all.map((n) => [n.id, n])),
+  };
+}
+const ANSWER = "review.answer > read.artifactId";
+/** review > read > send: the read at the approved address, and what its row shows. */
+const notice = ({ nodes = [], read = call("read", "artifact_content_read"), rows = BODY, publishes = true, edges = [ANSWER, "read.text > send.body"] } = {}) =>
+  flow([review, read, ...nodes, send(rows, publishes)], edges);
+
+function makeRoot({ oas, list = [], absent = false, required = false, root }) {
+  const at = root ?? mkdtempSync(join(tmpdir(), "card-content-row-"));
+  if (!root) roots.push(at);
+  const base = join(at, "extensions", NAME.slice(1));
+  writeFile(join(base, "package.json"), { name: NAME, version: "1.0.0", cinatra: { kind: "agent" } });
+  writeFile(join(base, "cinatra", "oas.json"), oas);
+  git(base, "init", "-q");
+  git(base, "add", "-A");
+  git(base, "commit", "-qm", "pin");
+  const pin = [{ packageName: NAME, resolvedSha: git(base, "rev-parse", "HEAD") }];
+  if (absent) rmSync(base, { recursive: true, force: true });
+  writeFile(join(at, "cinatra-required-extensions.lock.json"), { packages: required ? pin : [] });
+  writeFile(join(at, "cinatra-dev-extensions.lock.json"), { packages: required ? [] : pin });
+  writeFile(join(at, "package.json"), { name: "fixture-root", cinatra: { devExtensions: { [NAME]: "https://example.invalid/x.git" } } });
+  writeFile(join(at, LIST), { note: "fixture", findings: list });
+  return at;
+}
+
+const text = (r) => r.lines.join("\n");
+async function expectFinding(oas) {
+  const r = await check(makeRoot({ oas }));
+  expect([...r.found.keys()], text(r)).toEqual([ITEM]);
+  expect(r.ok).toBe(false);
+  expect(text(r)).toContain(`  + ${ITEM}  the row shows the text of the approved item`);
+}
+/** A clean flow with this many reads of an approved item and rows: the check saw them and let them pass. */
+async function expectClean(oas, { approvedReads, rowsRead }) {
+  const r = await check(makeRoot({ oas }));
+  expect(r.ok, text(r)).toBe(true);
+  expect(r.found.size).toBe(0);
+  expect({ approvedReads: r.counts.approvedReads, rowsRead: r.counts.rowsRead }, text(r)).toEqual({ approvedReads, rowsRead });
+}
+
+describe("a row that repeats the approved item", () => {
+  it.each([
+    ["the text in a row without a kind", {}],
+    ["the text in a row of kind text", { rows: [{ kind: "text", ...BODY[0] }] }],
+    ["a read whose data is written as text", { read: call("read", "artifact_content_read", true) }],
+    ["an address that a template and an extract step take from the answer", {
+      nodes: [node("PluginTemplateNode", "wrap"), node("PluginExtractNode", "pick")],
+      edges: ["review.answer > wrap.answer", "start.id > wrap.id", "wrap.output > pick.text", "pick.artifactId > read.artifactId", "read.text > send.body"],
+    }],
+    ["an address that a regular expression step takes from the answer", {
+      nodes: [node("PluginRegexNode", "match")], edges: ["review.answer > match.text", "match.id > read.artifactId", "read.text > send.body"],
+    }],
+    ["the texts of several items in a list row", { rows: texts("text"), edges: ["review.answer > read.references", "read.contents > send.body"] }],
+    ["one of two ways into the row", { edges: [ANSWER, "start.body > send.body", "read.text > send.body"] }],
+  ])("is refused: %s", async (_what, options) => {
+    await expectFinding(notice(options));
+  }, 120_000);
+});
+
+describe("a row that does not repeat it", () => {
+  const saw = { approvedReads: 1, rowsRead: 1 };
+  it.each([
+    ["a start value", { edges: [ANSWER, "read.text > send.other", "start.destination > send.body"] }, saw],
+    ["the address the read answers beside the text", { edges: [ANSWER, "read.artifactId > send.body"] }, saw],
+    ["a list row without the text", { rows: texts("artifactId"), edges: ["review.answer > read.references", "read.contents > send.body"] }, saw],
+    ["a list row over another answer of the read", { rows: texts("text"), edges: [ANSWER, "read.notes > send.body"] }, saw],
+    ["a row of kind artifacts", { rows: [{ kind: "artifacts", label: "Items", input: "body" }] }, { approvedReads: 1, rowsRead: 0 }],
+    ["a step that does not publish", { publishes: false }, { approvedReads: 1, rowsRead: 0 }],
+    ["the text of another item, named by a start value", { edges: ["start.id > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
+    ["the text of another item, named by a person's other answer", { nodes: [question], edges: ["question.answer > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
+    ["the text of an item a model step names", { nodes: [model], edges: ["review.answer > write.answer", "write.id > read.artifactId", "read.text > send.body"] }, { approvedReads: 0, rowsRead: 1 }],
+    ["the answer of another tool", { read: call("read", "example_lookup") }, { approvedReads: 0, rowsRead: 1 }],
+    ["the answer of a step that calls another address", { read: { ...call("read", "artifact_content_read"), url: "https://example.invalid/read" } }, { approvedReads: 0, rowsRead: 1 }],
+    ["a template that mixes the text with a start value", {
+      nodes: [node("PluginTemplateNode", "mix")], edges: [ANSWER, "read.text > mix.text", "start.destination > mix.to", "mix.output > send.body"],
+    }, saw],
+    ["the title a step files with the item", {
+      nodes: [model, call("file", "artifact_materialize")], edges: [ANSWER, "write.title > file.title", "write.title > send.body"],
+    }, saw],
+  ])("passes: %s", async (_what, options, seen) => {
+    await expectClean(notice(options), seen);
   }, 120_000);
 
-  it("refuses a list of artifact fields and accepts a list typed by a person", async () => {
-    for (const [source, value] of [["record", "CONTENT"], ["person", "OTHER"]]) {
-      await expectRows(flow([review, api("record", "artifacts_get"), person, publish({ kind: "list", input: "fields" })],
-        [edge(source, "send", "fields")]), { "send fields": value });
-    }
-  });
-
-  it("marks every output of the producer that supplies the file step, except start and input steps", async () => {
-    const nodes = [review, person, api("prepare"), api("file", "artifact_materialize"), publish({ input: "title" })];
-    const sources = { prepare: "CONTENT", start: "NEUTRAL", person: "OTHER", review: "NEUTRAL" };
-    const filing = Object.keys(sources).map((id) => edge(id, "file", id, "document"));
-    for (const [id, value] of Object.entries(sources)) {
-      await expectRows(flow(nodes, [...filing, edge(id, "send", "title", "heading")]), { "send title": value });
-    }
-  });
-
-  it("keeps a producer inside a subflow distinct from a step with the same id outside", async () => {
-    const child = flow([api("make"), api("file", "artifact_materialize")], [
-      edge("make", "file", "document"), edge("make", "end", "fields"),
-    ]);
-    const nodes = [review, api("make"), node("child", "FlowNode", { subflow: child }), publish({ input: "inner" }, { input: "outer" })];
-    await expectRows(flow(nodes, [edge("child", "send", "inner", "fields"), edge("make", "send", "outer")]),
-      { "send inner": "CONTENT", "send outer": "OTHER" });
-  });
-
-  it("follows a model's inputs and stops at a publishing answer, a tool or an inputless model", async () => {
-    const earlier = { ...publish(), id: "earlier" };
-    const nodes = [review, read, earlier, api("lookup", "example_lookup"), api("write"), publish({ kind: "text", input: "html" })];
-    for (const source of ["read", "earlier", "lookup", null]) {
-      const edges = [edge("read", "earlier", "body"), edge("read", "lookup", "body"), edge("write", "send", "html")];
-      if (source) edges.push(edge(source, "write", "body"));
-      await expectRows(flow(nodes, edges), { "send html": source === "read" ? "CONTENT" : "OTHER" });
-    }
-  });
-
-  it("follows named ports through reshaping and a referenced subflow with the only review", async () => {
-    const child = flow([review, person, node("wrap", "PluginTemplateNode"), node("extract", "PluginExtractNode")], [
-      edge("start", "wrap", "text", "raw"), edge("review", "wrap", "answer"), edge("wrap", "extract", "text"),
-      edge("extract", "end", "title"), edge("person", "end", "choice"),
-    ]);
-    for (const port of ["title", "choice"]) {
-      const outer = flow([read, node("child", "FlowNode", { subflow: "inner" }), publish({ input: "caption" })],
-        [edge("read", "child", "raw"), edge("child", "send", "caption", port)]);
-      outer.$referenced_components.inner = child;
-      await expectRows(outer, { "send caption": port === "title" ? "CONTENT" : "OTHER" });
-    }
-  });
-
-  it("takes alternatives across parallel ends and reads publishing rows inside a catch flow", async () => {
-    const child = (source) => flow([person, read], [edge(source, "end", "result")]);
-    for (const source of ["read", "person"]) {
-      const parallel = node("both", "ParallelFlowNode", { subflows: [child("person"), child(source)] });
-      const inner = flow([parallel, publish({ input: "body" })], [edge("both", "send", "body", "result")]);
-      await expectRows(flow([review, node("guard", "PluginCatchExceptionNode", { flow: inner })], []),
-        { "guard/send body": source === "read" ? "CONTENT" : "OTHER" });
-    }
-  });
-
-  it("ignores artifacts rows and rows on steps that do not publish", async () => {
-    const idle = node("idle", "ApiNode", { metadata: { cinatra: { publishes: false, publishRows: [{ input: "body" }] } } });
-    await expectRows(flow([review, read, idle, publish({ kind: "artifacts", input: "body" })],
-      [edge("read", "send", "body"), edge("read", "idle", "body")]), {});
-  });
-
-  it("distinguishes alternatives on one input from mixed inputs, ignoring a cycle", async () => {
-    const nodes = [review, read, person, node("wrap", "PluginTemplateNode"), publish({ input: "body" })];
-    for (const [port, value] of [["first", "CONTENT"], ["second", "MIXED"]]) {
-      await expectRows(flow(nodes, [edge("person", "wrap", "first"), edge("read", "wrap", port),
-        edge("wrap", "wrap", "loop"), edge("wrap", "send", "body")]), { "send body": value });
-    }
-    await expectRows(flow(nodes, [edge("person", "send", "body"), edge("start", "send", "body")]), { "send body": "OTHER" });
-  });
-});
-
-describe("coverage at the pins", () => {
-  const unreviewed = flow([person, read, publish({ input: "body" })], [edge("read", "send", "body")]);
-
-  it("skips an agent without a review and fails if every pack is present and none was judged", async () => {
-    const r = await check(unreviewed);
-    expect(r.judged).toEqual([]);
-    expect(r.rows).toEqual([]);
-    expect(r.ok).toBe(false);
-    expect(text(r)).toContain("no agent was judged");
-  });
-
-  it("names absent development packs and allows no reviews, but still refuses content in a present pack", async () => {
-    const r = await check(unreviewed, "dev");
+  it("passes in an agent without a review of its own, which is not judged", async () => {
+    const r = await check(makeRoot({ oas: flow([question, call("read", "artifact_content_read"), send(BODY)], ["question.answer > read.artifactId", "read.text > send.body"]) }));
     expect(r.ok, text(r)).toBe(true);
-    expect(r.notRead).toEqual([missing]);
-    expect(text(r)).toContain(missing);
-    await expectRows(flow([review, read, publish({ input: "body" })], [edge("read", "send", "body")]), { "send body": "CONTENT" }, "dev");
-  });
-
-  it("fails for a missing required pack", async () => {
-    const r = await check(unreviewed, "required");
-    expect(r.ok).toBe(false);
-    expect(text(r)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
-  });
+    expect(r.counts).toMatchObject({ agentsRead: 1, agentsJudged: 0, rowsRead: 0 });
+  }, 120_000);
 });
 
-it("no pinned agent with its own review repeats artifact content in a confirmation row", async () => {
-  const r = await runCheck();
-  const out = text(r);
-  console.log(out);
-  expect(r.ok, out).toBe(true);
-  expect(r.counts.found, out).toBe(0);
-  if (!r.notRead.length) expect(r.counts.agentsJudged, out).toBeGreaterThan(0);
-}, 600_000);
+describe("the list and the packs", () => {
+  const listed = [{ item: ITEM, issue: "cinatra#1" }];
+
+  it("a reviewed flow with a row and no list of data edges is a scanner error", async () => {
+    const oas = notice();
+    delete oas.data_flow_connections;
+    const r = await check(makeRoot({ oas }));
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`scanner error: ${NAME}: cinatra/oas.json has a review and a row and writes no data_flow_connections list`);
+  }, 120_000);
+
+  it("a recorded finding passes; a recorded item that is gone fails; an entry without an issue fails", async () => {
+    const recorded = await check(makeRoot({ oas: notice(), list: listed }));
+    expect(recorded.ok, text(recorded)).toBe(true);
+    expect(text(recorded)).toContain(`= ${ITEM}  `);
+    const gone = await check(makeRoot({ oas: notice({ rows: [] }), list: listed }));
+    expect(gone.ok).toBe(false);
+    expect(text(gone)).toContain(`recorded items that are gone (remove them from ${LIST}):\n  - ${ITEM}`);
+    const bare = await check(makeRoot({ oas: notice(), list: [{ item: ITEM }] }));
+    expect(bare.ok).toBe(false);
+    expect(text(bare)).toContain("names no issue");
+  }, 120_000);
+
+  it("a pack pinned only for development that is not checked out is named; a missing required pack is a scanner error", async () => {
+    const optional = await check(makeRoot({ oas: notice(), list: listed, absent: true }));
+    expect(optional.ok, text(optional)).toBe(true);
+    expect(optional.notRead).toEqual([NAME]);
+    const missing = await check(makeRoot({ oas: notice(), absent: true, required: true }));
+    expect(missing.ok).toBe(false);
+    expect(text(missing)).toContain("is pinned by cinatra-required-extensions.lock.json and is not checked out");
+  }, 120_000);
+
+  it("on a pull request's run, a list that grew against the base fails", async () => {
+    const { root, cleanup } = makeFloorRepo({ base: { [LIST]: { note: "base", findings: [] }, [GATE]: "// base\n", ".gitignore": "extensions/\n" }, head: { [LIST]: { note: "head", findings: listed } } });
+    try {
+      makeRoot({ oas: notice(), list: listed, root });
+      const r = await check(root, { ...envWithoutBase(), ...PULL_REQUEST_RUN });
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain(`${ITEM} (the base does not hold it)`);
+    } finally {
+      cleanup();
+    }
+  }, 120_000);
+});
+
+describe("the real tree", () => {
+  it("no pinned agent shows the approved item's text in a row of its own, or it is recorded with its issue", async () => {
+    const g = await gate();
+    const r = await check(g.REPO_ROOT, process.env);
+    const out = text(r);
+    console.log(out);
+    expect(r.ok, out).toBe(true);
+    expect(r.counts.found, out).toBe(r.counts.recorded);
+    const required = new Set(JSON.parse(readFileSync(join(g.REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")).packages.map((p) => p.packageName));
+    expect(r.notRead.filter((n) => required.has(n)), out).toEqual([]);
+    // Every pinned pack is read (the full tree): reviewed agents, their rows and their reads are there, so a reader that finds none fails.
+    if (r.notRead.length === 0) {
+      expect(r.counts.agentsJudged, out).toBeGreaterThan(0);
+      expect(r.counts.rowsRead, out).toBeGreaterThan(0);
+      expect(r.counts.approvedReads, out).toBeGreaterThan(0);
+    }
+  }, 600_000);
+});

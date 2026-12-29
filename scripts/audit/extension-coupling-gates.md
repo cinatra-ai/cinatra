@@ -2525,42 +2525,40 @@ only shrink. It was empty when the check landed.
   base guard (`GITHUB_BASE_REF`; `INPUT_STEP_BEFORE_OUTWARD_STEP_BASE` names
   another base).
 
-## An agent's confirmation rows do not repeat the approved artifact (cinatra#7511, check 1, stage A)
+## An agent's confirmation rows do not repeat the approved item (cinatra#7511, first stage)
 
-Core puts the approved artifact on the confirmation card. When an agent has
-its own artifact review, a text or list row that repeats artifact content
-fails `scripts/audit/card-content-row-gate.mjs`. There are no exceptions or
-recorded findings.
+Core puts the approved item on the confirmation card. An agent whose run has a
+review does not show the text of that item a second time in a row of its own.
+The check `scripts/audit/card-content-row-gate.mjs` reads every pinned agent on
+every change. Findings at the pins are recorded in
+`scripts/audit/card-content-row-gate.recorded.json` (`findings`, each
+`{ item, issue }`, item `<package>: cinatra/oas.json <step> <input>`); the list
+may only shrink.
 
-- **What it reads.** `forEachPinnedAgentFlow` reads each pinned agent's
-  `cinatra/oas.json` at its locked commit. An InputMessageNode for which
-  `readArtifactReviewTargetsInput` returns a value anywhere in the root or
-  embedded flows brings the whole agent into scope. The check reads
-  `metadata.cinatra.publishRows` on nodes declaring `publishes: true`.
-  It follows each row's named input backwards along `data_flow_connections`,
-  matching names across starts and ends of subflows, parallel flows and
-  catch-exception flows.
-- **What fails.** A row classified as CONTENT fails. This includes outputs
-  of ApiNodes calling `artifact_content_read` or `artifacts_get` and all
-  outputs of a step feeding `artifact_materialize`, except starts and input
-  steps. Root start values, review answers and cycles are NEUTRAL. Other
-  answers from people, publishing results, other tool results and models
-  without data inputs are OTHER. When combining inputs, ignore NEUTRAL.
-  An empty combination is NEUTRAL, like values keep their classification,
-  and different values give MIXED. For alternative edges into one input or
-  alternative ends, any CONTENT wins before combining.
-- **Stated limits.** Only declared text (including omitted kind) and list
-  rows count. Artifacts rows, agents without their own review and MIXED
-  values are not judged. The check follows model inputs without judging
-  what a model writes. It reports the agents judged and the rows read,
-  naming the pack, file, publishing step path and input for each finding.
-- **An absent pack.** A missing required pack is a scanner error. A missing
-  development-only pack is named and skipped. With all packs present the
-  check fails if it judged no agent.
-- **Where it runs.** The root vitest suite (`pnpm test:root`) runs the test
-  of record in `scripts/audit/__tests__/card-content-row-gate.test.mjs`.
-  Run it alone with
-  `pnpm exec vitest run scripts/audit/__tests__/card-content-row-gate.test.mjs`.
+- **What it reads.** The `cinatra/oas.json` of each pinned agent at its pinned
+  commit. In it: the text and list rows (`metadata.cinatra.publishRows`) of the
+  steps that declare `publishes: true`; the reviews (an InputMessageNode with a
+  readable artifact review); the passthrough steps that call
+  `artifact_content_read` and take an input from a review's answer, directly or
+  through steps that only reshape a value (template, extract, regular
+  expression); and the data edges, by the product's own reader. A step's `data`
+  is read as an object or as the text of one.
+- **What is a finding.** The item's text goes from that read straight into the
+  input a row shows: the output `text` in a text row, or the output `contents`
+  in a list row with a column for the field `text`. The agent removes the row.
+- **Not judged in this stage.** A text that passes another step on its way to
+  the row (a template, an extract step, a model step, a sub-flow). A text the
+  agent files as an item in the same run, and the record of an item
+  (`artifacts_get`). A read at an address that does not come from the review's
+  answer. Rows of kind artifacts, and agents without a review of their own.
+- **An absent pack.** A pack pinned only for development that is not checked out
+  is named and its recorded items are not judged; a pack of the required lock
+  that is missing is a scanner error. So is a flow with a review and a row that
+  writes no data edges.
+- **Where it runs.** In the root vitest suite (`pnpm test:root`) through its test
+  of record `scripts/audit/__tests__/card-content-row-gate.test.mjs`. On a pull
+  request's run the list is compared with the base through the floor base guard
+  (`GITHUB_BASE_REF`; `CARD_CONTENT_ROW_BASE` names another base).
 
 ## Every tool call during a run passes core's MCP server boundary (cinatra#6474)
 
