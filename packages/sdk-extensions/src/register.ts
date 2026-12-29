@@ -109,8 +109,10 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.25.0: added optional `settings` and `secrets` ports to
  *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574).
  * 2.26.0: removed the host service `@cinatra-ai/host:content-editor-dispatch` and
- *   its three types. A connector starts no content edit (cinatra#7789). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.26.0" as const;
+ *   its three types. A connector starts no content edit (cinatra#7789).
+ * 2.27.0: added optional `HostSettingsPort.compareAndSet` with `JsonValue` arguments
+ *   for atomic creation, replacement and deletion of a setting (cinatra#6829). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.27.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

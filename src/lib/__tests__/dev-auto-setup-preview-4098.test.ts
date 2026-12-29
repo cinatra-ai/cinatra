@@ -117,6 +117,12 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   readConnectorConfigFromDatabase: vi.fn((key: string) => h.config.get(key) ?? null),
   writeConnectorConfigToDatabase: (key: string, value: unknown) => h.config.set(key, value),
   deleteConnectorConfig: (key: string) => h.config.delete(key),
+  compareAndSetExtensionSetting: async (key: string, _mark: string, expected: unknown, next: unknown) => {
+    if (JSON.stringify(h.config.get(key) ?? null) !== JSON.stringify(expected)) return false;
+    if (next === null) h.config.delete(key);
+    else h.config.set(key, next);
+    return true;
+  },
 }));
 
 vi.mock("@/lib/auth-session", () => ({
@@ -292,6 +298,23 @@ describe("dev setup ports", () => {
   });
 
   const ended = `${FAKE_PACKAGE}: dev setup hook has ended`;
+
+  // red-first-expect: settings.compareAndSet is not a function
+  it("a hook changes a setting only if it is unchanged, for the install owner and until it has ended", async () => {
+    const key = `ext:${FAKE_PACKAGE}:org-1:url`;
+    runDevSetup.mockImplementationOnce(async (ctx) => {
+      const { settings } = both(ctx);
+      expect(await settings.compareAndSet!("url", null, "first")).toBe(true);
+      expect(h.config.get(key)).toBe("first");
+      expect(await settings.compareAndSet!("url", "other", "second")).toBe(false);
+      expect(h.config).toEqual(new Map([[key, "first"]]));
+      return done;
+    });
+    await boot();
+    const { settings } = both(runDevSetup.mock.calls[0][0]);
+    await expect(settings.compareAndSet!("url", "first", "late")).rejects.toThrow(ended);
+    expect(h.config).toEqual(new Map([[key, "first"]]));
+  });
 
   it("both ports refuse all calls after the hook returns", async () => {
     await boot();

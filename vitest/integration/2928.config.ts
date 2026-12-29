@@ -67,6 +67,8 @@ export default defineConfig({
       "src/lib/__tests__/organization-skills-of-a-limited-run-8305.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
+      // cinatra#6829 — a setting changes only if it is unchanged.
+      "src/lib/__tests__/integration/extension-settings.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

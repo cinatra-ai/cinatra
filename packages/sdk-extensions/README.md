@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.26.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.27.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -209,6 +209,12 @@ The ABI is semantic-versioned independently of the npm package version (see
   `WidgetActorOverride`. A connector starts no content edit: an edit from a
   website goes through the assistant. A connector that still looks the service
   up finds no provider (cinatra#7789).
+- **`2.27.0`** — added optional `ctx.settings.compareAndSet(key, expected, next)`.
+  Both `expected` and `next` are of type `JsonValue`. The host writes only
+  if the stored JSON value still matches `expected`.
+  Use `null` for an absent value or as `next` to delete. Two nulls check for
+  absence without writing. On `false`, read again. Stop if the same read
+  leads to a second refusal, since `get` may return an environment override (cinatra#6829).
 
 ### ABI-evolution policy
 

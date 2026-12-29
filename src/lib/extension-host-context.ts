@@ -26,6 +26,7 @@ import "@/lib/register-connection-ownership-readers";
 import type {
   ExtensionDevSetupStatus,
   ExtensionHostContext,
+  JsonValue,
   HostLoggerPort,
   HostRuntimePort,
   HostChosenCapabilityProvider,
@@ -55,7 +56,7 @@ import {
 import { getAppRuntimeMode } from "@/lib/runtime-mode";
 import { assertPrimitiveDeclared, type ConsumesDeclaration } from "@/lib/extension-declared-consumes";
 import { registerExtensionMcpTool } from "@/lib/extension-mcp-registry";
-import { deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
+import { compareAndSetExtensionSetting, deleteConnectorConfig, readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
 import { devFixtureProvenanceKey } from "@/lib/extension-fixture-provenance";
 import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
@@ -1108,7 +1109,9 @@ export function openDevSetupPorts(packageName: string, organizationId: string) {
   }
 
   return {
-    settings: { get: wrap(settings.get), set: wrap(settings.set), delete: wrap(settings.delete) },
+    settings: {
+      get: wrap(settings.get), set: wrap(settings.set), compareAndSet: wrap(settings.compareAndSet!), delete: wrap(settings.delete),
+    },
     secrets: { get: wrap(secrets.get), set: wrap(secrets.set), delete: wrap(secrets.delete) },
     run(hook: () => ExtensionDevSetupStatus | PromiseLike<ExtensionDevSetupStatus>) {
       return new Promise<ExtensionDevSetupStatus>((resolve, reject) => {
@@ -1150,6 +1153,10 @@ function readEnvOverride(envByKey: Record<string, string>, key: string): string 
   return process.env[envVar]?.trim() || undefined;
 }
 
+function settingsJson(value: JsonValue | undefined): JsonValue {
+  return value === undefined ? null : JSON.parse(JSON.stringify(value));
+}
+
 function makeSettings(
   packageName: string,
   envByKey: Record<string, string> = {},
@@ -1171,6 +1178,14 @@ function makeSettings(
       // A direct write makes this row USER-owned: drop any dev-fixture
       // provenance sidecar so the dev seeder never re-seeds/clobbers it.
       deleteConnectorConfig(devFixtureProvenanceKey(packageName, orgId, key));
+    },
+    compareAndSet: async (key, rawExpected, rawNext) => {
+      const expected = settingsJson(rawExpected);
+      const next = settingsJson(rawNext);
+      const orgId = await organizationId();
+      return compareAndSetExtensionSetting(
+        `ext:${packageName}:${orgId}:${key}`, devFixtureProvenanceKey(packageName, orgId, key), expected, next,
+      );
     },
     delete: async (key: string) => {
       const orgId = await organizationId();
@@ -2046,7 +2061,7 @@ export function createNonDefaultVersionHostContext(
   // (same lazy-construction rule the probe follows), and an ungranted write must
   // keep failing loud exactly as in real activation.
   const settings: ExtensionHostContext["settings"] = granted.has("settings")
-    ? { get: base.settings.get.bind(base.settings), set: inertVoid, delete: inertVoid }
+    ? { get: base.settings.get.bind(base.settings), set: inertVoid, compareAndSet: async () => false, delete: inertVoid }
     : base.settings;
   const secrets: ExtensionHostContext["secrets"] = granted.has("secrets")
     ? { get: base.secrets.get.bind(base.secrets), set: inertVoid, delete: inertVoid }

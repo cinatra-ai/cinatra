@@ -30,6 +30,7 @@ export { HOST_PORT_TIERS, HOST_PORT_TIER, RESERVED_HOST_PORTS } from "./host-con
 export { NANGO_ABI_2_2_ADDED_METHODS, AMBIENT_HOST_PORTS } from "./host-context";
 export type {
   HostDbPort,
+  JsonValue,
   HostSettingsPort,
   HostSecretsPort,
   HostNangoPort,
@@ -889,8 +890,7 @@ export type {
 } from "./manifest";
 
 /** Plain JSON of a run's tool-call arguments as the host copies them (cinatra#3745): no accessor, no prototype, no cycle. */
-export type ActionJson = null | boolean | number | string | readonly ActionJson[] |
-  { readonly [key: string]: ActionJson };
+export type { JsonValue as ActionJson } from "./host-context";
 
 /** Structural carrier only (cinatra#3745): the parser checks the shape and grants nothing; a later part proves the values. */
 export type VerifiedExecutedRunSource = {
