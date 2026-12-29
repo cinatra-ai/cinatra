@@ -58,7 +58,7 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
       // failure fails CLOSED here rather than escaping as an unstructured 500 — this
       // resolver's contract is "never throws; structured result" (the caller 404-hides).
       try {
-        return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(parsed.config) };
+        return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(parsed.config, { assistant: assistantUserId }) };
       } catch {
         return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
       }
