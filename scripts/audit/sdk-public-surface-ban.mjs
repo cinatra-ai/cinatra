@@ -88,7 +88,6 @@ export const FENCED_CONSTANTS = Object.freeze([
   "LLM_PROVIDER_ADAPTER_CAPABILITY",
   "LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY",
   "CHAT_USER_CONTEXT_CAPABILITY_ID",
-  "CRM_LIST_READER_CAPABILITY_ID",
   "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
   "APPOINTMENT_SCHEDULES_CAPABILITY_ID",
   "NANGO_SYSTEM_CAPABILITY",
@@ -110,7 +109,6 @@ const CAPABILITY_IDENT_RE =
 export const HOST_BUS_CONTRACT_MODULES = Object.freeze([
   "host-connector-services-contract",
   "chat-user-context-contract",
-  "crm-list-reader-contract",
   "email-sender-identities-contract",
   "appointment-schedules-contract",
   "nango-system-contract",

@@ -20,10 +20,6 @@ import { resolveAgentRunMcpActor } from "@/lib/agent-run-actor-resolve";
 import { buildActorContextFromPrimitive } from "@/lib/authz/build-actor-context";
 import { resolveAssignmentScopeChain } from "@cinatra-ai/agents/effective-assigned-skills";
 import type { ActorContext } from "@/lib/authz/actor-context";
-import {
-  deriveOboCeilingChain,
-  oboCeilingContains,
-} from "@cinatra-ai/mcp-server/obo-ceiling";
 import { readTeamsForUser, readProjectGrantsForUser } from "@/lib/better-auth-db";
 import { resolveContextSlot } from "./context-resolver";
 import { captureSnapshotsForContextSlot } from "./object-content-snapshot";
@@ -113,7 +109,8 @@ export async function readInstalledOasForPackage(
 }
 
 /** Load + validate the trusted slot from the parent package's installed OAS.
- *  Throws ContextRouteError(404) when missing/duplicate. NEVER trusts a
+ *  Throws ContextRouteError(404) when missing/duplicate, (422) when the
+ *  package's slot list is wrong. NEVER trusts a
  *  caller-supplied OAS body. */
 export async function loadTrustedSlot(
   parentPackageName: string,
@@ -127,7 +124,16 @@ export async function loadTrustedSlot(
       `no installed OAS for parent package '${parentPackageName}'`,
     );
   }
-  const slots = readAgentContextSlotsFromOas(oas);
+  let slots: AgentContextSlot[];
+  try {
+    slots = readAgentContextSlotsFromOas(oas);
+  } catch (err) {
+    throw new ContextRouteError(
+      422,
+      "slots_invalid",
+      `parent package '${parentPackageName}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const matches = slots.filter((s) => s.slotId === slotId);
   if (matches.length === 0) {
     throw new ContextRouteError(
@@ -270,9 +276,8 @@ export async function deriveContextRouteContext(
   //    3, and a token-selected run cross-checks it. Retiring the channel means it
   //    no longer SELECTS a run, not that it left the wire.
   //
-  //    Every first-party task carries a token: the worker dispatch and the host
-  //    content-editor dispatch mint one into the initial message, and each
-  //    RESUMED leg mints its own into the A2A message metadata (see
+  //    Every first-party task carries a token: the worker dispatch mints one into the
+  //    initial message, and each RESUMED leg mints its own into the A2A message metadata (see
   //    packages/agents/src/wayflow-run-token-carrier.ts). The resumed leg is the
   //    one that matters most here — the compiled context subflow interrupts at
   //    the HITL gate, so /api/context-finalize ALWAYS runs in a resumed task.
@@ -360,6 +365,13 @@ export async function deriveContextRouteContext(
       "parent run has no org/runBy — refusing unscoped context resolution",
     );
   }
+  if (!run.oboCeiling) {
+    throw new ContextRouteError(
+      403,
+      "run_scope_missing",
+      "parent run has no saved scope ceiling — refusing context resolution",
+    );
+  }
   // 3. Forged-body defense. The RUN's TEMPLATE package is the trust root
   //    (server-derived; an AgentRunRecord carries no packageName). A missing
   //    run package fails closed.
@@ -432,25 +444,9 @@ export async function deriveContextRouteContext(
     },
   ) as unknown as ActorContext;
 
-  // Carry the agent's OBO scope-ceiling on this actor (same derivation as the
-  // bridge mint path). Re-derive from the run's LOCKED template anchor + project
-  // launch; prefer the run's PERSISTED chain when it contains the re-derived
-  // elements (superset-safe for composed-child parent elements), else the fresh
-  // derivation. A corrupt anchor derives null → no ceiling carried. No surface
-  // enforces it yet; this path attaches (never hard-fails on this internal
-  // context-resolution seam).
-  const recomputedCeiling = deriveOboCeilingChain({
-    ownerLevel: template?.ownerLevel ?? null,
-    ownerId: template?.ownerId ?? null,
-    orgId: run.orgId,
-    projectId: run.projectId,
-  });
-  if (recomputedCeiling) {
-    actor.oboCeiling =
-      run.oboCeiling && oboCeilingContains(run.oboCeiling, recomputedCeiling)
-        ? run.oboCeiling
-        : recomputedCeiling;
-  }
+  // The scopes saved with the run at its start, for a child run also when they
+  // were composed with those of its parent. None is derived here.
+  actor.oboCeiling = run.oboCeiling;
 
   // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
   //

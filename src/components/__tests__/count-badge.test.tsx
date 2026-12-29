@@ -1,16 +1,13 @@
-// The markup of a count: CountBadge, the bell and the filters of the
-// notifications page (cinatra#7940).
+// The markup of a count: CountBadge and the bell (cinatra#7940). The counts of the
+// filters of the notifications page are the stock Badge;
+// src/app/notifications/__tests__/notifications-default-drawing.test.tsx checks them.
 //
 // This test compares markup. It does not measure where a browser paints the digits.
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
-
-vi.mock("@/app/notifications/feed-actions", () => ({ fetchFeedWindow: vi.fn() }));
-vi.mock("@/app/notifications/approval-inline-actions", () => ({ ApprovalInlineActions: () => null }));
+import { expect, it } from "vitest";
 
 import { NotificationsBellTrigger, NotificationsProvider } from "../../../packages/notifications/src/notifications-provider";
-import { NotificationsFeed } from "@/app/notifications/notifications-feed";
 import { Badge } from "@/components/ui/badge";
 
 const COUNT_CLASSES = "h-4 min-w-4 border-0 px-1 py-0 font-mono text-micro leading-4 font-bold";
@@ -36,18 +33,4 @@ it.each([
   );
   const added = "absolute -right-1 -top-1 bg-destructive text-attention-foreground ring-2 ring-background [a]:hover:bg-destructive/80";
   expect(bell).toContain(count(text, added));
-});
-
-it("the filters that are not selected render their counts in the same Badge, with exactly the classes that a filter adds", () => {
-  const page = renderToStaticMarkup(
-    <NotificationsFeed
-      initialWindow={{
-        pageItems: [], page: 1, pageCount: 1, total: 0, feedIsEmpty: true, degraded: false, capped: false, newestNotification: null,
-        needsActionCount: 2, unreadCount: 12, inProgressCount: 120,
-      }}
-    />,
-  );
-  for (const text of ["2", "12", "120"]) {
-    expect(page).toContain(count(text, "ml-1.5 font-medium bg-surface-strong text-muted-foreground"));
-  }
 });

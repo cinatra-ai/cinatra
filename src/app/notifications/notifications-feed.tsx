@@ -44,10 +44,10 @@ import {
   useTransition,
 } from "react";
 import {
+  Bell,
   CheckCheck,
   CircleCheck,
   Clock,
-  Info,
   Mail,
   MailOpen,
   MessageSquare,
@@ -60,7 +60,7 @@ import {
   getNotificationRunReference,
 } from "@cinatra-ai/notifications/client";
 
-import { CountBadge } from "@/components/count-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   ApprovalPendingPill,
@@ -84,6 +84,7 @@ import { fetchFeedWindow } from "./feed-actions";
 import type { FeedWindowResult } from "./feed-window";
 import { ApprovalInlineActions } from "./approval-inline-actions";
 
+const FILTER_ITEM = "h-8 border border-transparent text-foreground data-[state=on]:bg-background";
 const NOTIFICATIONS_ENDPOINT = "/api/notifications";
 
 /** Optimistic-decision identity: the row key plus its concurrency `version`, so
@@ -359,46 +360,46 @@ export function NotificationsFeed({
   }, [highlightedKey]);
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* §III — toolbar: the toggle group leads; "Mark all read" anchors the
-          far right, separated by a hairline (matches the shipped /connectors
-          toolbar toggle exactly — hairline border + dividers, selected = solid
-          ink fill / inverse text, idle = muted tint). */}
-      <Toolbar aria-label="Notifications toolbar" data-conformance-id="notifications-filter-rail">
+    <div data-slot="notifications-feed" className="flex flex-col gap-3.5">
+      <Toolbar
+        aria-label="Notifications toolbar"
+        data-conformance-id="notifications-filter-rail"
+        className="min-h-12 rounded-2xl border-0 bg-muted p-[7px]"
+      >
         <ToolbarGroup>
           <SegmentedToggleGroup
             type="single"
             size="sm"
+            spacing={1}
             value={chip}
             onValueChange={(v) => v && handleChipChange(v as FilterChip)}
             aria-label="Filter notifications"
             data-conformance-id="notifications-filters"
             data-action="filter -> filtered"
-            className="overflow-hidden rounded-[7px] border border-line [&>*:not(:first-child)]:border-l [&>*:not(:first-child)]:border-line"
           >
             <ToggleGroupItem
               value="all"
-              className="rounded-none bg-surface-muted text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground"
+              className={FILTER_ITEM}
             >
               All
             </ToggleGroupItem>
             <ToggleGroupItem
               value="needs-action"
-              className="rounded-none bg-surface-muted text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground"
+              className={FILTER_ITEM}
             >
               Needs action
               <FilterCount value={displayedNeedsActionCount} active={chip === "needs-action"} />
             </ToggleGroupItem>
             <ToggleGroupItem
               value="unread"
-              className="rounded-none bg-surface-muted text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground"
+              className={FILTER_ITEM}
             >
               Unread
               <FilterCount value={displayedUnreadCount} active={chip === "unread"} />
             </ToggleGroupItem>
             <ToggleGroupItem
               value="in-progress"
-              className="rounded-none bg-surface-muted text-muted-foreground data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground"
+              className={FILTER_ITEM}
             >
               In progress
               <FilterCount value={windowVM.inProgressCount} active={chip === "in-progress"} />
@@ -406,15 +407,14 @@ export function NotificationsFeed({
           </SegmentedToggleGroup>
         </ToolbarGroup>
         <div aria-hidden className="flex-1" />
-        <ToolbarSeparator />
+        <ToolbarSeparator className="mx-[7px]" />
         <ToolbarGroup>
           <ToolbarButton
             onClick={handleMarkAllRead}
             disabled={displayedUnreadCount === 0}
             aria-label="Mark all read"
-            className="text-muted-foreground"
           >
-            <CheckCheck aria-hidden className="size-[13px]" />
+            <CheckCheck aria-hidden />
             Mark all read
           </ToolbarButton>
         </ToolbarGroup>
@@ -425,7 +425,7 @@ export function NotificationsFeed({
       {windowVM.degraded ? (
         <div
           data-conformance-id="notifications-degraded"
-          className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/12 px-3 py-2 text-warning"
+          className="flex items-center gap-[9px] rounded-2xl border border-foreground/42 bg-foreground/14 px-3 py-[9px] text-foreground"
         >
           <TriangleAlert aria-hidden className="size-[15px] flex-none" />
           <span className="text-sm text-foreground">
@@ -505,16 +505,7 @@ export function NotificationsFeed({
 // ---------------------------------------------------------------------------
 function FilterCount({ value, active }: { value: number; active: boolean }): React.ReactElement | null {
   if (value <= 0) return null;
-  return (
-    <CountBadge
-      className={cn(
-        "ml-1.5 font-medium",
-        active ? "bg-background/20 text-background" : "bg-surface-strong text-muted-foreground",
-      )}
-    >
-      {value}
-    </CountBadge>
-  );
+  return <Badge variant={active ? "secondary" : "outline"}>{value}</Badge>;
 }
 
 // ---------------------------------------------------------------------------
@@ -557,20 +548,14 @@ function FeedPager({
   const atFirst = page <= 1;
   const atLast = page >= pageCount;
 
-  // Spec-exact pager (§VII): plain (non-anchor) buttons via the shadcn
-  // <Button> wrapper, the current page rendered as a non-interactive
-  // aria-current span (never a button), and an ellipsis rendered as a plain
-  // muted span — matching the shared Pagination component's own reference
-  // markup exactly, geometry included.
-  const pagerButtonBase =
-    "h-auto rounded-[5px] border border-line bg-surface-strong font-mono text-xs hover:bg-surface-strong disabled:pointer-events-none disabled:opacity-50";
+  const pagerButtonBase = "size-8 p-0 font-sans";
 
   return (
     <div
       data-conformance-id="notifications-list-pager"
-      className="mt-1 flex flex-col items-center gap-2"
+      className="flex flex-col items-center gap-2.5"
     >
-      <div className="flex items-center gap-1 font-mono text-xs">
+      <div className="flex flex-wrap items-center justify-center gap-1 font-mono text-row-title">
         <Button
           type="button"
           variant="ghost"
@@ -578,7 +563,7 @@ function FeedPager({
           data-action="page-prev -> paged"
           disabled={atFirst || disabled}
           onClick={() => onPageChange(page - 1)}
-          className={cn(pagerButtonBase, "px-2 py-[5px]")}
+          className={pagerButtonBase}
         >
           ‹
         </Button>
@@ -591,7 +576,7 @@ function FeedPager({
             <span
               key={slot}
               aria-current="page"
-              className="rounded-[5px] border border-foreground bg-foreground px-2.5 py-[5px] text-background"
+              className="inline-flex size-8 items-center justify-center rounded-2xl border border-border bg-background p-0 font-sans text-sm font-medium text-foreground"
             >
               {slot}
             </span>
@@ -603,7 +588,7 @@ function FeedPager({
               aria-label={`Page ${slot}`}
               disabled={disabled}
               onClick={() => onPageChange(slot)}
-              className={cn(pagerButtonBase, "px-2.5 py-[5px]")}
+              className={pagerButtonBase}
             >
               {slot}
             </Button>
@@ -616,7 +601,7 @@ function FeedPager({
           data-action="page-next -> paged"
           disabled={atLast || disabled}
           onClick={() => onPageChange(page + 1)}
-          className={cn(pagerButtonBase, "px-2 py-[5px]")}
+          className={pagerButtonBase}
         >
           ›
         </Button>
@@ -663,10 +648,11 @@ function FeedCard({
   return <ApprovalCard approval={row.approval} createdAt={row.createdAt} onDecided={onDecided} />;
 }
 
-type Tone = "info" | "success" | "warning" | "destructive" | "muted";
+type Tone = "approval" | "info" | "success" | "warning" | "destructive" | "muted";
 
 const GLYPH_TONE: Record<Tone, string> = {
-  info: "bg-info/12 text-info",
+  info: "bg-primary/10 text-primary",
+  approval: "bg-foreground/16 text-foreground",
   success: "bg-success/12 text-success",
   warning: "bg-warning/16 text-warning",
   destructive: "bg-destructive/12 text-destructive",
@@ -683,6 +669,7 @@ function GlyphFrame({
   return (
     <span
       aria-hidden
+      data-slot={`feed-glyph-${tone}`}
       className={cn(
         "relative z-10 grid size-[34px] flex-none place-items-center rounded-lg",
         GLYPH_TONE[tone],
@@ -715,7 +702,7 @@ function ReadEnvelopeIcon({ unread }: { unread: boolean }): React.ReactElement {
 }
 
 const CARD_SHELL =
-  "relative flex items-center gap-3.5 rounded-[11px] border border-line bg-surface-strong p-3.5 transition-[box-shadow,transform] duration-150 hover:-translate-y-px hover:shadow-[0_2px_6px_rgba(21,33,58,0.10)]";
+  "relative flex items-center gap-3.5 rounded-card bg-surface-strong px-3.5 py-3 shadow-sm ring-1 ring-foreground/5 transition-[box-shadow,transform] duration-[120ms] ease-[ease] hover:-translate-y-px hover:shadow-md";
 const STRETCH_OVERLAY = "absolute inset-0 z-0 rounded-[inherit]";
 
 function NotificationCard({
@@ -788,13 +775,13 @@ function NotificationCard({
           no independently-clickable content of its own, so it must stay
           BELOW the stretched overlay (never occlude the whole-card click). */}
       <div className="min-w-0 flex-1">
-        <span data-field="item.title" className="font-sans text-sm font-semibold text-foreground">
+        <span data-field="item.title" data-slot="feed-title" className="font-sans text-sm font-medium text-foreground">
           {notification.title}
         </span>
         {notification.body ? (
           <p className="mt-0.5 text-sm leading-5 text-muted-foreground">{notification.body}</p>
         ) : null}
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p data-slot="feed-meta" className="mt-[3px] text-xs text-muted-foreground">
           {notification.sourceJobName ? `${notification.sourceJobName} · ` : ""}
           <FeedTimestamp value={createdAt} />
         </p>
@@ -806,12 +793,12 @@ function NotificationCard({
       <Button
         type="button"
         variant="ghost"
-        size="icon"
+        size="icon-sm"
         onClick={() => onToggleRead(notification)}
         data-action="toggle-read -> toggled"
         aria-label={unread ? "Mark as read" : "Mark as unread"}
         title={unread ? "Unread — mark as read" : "Read — mark as unread"}
-        className="relative z-10 size-[26px] rounded-md text-primary hover:bg-primary/[0.08]"
+        className="relative z-10 text-primary hover:text-primary hover:bg-primary/[0.08]"
       >
         <ReadEnvelopeIcon unread={unread} />
       </Button>
@@ -833,7 +820,7 @@ function ApprovalCard({
     ? repairAttemptsText(approval.repairStuck.attempts)
     : "";
   return (
-    <li data-conformance-id="approval-row" className={CARD_SHELL}>
+    <li data-conformance-id="approval-row" className={cn(CARD_SHELL, "flex-wrap")}>
       {/* Href-less approvals OPT OUT of the whole card — inline decide only
           (§II species exemption). */}
       {approval.href ? (
@@ -845,7 +832,7 @@ function ApprovalCard({
         />
       ) : null}
 
-      <GlyphFrame tone={approval.actionable ? "warning" : "muted"}>
+      <GlyphFrame tone={approval.actionable ? "approval" : "muted"}>
         {approval.actionable ? (
           <CircleCheck className={iconClass} />
         ) : (
@@ -856,10 +843,11 @@ function ApprovalCard({
       {/* No z-10 here: unlike the trailing decide slot, this block has no
           independently-clickable content of its own, so it must stay BELOW
           the stretched overlay (never occlude the href species' whole-card
-          click). */}
-      <div className="min-w-0 flex-1">
+          click). Its basis is the width it needs to stay readable: when the
+          trailing slot does not fit beside it, that slot takes the next line. */}
+      <div className="min-w-0 grow basis-48">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-sans text-sm font-semibold text-foreground">
+          <span data-slot="feed-title" className="font-sans text-sm font-medium text-foreground">
             {approval.title}
           </span>
           {/* The approval's one pending pill (specs/app.html V.1), shared
@@ -867,7 +855,7 @@ function ApprovalCard({
           <ApprovalPendingPill viewerMayDecide={approval.actionable} />
           {approval.repairStuck ? <RepairStuckPill /> : null}
         </div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+        <p data-slot="feed-meta" className="mt-[3px] text-xs text-muted-foreground">
           {approval.subtitle ? `${approval.subtitle} · ` : ""}
           <FeedTimestamp value={createdAt} />
           {repairCount ? ` · ${repairCount}` : ""}
@@ -877,11 +865,11 @@ function ApprovalCard({
       {/* Trailing slot (§II): the inline decide when the viewer is eligible;
           otherwise an explicit "no action for you". Never a read toggle —
           read-state is a notifications-only concept. */}
-      <div className="relative z-10 flex-none" data-action="decide-approval -> decided">
+      <div className="relative z-10 max-w-full flex-none" data-action="decide-approval -> decided">
         {approval.actionable ? (
           <ApprovalInlineActions approval={approval} onDecided={onDecided} />
         ) : (
-          <span className="font-mono text-badge-xs text-muted-foreground">
+          <span data-slot="feed-no-action" className="font-mono text-xs text-muted-foreground">
             no action for you
           </span>
         )}
@@ -904,10 +892,10 @@ function FeedEmptyState({
     return (
       <Empty data-conformance-id="notifications-empty">
         <EmptyHeader>
-          <EmptyMedia variant="icon" aria-hidden>
-            <Info />
+          <EmptyMedia variant="icon" aria-hidden className="mb-1 text-muted-foreground">
+            <Bell />
           </EmptyMedia>
-          <EmptyTitle>No notifications</EmptyTitle>
+          <EmptyTitle className="text-sm">No notifications</EmptyTitle>
         </EmptyHeader>
       </Empty>
     );

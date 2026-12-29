@@ -13,7 +13,7 @@ describe("parseSemanticArtifactManifest", () => {
         file: { mimeTypes: ["text/markdown", "application/pdf"] },
         connectorRef: { resolvedMimeTypes: ["application/vnd.google-apps.document"] },
       },
-      satisfies: ["@cinatra-ai/marketing-icp-artifact"],
+      satisfies: ["@example/buyer-profile-artifact"],
       templates: [{ id: "blank", form: "file", mimeType: "text/markdown", path: "templates/blank.md", default: true }],
       skills: { authoring: ["@cinatra-ai/icp-authoring:skill"], matchers: ["@cinatra-ai/icp-matcher:skill"] },
       agentDependencies: ["@cinatra-ai/marketing-strategy-draft-agent"],

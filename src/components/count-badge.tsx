@@ -4,9 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 /**
- * CountBadge: a number in a pill of 16px (the count on the bell, the counts of
- * a filter). It is the stock Badge with one size, and the digits stand in the
- * middle of the pill (cinatra#7940).
+ * CountBadge: a number in a pill of 16px, for a count that stands on an icon
+ * (the bell). It is the stock Badge with one size, and the digits stand in the
+ * middle of the pill (cinatra#7940). A count beside a word in a button, as in
+ * the filters of the notifications page, is the stock Badge without a change.
  *
  * These values belong together, so a call site states none of them:
  *   - The line is as high as the pill (`h-4`, `leading-4`), with no padding
@@ -21,8 +22,7 @@ import { cn } from "@/lib/utils";
  * Do not move the number with a margin, a padding or a transform. A call site
  * gives the place, the colours and the weight.
  * `src/components/__tests__/count-badge.test.tsx` checks these classes, and that
- * the bell and the filters of the notifications page use them. No test measures
- * the middle.
+ * the bell uses them. No test measures the middle.
  */
 export function CountBadge({ className, ...props }: React.ComponentProps<typeof Badge>) {
   return (

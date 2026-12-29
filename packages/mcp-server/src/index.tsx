@@ -100,7 +100,8 @@ export type CreateMcpServerMountOptions = {
   serverVersion?: string;
   serverInstructions?: string;
   serverExperimental?: Record<string, object>;
-  writeSettings?: (settings: McpServerSettings) => Promise<void> | void;
+  /** Applies `change` to the settings as they are stored at that moment, and stores the result. */
+  updateSettings?: (change: (stored: Partial<McpServerSettings>) => McpServerSettings) => Promise<void> | void;
   /**
    * Returns the list of LLM provider IDs that have MCP credentials configured
    * (e.g. ["openai", "anthropic"]). Used to populate the provider selector on
@@ -1065,6 +1066,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       delegatedStepId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedStepId : undefined,
       delegatedExecutedSource: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedExecutedSource : undefined,
       delegatedPublishDecisionId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedPublishDecisionId : undefined,
+      delegatedStepCallId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedStepCallId : undefined,
       delegatedSourceCurrent,
       durable: durableRunContext,
       headerRunId: request.headers.get("x-cinatra-run-id") ?? undefined,
@@ -1096,6 +1098,8 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       verifiedExecutedSource: runContext.verifiedExecutedSource,
       // The publish decision of the call (cinatra#3745), only with the on-behalf-of proof it was signed beside.
       verifiedPublishDecisionId: runContext.publishDecisionId,
+      // The visit of the model step that made the call (cinatra#6469), only with the same proof.
+      verifiedStepCallId: runContext.stepCallId,
       platformRole: resolvedPlatformRole,
       userIsCaller: resolvedUserIsCaller({
         resolvedUserId,
@@ -1189,18 +1193,18 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
   }
 
   async function writeMountedSettings(value: Partial<McpServerSettings>) {
-    const nextSettings = normalizeMcpServerSettings({
-      ...(await readMountedSettings()),
-      ...value,
-      updatedAt: new Date().toISOString(),
-    });
-    await options.writeSettings?.(nextSettings);
+    await options.updateSettings?.((stored) =>
+      normalizeMcpServerSettings({
+        ...normalizeMcpServerSettings(stored),
+        ...value,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
     try {
       revalidatePath(adminBasePath);
     } catch {
       // revalidatePath is a no-op outside a Next.js request context.
     }
-    return nextSettings;
   }
 
   async function deleteOAuthClientById(_request: Request, clientId: string) {

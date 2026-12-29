@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 
 import { CountBadge } from "@/components/count-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ApprovalPendingPill } from "@/lib/approvals/approval-pills";
@@ -363,7 +364,7 @@ function FilterChip({
     >
       {label}
       {typeof count === "number" && count > 0 ? (
-        <CountBadge className="bg-surface-muted font-medium text-muted-foreground">{count}</CountBadge>
+        <Badge variant={active ? "secondary" : "outline"}>{count}</Badge>
       ) : null}
     </Button>
   );

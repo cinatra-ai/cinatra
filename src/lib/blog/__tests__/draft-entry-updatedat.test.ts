@@ -6,8 +6,6 @@
  *
  * Current invariants:
  *  - The field is part of the type.
- *  - `saveWordPressDraftReference` stamps it on the new entry.
- *  - `update{LinkedIn,WordPress}DraftReference` bumps it on the matched entry.
  *  - `readStore()` backfills the field for legacy entries (read-time normalize).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -120,142 +118,11 @@ vi.mock("@/lib/background-jobs", () => ({
   unregisterBackgroundJobAbortController: vi.fn(),
 }));
 
-import {
-  readBlogPostsProjectById,
-  saveWordPressDraftReference,
-  updateLinkedInDraftReference,
-  updateWordPressDraftReference,
-} from "../store";
+import { readBlogPostsProjectById } from "../store";
 import { decomposeStoreToObjectRows } from "../integration/asset-blog-store-codec";
-
-function seedProjectWithPost(linkedinDrafts: Array<Record<string, unknown>> = []): void {
-  dbStore["asset-blog"] = {
-    projects: [
-      {
-        id: "proj-1",
-        name: "P",
-        companyUrl: "https://example.com",
-        ideasPerTranscript: 1,
-        transcriptIds: [],
-        log: [],
-        posts: [
-          {
-            id: "post-1",
-            ideaId: "idea-1",
-            title: "T",
-            excerpt: "E",
-            content: "C",
-            savedPrompts: [],
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-            linkedinDrafts,
-            wordpressDrafts: [],
-          },
-        ],
-        ideaGeneration: { status: "idle" },
-        draftGeneration: { status: "idle" },
-        imageGeneration: { status: "idle" },
-        wordpressDraftGeneration: { status: "idle" },
-        linkedinDraftGeneration: { status: "idle" },
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    ],
-    media: [],
-  };
-}
 
 beforeEach(() => {
   dbStore = {};
-  seedProjectWithPost();
-  // dbStore["asset-blog"] is the SINGLE source of truth;
-  // the substrate mock decomposes/re-trees it on every read/write. No extra
-  // sync step needed.
-});
-
-describe("updateLinkedInDraftReference — bumps updatedAt", () => {
-  it("bumps updatedAt later than createdAt", async () => {
-    const createdAt = "2026-01-01T00:00:00.000Z";
-    seedProjectWithPost([
-      {
-        id: "lkd-1",
-        linkedinAccountId: "li-1",
-        linkedinAccountName: "Acme",
-        destinationType: "organization",
-        destinationId: "org-1",
-        destinationName: "Acme Co",
-        contentArtifactId: "art-hello",
-        contentRepresentationRevisionId: "rev-hello",
-        blogPostUrl: "https://example.com/p1",
-        status: "draft",
-        createdAt,
-        updatedAt: createdAt,
-      },
-    ]);
-    const before = await readBlogPostsProjectById("proj-1");
-    const draftId = before!.posts[0].linkedinDrafts![0].id;
-    const originalCreatedAt = before!.posts[0].linkedinDrafts![0].createdAt;
-
-    await new Promise((r) => setTimeout(r, 5));
-
-    await updateLinkedInDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      draftId,
-      contentArtifactId: "art-edited",
-      contentRepresentationRevisionId: "rev-edited",
-    });
-    const after = await readBlogPostsProjectById("proj-1");
-    const draft = after!.posts[0].linkedinDrafts![0];
-    expect(draft.createdAt).toBe(originalCreatedAt);
-    expect(draft.updatedAt > draft.createdAt).toBe(true);
-  });
-});
-
-describe("saveWordPressDraftReference — stamps updatedAt", () => {
-  it("new entry has a non-empty updatedAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    const draft = project!.posts[0].wordpressDrafts![0];
-    expect(draft.updatedAt).toBeTruthy();
-    expect(draft.updatedAt).toBe(draft.createdAt);
-  });
-});
-
-describe("updateWordPressDraftReference — bumps updatedAt", () => {
-  it("bumps updatedAt later than createdAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
-    const before = await readBlogPostsProjectById("proj-1");
-    const draftId = before!.posts[0].wordpressDrafts![0].id;
-    const originalCreatedAt = before!.posts[0].wordpressDrafts![0].createdAt;
-
-    await new Promise((r) => setTimeout(r, 5));
-
-    await updateWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      draftId,
-      status: "publish",
-    });
-    const after = await readBlogPostsProjectById("proj-1");
-    const draft = after!.posts[0].wordpressDrafts![0];
-    expect(draft.createdAt).toBe(originalCreatedAt);
-    expect(draft.updatedAt > draft.createdAt).toBe(true);
-  });
 });
 
 describe("readStore — backfills updatedAt for legacy entries", () => {
@@ -368,10 +235,25 @@ describe("readStore — backfills updatedAt for legacy entries", () => {
 describe("the store functions without a caller are gone (cinatra#4863)", () => {
   it.each([
     "createBlogPostsProject",
+    "deleteWordPressDraftReference",
+    "listAvailableTranscriptOptions",
+    "readBlogPostDraftById",
+    "readSavedMedia",
+    "saveBlogPostImageToMediaLibrary",
+    "saveBlogPostPersonalSkillReference",
+    "updateBlogPostDraftContent",
+    "updateBlogPostDraftGenerationState",
+    "updateBlogPostDraftRefs",
+    "updateBlogPostIdeaGenerationState",
+    "updateBlogPostLinkedInDraftGenerationState",
+    "updateLinkedInDraftReference",
+    "updateWordPressDraftReference",
     "readSelectedTranscriptOptions",
     "saveGeneratedBlogPostDraft",
     "saveGeneratedIdeas",
     "saveLinkedInDraftReference",
+    "saveWordPressDraftReference",
+    "updateBlogPostWordPressDraftGenerationState",
   ])("the store no longer exports %s", async (name) => {
     expect(Object.keys(await import("../store"))).not.toContain(name);
   });
