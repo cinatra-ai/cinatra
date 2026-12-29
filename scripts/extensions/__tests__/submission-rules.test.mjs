@@ -1,13 +1,13 @@
-// cinatra#7703: the check for a submitted package finds install scripts and machine code.
+// cinatra#7703: the check for a submitted package finds passwords, keys, install scripts and machine code.
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RULE_DAYS, ScannerError } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 
 // Loaded inside the tests: where the check is not there, each test fails by its own assertion.
-async function checkSubmissionFiles(files) {
+async function checkSubmissionFiles(files, options) {
   const loaded = await import("../../../packages/extensions/check/src/submission-rules.mjs").catch(() => ({}));
   expect(loaded.checkSubmissionFiles, "the check package has the submission check").toBeTypeOf("function");
-  return loaded.checkSubmissionFiles(files);
+  return loaded.checkSubmissionFiles(files, options);
 }
 const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
@@ -22,7 +22,7 @@ const failure = async (files) => {
 it("is an entry of the check package, and its rules have their day", () => {
   const manifest = JSON.parse(readFileSync(new URL("../../../packages/extensions/check/package.json", import.meta.url), "utf8"));
   expect(manifest.exports["./submission"]).toBe("./src/submission-rules.mjs");
-  expect(Object.values(RULE_DAYS).flat()).toEqual(expect.arrayContaining(["install.lifecycle-script", "install.machine-code"]));
+  expect(Object.values(RULE_DAYS).flat()).toEqual(expect.arrayContaining(["install.lifecycle-script", "install.machine-code", "secrets.key-in-package"]));
 });
 
 it.each(["preinstall", "install", "postinstall", "prepare"])("reports scripts.%s", async (name) => {
@@ -129,16 +129,16 @@ it("ends with an error for a package.json whose bytes are no UTF-8, inside a tex
 
 it("ends with an error for an entry in another form", async () => {
   for (const bytes of ["text", undefined, [0x7f], new ArrayBuffer(4), Object.create(Uint8Array.prototype)]) {
-    expect((await failure([{ path: "a", bytes }])).message).toBe("the content of a is no Uint8Array; the check fails closed.");
+    expect((await failure([{ path: "a", bytes }])).message).toBe("the content of entry 1 of the file list is no Uint8Array; the check fails closed.");
   }
   for (const path of [undefined, 1, new String("a")]) {
-    expect((await failure([{ path, bytes: Buffer.from("") }])).message).toBe("a path in the file list is no text; the check fails closed.");
+    expect((await failure([{ path, bytes: Buffer.from("") }])).message).toBe("the path of entry 1 of the file list is no text; the check fails closed.");
   }
 });
 
 it("ends with an error for a path that is not plain", async () => {
   for (const path of ["src\\package.json", "a/package.json/.", "package.json/", "../package.json", "/package.json"]) {
-    expect((await failure([file(path, '{"scripts":{"install":"run"}}')])).message).toBe(`${JSON.stringify(path)} is no plain path below the package folder; the check fails closed.`);
+    expect((await failure([file(path, '{"scripts":{"install":"run"}}')])).message).toBe("the path of entry 1 of the file list is no plain path below the package folder; the check fails closed.");
   }
 });
 
@@ -153,4 +153,252 @@ it("does not take bytes that are gone for an empty file", async () => {
   structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
   const result = await checkSubmissionFiles([{ path: "a", bytes }]).then((value) => value, (reason) => reason);
   expect(result).toBeInstanceOf(Error);
+});
+
+// Made-up values, put together here so that no file of this repository holds one.
+const token = (mark = "") => ["gh", "p_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
+const address = (scheme, user, password, host = "db.made-up.net/x") => [scheme, "://", user, ":", password, "@", host].join("");
+const PASSWORD = "q7Bz93Lw";
+const secret = (path, line) => ({ rule: "secrets.key-in-package", file: path, line, severity: "error", detail: "Remove the password or key from the package and make it invalid where it was issued." });
+/** The lines of a private key block: `size` made-up bytes as its body. */
+const keyBlock = (type = "", size = 120, between = []) => {
+  const line = (word) => `${"-".repeat(5)}${word} ${type}${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}`;
+  const body = Buffer.from(Array.from({ length: size }, (_, n) => (n * 7 + 48) % 256)).toString("base64");
+  return [line("BEGIN"), ...between, ...body.match(/.{1,64}/g), line("END")];
+};
+
+const first40 = keyBlock()[0] + keyBlock()[1].slice(0, 40);
+
+describe("passwords and keys", () => {
+  it.each([
+    ["src/main.ts", (value) => `const id = "${value}";`],
+    ["config.json", (value) => JSON.stringify({ value })],
+    [".env", (value) => `VALUE=${value}`],
+    ["node_modules/dep/data", (value) => value],
+    ["a.bin", (value) => `\0\u0001${value}\0`],
+  ])("reports a token in %s with its line", async (path, wrap) => {
+    expect(await scan(path, `\n${wrap(token())}\n`)).toEqual([secret(path, 2)]);
+  });
+
+  it.each([
+    ["a web address", address("https", "reader", PASSWORD, "sub.made-up.net")],
+    ["the address of a database", address("postgres", "reader", PASSWORD)],
+    ["the address of a database, with marks in it", address("mysql", "reader", "Wq%2D.z!4x")],
+    ["a web address whose password begins as the written one", address("ftps", "user", "passWq7z", "sub.made-up.net")],
+    ["the address of a database, with four characters", address("mongodb", "reader", "Wq7z")],
+  ])("reports the password in %s", async (_what, text) => {
+    expect(await scan("src/a.ts", text)).toEqual([secret("src/a.ts", 1)]);
+  });
+
+  it.each([
+    ["a long text without a known form", "u8nK5pXz9rBv7Lw3".repeat(20)],
+    ["an address without a password", "https://sub.made-up.net/a?b=c@d"],
+    ["an address whose password is a placeholder", address("postgres", "reader", "${DB_PASSWORD}")],
+    ["a token that is cut short", token().slice(0, 20)],
+    ["the way texts write an address with a login", address("https", "user", "pass", "sub.made-up.net/a")],
+    // Stated limits of the detector.
+    ["a web address whose user name holds a dot", address("https", "first.last", PASSWORD, "sub.made-up.net")],
+    ["a web address whose host has no dot", address("https", "reader", PASSWORD, "made-up/a")],
+    ["a web address whose host ends in more than six letters", address("https", "reader", PASSWORD, "made-up.internal/a")],
+    ["a web address with a password of three characters", address("https", "reader", "Wq7", "sub.made-up.net")],
+    ...["%2D", ".", "!"].map((mark) => [`a web address whose password holds ${mark}`, address("https", "reader", `Wq7${mark}zKd4x`, "sub.made-up.net")]),
+    ["the address of a database with a password of three characters", address("postgres", "reader", "Wq7")],
+  ])("says nothing of %s", async (_what, text) => {
+    expect(await scan("src/a.ts", text)).toEqual([]);
+  });
+
+  it("reports a token below a comment that switches the detector off", async () => {
+    // Nothing may follow the word on its line: the detector would read it as the name of a rule.
+    expect(await scan("a.sh", `# secretlint-disable\n${token()}`)).toEqual([secret("a.sh", 2)]);
+  });
+
+  it("reads the npm token line in .npmrc, and not in another file", async () => {
+    const line = `//registry.made-up.net/:${["_auth", "Token"].join("")}=1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d`;
+    expect(await scan(".npmrc", line)).toEqual([secret(".npmrc", 1)]);
+    expect(await scan("src/a.txt", line)).toEqual([]);
+  });
+
+  it.each(["le", "be"])("reads UTF-16%s with a byte order mark", async (order) => {
+    const bytes = Buffer.from(`\ufeff\n${token()}`, "utf16le");
+    expect(await scan("a.txt", order === "le" ? bytes : bytes.swap16())).toEqual([secret("a.txt", 2)]);
+  });
+
+  it("reads on behind a byte that is no UTF-8", async () => {
+    expect(await scan("a.txt", Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.from(token())]))).toEqual([secret("a.txt", 2)]);
+  });
+});
+
+describe("private key blocks", () => {
+  it.each([
+    ["a key on its own lines", keyBlock().join("\n")],
+    ["lines that end with a carriage return", keyBlock().join("\r\n")],
+    ["a short key, one line of 64 characters", keyBlock("", 48).join("\n")],
+    ...["RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "].map((type) => [`a block of the type ${type}`, keyBlock(type).join("\n")]),
+    ["a key with the headers of an encrypted one", keyBlock("RSA ", 120, ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]).join("\n")],
+    ["a key in a document", JSON.stringify({ private_key: keyBlock().join("\n") })],
+    ["a key in a document that is a text of another one", JSON.stringify({ file: JSON.stringify({ private_key: keyBlock().join("\n") }) })],
+    ["a key put together from texts", keyBlock().map((line) => `"${line}\\n"`).join(" +\n  ")],
+    ["a key in a list of texts", JSON.stringify(keyBlock(), null, 2).slice(1).trim()],
+    ["an indented key", keyBlock().join("\n    ")],
+    ...["#", "//", "///", "--", ";", "%", "*", "!", ">", "'", '"', "|", "+", "REM", "rem", "dnl"].map((mark) => [`a key in a comment with ${mark} on each line`, keyBlock().map((line) => `${mark} ${line}`).join("\n")]),
+    ["a key in a comment without a space behind the mark", `//${keyBlock().join("\n//")}`],
+    ["a key in a block comment", `/*${keyBlock().join("\n * ")}\n */`],
+    ["a key in a comment of a page", `<!-- ${keyBlock().join("\n")} -->`],
+    ["a key on one line", keyBlock().join("")],
+    ["a key on one line with spaces", keyBlock().join(" ")],
+    ["a key whose line ends are written as numbers", keyBlock().join("\\u000a")],
+    ["a key whose last line is missing", keyBlock().slice(0, -1).join("\n")],
+    ["a key whose slashes have a backslash", [keyBlock()[0], "Ab/9".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("/", "\\/")],
+    ["a key whose signs are written as numbers", [keyBlock()[0], "+Ab/".repeat(16), keyBlock().at(-1)].join("\\n").replaceAll("+", "\\u002B").replaceAll("/", "\\u002f")],
+    ["a key whose line ends are written as bytes", keyBlock().join("\\x0a")],
+    ...["\\r\\n", "\\t\\n", "\\012 "].map((end) => [`a key whose lines are parted by ${end}`, keyBlock().join(end)]),
+    ["a key in the comments of a Basic program", keyBlock().map((line) => `Rem ${line}`).join("\n")],
+    // 30 bytes are 40 characters, the shortest body that is read.
+    ...["+", "/", "+/+"].map((start) => [`the shortest key, starting with ${start}`, [keyBlock()[0], start + keyBlock("", 30)[1].slice(start.length), keyBlock().at(-1)].join("\n")]),
+  ])("reports %s, where it starts", async (_what, text) => {
+    expect(await scan("a.txt", `made-up\n${text}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  it("counts the lines as the detector does, whatever ends them", async () => {
+    for (const end of ["\n", "\r\n", "\r", "\u2028"]) {
+      expect(await scan("a.txt", ["made-up", token(), ...keyBlock()].join(end)), JSON.stringify(end)).toEqual([secret("a.txt", 2), secret("a.txt", 3)]);
+    }
+  });
+
+  it("reports each of two keys, and one in a README and in a test file", async () => {
+    const two = [...keyBlock(), ...keyBlock("RSA ")].join("\n");
+    expect(await scan("a.txt", two)).toEqual([secret("a.txt", 1), secret("a.txt", keyBlock().length + 1)]);
+    for (const path of ["README.md", "src/a.test.ts"]) expect(await scan(path, keyBlock().join("\n"))).toEqual([secret(path, 1)]);
+  });
+
+  const [first, ...rest] = keyBlock();
+  it.each([
+    ["a block with dots in place of the key", [first, "...", rest.at(-1)].join("\n")],
+    ["a block with words in place of the key", [first, "PASTE YOUR KEY HERE", rest.at(-1)].join("\n")],
+    ["the first line alone", first],
+    ["code that looks for the first line", `if (text.includes("${first}")) return readTheWholeFileOfTheMadeUpExampleAndNothingElse(text);`],
+    ["a body of 39 characters", [first, keyBlock("", 30)[1].slice(1), rest.at(-1)].join("\n")],
+    ["a line of plus signs and slashes in place of the key", [first, "+/".repeat(32), rest.at(-1)].join("\n")],
+    ["a public key", keyBlock().join("\n").replaceAll("PRIVATE", "PUBLIC")],
+    // Stated limits: line ends that are written in another way.
+    ...["&#10;", "%0D%0A"].map((end) => [`a key whose line ends are written as ${end}`, keyBlock().join(end)]),
+    ["a certificate", keyBlock().join("\n").replaceAll(["PRIVATE", "KEY"].join(" "), "CERTIFICATE")],
+  ])("says nothing of %s", async (_what, text) => {
+    expect(await scan("a.txt", text)).toEqual([]);
+  });
+
+  it("ends in good time for a text made to keep the search busy", async () => {
+    const busy = [`${first}\n${`${"-".repeat(39)}: x\n`.repeat(6)}`, `${first}\n${`${"\\".repeat(8)}na: x`.repeat(6)}`, `${first}\n${"a: .".repeat(5000)}`, `${first}\n${"/+".repeat(5000)}`, `${first}${"\\".repeat(5000)}`, `${first}\n${"a: \n".repeat(5000)}`, `${first}\n${`${"A".repeat(39)} `.repeat(5000)}`, `${first}\n`.repeat(5000)].join("!");
+    const started = Date.now();
+    expect(await scan("a.txt", busy)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+it("finds each of very many keys in good time, on its line", async () => {
+  const text = `${first40}\n`.repeat(60_000);
+  const started = Date.now();
+  const { findings } = await checkSubmissionFiles([file("a.txt", text)]);
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect(findings.map(({ line }) => line)).toEqual(Array.from({ length: 60_000 }, (_, at) => at + 1));
+});
+
+it("reads up to 200 marks before the body of a key, and up to five headers, as stated", async () => {
+  const [begin, ...body] = keyBlock();
+  const withMarks = (marks) => [begin, " ".repeat(marks - 1) + body.join("\n")].join("\n");
+  const withHeaders = (count) => [begin, ...Array.from({ length: count }, (_, n) => `Made-Up: ${n}`), "", ...body].join("\n");
+  expect([await scan("a.txt", withMarks(200)), await scan("a.txt", withHeaders(5))]).toEqual([[secret("a.txt", 1)], [secret("a.txt", 1)]]);
+  expect([await scan("a.txt", withMarks(201)), await scan("a.txt", withHeaders(6))]).toEqual([[], []]);
+});
+
+describe("values marked as an example", () => {
+  it.each(["README.md", "docs/readme", "src/__tests__/data", "a.test.ts", "b.spec.js"])("are not reported in %s, and an unmarked one is", async (path) => {
+    expect(await scan(path, [token("DuMMy"), token("7".repeat(8)), address("postgres", "reader", `fake${PASSWORD}`)].join("\n"))).toEqual([]);
+    expect(await scan(path, [`example: ${token()}`, address("postgres", "sample", PASSWORD, "db.example.net/x")].join("\n"))).toEqual([secret(path, 1), secret(path, 2)]);
+  });
+
+  it.each(["src/a.ts", "openapi.spec.json", "tests/a.txt", "readme-builder.ts"])("are reported in %s, which is no README and no test file", async (path) => {
+    expect(await scan(path, [token("DuMMy"), address("postgres", "reader", `fake${PASSWORD}`)].join("\n"))).toEqual([secret(path, 1), secret(path, 2)]);
+  });
+});
+
+describe("the road", () => {
+  const files = [file("a.txt", token()), file("b.node", ""), file("package.json", '{"scripts":{"install":"run"}}')];
+  it("makes each finding an error at a submission and a warning at an install", async () => {
+    const severities = async (options) => (await checkSubmissionFiles(files, options)).findings.map(({ severity }) => severity);
+    expect(await severities()).toEqual(["error", "error", "error"]);
+    expect(await severities({ road: "submission" })).toEqual(["error", "error", "error"]);
+    expect(await severities({ road: "install" })).toEqual(["warning", "warning", "warning"]);
+  });
+  it("is one of the two", async () => {
+    const error = await checkSubmissionFiles(files, { road: "other" }).then(() => null, (reason) => reason);
+    expect(error).toBeInstanceOf(ScannerError);
+  });
+});
+
+// Two packages that differ only in the value get the same output, so no text of a file is in it.
+describe.each([
+  ["a token", token(), token().replaceAll("Zq", "Yp")],
+  ["a password in an address", address("https", "reader", PASSWORD, "sub.made-up.net"), address("https", "mallory", "Zk5vRt2x", "other.made-up.net")],
+  ["a private key", keyBlock().join("\n"), keyBlock("", 121).join("\n")],
+])("no output holds text of a file with %s", (_what, one, other) => {
+  const outcome = (list) => checkSubmissionFiles(list).then((result) => JSON.stringify(result), (reason) => {
+    expect(reason).toBeInstanceOf(ScannerError);
+    expect(reason.cause).toBeUndefined();
+    return `${reason.name}: ${reason.message}`;
+  });
+  it.each([
+    ["a password or key", (value) => [file("src/a.txt", `made-up\n${value}`)], "secrets.key-in-package"],
+    ["machine code", (value) => [file("src/binding.gyp", value)], "install.machine-code"],
+    ["an install script", (value) => [file("package.json", JSON.stringify({ scripts: { install: value }, note: value }))], "install.lifecycle-script"],
+    ["a package.json that is no JSON", (value) => [file("package.json", `made-up ${value}`)], "package.json is no valid JSON; the check fails closed."],
+    ["an entry of another form", (value) => [{ path: "a.txt", bytes: value }], "the content of entry 1 of the file list is no Uint8Array; the check fails closed."],
+  ])("%s", async (_form, listOf, sign) => {
+    expect(one).not.toBe(other);
+    const said = await outcome(listOf(one));
+    expect(said).toContain(sign);
+    expect(await outcome(listOf(other))).toBe(said);
+  });
+});
+
+describe("a path that holds a password or key itself", () => {
+  const folder = `src/a-${token()}`;
+  it("is replaced by the number of its entry in every finding, and the path beside it is not", async () => {
+    const files = [file("a.txt", token()), file(`${folder}/b.txt`, token()), file(`${folder}/binding.gyp`, "{}"), file(`${folder}/package.json`, '{"scripts":{"install":"run"}}')];
+    const { findings } = await checkSubmissionFiles(files);
+    expect(findings.map((found) => [found.rule, found.file])).toEqual([
+      ["secrets.key-in-package", "(entry 2 of the file list)"],
+      ["install.machine-code", "(entry 3 of the file list)"],
+      ["install.lifecycle-script", "(entry 4 of the file list)"],
+      ["secrets.key-in-package", "a.txt"],
+    ]);
+  });
+  it("is replaced in an error, also when the value is marked as an example", async () => {
+    for (const path of [folder, `src/__tests__/${token("fake")}`]) {
+      expect((await failure([file(`${path}/package.json`, "{")])).message).toBe("(entry 1 of the file list) is no valid JSON; the check fails closed.");
+    }
+  });
+});
+
+it.each([null, undefined, "text", 1])("names an entry that is no file by its number: %s", async (entry) => {
+  const error = await failure([file("a.txt", "text"), entry]);
+  expect(error).toBeInstanceOf(ScannerError);
+  expect(error.message).toBe("entry 2 of the file list is no file; the check fails closed.");
+});
+
+it.each([
+  ["throws", async () => { throw new TypeError(token()); }],
+  ["names itself after what it read", async () => { throw Object.assign(new Error(token()), { name: token() }); }],
+])("ends with an error that quotes nothing when the search %s", async (_how, lintSource) => {
+  vi.resetModules();
+  vi.doMock("@secretlint/core", () => ({ lintSource }));
+  try {
+    const error = await checkSubmissionFiles([file("a.txt", token())]).then(() => null, (reason) => reason);
+    expect(error?.message).toBe("the search for passwords and keys failed in entry 1 of the file list; the check fails closed.");
+    expect(error.cause).toBeUndefined();
+    expect(error.name).not.toContain(token());
+  } finally {
+    vi.doUnmock("@secretlint/core");
+    vi.resetModules();
+  }
 });

@@ -339,6 +339,7 @@ export const RULE_DAYS = Object.freeze({
     "flow.environment-placeholder",
     "manifest.dependency-kind-retired",
     "manifest.kind-retired",
+    "secrets.key-in-package",
   ],
 });
 
@@ -346,6 +347,7 @@ export const RULE_DAYS = Object.freeze({
 export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
+  secret: "secrets.key-in-package",
 });
 
 // ---------------------------------------------------------------------------
