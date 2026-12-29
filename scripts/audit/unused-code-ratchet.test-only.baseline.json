@@ -2627,6 +2627,11 @@
     ],
     [
       "types",
+      "src/lib/authz/audit.ts",
+      "AuditEvent"
+    ],
+    [
+      "types",
       "src/lib/authz/resource-ref.ts",
       "ProjectRefinementTarget"
     ],

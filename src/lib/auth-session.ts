@@ -428,13 +428,15 @@ export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
   tx?: AuthReadExecutor,
+  /** The pages list the own projects of every organization; a tool call reads those of `orgId` only. Not together with `tx`. */
+  readProjectGrants: typeof readProjectGrantsForUser = readProjectGrantsForUser,
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
   const orgRole = tx ? await readOrgRole(orgId, userId, tx) : await cachedResolveOrgRole(orgId, userId);
   const teams = tx ? await readTeamsForUser(userId, orgId, tx) : await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);
-  const projectGrants = await readProjectGrantsForUser(userId, orgId, {
+  const projectGrants = await readProjectGrants(userId, orgId, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
     ...(orgRole ? { orgRole } : {}),

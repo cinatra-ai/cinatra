@@ -168,14 +168,14 @@ describe("§VIII — Phase-2 single-gate + liveness selection (cinatra#1898)", (
   });
 });
 
-describe("§VIII — the dashboard type comes from the role claimant (cinatra#4849)", () => {
-  it("answers false for every row and does not throw at import when no pack claims the role", async () => {
+describe("§VIII — the dashboard type comes from its own declaration (cinatra#8061)", () => {
+  it("answers false for every row and does not throw at import when no pack declares the record", async () => {
     const stored = DASHBOARD_ARTIFACT_OBJECT_TYPE;
     expect(typeof stored).toBe("string");
     vi.resetModules();
     vi.doMock("@/lib/generated/agent-bindings", async (importOriginal) => ({
       ...(await importOriginal<Record<string, unknown>>()),
-      GENERATED_ROLE_ARTIFACT_TYPES: {},
+      GENERATED_CORE_RECORD_TYPES: {},
     }));
     try {
       const bare = await import("@/lib/dashboards/dashboard-artifact-surface");

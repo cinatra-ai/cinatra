@@ -1817,6 +1817,21 @@ function rewriteStandingWaitClause(
 export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
 export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
 
+/** A caller can explain a refused start without quoting the handler's error. */
+export const START_REFUSAL = {
+  unavailable: "AGENT_START_UNAVAILABLE",
+  notInstalled: "AGENT_NOT_INSTALLED",
+  past: "START_AT_PAST",
+  project: "AGENT_START_PROJECT_DENIED",
+  otherAgent: "AGENT_RUN_START_KEY_OTHER_AGENT",
+  otherScope: "AGENT_RUN_START_KEY_OTHER_SCOPE",
+  notCompared: "AGENT_RUN_START_KEY_NOT_COMPARED",
+  unreadable: "AGENT_RUN_START_KEY_UNREADABLE",
+} as const;
+
+export const START_AT_PAST =
+  "startAt is in the past or less than a second away. A run can only be set to start later. Nothing was started.";
+
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
 
