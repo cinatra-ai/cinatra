@@ -15,10 +15,7 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs cinatra-required-extensions.lock.json ./
 COPY packages packages
 COPY patches patches
-# Root postinstall hook (scripts/vendor-anthropic-skills.mjs) runs during
-# pnpm install and needs the scripts/ tree available at install time, not
-# only after the later `COPY . .`. Copying it here preserves the lockfile-
-# only cache-bust for the install layer when only scripts/ changes.
+# Fleet acquisition, recording and seed generation run before COPY . .
 COPY scripts scripts
 
 # Two-phase install around the pinned extension acquisition:

@@ -130,15 +130,7 @@
     "yaml": "library",
     "zod": "library"
   },
-  "install-scripts": [
-    {
-      "manifest": "package.json",
-      "script": "postinstall",
-      "text": "node scripts/vendor-anthropic-skills.mjs --quiet",
-      "starts": ["scripts/vendor-anthropic-skills.mjs"],
-      "reason": "It downloads a skill bundle in development only. cinatra#5320 removes it."
-    }
-  ],
+  "install-scripts": [],
   "project-tooling-calls": [],
   "first-party-endpoint-files": {
     "src/app/configuration/network/constants.ts": "the product's own registry endpoint",
