@@ -644,7 +644,11 @@ describe("assistant_send", () => {
 
   it.each([
     ["somebody closed it", async () => false],
-    ["the database does not take it", async () => { throw new Error("database away"); }],
+    ["the database does not take it", async () => {
+      // The time for all of its tries is over.
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+      throw new Error("database away");
+    }],
   ])("reports no success when the end of its answer was not stored: %s (cinatra#7964)", async (_why, end) => {
     // The provider said all of its text, whatever it was told.
     mocks.endAnswer.mockImplementation(end);
@@ -653,6 +657,7 @@ describe("assistant_send", () => {
     expect(JSON.stringify(out)).not.toContain("hello from the assistant");
     const said = mocks.xaddRunEvent.mock.calls.map(([, event]) => (event as { type: string }).type);
     expect(said).toEqual(["user_message", "turn_error"]);
+    vi.spyOn(Date, "now").mockRestore();
   });
 
   it("reconstructs prior-turn history (best-effort) for a continuation send", async () => {

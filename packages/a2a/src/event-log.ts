@@ -296,8 +296,9 @@ export async function* readRunEvents(
     if (incomingChannel === nChan) readAgain();
   };
   subscriber.on("message", onMessage);
-  // Its connection broke and is there again: nobody repeats what was said meanwhile.
-  subscriber.on("ready", readAgain);
+  // Its connection broke and is there again: nobody repeats what was said meanwhile, also
+  // not what was said before it subscribed again.
+  const onReady = (): void => void subscriber.subscribe(nChan).then(readAgain, () => {});
 
   const onAbort = (): void => {
     closed = true;
@@ -321,6 +322,7 @@ export async function* readRunEvents(
 
   try {
     await orAborted(subscriber.subscribe(nChan), opts.signal);
+    subscriber.on("ready", onReady);
 
     while (!closed) {
       missed = false;
@@ -383,7 +385,7 @@ export async function* readRunEvents(
     }
   } finally {
     subscriber.off("message", onMessage);
-    subscriber.off("ready", readAgain);
+    subscriber.off("ready", onReady);
     if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
     try {
       await orAborted(subscriber.unsubscribe(nChan), opts.signal);

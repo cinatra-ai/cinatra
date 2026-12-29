@@ -26,6 +26,8 @@ let silentAt: string | null;
 let kept: number[];
 let asked: string[];
 let wake: () => void;
+/** What happens before the server takes a subscription. */
+let beforeSubscribe: () => Promise<void>;
 const before = process.env.REDIS_URL;
 
 function reply(socket: Socket, [command, ...args]: string[]): string | null {
@@ -50,13 +52,18 @@ beforeAll(async () => {
     sockets.add(socket);
     socket.on("error", () => {});
     socket.on("close", () => sockets.delete(socket));
+    let last = Promise.resolve();
     socket.on("data", (data) => {
       const parts = data.toString().split("\r\n");
       while (parts[0]?.startsWith("*")) {
         const count = Number(parts.shift()!.slice(1));
         const command = Array.from({ length: count }, () => parts.splice(0, 2)[1]!);
-        const says = reply(socket, [command[0]!.toLowerCase(), ...command.slice(1)]);
-        if (says !== null) socket.write(says);
+        last = last.then(async () => {
+          const name = command[0]!.toLowerCase();
+          if (name === "subscribe") await beforeSubscribe();
+          const says = reply(socket, [name, ...command.slice(1)]);
+          if (says !== null) socket.write(says);
+        });
       }
     });
   });
@@ -78,6 +85,7 @@ afterEach(async () => {
 beforeEach(() => {
   kept = [1, 2, 3];
   asked = [];
+  beforeSubscribe = async () => {};
 });
 
 /** Read until the reader ends. `each` is called with every entry. */
@@ -165,14 +173,27 @@ describe("the reader of a run log (cinatra#7964)", () => {
     await reading;
   });
 
-  it("reads an entry whose word came while its connection was broken", async () => {
+  it("misses nothing when its connection broke, and goes on live after that", async () => {
     const abort = new AbortController();
     const seen: number[] = [];
     const reading = read({ signal: abort.signal }, (n) => seen.push(n));
     await vi.waitFor(() => expect(seen).toEqual([1, 2, 3]));
+    // One entry comes while the connection is broken, and one when it is there again but has
+    // not subscribed yet. Nobody hears of them.
     kept = [1, 2, 3, 4];
+    beforeSubscribe = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (kept.length === 4) kept = [...kept, 5];
+    };
     for (const socket of sockets) socket.destroy();
-    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4]), { timeout: 5_000 });
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4, 5]), { timeout: 5_000 });
+    // Later entries come one after the other, each with its word.
+    for (const next of [6, 7]) {
+      kept = [...kept, next];
+      wake();
+      await vi.waitFor(() => expect(seen.at(-1)).toBe(next));
+    }
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7]);
     abort.abort();
     await reading;
   });

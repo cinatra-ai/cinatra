@@ -601,6 +601,8 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     ["everything was read", 3],
   ])("leaves nothing behind when the reply to a claim is lost after %s, and is asked again", async (_when, statement) => {
     const threadId = await conversation();
+    // Another answer of this conversation runs in another place. It must stay.
+    const { runId: other } = await start(threadId, { slot: null });
     const pool = getPostgresAsyncPool(DB_URL);
     const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
     vi.spyOn(pool, "connect").mockImplementationOnce((async () => {
@@ -620,7 +622,8 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const again = { messageId: "m-1", withQuestion: true, leaseMs: 60_000, signal: AbortSignal.timeout(5_000) };
     await expect(claim(threadId, again)).rejects.toThrow("terminated");
     expect((await claim(threadId, again)).kind).toBe("started");
-    const { rows } = await db.query(`SELECT role FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`, [threadId]);
+    expect(await row(other)).toMatchObject({ status: "running" });
+    const { rows } = await db.query(`SELECT role FROM ${TURNS} WHERE thread_id = $1 AND run_id IS DISTINCT FROM $2 ORDER BY created_at, id`, [threadId, other]);
     expect(rows).toEqual([{ role: "user" }, { role: "assistant" }]);
   });
 
