@@ -141,6 +141,7 @@ export default defineConfig({
       // isExactlyOwner — both live in auth-policy-types.ts — so this alias is a
       // safe, suite-wide substitution (mirrors the package-contract leaf alias).
       "@cinatra-ai/agents/auth-policy": path.join(__dirname, "../../packages/agents/src/auth-policy-types.ts"),
+      "@cinatra-ai/agents/frame-role-hints": path.join(__dirname, "../../packages/agents/src/frame-role-hints.ts"),
       // permissions-actions.ts value-imports { betterAuthDb, betterAuthUsers };
       // the containment request-level test mocks the module, so it only needs to
       // RESOLVE (aliasing to real source keeps the specifier resolvable without
