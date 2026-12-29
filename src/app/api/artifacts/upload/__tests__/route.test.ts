@@ -5,6 +5,11 @@ import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 // Pure handler logic: auth + write helper mocked (no DB / no fs).
 
 const getAuthSession = vi.fn();
+const widget = vi.fn();
+vi.mock("@/lib/widget-conversation-door", () => ({
+  isWidgetBranchRequest: () => widget(),
+  authenticateWidgetConversationRequest: async () => ({ claims: { userId: "visitor", orgId: "org" } }),
+}));
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
 
@@ -244,7 +249,7 @@ describe("POST /api/artifacts/upload", () => {
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
-  it("header value is truncated to 256 chars (cap-floor; the leaf schema also enforces)", async () => {
+  it("keeps the exact thread id", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -264,7 +269,22 @@ describe("POST /api/artifacts/upload", () => {
     const longId = "t".repeat(1000);
     await POST("hi", { filename: "a.txt", chatThreadId: longId });
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect((call?.chatContextSource as { threadId: string }).threadId).toHaveLength(256);
+    expect(call.chatContextSource).toEqual({ threadId: longId });
+  });
+
+  it("keeps widget uploads private with a thread header", async () => {
+    widget.mockReturnValueOnce(true);
+    expect((await POST("x", { chatThreadId: "shared" })).status).toBe(201);
+    const input = writeUploadedArtifact.mock.calls[0][0];
+    expect(input).toMatchObject({ ownerLevel: "user", ownerId: "visitor", visibility: "private" });
+    expect(input.chatContextSource).toBeUndefined();
+  });
+
+  it("returns 403 for denied placement", async () => {
+    getAuthSession.mockResolvedValue({ user: { id: "u" }, session: { activeOrganizationId: "org" } });
+    const { AuthzError } = await import("@/lib/authz/errors");
+    writeUploadedArtifact.mockRejectedValue(new AuthzError({ statusCode: 403, reason: "forbidden" }));
+    expect((await POST("x", { chatThreadId: "shared" })).status).toBe(403);
   });
 
   // ---------------------------------------------------------------------------

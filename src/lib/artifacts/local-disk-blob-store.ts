@@ -508,15 +508,25 @@ function applyQuotaVerdict(
   );
 }
 
+type StagedWrite<T> = (record: BlobRecord, publish: () => Promise<BlobRecord>) => Promise<T>;
+
+type LocalDiskBlobStore = BlobStore & {
+  withStagedBlob<T>(input: BlobPutInput, write: StagedWrite<T>): Promise<T>;
+};
+
 export function createLocalDiskBlobStore(
   options?: LocalDiskBlobStoreOptions,
-): BlobStore {
+): LocalDiskBlobStore {
   const isReferenced =
     options?.isStorageKeyReferenced ?? defaultIsStorageKeyReferenced;
   const orgUsageBytes = options?.getOrgUsageBytes ?? defaultGetOrgUsageBytes;
 
-  return {
-    async put(input: BlobPutInput): Promise<BlobRecord> {
+  const store: LocalDiskBlobStore = {
+    put(input) {
+      return store.withStagedBlob(input, (_, publish) => publish());
+    },
+
+    async withStagedBlob<T>(input: BlobPutInput, write: StagedWrite<T>) {
       // The blobId stays a fresh UUID (it is the artifact_blobs row id);
       // it is no longer part of the on-disk path for new writes.
       const blobId = randomUUID();
@@ -607,7 +617,7 @@ export function createLocalDiskBlobStore(
         // serialized against the guarded delete's stale→probe→unlink (see
         // the storageKeyLocks header): entering second means observing the
         // delete's outcome, never losing the caller's bytes.
-        return await withStorageKeyLock(storageKey, async () => {
+        return await write(record, () => withStorageKeyLock(storageKey, async () => {
           await mkdir(path.dirname(finalPath), { recursive: true });
           let alreadyExists = false;
           try {
@@ -655,7 +665,7 @@ export function createLocalDiskBlobStore(
           // on later DB failure is preferable to a DB row pointing at a
           // missing blob; the verifier reports residual orphans.
           return record;
-        });
+        }));
       } catch (err) {
         await rm(stagedPath, { force: true }).catch(() => {});
         throw err;
@@ -814,6 +824,7 @@ export function createLocalDiskBlobStore(
       await rm(abs, { force: true });
     },
   };
+  return store;
 }
 
 /** Tenant-prefix guard for DB-carried storage keys. Server-generated keys
