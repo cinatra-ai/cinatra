@@ -155,7 +155,7 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 // marks (js/polynomial-redos).
 //
 // A JSON file writes a line end as `\n`: that letter is no part of a token either.
-const JWT_CHARACTERS_RE = /(?<=\\)[nrt](?=eyJ)|[A-Za-z0-9_.-]+/g;
+const JWT_CHARACTERS_RE = /(?<=\\)[nrt](?=\.*eyJ)|[A-Za-z0-9_.-]+/g;
 /** One token and nothing else but dots around it, as in a sentence. */
 const ONE_JWT_RE = /^\.*eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.*$/;
 
@@ -255,6 +255,7 @@ function isPlaceholderToken(token: string): boolean {
  */
 export function detectCredentialPattern(value: string): string | null {
   if (typeof value !== "string" || value.length === 0) return null;
+  const written = value;
   value = value.replace(PLACEHOLDER_IN_TEXT_RE, " ");
   if (isPlaceholderValue(value)) return null;
 
@@ -264,12 +265,13 @@ export function detectCredentialPattern(value: string): string | null {
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set. A sample
-  // excuses the suffix only when it is the only word.
+  // excuses the suffix only when it is the only word of the text as it was written:
+  // nothing was taken out beside it.
   const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
   if (bearerMatch) {
     const inner = bearerMatch[1];
     const words = inner.split(TOKEN_SPLIT_RE).filter((word) => word.length > 0);
-    if (words.length === 1 && isPlaceholderToken(inner)) return null;
+    if (value === written && words.length === 1 && isPlaceholderToken(inner)) return null;
     return detectCredentialPattern(inner);
   }
 

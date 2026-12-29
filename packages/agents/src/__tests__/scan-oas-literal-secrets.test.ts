@@ -373,6 +373,55 @@ describe("a value with a placeholder in it (cinatra#8339)", () => {
     }
   });
 
+  // Every kind of text that is excused, in every pair, with every separator. An
+  // example of an AWS key is a finding unless it is the only word behind Bearer.
+  const awsExample = ["AK", "IA"].join("") + "QZ7LANTERNEXAMPLE";
+  const others = ["sk-EXAMPLE", "${HOST}", "<API_URL>", "{{first}}"];
+  const pieces = [...samples.flatMap((sample) => [sample, `...${sample}`, `${sample}...`]), ...others];
+
+  it("accepts every pair of excused texts with every separator, with and without Bearer", () => {
+    const wrong: string[] = [];
+    let pairs = 0;
+    for (const between of separators) {
+      for (const one of pieces) {
+        for (const text of [between + one, one + between, `Bearer ${between}${one}`, `Bearer ${one}${between}`]) if (detectCredentialPattern(text) !== null) wrong.push(text);
+        for (const other of pieces) {
+          pairs += 1;
+          for (const text of [one + between + other, `Bearer ${one}${between}${other}`]) if (detectCredentialPattern(text) !== null) wrong.push(text);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(pairs).toBe(separators.length * pieces.length ** 2);
+  });
+
+  it("finds an example of an AWS key beside every other excused text, and excuses it alone behind Bearer", () => {
+    const wrong: string[] = [];
+    for (const between of wordEnds) {
+      for (const other of [...pieces, awsExample]) {
+        for (const pair of [awsExample + between + other, other + between + awsExample]) {
+          for (const text of [pair, `Bearer ${pair}`]) if (detectCredentialPattern(text) !== "aws-access-key") wrong.push(text);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(detectCredentialPattern(`Bearer ${awsExample}`)).toBeNull();
+  });
+
+  it("finds a key where a word ends on either side of every other excused text, also behind Bearer", () => {
+    const wrong: string[] = [];
+    for (const other of others) {
+      for (const between of wordEnds) {
+        for (const [pattern, key] of [...keys, ["jwt", short]]) {
+          for (const pair of [other + between + key, key + between + other]) {
+            for (const text of [pair, `Bearer ${pair}`]) if (detectCredentialPattern(text) !== pattern) wrong.push(text);
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
   it("finds a key on either side of a sample, also behind Bearer: a token and a key without a mark behind every separator, a key with a mark where a word ends", () => {
     for (const sample of samples) {
       for (const between of separators) {
