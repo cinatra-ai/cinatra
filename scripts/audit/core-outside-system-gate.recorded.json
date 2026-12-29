@@ -10,12 +10,6 @@
       "issue": "cinatra#4520"
     },
     {
-      "file": "src/lib/blog/wordpress.ts",
-      "name": "buildWordPressAdminEditUrl",
-      "path": "/wp-admin/post.php",
-      "issue": "cinatra#4520"
-    },
-    {
       "file": "src/lib/connect-provisioning.ts",
       "name": "CLIENT_CALLBACK_CONTRACT",
       "path": "/admin/config/services/cinatra/connect/callback",

@@ -105,6 +105,7 @@ import {
   extensionKindFindings,
   uiImportFindings,
   connectorWorkFindings,
+  declaredServerEntry,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
   agentFlowFindings,
@@ -1270,7 +1271,8 @@ function judgePackage({ packageDir, sdkRoot, strict = false, baseline: givenBase
   findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
   const published = packlist().files ?? inScope;
   const packed = new Set(published);
-  const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
+  const serverEntry = declaredServerEntry(pkg)?.rel;
+  const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
   findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
   // cinatra#3828: what the install or the loader refuses in any package (the manifest's
   // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
