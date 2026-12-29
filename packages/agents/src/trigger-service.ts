@@ -544,6 +544,22 @@ async function refusalByRun(
   return "This run has already started, so a time can't start it. Start a new run to schedule it.";
 }
 
+/**
+ * Did this one-off miss its start (cinatra#6981)? The release job refuses a start while a
+ * required connection is missing: the time has passed, nothing released the schedule, and
+ * a time can still start its run. Such a schedule takes a new time.
+ */
+export async function missedItsStart(trigger: TriggerRecord | null): Promise<boolean> {
+  if (!trigger?.scheduledAt || saveScheduleGuardRefusal(trigger) !== SAVE_SCHEDULE_REFUSALS.firedOneOff) return false;
+  const run = await readAgentRunById(trigger.runId);
+  return run !== null && (await refusalByRun("scheduled", trigger, run)) === null;
+}
+
+/** What **Save changes** is refused with: the guard's answer, unless the one-off missed its start. */
+async function saveScheduleRefusal(trigger: TriggerRecord | null): Promise<string | null> {
+  return (await missedItsStart(trigger)) ? null : saveScheduleGuardRefusal(trigger);
+}
+
 type AskedRun = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
 
 /** A one-off that has fired takes no change; the same immediate arm asked again is none. */
@@ -1712,7 +1728,8 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
     return SAVE_SCHEDULE_REFUSALS.released;
   }
-  // A one-off whose moment has passed has fired (or is firing).
+  // A one-off whose moment has passed has fired (or is firing), unless it missed
+  // its start: `missedItsStart` is asked beside this guard (cinatra#6981).
   if (
     trigger.triggerType === "scheduled" &&
     (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
@@ -1735,7 +1752,9 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
  * table test rather than by two functions agreeing on purpose.
  *
  * `null` means "this schedule can still be changed" — the same reading
- * `canSaveInstalled` returns `true` for.
+ * `canSaveInstalled` returns `true` for. A one-off that missed its start
+ * (`missedItsStart`) can be changed as well; its card offers the save, so nobody
+ * asks here why it is withheld.
  */
 export function saveScheduleRefusalFor(input: {
   readonly trigger: TriggerRecord | null;
@@ -1915,7 +1934,7 @@ export async function updateRunTriggerScheduleForActor(
   // way to a refusal. This read is a SNAPSHOT: the authoritative re-ask happens
   // inside the setter, against the row the cancel and the upsert act on.
   const existing = await readRunTriggerByRunId(args.runId);
-  const guardRefusal = saveScheduleGuardRefusal(existing);
+  const guardRefusal = await saveScheduleRefusal(existing);
   if (guardRefusal) return { ok: false, error: guardRefusal };
   if (args.schedule.kind === "immediate") {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
@@ -1924,7 +1943,7 @@ export async function updateRunTriggerScheduleForActor(
   // The guard above is asked again on the row the setter acts on (cinatra#2788): a release
   // between the snapshot and the write is refused rather than overwritten.
   const strictness: SetTriggerReplaceStrictness = {
-    reverify: saveScheduleGuardRefusal,
+    reverify: saveScheduleRefusal,
   };
 
   const result =

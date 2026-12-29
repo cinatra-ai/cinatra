@@ -96,7 +96,7 @@ import {
   readRunTriggerByRunId,
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
-import { setRunTriggerForActor } from "./trigger-service";
+import { missedItsStart, setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -974,7 +974,7 @@ export async function resolveProposalForReader(
         released: !!trigger?.releasedAt,
         arming: !!intent && intent.status !== "done" && intent.status !== "failed",
         stopped: trigger?.stoppedAt != null,
-      }),
+      }) || (!isArming(intent) && (await missedItsStart(trigger))),
       // THIS ROAD IS ALREADY ONE PERSON'S (cinatra#2934, the fourth graded
       // capture). The proposal token is read back under `expectedUserId` /
       // `expectedOrgId`, so a second person cannot resolve this card at all,
@@ -1299,7 +1299,10 @@ export async function resolveProposalForRun(
     // end refused. The person's own right is plan (A) §7.1's — the run's owner
     // or an administrator — read from the one predicate the write itself now
     // reads, so the surface and the write cannot disagree.
-    canSave: scheduleIsSavable && mayAct,
+    //
+    // A one-off that missed its start takes a new time from a person who may act
+    // (cinatra#6981). For everybody else its card stays as it is.
+    canSave: mayAct && (scheduleIsSavable || (!isArming(intent) && (await missedItsStart(trigger)))),
     // ONLY THE READER-SHAPED REASON TRAVELS, AND ONLY WHERE THERE IS A FLOOR TO
     // WRITE IT ON. A schedule that is over draws no floor at all and its window
     // answers instead (plan (A) §7.2), so a state refusal has nowhere on the
@@ -1494,6 +1497,9 @@ function naiveWallClockIn(at: Date, timezone: string): string {
     return at.toISOString().slice(0, 16);
   }
 }
+
+const isArming = (intent: InstallIntentRow | null) =>
+  !!intent && intent.status !== "done" && intent.status !== "failed";
 
 /**
  * May **Save changes** re-arm this installed trigger?
