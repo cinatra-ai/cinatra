@@ -604,7 +604,7 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
   const codes = ["EACCES", "ENOENT", "EISDIR"];
   const agent = {
     ...connector,
-    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2" } }),
     "cinatra/oas.json": "{}",
   };
   const unpublished = { ...agent, "package.json": JSON.stringify({ ...JSON.parse(agent["package.json"]), files: ["logo.svg"] }) };

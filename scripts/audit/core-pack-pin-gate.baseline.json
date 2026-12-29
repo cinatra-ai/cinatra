@@ -748,13 +748,9 @@
     },
     "src/lib/__tests__/integration/demote-optional-extension-anchors.test.ts": {
       "@cinatra-ai/blog-connector": 2,
-      "@cinatra-ai/crm-connector": 2,
       "@cinatra-ai/email-connector": 1,
-      "@cinatra-ai/github-connector": 3,
-      "@cinatra-ai/media-feeds-connector": 4,
-      "@cinatra-ai/nango-connector": 5,
-      "@cinatra-ai/resend-connector": 1,
-      "@cinatra-ai/twenty-connector": 6
+      "@cinatra-ai/nango-connector": 1,
+      "@cinatra-ai/resend-connector": 1
     },
     "src/lib/__tests__/integration/seed-v64-canonical-adopt.test.ts": {
       "@cinatra-ai/chat-assistant-core-skill": 1,
