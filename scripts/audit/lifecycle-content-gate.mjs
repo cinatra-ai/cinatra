@@ -172,6 +172,19 @@ const isReference = (v) => isPlainObject(v) && Object.hasOwn(v, "$component_ref"
 /** The lists of names in which the references of a component are looked up, the nearest first: its own before those around it. */
 const namesFor = (component, around) => (isPlainObject(component?.$referenced_components) ? [component.$referenced_components, ...around] : around);
 
+/** A name or an id as it stands in a printed step: in quotes when it has a character that also joins steps. */
+const word = (text) => (/^[^/[\](),"]+$/.test(text) ? text : JSON.stringify(text));
+/**
+ * A step of one flow as it is printed and recorded. No two steps of a flow print alike, because
+ * the recorded list matches on this text: the name, with the `id` in brackets when it is another
+ * one; the `id` of a node in place; the position of a node in place without an `id`.
+ */
+function printed(name, component, index) {
+  const id = typeof component.id === "string" ? component.id : undefined;
+  if (name === undefined) return id === undefined ? `[${index}]` : word(id);
+  return name === id ? word(name) : `${word(name)}(${id === undefined ? "" : word(id)})`;
+}
+
 /**
  * `returns`: the review and publish steps of a parsed flow that one run can reach
  * more than once. The step, or a node whose flow holds it, stands on a loop of
@@ -262,12 +275,12 @@ export function readSteps(doc) {
       // A step that the list names twice is one step.
       if (!found || read.some((r) => r.id === id)) continue;
       const node = found.component;
-      const name = found.name ?? (typeof id === "string" ? id : `nodes[${index}]`);
+      const name = printed(found.name, node, index);
       const later = after(id);
       const repeated = again || later.has(id);
       const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${name}` }));
       if (repeated && steps.length) returns.add(steps[0].step);
-      const places = [[node.subflow, name], [node.flow, name], ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`])];
+      const places = [[node.subflow, name], [node.flow, node.subflow === undefined ? name : `${name}[flow]`], ...listOf(node.subflows).map((f, i) => [f, `${name}[${i}]`])];
       for (const [place, held] of places) {
         const inner = componentAt(place, found.names);
         // A flow that holds itself ends here; the runtime refuses it.

@@ -98,9 +98,17 @@ then in the whole file, when it stands there once, because the runtime keeps one
 names for the file.
 
 In one flow, two places are one step when their components have the same `id`: so an end
-of an edge in place leads to the node with its `id`. A step is printed under the name by
-which `nodes` refers to it, a node in place under its `id`, and one without an `id` as
-`nodes[<position>]`.
+of an edge in place leads to the node with its `id`.
+
+The recorded list matches on the step as it is printed, so no two steps of a file print
+alike. A step is printed as the nodes that lead to it, joined with `/`:
+
+- a node by the name under which `nodes` refers to it. When its `id` is another one, the
+  `id` follows in brackets, `<name>(<id>)`; the brackets are empty when it has none;
+- a node in place by its `id`, or as `[<position in nodes>]` when it has none;
+- after a node, `[<position>]` for a flow of its `subflows`, and `[flow]` for its `flow`
+  when it has a `subflow` too;
+- a name or an `id` with one of the characters `/ [ ] ( ) , "` in it stands in quotes.
 
 Core's compile takes all of these forms in a flow that a node holds. In the root flow it
 takes only references in `nodes` and at the ends of an edge, and only an edge with its own
@@ -192,9 +200,6 @@ Not read, and so not caught:
 - a step that no `nodes` list names;
 - a step, a way back or a pair behind a place that passes unread (see "Forms of a
   flow"; next stage);
-- two steps whose node ids are chosen so that their printed names are the same (an
-  id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
-  `, then ` in it): they share one entry under `returns` or `pairs`;
 - whether a publish step sends the item that its card shows, whether the flow fills
   the input of that row, and what other rows show beside it (next stage).
 

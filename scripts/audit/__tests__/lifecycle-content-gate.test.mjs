@@ -435,6 +435,54 @@ describe("two review steps, or two publish steps, in one run", () => {
     expect(leftBeside(entry, { doc: part })).toEqual([both("a", "x")]);
   });
 
+  // Two different steps that a printed name alone would not tell apart: `a` leads to each of them on
+  // a way of its own. The nodes that `pick` leads to, and the two steps as they are printed.
+  const review = (id) => ({ ...REVIEW, id });
+  const holder = (id, more) => ({ component_type: "FlowNode", id, ...more });
+  const flowOf = (step) => ({ component_type: "Flow", id: "held", nodes: [step], control_flow_connections: [] });
+  const ALIKE = {
+    "a node under a name that is not its id, and a node in place with that id": [{ b: review("review_b") }, [review("b")], "b(review_b)", "b"],
+    "a node under a name that is not its id, and one whose id is written like it": [{ b: review("review_b") }, [review("b(review_b)")], "b(review_b)", '"b(review_b)"'],
+    "a node without an id, and a node in place with its name as id": [{ b: { ...REVIEW, id: undefined } }, [review("b")], "b()", "b"],
+    "a step in a held flow, and a node whose id is written like it": [{ b: holder("b", { subflow: flowOf(review("c")) }), "b/c": review("b/c") }, [], "b/c", '"b/c"'],
+    "a step in one of several flows, and one whose holder's id is written like it": [{ b: holder("b", { subflows: [flowOf(review("c"))] }), "b[0]": holder("b[0]", { subflow: flowOf(review("c")) }) }, [], "b[0]/c", '"b[0]"/c'],
+    "the steps of a subflow and of a flow in one node": [{ b: holder("b", { subflow: flowOf(review("c")), flow: flowOf(review("c")) }) }, [], "b/c", "b[flow]/c"],
+  };
+  it.each(Object.entries(ALIKE))("a recorded pair does not cover the other of two steps: %s", (_name, [names, inPlaceNodes, one, other]) => {
+    const edge = (from, to) => ({ component_type: "ControlFlowEdge", from_node: from, to_node: to });
+    const seconds = [...Object.keys(names).map(ref), ...inPlaceNodes];
+    const tree = {
+      component_type: "Flow",
+      id: "f",
+      nodes: [ref("a"), ref("pick"), ...seconds],
+      control_flow_connections: [edge(ref("a"), ref("pick")), ...seconds.map((to) => edge(ref("pick"), to))],
+      $referenced_components: { a: review("a"), pick: { ...BRANCH, id: "pick" }, ...names },
+    };
+    const inner = one === "b/c" && other === "b[flow]/c" ? [both(one, other)] : [];
+    const open = check({ doc: tree });
+    refused(open);
+    expect(refusals(open).toSorted()).toEqual([both("a", one), both("a", other), ...inner].toSorted());
+    expect(leftBeside({ ...entry, second: one }, { doc: tree })).toEqual([both("a", other), ...inner]);
+    expect(leftBeside({ ...entry, second: other }, { doc: tree })).toEqual([both("a", one), ...inner]);
+  });
+
+  it("a recorded pair does not cover another pair whose ids are written like it", () => {
+    // `a` leads to `b, then c`, and `a, then b` leads to `c`.
+    const ids = ["a", "b, then c", "a, then b", "c"];
+    const two = graph(Object.fromEntries(ids.map((id) => [id, REVIEW])), [[ids[0], ids[1]], [ids[2], ids[3]]]);
+    expect(leftBeside({ ...entry, second: '"b, then c"' }, { doc: two })).toEqual([both('"a, then b"', "c")]);
+    expect(leftBeside({ ...entry, first: '"a, then b"', second: "c" }, { doc: two })).toEqual([both("a", '"b, then c"')]);
+  });
+
+  it("a step recorded as coming back does not cover another one with its name as id", () => {
+    const loop = (at) => ({ component_type: "ControlFlowEdge", from_node: at, to_node: at });
+    const tree = { component_type: "Flow", id: "f", nodes: [ref("b"), review("b")], control_flow_connections: [loop(ref("b")), loop(review("b"))], $referenced_components: { b: review("review_b") } };
+    const step = { pack: entry.pack, file: entry.file, step: "b(review_b)", issue: "cinatra#1", reason: "A refused item comes back as a new revision." };
+    const r = check({ doc: tree, recorded: { ...EMPTY, returns: [step] } });
+    refused(r);
+    expect(refusals(r)).toEqual([returned("b")]);
+  });
+
   it("two steps that are recorded as coming back do not cover their pair, and the pair does not cover them", () => {
     // `a` and `b` each lead to themselves, and `a` leads to `b`: two steps that come back, and one pair.
     const back = graph({ a: REVIEW, b: REVIEW }, [["a", "a"], ["b", "b"], ["a", "b"]]);
@@ -665,7 +713,7 @@ describe("the forms in which a flow is written", () => {
   it.each(Object.entries(HOLDERS))("reads names of the flow around in a flow written in place as %s", (_name, [holder, step]) => {
     const r = check({ doc: inPlace(holder(two("first", "last")), { first: reviews.look, last: reviews.check }) });
     refused(r);
-    expect(refusals(r)).toEqual([both(`${step}/first`, `${step}/last`)]);
+    expect(refusals(r)).toEqual([both(`${step}/first(look)`, `${step}/last(check)`)]);
     const fine = check({ doc: inPlace(holder(two("first", "last")), { first: calls.look, last: calls.check }) });
     expect(fine.ok, text(fine)).toBe(true);
   });
@@ -709,7 +757,7 @@ describe("the forms in which a flow is written", () => {
   });
 
   // Each form in a held flow, where core's compile takes all of them: `look` leads to `check`. `change`
-  // writes `check`, or the edge to it, in the form; the second value is the name of the step `check`.
+  // writes `check`, or the edge to it, in the form; the second value is the step `check` as it is printed.
   const edgeTo = (to, more = {}) => ({ component_type: "ControlFlowEdge", from_node: ref("look"), to_node: to, ...more });
   const taken = (names, id) => {
     const component = names[id];
@@ -730,7 +778,7 @@ describe("the forms in which a flow is written", () => {
     "a name for another reference in the list, the node's own name in the edge": [(f, names) => {
       names.last = ref("check");
       f.nodes[1] = ref("last");
-    }, "last"],
+    }, "last(check)"],
     "a name for a name for a reference in the edge, the node's own name in the list": [(f, names) => {
       Object.assign(names, { last: ref("later"), later: ref("check") });
       f.control_flow_connections = [edgeTo(ref("last"))];
@@ -739,7 +787,7 @@ describe("the forms in which a flow is written", () => {
       names.last = { ...ref("check"), $referenced_components: { check: taken(names, "check") } };
       f.nodes[1] = ref("last");
       f.control_flow_connections = [edgeTo(ref("last"))];
-    }, "last"],
+    }, "last(check)"],
     "an edge that brings the name of its end": [(f, names) => {
       const last = taken(names, "check");
       f.nodes[1] = last;
