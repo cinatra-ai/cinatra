@@ -62,6 +62,28 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     await client.connect();
     await client.query(`CREATE SCHEMA "${schema}"`);
     await startStore();
+    // For a session that holds a run: waits up to 10 seconds until a grant waits for it,
+    // keeps the run for some more seconds, and answers the sessions of the grants
+    // that wait for it at the end. Only the database can see this, because the
+    // caller of a grant is blocked until its answer or its timeout.
+    await client.query(`CREATE FUNCTION "${schema}".hold_for_grants(more_seconds int) RETURNS int[] LANGUAGE plpgsql AS $$
+      DECLARE
+        waiting int[];
+        ends timestamptz;
+        gives_up timestamptz := clock_timestamp() + interval '10 seconds';
+      BEGIN
+        LOOP
+          PERFORM pg_sleep(0.05);
+          PERFORM pg_stat_clear_snapshot();
+          SELECT coalesce(array_agg(pid), '{}') INTO waiting FROM pg_stat_activity
+            WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)) AND query ILIKE '%insert into%extension_co_owners%';
+          IF ends IS NULL AND cardinality(waiting) > 0 THEN
+            ends := clock_timestamp() + make_interval(secs => more_seconds);
+          END IF;
+          EXIT WHEN clock_timestamp() >= coalesce(ends, gives_up);
+        END LOOP;
+        RETURN waiting;
+      END $$`);
     await client.query(`INSERT INTO public."organization" (id, name, slug, "createdAt")
       VALUES ($1, $1, $1, now())`, [org]);
     for (const user of [owner, first, second]) {
@@ -152,14 +174,38 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     }
   }
 
-  async function waitForActivity(query: string, event: "Lock" | "PgSleep" | "finished") {
+  /** Holds the run with a statement, and answers the grants that still waited when it was given back. */
+  async function holdRun(statement: string, moreSeconds: number, whileHeld: () => Promise<void>) {
+    let waiting: number[] = [];
+    await withConnection(async (other) => {
+      const held = other.query(`BEGIN; ${statement}; SELECT "${schema}".hold_for_grants(${moreSeconds}) AS waiting; COMMIT`);
+      try {
+        await waitForActivity("hold_for_grants", "PgSleep");
+        await whileHeld();
+      } finally {
+        // One result per statement; the third is the answer of the function.
+        const results = (await held) as unknown as Array<{ rows: Array<{ waiting: number[] }> }>;
+        waiting = results[2]!.rows[0]!.waiting;
+      }
+    });
+    return waiting;
+  }
+
+  async function waitUntilEnded(sessions: number[]) {
+    await vi.waitFor(async () => {
+      const { rows } = await client.query(`SELECT pid FROM pg_stat_activity WHERE pid = ANY($1)`, [sessions]);
+      expect(rows).toEqual([]);
+    }, { timeout: 5000, interval: 20 });
+  }
+
+  async function waitForActivity(query: string, event: "Lock" | "PgSleep") {
     await vi.waitFor(async () => {
       const { rows } = await client.query(`SELECT 1 FROM pg_stat_activity
         WHERE pid <> pg_backend_pid() AND state = 'active'
           AND strpos(query, $1) > 0 AND query ILIKE $2
-          AND ($3 = 'finished' OR wait_event_type = $3 OR wait_event = $3)`,
+          AND (wait_event_type = $3 OR wait_event = $3)`,
         [schema, `%${query}%`, event]);
-      expect(rows.length > 0).toBe(event !== "finished");
+      expect(rows.length).toBeGreaterThan(0);
     }, { timeout: 5000, interval: 20 });
   }
 
@@ -216,33 +262,22 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
   }
 
   it("refuses a grant when deletion holds the run first", async () => {
-    await withConnection(async (other) => {
-      const deletion = other.query(`BEGIN; DELETE FROM "${schema}".agent_runs WHERE id = '${id}';
-        SELECT pg_sleep(1); COMMIT`);
-      try {
-        await waitForActivity("DELETE FROM", "PgSleep");
-        expect(await add()).toBe(false);
-      } finally {
-        await deletion;
-      }
+    const waiting = await holdRun(`DELETE FROM "${schema}".agent_runs WHERE id = '${id}'`, 0, async () => {
+      expect(await add()).toBe(false);
     });
+    expect(waiting).toHaveLength(1);
     await expectRunGone();
-  }, 12_000);
+  }, 20_000);
 
   it("a grant that times out does not arrive after the lock is released", async () => {
-    await withConnection(async (other) => {
-      const lock = other.query(`BEGIN; SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR UPDATE;
-        SELECT pg_sleep(7); COMMIT`);
-      try {
-        await waitForActivity("FOR UPDATE", "PgSleep");
-        await expect(add()).rejects.toThrow("Timed out");
-      } finally {
-        await lock;
-      }
+    // The caller gives up after 5 seconds; the run is held for 6 from the moment the grant waits.
+    const waiting = await holdRun(`SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR UPDATE`, 6, async () => {
+      await expect(add()).rejects.toThrow("Timed out");
     });
-    await waitForActivity("insert into%extension_co_owners", "finished");
+    expect(waiting).toHaveLength(1);
+    await waitUntilEnded(waiting);
     expect(await owners()).toEqual([]);
-  }, 20_000);
+  }, 30_000);
 
   it("an addition or removal that times out during its commit has an unknown outcome", async () => {
     const actions = await import("@cinatra-ai/extensions/permissions-actions");
