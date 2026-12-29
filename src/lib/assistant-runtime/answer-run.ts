@@ -42,6 +42,7 @@ import {
   readAgain,
   requestAnswerStop,
   stopReading,
+  within,
 } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
@@ -58,7 +59,8 @@ const LOOKS = 2;
 /** How long a request to stop waits for an answer that has no row yet. Longer than an
  *  answer waits for its place: that is the lease of the one before it, at most. */
 const STOP_WAIT_MS = 25_000;
-/** How long the log may take, after the last word, for everything that is still to come. */
+/** How long an answer waits for its log: each time anew, so that a slow step does not take
+ *  the time of the next one. */
 const LOG_MS = 10_000;
 /** How long a run tries to write its end. After that the answer ends with its lease. */
 const CLOSE_MS = 20_000;
@@ -66,22 +68,6 @@ const CLOSE_MS = 20_000;
 const CLOSE_TRY_MS = 6_000;
 /** The pause after a try without a reply. */
 const CLOSE_AGAIN_MS = 1_000;
-
-/** What `work` gives, or an error after `ms`: a database or a log can take a question and
- *  never reply. */
-async function within<Result>(ms: number, work: Promise<Result>, who: string): Promise<Result> {
-  const late = new AbortController();
-  try {
-    return await Promise.race([
-      work,
-      delay(ms, undefined, { ref: false, signal: late.signal }).then(() => {
-        throw new Error(`${who} did not reply`);
-      }),
-    ]);
-  } finally {
-    late.abort();
-  }
-}
 
 /** Lets the assistant answer. `identity` names the row and the log of the answer.
  *  `signal` says that the answer has to end, whatever the reason. The runtime takes it as
@@ -246,8 +232,8 @@ const refusesContent = (err: unknown): boolean =>
  *  again until {@link CLOSE_MS} are over. Only an answer that cannot be stored ends without
  *  its text: one that stays open is worse. Never rejects: what cannot be written ends with
  *  its lease. FALSE: the answer did not end as given, so nobody may hear that it is
- *  complete. A try without a reply can have written it all the same, so the next one asks
- *  for that end. */
+ *  complete: somebody closed or stopped it before. A try without a reply can have written
+ *  it all the same, so the next one asks for that end. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<boolean> {
   const { runId, reason } = input;
   const until = Date.now() + CLOSE_MS;
@@ -256,8 +242,8 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   let unknown = false;
   for (;;) {
     try {
-      const closed = await inTime(endAnswer(end));
-      if (closed) return end.reason === reason;
+      const ended = await inTime(endAnswer(end));
+      if (ended !== null) return ended === reason;
       if (unknown && await inTime(hasEnded(runId, reason))) return true;
       console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
       return false;
@@ -274,18 +260,8 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   }
 }
 
-/** Waits for the log, but not for ever: all waits together have {@link LOG_MS}. */
-export function patience(): <Result>(work: Promise<Result>) => Promise<Result> {
-  let left = LOG_MS;
-  return async (work) => {
-    const from = Date.now();
-    try {
-      return await within(left, work, "the log of the answer");
-    } finally {
-      left = Math.max(0, left - (Date.now() - from));
-    }
-  };
-}
+/** What the log gives, or an error after {@link LOG_MS}. */
+export const fromLog = <Result>(work: Promise<Result>): Promise<Result> => within(LOG_MS, work, "the log of the answer");
 
 /** Publish one event to the log of the run. It fails loud: the log IS the wire, and
  *  a lost event would leave every reader without an end. */
@@ -368,8 +344,7 @@ export async function startAnswer(
   const ended = (async () => {
     await Promise.race([produced, wasCut]);
     // A log can take an event and never reply. The answer must not wait for that.
-    const inTime = patience();
-    await inTime(adapter.drain()).catch((err) => {
+    await fromLog(adapter.drain()).catch((err) => {
       logFailure = logFailure ?? err;
     });
     const closed = await closeAnswer({
@@ -380,14 +355,14 @@ export async function startAnswer(
     });
     keeping.stop();
     if (good && logFailure === null) {
-      await inTime(publish(runId, closed ? good : notComplete(good))).catch((err) => {
+      await fromLog(publish(runId, closed ? good : notComplete(good))).catch((err) => {
         logFailure = err;
       });
     }
     if (logFailure !== null) {
       console.error(`[answer-run] the log of run ${runId} broke:`, logFailure);
     }
-    await inTime(expireRunStream(runId)).catch(() => {});
+    void expireRunStream(runId).catch(() => {}); // Nobody needs the reply.
     return { logComplete: logFailure === null };
   })();
 

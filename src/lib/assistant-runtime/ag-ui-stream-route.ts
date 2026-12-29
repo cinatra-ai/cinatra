@@ -423,15 +423,18 @@ export async function streamAgUiChatTurn(params: {
       // However the reading ended, this request is no reader of the answer any more.
       tailAbort.abort();
 
-      // The run writes the end of its answer itself. This response waits for it,
-      // so that a page that saw the end finds it stored.
       try {
-        if (answer.kind === "started") await answer.ended;
-        if (!sawEnd && !closed) {
-          // The reading had no end, or not all of the answer, so deliver an end
-          // directly to THIS consumer before closing.
+        if (sawEnd) {
+          // The run writes the end of its answer itself. This response waits for it,
+          // so that a page that saw the end finds it stored.
+          if (answer.kind === "started") await answer.ended;
+        } else {
+          // The reading had no end, or not all of the answer. An answer that still runs goes
+          // on without this page, which reads nothing more: so it gives up its place, and
+          // the page gets an end of its own at once.
+          leave();
           try {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, runId))}\n\n`));
+            if (!closed) controller.enqueue(encoder.encode(`data: ${JSON.stringify(missingEnd(threadId, runId))}\n\n`));
           } catch {
             /* consumer already gone */
           }

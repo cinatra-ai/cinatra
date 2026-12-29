@@ -59,6 +59,8 @@ const READER_MS = 10_000;
 /** How long a claim waits at most. An answer whose server says nothing has lost its place
  *  before that. */
 const CLAIM_MS = 30_000;
+/** Its last look at the database has at least this time for its reply. */
+const LAST_LOOK_MS = 1_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -84,6 +86,22 @@ const isChecked = (thread: string, checked: string, askedBy: string) => `id = ${
       @> jsonb_strip_nulls(${checked}::jsonb)
   AND (owner_user_id = ${askedBy} OR (owner_user_id, team_id)
       IS NOT DISTINCT FROM (${checked}::jsonb->>'ownerUserId', ${checked}::jsonb->>'teamId'))`;
+
+/** What `work` gives, or an error after `ms`: a database or a log can take a question and
+ *  never reply. */
+export async function within<Result>(ms: number, work: Promise<Result>, who: string): Promise<Result> {
+  const late = new AbortController();
+  try {
+    return await Promise.race([
+      work,
+      delay(ms, undefined, { ref: false, signal: late.signal }).then(() => {
+        throw new Error(`${who} did not reply`);
+      }),
+    ]);
+  } finally {
+    late.abort();
+  }
+}
 
 export type AnswerRequest = {
   threadId: string;
@@ -233,12 +251,14 @@ export function buildAnswerClaim(request: AnswerRequest): {
  * The same message asked again waits for a sign of life in the same way, and counts as a
  * reader from its first look on. So the answer cannot lose its place meanwhile.
  *
- * It ends after {@link CLAIM_MS} whatever the other row says. When the database gives no
- * reply, it can have written the answer all the same, and nobody runs that one. So the claim
- * takes it back: the message is asked again at once, and its question stands there once.
+ * It ends after {@link CLAIM_MS}, whatever the other row says and also when the database
+ * says nothing. Without a reply the database can have written the answer all the same, or
+ * can still do it, and nobody runs that one. So the claim takes it back as soon as its
+ * statements are over: the message can be asked again, and its question stands there once.
  */
 export async function claimAnswer(
-  /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
+  /** `signal` ends the wait (it throws) when nobody waits for the claim any more. It does
+   *  not cut off a look: an answer that this one started has to be run. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
@@ -246,23 +266,27 @@ export async function claimAnswer(
   const run = (statements: typeof queries) =>
     runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: statements });
   const from = performance.now();
+  /** The rest of the time, for the next question. */
+  const rest = () => CLAIM_MS - (performance.now() - from);
   let alive = false;
   let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
     // No transaction: see buildAnswerClaim.
-    const found = read(await run(queries).catch((error: unknown) => {
-      void run([undo]).catch(() => {}); // Else it ends with its lease.
+    const look = run(queries);
+    const found = read(await within(rest(), look, "the database").catch((error: unknown) => {
+      // After the look, not before: a late one still writes. Else the answer ends with its lease.
+      void look.catch(() => {}).then(() => run([undo])).catch(() => {});
       throw error;
     }));
     if (found?.kind === "started" || found?.kind === "gone") return found;
-    if (performance.now() - from >= CLAIM_MS) {
+    if (rest() < LAST_LOOK_MS + RETRY_MS) {
       if (!found) throw new Error("The claim of an answer came to no end.");
       const { runId, turnId } = found;
       return found.sameMessage ? { kind: "joined", runId, turnId, reader } : { kind: "taken", runId };
     }
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
-      const running = await readAgain(found.runId, reader);
+      const running = await within(rest(), readAgain(found.runId, reader), "the database");
       if (running === null) continue; // It ended since: look again at once.
       seen = { runId: found.runId, lease: running.lease };
     } else if (found) {
@@ -406,27 +430,34 @@ const storable = (_key: string, value: unknown) => {
   }));
 };
 
+/** How a run ends its answer. `lost` is not here: a claim writes it. */
+export type EndReason = "done" | "stopped" | "error";
+/** Somebody pressed "Stop" before the end. Only the row knows it for sure: the run looks
+ *  once a second, and an end that has to be written again is a moment for "Stop" too. */
+const STOPPED_BEFORE = "$3::text = 'done' AND stop_requested_at IS NOT NULL";
+
 /**
- * Close the answer of a run, with the text it has. False: somebody closed it
- * before, and nothing was written. Without `content` the stored text stays.
+ * Close the answer of a run, with the text it has. Gives the end that it has now: an
+ * answer that was told to stop is never `done`, but `stopped`, and it keeps its text. Null:
+ * somebody closed it before, and nothing was written. Without `content` the stored text stays.
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `lost` is not here: a claim writes it. */
-  reason: "done" | "stopped" | "error";
+  reason: EndReason;
   /** The page that started it went away before the end. When nobody else reads it, the row
    *  keeps `left`; the state still says how it ended. It is still the answer of its message. */
   left?: boolean;
   content: Record<string, unknown> | null;
-}): Promise<boolean> {
+}): Promise<EndReason | null> {
   const [closed] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
         text: `UPDATE ${TURNS}
-                  SET status = $2, end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE $3 END,
-                      content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now()
-                WHERE run_id = $1 AND status = 'running'`,
+                  SET status = $2, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now(),
+                      end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END
+                WHERE run_id = $1 AND status = 'running'
+            RETURNING CASE WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END AS ended`,
         values: [
           input.runId,
           input.reason === "error" ? "error" : "completed",
@@ -437,15 +468,15 @@ export async function endAnswer(input: {
       },
     ],
   });
-  return closed?.rowCount === 1;
+  return (closed?.rows[0]?.ended as EndReason | undefined) ?? null;
 }
 
 /** The stored end of this answer is the one that its run wrote, for a run that got no reply. */
-export async function hasEnded(runId: string, reason: "done" | "stopped" | "error"): Promise<boolean> {
+export async function hasEnded(runId: string, reason: EndReason): Promise<boolean> {
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [{
-      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left')`,
+      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left') AND NOT (${STOPPED_BEFORE})`,
       values: [runId, reason === "error" ? "error" : "completed", reason],
     }],
   });

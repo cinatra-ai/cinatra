@@ -10,6 +10,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { Redis } from "ioredis";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -240,6 +241,43 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(JSON.stringify(reconstructThreadPayload(threadId))).toContain("agent-run-1");
   });
 
+  it("ends the page at once when its reading breaks, and lets the answer go on beside the next one", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const threadId = await conversation();
+    const first = held("The first answer");
+    const reader = (await ask(threadId, first.producer, "m-1")).body!.getReader();
+    let seen = "";
+    const read = async (until: string) => {
+      while (!seen.includes(until)) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        seen += new TextDecoder().decode(value);
+      }
+    };
+    await read("The first answer");
+    // The log cannot be read for a moment, just when the page looks again.
+    const [{ run_id: runId }] = await turns(threadId);
+    const redis = new Redis(process.env.REDIS_URL!);
+    await redis.set(`cinatra:a2a:events:${runId}`, "not a log");
+    await redis.publish(`cinatra:a2a:notify:${runId}`, "0-0");
+    await Promise.race([read("RUN_ERROR"), delay(3_000)]);
+    await redis.del(`cinatra:a2a:events:${runId}`);
+    redis.disconnect();
+    expect(seen).toContain("RUN_ERROR");
+
+    // The answer has not ended, and it does not hold up the next question.
+    const next = held("The next answer");
+    next.release();
+    expect(await (await ask(threadId, next.producer, "m-2")).text()).toContain("The next answer");
+    expect((await turns(threadId))[0]).toMatchObject({ run_id: runId, status: "running" });
+    first.release();
+    await expect.poll(() => turns(threadId)).toMatchObject([
+      { status: "completed", end_reason: "left", text: "The first answer" },
+      { status: "completed", end_reason: "done", text: "The next answer" },
+    ]);
+    vi.mocked(console.error).mockRestore();
+  }, 20_000);
+
   it("keeps the answer for the second request when the first one of the same message breaks", async () => {
     const threadId = await conversation();
     const page = new AbortController();
@@ -314,6 +352,25 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(seen).toContain("RUN_ERROR");
     expect(seen).not.toContain("RUN_FINISHED");
     expect(await turns(threadId)).toMatchObject([{ status: "error", end_reason: "lost", text: null }]);
+  });
+
+  it("does not say that an answer is complete that was stopped while its end was written again", async () => {
+    const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
+    const threadId = await conversation();
+    // The database refuses the first try to write the end, and "Stop" comes before the next one.
+    await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''not now''; END'`);
+    await db.query(`CREATE TRIGGER refuse BEFORE UPDATE ON ${TURNS} FOR EACH ROW WHEN (NEW.status <> OLD.status) EXECUTE FUNCTION "${SCHEMA}".refuse()`);
+    const told = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = held("All of it");
+    answer.release();
+    const page = (await ask(threadId, answer.producer, "m-1")).text();
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringMatching(/was not written/), "not now"), { timeout: 5_000 });
+    expect(await requestAnswerStop({ threadId, answer: "m-1" })).toMatchObject({ running: true });
+    await db.query(`DROP TRIGGER refuse ON ${TURNS}`);
+    told.mockRestore();
+    const seen = await page;
+    expect([seen.includes("RUN_ERROR"), seen.includes("RUN_FINISHED")]).toEqual([true, false]);
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "All of it" }]);
   });
 
   it("tells a second reader that the answer was closed when its log has no end", async () => {

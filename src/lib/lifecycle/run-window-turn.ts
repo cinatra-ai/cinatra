@@ -153,16 +153,16 @@ function windowTurnStopKey(runId: string, turnKey: unknown): string | null {
 
 /**
  * Stop the answer to one message (cinatra#7836). The access is the one for
- * writing in the box. The run itself is not touched. False for an unusable name.
+ * writing in the box. The run itself is not touched. False when no answer to
+ * this message is running here, null for an unusable name.
  */
 export async function stopRunWindowTurn(input: {
   runId: string;
   turnKey: unknown;
-}): Promise<boolean> {
+}): Promise<boolean | null> {
   await requireRunWindowAccess(input.runId, "respondToHitl");
   const key = windowTurnStopKey(input.runId, input.turnKey);
-  if (key) stopTurn(key);
-  return key !== null;
+  return key ? stopTurn(key) : null;
 }
 
 /**
@@ -470,10 +470,26 @@ export async function runWindowTurn(
     throw new Error("That message is too long for this window.");
   }
 
-  const { actor, run, template } = await requireRunWindowAccess(
-    input.runId,
-    "respondToHitl",
-  );
+  const access = await requireRunWindowAccess(input.runId, "respondToHitl");
+
+  // Open from here until the assistant has finished, so a stop also reaches an answer
+  // that is still being prepared. A refused message opens nothing.
+  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
+  const stop = stopKey ? openTurnStop(stopKey) : null;
+  try {
+    return await answerInWindow(input, prompt, access, stop);
+  } finally {
+    stop?.close();
+  }
+}
+
+/** The turn itself. A person can stop it until the assistant has finished. */
+async function answerInWindow(
+  input: RunWindowTurnInput,
+  prompt: string,
+  { actor, run, template }: Awaited<ReturnType<typeof requireRunWindowAccess>>,
+  stop: ReturnType<typeof openTurnStop> | null,
+): Promise<RunWindowTurnResult> {
   const claim = boundedClaim(input.boundCard);
   // ONE IDENTITY FOR THE TURN, minted before anything is written. The runtime
   // mints the lent-action grant against `turnIdentity.turnId`, so naming it here
@@ -579,8 +595,6 @@ export async function runWindowTurn(
   let acted = false;
   let platformSentence: string | null = null;
   let runtimeError: string | null = null;
-  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
-  const stop = stopKey ? openTurnStop(stopKey) : null;
   try {
     const { runAssistantTurn, getCinatraAssistantRuntimeConfig } =
       await loadAssistantRuntime();
@@ -597,7 +611,9 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
-      ...(stop ? { stopSignal: stop.signal } : {}),
+      // A stop that comes after the end finds no answer, also while the runtime
+      // still stores its record.
+      ...(stop ? { stopSignal: stop.signal, onAnswerEnded: stop.close } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
@@ -641,9 +657,8 @@ export async function runWindowTurn(
   } catch {
     // The raw fault stays server-side; the window shows the platform's own line.
     runtimeError = runtimeError ?? "the assistant turn failed";
-  } finally {
-    stop?.close();
   }
+  stop?.close();
   const stopped = stop?.signal.aborted ?? false;
 
   const answer = composeWindowAnswer({

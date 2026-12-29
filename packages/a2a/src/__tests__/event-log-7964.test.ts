@@ -44,6 +44,7 @@ function reply(socket: Socket, [command, ...args]: string[]): string | null {
     const found = kept.filter((n) => (after ? n > from : n >= from));
     return list(found.map((n) => list([text(`${n}-0`), list([text("data"), text(JSON.stringify({ n }))])])));
   }
+  if (command === "quit") setTimeout(() => socket.end(), 10);
   return "+OK\r\n";
 }
 
@@ -106,6 +107,19 @@ describe("the reader of a run log (cinatra#7964)", () => {
     abort.abort();
     expect(await within(1_000, reading)).toBe("ended");
     // Its own connection is closed too.
+    await vi.waitFor(() => expect(sockets.size).toBeLessThanOrEqual(1));
+  });
+
+  it.each(["subscribe", "xrange"])("fails when Redis does not reply to %s within the time that its caller gives", async (command) => {
+    silentAt = command;
+    const reading = read({ replyMs: 200 }).catch((err: Error) => err.message);
+    expect(await within(2_500, reading)).toMatch(/did not reply/);
+    await vi.waitFor(() => expect(sockets.size).toBeLessThanOrEqual(1));
+  });
+
+  it.each(["unsubscribe", "quit"])("comes to its end, and closes its connection, when Redis does not reply to %s", async (command) => {
+    silentAt = command;
+    expect(await within(2_500, read({ inactivityMs: 100 }))).toBe("ended");
     await vi.waitFor(() => expect(sockets.size).toBeLessThanOrEqual(1));
   });
 

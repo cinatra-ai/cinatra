@@ -72,7 +72,7 @@ const artifactsById: Record<string, { artifactId: string; title: string; objectT
 const appended: Array<{ role: string; text: string; surface: string; replyToSequence: number | null; attachments?: readonly Record<string, unknown>[] | null }> = [];
 const stored: Array<{ role: "user" | "assistant"; text: string; surface: string; id: string; runId: string; sequence: number; replyToSequence: number | null; createdAt: Date }> = [];
 let session: unknown = { user: { id: "u-owner", role: "user" }, session: { activeOrganizationId: "org-1" } };
-let turnBehaviour: (send: (e: string, d: unknown) => void) => void = (send) => {
+let turnBehaviour: (send: (e: string, d: unknown) => void) => void | Promise<void> = (send) => {
   send("text", { content: "Here is what I found." });
 };
 let lastTurnArgs: Record<string, unknown> | null = null;
@@ -197,7 +197,7 @@ vi.mock("@/lib/assistant-runtime/cinatra-assistant-config", () => ({
 vi.mock("@/lib/assistant-runtime/runtime", () => ({
   runAssistantTurn: async (_cfg: unknown, args: Record<string, unknown>) => {
     lastTurnArgs = args;
-    turnBehaviour(args.send as (e: string, d: unknown) => void);
+    await turnBehaviour(args.send as (e: string, d: unknown) => void);
   },
 }));
 
@@ -428,17 +428,33 @@ describe("when the model cannot use tools, the window says so", () => {
     ["the platform tools were lost", { platformToolsUnavailable: true }, ""],
     ["the model has no tools", { conversationOnly: true }, "\n\nI think it is approved."],
   ])("a stopped answer says so too when %s", async (_label, capability, rest) => {
-    turnBehaviour = (send) => {
-      send("turn_capability", capability);
-      send("text", { content: "I think it is approved." });
-      send("error", { message: "The answer was stopped." });
-    };
     const turnKey = "message-key-1";
     expect(mod.stopRunWindowTurn, "the box has a stop").toBeTypeOf("function");
-    await mod.stopRunWindowTurn({ runId: "run-1", turnKey });
+    turnBehaviour = async (send) => {
+      send("turn_capability", capability);
+      send("text", { content: "I think it is approved." });
+      expect(await mod.stopRunWindowTurn({ runId: "run-1", turnKey })).toBe(true);
+      send("error", { message: "The answer was stopped." });
+    };
     const out = await mod.runWindowTurn({ runId: "run-1", surface: "run-page", prompt: "approve it for me", turnKey });
     expect(out.stopped).toBe(true);
     expect(appended.at(-1)?.text).toBe(`${mod.RUN_WINDOW_TOOL_LESS_NOTICE}${rest}`);
+  });
+
+  it("a refused message with the same name leaves the stop of the running answer", async () => {
+    const message = { runId: "run-1", surface: "run-page" as const, prompt: "go on", turnKey: "message-key-1" };
+    turnBehaviour = async (send) => {
+      enforceRunAccess.mockImplementationOnce(async () => { throw new Error("denied"); });
+      await expect(mod.runWindowTurn(message)).rejects.toThrow();
+      expect(await mod.stopRunWindowTurn(message)).toBe(true);
+      send("text", { content: "So far." });
+    };
+    expect((await mod.runWindowTurn(message)).stopped).toBe(true);
+    // Nothing of the ended or the refused message is left to stop.
+    expect(await mod.stopRunWindowTurn(message)).toBe(false);
+    enforceRunAccess.mockImplementationOnce(async () => { throw new Error("denied"); });
+    await expect(mod.runWindowTurn(message)).rejects.toThrow();
+    expect(await mod.stopRunWindowTurn(message)).toBe(false);
   });
 
   it("keeps the model's missing-tools claim when no reduction was reported", async () => {

@@ -9,7 +9,7 @@ vi.mock("@cinatra-ai/agents/auth-policy", () => ({
   resolveEffectivePolicy: () => ({}),
 }));
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readAgentRunById: async (id: string) => (id === "run-1" ? { id, templateId: "t-1", orgId: "org-1" } : null),
+  readAgentRunById: async (id: string) => (["run-1", "run-2"].includes(id) ? { id, templateId: "t-1", orgId: "org-1" } : null),
   readAgentTemplateById: async () => ({ id: "t-1" }),
   readRunCoOwners: async () => [],
 }));
@@ -23,11 +23,18 @@ const { POST } = (await import("../route").catch(() => ({}))) as typeof import("
 const { openTurnStop } = (await import("@/lib/assistant-runtime/turn-stop").catch(() => ({}))) as
   typeof import("@/lib/assistant-runtime/turn-stop");
 
-const press = (runId: string, body: unknown) => {
+const press = (runId: string, body: unknown): Promise<Response> => {
   expect(POST, "the route exists").toBeTypeOf("function");
   return POST(new Request("http://localhost/stop", { method: "POST", body: JSON.stringify(body) }), {
     params: Promise.resolve({ runId }),
   });
+};
+
+/** Press the stop in a box that the person may write in; says whether an answer was running. */
+const stops = async (runId: string, turnKey: string) => {
+  const reply = await press(runId, { turnKey });
+  expect(reply.status).toBe(200);
+  return ((await reply.json()) as { stopped: boolean }).stopped;
 };
 
 describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
@@ -40,7 +47,7 @@ describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
   });
 
   it("stops the answer for a person who can write in the box", async () => {
-    expect((await press("run-1", { turnKey: "message-key-1" })).status).toBe(204);
+    expect(await stops("run-1", "message-key-1")).toBe(true);
     expect(enforceRunAccess.mock.calls[0]![2]).toBe("respondToHitl");
     expect(answer.signal.aborted).toBe(true);
   });
@@ -49,7 +56,7 @@ describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
     const second = openTurnStop("run-window:run-1:message-key-1");
     answer.close();
     answer.close();
-    expect((await press("run-1", { turnKey: "message-key-1" })).status).toBe(204);
+    expect(await stops("run-1", "message-key-1")).toBe(true);
     expect(second.signal.aborted).toBe(true);
     // With both ended, the name is free again.
     second.close();
@@ -66,9 +73,22 @@ describe("POST /api/agents/runs/<runId>/window-turn/stop", () => {
   });
 
   it("does not stop the answer of another run or another message", async () => {
-    expect((await press("run-2", { turnKey: "message-key-1" })).status).toBe(404);
-    expect((await press("run-1", { turnKey: "message-key-2" })).status).toBe(204);
-    expect(answer.signal.aborted).toBe(false);
+    // Both runs are open to the person, and both have a message of the same name.
+    const other = openTurnStop("run-window:run-2:message-key-1");
+    const next = openTurnStop("run-window:run-1:message-key-2");
+    expect(await stops("run-2", "message-key-1")).toBe(true);
+    expect([other, next, answer].map((turn) => turn.signal.aborted)).toEqual([true, false, false]);
+    expect(await stops("run-1", "message-key-2")).toBe(true);
+    expect([other, next, answer].map((turn) => turn.signal.aborted)).toEqual([true, true, false]);
+    other.close();
+    next.close();
+    expect((await press("run-3", { turnKey: "message-key-1" })).status).toBe(404);
+  });
+
+  it("says when no answer to the message is running", async () => {
+    expect(await stops("run-1", "message-key-9")).toBe(false);
+    answer.close();
+    expect(await stops("run-1", "message-key-1")).toBe(false);
   });
 
   it("refuses a body without a usable name", async () => {

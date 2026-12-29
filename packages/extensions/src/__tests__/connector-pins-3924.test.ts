@@ -24,10 +24,11 @@ function shaOf(entries: LockEntry[], packageName: string): string | undefined {
 // cinatra#6747: it moves again to the commit whose small rows keep their own corner.
 // cinatra#7458: it moves again to the commit that takes a protected draft's earlier values as JSON text.
 // cinatra#7749: it moves again to the commit whose reading tools ask whether the person may use the site.
+// cinatra#7789: it moves again to the commit that starts no agent.
 describe("the Drupal connector pin for the module reader fallback (cinatra#3924)", () => {
   it("pins drupal-mcp-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/drupal-mcp-connector")).toBe(
-      "7be8c0b9b02afba2ab77d24b86796aaf8a2f705a",
+      "7c53fb1c3d6b5df48b9151d6062a2a946474fb50",
     );
   });
 

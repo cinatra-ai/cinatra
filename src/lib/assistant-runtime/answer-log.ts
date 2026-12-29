@@ -7,6 +7,9 @@ import { REPLAY_FROM_START_CURSOR } from "@cinatra-ai/agent-ui-protocol/stream";
  *  minutes without one, so silence is not its end: `ended` and `readFromElsewhere`
  *  (answer-run.ts) say when the reading is over. As long as the log of an ended answer is kept. */
 const READER_WAITS_MS = 3_600_000;
+/** How long the log may take to reply to one question. A reader without a reply ends, and
+ *  its answer goes on without it. */
+const LOG_REPLY_MS = 10_000;
 
 /**
  * The log of an answer, for a page: from its beginning, or after the event `fromId`.
@@ -22,7 +25,8 @@ export async function* readAnswerLog(
   let whole = true;
   let first = (options.fromId ?? REPLAY_FROM_START_CURSOR) === REPLAY_FROM_START_CURSOR;
   const onGap = (): void => { whole = false; };
-  for await (const item of subscribeToAgUiEventsWithId(runId, { ...options, inactivityTimeoutMs: READER_WAITS_MS, onGap })) {
+  const waits = { inactivityTimeoutMs: READER_WAITS_MS, replyMs: LOG_REPLY_MS };
+  for await (const item of subscribeToAgUiEventsWithId(runId, { ...options, ...waits, onGap })) {
     if (first && item.event.type !== "RUN_STARTED") whole = false;
     first = false;
     if (!whole && item.event.type === "RUN_FINISHED") return;

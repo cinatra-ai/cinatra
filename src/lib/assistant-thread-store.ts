@@ -1655,6 +1655,29 @@ export function listPausedParticipants(threadId: string): string[] {
   return (res?.rows ?? []).map((r) => String((r as Record<string, unknown>).participant_id));
 }
 
+/** Whose a thread is: what a caller read when it decided that a person may use it. */
+export type ThreadOwnership = Pick<AssistantThread, "ownerUserId" | "teamId">;
+
+/** The thread is still whose it was when the caller checked it (cinatra#7807); absent or
+ *  changed, it is not found and nothing is written. $1 thread, $2 owner, $3 team. */
+const STILL_AS_CHECKED = `id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text`;
+
+/** Give a thread another title. The title alone is written: not the messages, and not
+ *  updated_at, so a rename never moves the thread in the sidebar (#283). */
+export function renameAssistantThread(threadId: string, title: string, checked: ThreadOwnership): void {
+  ensurePostgresSchema();
+  const schema = schemaIdent();
+  runPostgresQueriesSync({
+    connectionString: getPostgresConnectionString(),
+    queries: [
+      {
+        text: `UPDATE "${schema}"."assistant_threads" SET title = $4 WHERE ${STILL_AS_CHECKED}`,
+        values: [threadId, checked.ownerUserId, checked.teamId, title],
+      },
+    ],
+  });
+}
+
 /** Pause or resume ONE participant in a thread (cinatra#1037 P5.6 PR2 CUTOVER),
  *  writing DIRECTLY to the structured `assistant_thread_pause_state` table — the
  *  ATOMIC replacement for setAssistantPauseState's read-chat_threads +
@@ -1662,25 +1685,32 @@ export function listPausedParticipants(threadId: string): string[] {
  *  == paused: `paused=true` INSERTs the row (idempotent ON CONFLICT DO NOTHING),
  *  `paused=false` DELETEs it. Deliberately does NOT bump the thread's updated_at
  *  — pausing is not conversational activity, so it must not reorder the
- *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin. */
+ *  activity-sorted sidebar (#283). The `listPausedParticipants` read is its twin.
+ *  Written only while the thread is still whose it was when the caller checked it. */
 export function setAssistantThreadPauseParticipant(
   threadId: string,
   participantId: string,
   paused: boolean,
+  checked: ThreadOwnership,
 ): void {
   ensurePostgresSchema();
   const schema = schemaIdent();
+  const values = [threadId, checked.ownerUserId, checked.teamId, participantId];
+  // The thread stays locked until the pause is written.
+  const thread = `WITH thread AS (SELECT id FROM "${schema}"."assistant_threads" WHERE ${STILL_AS_CHECKED} FOR UPDATE)`;
   const query = paused
     ? {
-        text: `INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
-               VALUES ($1, $2)
+        text: `${thread}
+               INSERT INTO "${schema}"."assistant_thread_pause_state" (thread_id, participant_id)
+               SELECT thread.id, $4::text FROM thread
                ON CONFLICT (thread_id, participant_id) DO NOTHING`,
-        values: [threadId, participantId],
+        values,
       }
     : {
-        text: `DELETE FROM "${schema}"."assistant_thread_pause_state"
-               WHERE thread_id = $1 AND participant_id = $2`,
-        values: [threadId, participantId],
+        text: `${thread}
+               DELETE FROM "${schema}"."assistant_thread_pause_state" AS ps
+               USING thread WHERE ps.thread_id = thread.id AND ps.participant_id = $4`,
+        values,
       };
   runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),

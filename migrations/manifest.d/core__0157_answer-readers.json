@@ -1,0 +1,9 @@
+{
+  "seq": "0157",
+  "file": "core/core__0157_answer-readers.mjs",
+  "summary": "Who reads a running answer (cinatra#7964). assistant_turns gains one nullable column, read_by: the other requests that read the running answer, each with the time until when that counts. No old row changes and nothing is read. The statement can run again. Twin of the fresh-install bootstrap DDL (assistantThreadSchemaQueries in src/lib/assistant-thread-schema.ts), shipped in the SAME change. down() drops the column.",
+  "destructive": false,
+  "tables": [
+    "assistant_turns"
+  ]
+}

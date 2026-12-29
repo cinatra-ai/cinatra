@@ -223,20 +223,24 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when nothing can take the answer up any more, for example when its
-   *  log cannot be written. It is only handed to the adapter. A page that goes
-   *  away is no reason: its answer goes on and is stored (cinatra#7836). */
+  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
+   *  promptly instead of running to completion with nobody listening. It is only
+   *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
-  /** Aborted by a person's Stop, and by nothing else (cinatra#7836, see
-   *  `openTurnStop`). The runtime then ends the turn itself, with every
-   *  provider: no further model step and no further tool that core runs. A tool
-   *  that already runs is finished first. */
-  stopSignal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
    *  to end, and the tool does not start (cinatra#7964). Pass it exactly when
    *  `turnIdentity.runId` is the run of an answer row: the token for the tools that
    *  the provider calls then names that run. */
   beforeTool?: () => Promise<void>;
+  /** Aborted by a person's Stop of this answer (cinatra#7836, see
+   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  provider: no further model step and no further tool that core runs. A tool
+   *  that already runs is finished first. */
+  stopSignal?: AbortSignal;
+  /** Called after the model was asked, once no further step and no further tool
+   *  can start, before the record of the turn is stored. An `error` frame does not
+   *  say that: an adapter may read on after it. */
+  onAnswerEnded?: () => void;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -1788,9 +1792,10 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal OR a person's Stop
-      // (cinatra#7836) OR the no-progress guard (cinatra#2580) so a stopped or
-      // stalled turn stops LLM/MCP work promptly. The guard's controller never
+      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
+      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
+      // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
       signal: AbortSignal.any([
@@ -1812,11 +1817,12 @@ export async function runAssistantTurn(
         },
       } : {}),
       onTextDelta: (delta) => {
-        // Leaving the adapter's read of the stream closes the request too.
-        stopSignal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
-        // request carrying these skills actually reached the provider.
+        // request carrying these skills actually reached the provider. Noted
+        // before the stop is obeyed: a stopped turn has delivered them too.
         providerResponded = true;
+        // Leaving the callback ends the adapter's read of the stream.
+        stopSignal?.throwIfAborted();
         // Accumulated for the end-of-turn execution-provenance verdict
         // (cinatra#2175); the sink emission itself is unchanged.
         assistantTurnText += delta;
@@ -1827,12 +1833,12 @@ export async function runAssistantTurn(
         send("text", { content: delta });
       },
       onToolCall: (call) => {
-        // A call with a server label already ran at the provider and is only
-        // reported here. Any other starts after this callback.
-        if (!call.serverLabel) stopSignal?.throwIfAborted();
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
+        // A call with a server label already ran at the provider and is only
+        // reported here. Any other starts after this callback.
+        if (!call.serverLabel) stopSignal?.throwIfAborted();
         // cinatra#2580 — the guard joins arguments to results by call id, so it
         // must see EVERY call, including the hidden ones the sink suppresses (a
         // hidden tool spinning on a dead surface costs exactly as much as a
@@ -1966,6 +1972,7 @@ export async function runAssistantTurn(
     const classified = classifyAssistantRuntimeError(error);
     send("error", { message: classified.message, code: classified.code });
   } finally {
+    args.onAnswerEnded?.();
     // Commit ONLY when a provider request demonstrably carried these skills: a
     // step began AND the provider PRODUCED something. Anything that failed
     // before egress — adapter resolution, MCP/execution injection, attachment

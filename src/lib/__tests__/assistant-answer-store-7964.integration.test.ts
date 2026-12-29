@@ -175,7 +175,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     await delay(400);
     expect((await row(first.runId)).status).toBe("running");
     quiet();
-    expect(await store.endAnswer({ runId: first.runId, reason: "stopped", content: { content: "Half" } })).toBe(true);
+    expect(await store.endAnswer({ runId: first.runId, reason: "stopped", content: { content: "Half" } })).toBe("stopped");
     expect((await next).kind).toBe("started");
     expect(await row(first.runId)).toMatchObject({
       status: "completed", end_reason: "stopped", content: { content: "Half" },
@@ -248,7 +248,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
 
     // A late writer of the dead answer changes nothing, not even with a text.
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
-    expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(false);
+    expect(await store.endAnswer({ runId, reason: "done", content: { content: "Too late" } })).toBe(null);
     expect(await stop(threadId, runId)).toEqual({ runId, running: false });
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await store.checkAnswer(next.runId, { renew: false })).toBe("go-on");
@@ -260,7 +260,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     await delay(500); // It stands still now.
     const next = await start(threadId);
     keepAlive(next.runId);
-    expect(await after).toBe("ended false");
+    expect(await after).toBe("ended null");
     expect(await row(runId)).toMatchObject({ status: "error", end_reason: "lost", content: null });
     expect(await row(next.runId)).toMatchObject({ status: "running" });
   });
@@ -398,7 +398,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const threadId = await conversation();
     const { runId } = await start(threadId);
     const content = { content: "a\u0000b \ud83d", parts: [{ text: "\\u0000 stays", args: { "na\u0000me \ud83d": 1 } }] };
-    expect(await store.endAnswer({ runId, reason: "done", content })).toBe(true);
+    expect(await store.endAnswer({ runId, reason: "done", content })).toBe("done");
     expect((await row(runId)).content).toEqual({ content: "ab \ufffd", parts: [{ text: "\\u0000 stays", args: { "name \ufffd": 1 } }] });
   });
 
@@ -406,7 +406,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const threadId = await conversation();
     const { runId } = await start(threadId);
     const args = { "na\u0000me": 1, name: 2, "name\u0000": 3, "half \ud83d": 4, "half \ud83c": 5, "half \ufffd": 6 };
-    expect(await store.endAnswer({ runId, reason: "done", content: { args } })).toBe(true);
+    expect(await store.endAnswer({ runId, reason: "done", content: { args } })).toBe("done");
     const stored = (await row(runId)).content.args;
     expect(Object.values(stored).sort()).toEqual([1, 2, 3, 4, 5, 6]);
     // A name that can be stored as it is keeps its value.
@@ -445,7 +445,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const last = await start(threadId, { messageId: "m-3", leaseMs: 60_000 });
 
     expect(await store.checkAnswer(first.runId, { renew: true, left: true })).toBe("go-on");
-    expect(await store.endAnswer({ runId: first.runId, reason: "done", left: true, content: { content: "Four" } })).toBe(true);
+    expect(await store.endAnswer({ runId: first.runId, reason: "done", left: true, content: { content: "Four" } })).toBe("done");
     expect(await row(first.runId)).toMatchObject({ status: "completed", end_reason: "left", content: { content: "Four" } });
     expect(await row(next.runId)).toMatchObject({ status: "completed", end_reason: "done", content: { content: "Five" } });
     expect(await row(last.runId)).toMatchObject({ status: "running", end_reason: null, content: null });
@@ -675,6 +675,33 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await store.hasEnded(lost, "error")).toBe(false);
   });
 
+  it.each([["that a page reads", false, "stopped"], ["without its page", true, "left"]])(
+    "never calls an answer done that was told to stop, and keeps its text: one %s", async (_which, left, end_reason) => {
+      const threadId = await conversation();
+      const { runId } = await start(threadId);
+      // "Stop" comes at the moment when the run writes its end.
+      const other = new Client({ connectionString: DB_URL });
+      await other.connect();
+      await other.query("BEGIN");
+      await other.query(`UPDATE ${TURNS} SET stop_requested_at = clock_timestamp() WHERE run_id = $1`, [runId]);
+      const ended = store.endAnswer({ runId, reason: "done", left, content: { content: "Four" } });
+      await delay(200);
+      await other.query("COMMIT");
+      await other.end();
+      expect(await ended).toBe("stopped");
+      expect(await row(runId)).toMatchObject({ status: "completed", end_reason, content: { content: "Four" } });
+      // The same for a run that got no reply.
+      expect([await store.hasEnded(runId, "done"), await store.hasEnded(runId, "stopped")]).toEqual([false, true]);
+    });
+
+  it("keeps an error of an answer that was told to stop", async () => {
+    const threadId = await conversation();
+    const { runId } = await start(threadId);
+    await stop(threadId, runId);
+    expect(await store.endAnswer({ runId, reason: "error", content: null })).toBe("error");
+    expect([await store.hasEnded(runId, "error"), await row(runId)]).toMatchObject([true, { status: "error", end_reason: "error" }]);
+  });
+
   it("keeps an answer away that the person removed while it still ran, also after its end", async () => {
     const threadId = await conversation();
     const [{ runId }, { runId: other }] = [await start(threadId, { slot: null }), await start(threadId, { slot: null })];
@@ -694,7 +721,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const { runId } = await start(threadId);
     await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
     expect(await store.checkAnswer(runId, { renew: true })).toBe("ended");
-    expect(await store.endAnswer({ runId, reason: "done", content: { content: "Four" } })).toBe(false);
+    expect(await store.endAnswer({ runId, reason: "done", content: { content: "Four" } })).toBe(null);
   });
 
   it("claims in one transaction with a statement that counts only for the winner", async () => {

@@ -227,6 +227,9 @@ export type StreamReadOptions = A2UiEntryBoundOptions & {
    *  more: entries behind it can be lost too (cinatra#7964). Whether the stream still
    *  has its beginning is a question of its content. */
   onGap?: () => void;
+  /** How long Redis may take to reply to one question of the reader. After that the
+   *  reading fails (cinatra#7964). Without it, only the signal ends such a wait. */
+  replyMs?: number;
   /**
    * Inactivity timeout — if no events arrive within this window the
    * generator returns. Default: 5 minutes.
@@ -234,14 +237,20 @@ export type StreamReadOptions = A2UiEntryBoundOptions & {
   inactivityMs?: number;
 };
 
-/** What `work` gives, or null when the signal aborts first. */
-function orAborted<Result>(work: Promise<Result>, signal: AbortSignal | undefined): Promise<Result | null> {
-  if (!signal) return work;
+/** How long the reader waits for a reply to its goodbye. */
+const GOODBYE_MS = 1_000;
+
+/** What `work` gives, or null when the signal aborts first. An error after `ms`. */
+function orAborted<Result>(work: Promise<Result>, signal: AbortSignal | undefined, ms?: number): Promise<Result | null> {
   return new Promise((resolve, reject) => {
     const stop = (): void => resolve(null);
-    if (signal.aborted) stop();
-    signal.addEventListener("abort", stop, { once: true });
-    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    const late = ms === undefined ? undefined : setTimeout(() => reject(new Error("The run log did not reply.")), ms).unref();
+    void work.then(resolve, reject).finally(() => {
+      clearTimeout(late);
+      signal?.removeEventListener("abort", stop);
+    });
   });
 }
 
@@ -321,7 +330,7 @@ export async function* readRunEvents(
     opts.fromId && opts.fromId !== "0" && opts.fromId !== "0-0" ? opts.fromId : null;
 
   try {
-    await orAborted(subscriber.subscribe(nChan), opts.signal);
+    await orAborted(subscriber.subscribe(nChan), opts.signal, opts.replyMs);
     subscriber.on("ready", onReady);
 
     while (!closed) {
@@ -329,7 +338,7 @@ export async function* readRunEvents(
       // With `onGap` the last entry is read again: it says whether the stream still keeps it.
       const again = opts.onGap ? "" : "(";
       const start = lastYieldedId ? `${again}${lastYieldedId}` : "-";
-      const entries = ((await orAborted(reader.xrange(sKey, start, "+"), opts.signal)) ?? []) as Array<
+      const entries = ((await orAborted(reader.xrange(sKey, start, "+"), opts.signal, opts.replyMs)) ?? []) as Array<
         [string, string[]]
       >;
       if (closed) return;
@@ -387,18 +396,20 @@ export async function* readRunEvents(
     subscriber.off("message", onMessage);
     subscriber.off("ready", onReady);
     if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
+    // The caller hears of the end only after this, so it must not wait for a silent Redis.
+    const goodbye = AbortSignal.any([AbortSignal.timeout(GOODBYE_MS), ...(opts.signal ? [opts.signal] : [])]);
     try {
-      await orAborted(subscriber.unsubscribe(nChan), opts.signal);
+      await orAborted(subscriber.unsubscribe(nChan), goodbye);
     } catch {
       /* best-effort */
     }
     try {
-      await orAborted(subscriber.quit(), opts.signal);
+      await orAborted(subscriber.quit(), goodbye);
     } catch {
       /* best-effort */
     }
     // Without a reply, the connection would stay open.
-    if (opts.signal?.aborted) subscriber.disconnect();
+    if (goodbye.aborted) subscriber.disconnect();
   }
 }
 
