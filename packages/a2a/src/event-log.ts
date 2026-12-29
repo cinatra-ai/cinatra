@@ -280,16 +280,24 @@ export async function* readRunEvents(
 
   let closed = false;
   let wakeUp: (() => void) | null = null;
+  /** A notify came while nobody waited for one. */
+  let missed = false;
 
-  const onMessage = (incomingChannel: string): void => {
-    if (incomingChannel !== nChan) return;
+  const readAgain = (): void => {
     if (wakeUp) {
       const w = wakeUp;
       wakeUp = null;
       w();
+    } else {
+      missed = true;
     }
   };
+  const onMessage = (incomingChannel: string): void => {
+    if (incomingChannel === nChan) readAgain();
+  };
   subscriber.on("message", onMessage);
+  // Its connection broke and is there again: nobody repeats what was said meanwhile.
+  subscriber.on("ready", readAgain);
 
   const onAbort = (): void => {
     closed = true;
@@ -315,6 +323,7 @@ export async function* readRunEvents(
     await orAborted(subscriber.subscribe(nChan), opts.signal);
 
     while (!closed) {
+      missed = false;
       // With `onGap` the last entry is read again: it says whether the stream still keeps it.
       const again = opts.onGap ? "" : "(";
       const start = lastYieldedId ? `${again}${lastYieldedId}` : "-";
@@ -352,6 +361,8 @@ export async function* readRunEvents(
       }
 
       if (closed) return;
+      // Its entry can have come after the read above.
+      if (missed) continue;
 
       // Wait for a notify or the inactivity timeout.
       let timeoutHandle: NodeJS.Timeout | null = null;
@@ -372,6 +383,7 @@ export async function* readRunEvents(
     }
   } finally {
     subscriber.off("message", onMessage);
+    subscriber.off("ready", readAgain);
     if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
     try {
       await orAborted(subscriber.unsubscribe(nChan), opts.signal);
