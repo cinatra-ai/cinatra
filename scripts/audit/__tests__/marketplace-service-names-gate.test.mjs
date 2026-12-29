@@ -62,7 +62,7 @@ async function run({ files = {}, record = RECORD } = {}) {
   const { runCheck } = await load();
   const root = mkdtempSync(join(tmpdir(), "marketplace-service-names-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], ...record }), ...files })) {
+  for (const [rel, text] of Object.entries({ [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), [RECORDED]: JSON.stringify({ uses: [], importers: [], ...record }), ...files })) {
     if (text === null) continue;
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), text);
@@ -500,13 +500,107 @@ describe("where core uses a function that has to leave", () => {
   });
 });
 
+describe("which files import from a file with such a use", () => {
+  const ACTIONS = "src/app/market/actions.ts";
+  const PAGE = "src/app/market/new/page.tsx";
+  const code = '"use server";\nexport async function approveAction(id: string) { await client().approve({ id }); }\nexport async function other() {}\n';
+  const uses = [{ file: ACTIONS, issue: "cinatra#1", functions: { approve: 1 } }];
+  const importers = [{ file: PAGE, issue: "cinatra#1", imports: [ACTIONS] }];
+  const over = (page, { file = PAGE, more = {}, ...record } = {}) => run({ files: { [ACTIONS]: code, [file]: page, ...more }, record: { ...RECORD, uses, ...record } });
+  const FOUND = { ok: false, findings: [`+ ${PAGE} imports from ${ACTIONS}`] };
+
+  it("a new page with the form of a server action fails", async () => {
+    const r = await over('import { approveAction } from "../actions";\nexport default () => <form action={approveAction.bind(null, "1")} />;\n');
+    expect(r).toMatchObject(FOUND);
+    expect(r.text).toContain("move what it needs into a file without such a use");
+  });
+
+  it.each([
+    ["by its path from src", 'import { approveAction } from "@/app/market/actions";'],
+    ["with the ending of the built file", 'import { approveAction } from "../actions.js";'],
+    ["with its own ending", 'import { approveAction } from "../actions.ts";'],
+    ["as a whole", 'import * as actions from "../actions";'],
+    ["its default", 'import actions from "../actions";'],
+    ["for its effect", 'import "../actions";'],
+    ["a value beside a type", 'import { type Input, approveAction } from "../actions";'],
+    ["and gives it on", 'export { approveAction as go } from "../actions";'],
+    ["and gives all of it on", 'export * from "../actions";'],
+    ["at run time", 'export const go = async () => (await import("../actions")).approveAction("1");'],
+    ["at run time by a template text", "export const go = () => import(`../actions`);"],
+    ["with require", 'const { approveAction } = require("../actions");'],
+    ["with import and require", 'import actions = require("../actions");'],
+    ["two times", 'import { approveAction } from "../actions";\nexport const more = () => import("../actions");'],
+    ["another function of it", 'import { other } from "../actions";'],
+  ])("a file that imports it %s fails, and passes once it is recorded", async (_, line) => {
+    expect(await over(`${line}\n`)).toMatchObject(FOUND);
+    expect(await over(`${line}\n`, { importers })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each([
+    ["its types only", 'import type { Input } from "../actions";'],
+    ["names that are all types", 'import { type Input, type Output } from "../actions";'],
+    ["and gives on its types only", 'export type { Input } from "../actions";'],
+    ["and gives on names that are all types", 'export { type Input } from "../actions";'],
+    ["as a type in place", 'export const of = (x: import("../actions").Input) => x;'],
+    ["in a comment only", '// import { approveAction } from "../actions";'],
+    ["another file of the same name", 'import { approveAction } from "./actions";'],
+    ["a file with a longer name", 'import { approveAction } from "../actions-view";'],
+    ["a package", 'import { approveAction } from "actions";'],
+  ])("a file that imports %s passes", async (_, line) => {
+    expect(await over(`${line}\n`)).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a use in the index file of a folder is found by the folder", async () => {
+    const file = "src/app/market/actions/index.ts";
+    const r = await run({ files: { [file]: code, [PAGE]: 'import { approveAction } from "../actions";\n' }, record: { ...RECORD, uses: [{ ...uses[0], file }] } });
+    expect(r).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${file}`] });
+    const inside = "src/app/market/actions/view/page.tsx";
+    expect(await run({ files: { [file]: code, [inside]: 'import { approveAction } from "..";\n' }, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ findings: [`+ ${inside} imports from ${file}`] });
+    // A file of that name comes before the folder.
+    const both = { [file]: code, [ACTIONS]: "export const approveAction = 1;\n", [PAGE]: 'import { approveAction } from "../actions";\n' };
+    expect(await run({ files: both, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a use in a workspace package is found by the name of the package", async () => {
+    const file = "packages/made-up/src/worker.ts";
+    const more = { "packages/made-up/package.json": JSON.stringify({ name: "@cinatra-ai/made-up", exports: { ".": "./src/index.ts", "./worker": "./src/worker.ts" } }), "packages/made-up/src/index.ts": "export {};\n", [file]: code };
+    const over = (spec) => run({ files: { ...more, [PAGE]: `import { approveAction } from "${spec}";\n` }, record: { ...RECORD, uses: [{ ...uses[0], file }] } });
+    expect(await over("@cinatra-ai/made-up/worker")).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${file}`] });
+    expect(await over("@cinatra-ai/made-up")).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a test, and the file itself, are not judged", async () => {
+    expect(await over('import { approveAction } from "../actions";\n', { file: "src/app/market/__tests__/page.test.ts" })).toMatchObject({ ok: true, findings: [] });
+    expect(await over("", { more: { [ACTIONS]: `${code}export const again = () => import("./actions");\n` } })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a recorded import that is gone fails until its entry goes, also when only the use is gone", async () => {
+    const gone = { ok: false, findings: [`- ${PAGE} imports from ${ACTIONS}`] };
+    expect(await over("export {};\n", { importers })).toMatchObject(gone);
+    const files = { [ACTIONS]: "export async function other() {}\n", [PAGE]: 'import { other } from "../actions";\n' };
+    expect(await run({ files, record: { ...RECORD, importers } })).toMatchObject(gone);
+    expect(await run({ files })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it.each([
+    ["no list", { importers: undefined }],
+    ["no issue", { importers: [{ file: PAGE, imports: [ACTIONS] }] }],
+    ["no imports", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [] }] }],
+    ["an import that is no text", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [1] }] }],
+    ["the same import twice", { importers: [{ file: PAGE, issue: "cinatra#1", imports: [ACTIONS, ACTIONS] }] }],
+    ["the same file twice", { importers: [...importers, ...importers] }],
+  ])("a record with %s is not well formed", async (_, record) => {
+    expect((await over("", record)).text).toContain("is not well formed");
+  });
+});
+
 describe("against the base branch what has to leave only shrinks", () => {
   // Both records get an empty list of uses unless they say otherwise, so that the lists are compared; `uses: undefined` leaves it out.
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], ...baseRecord } }), ...base },
-      head: { [RECORDED]: { uses: [], ...headRecord }, ...head },
+      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], importers: [], ...baseRecord } }), ...base },
+      head: { [RECORDED]: { uses: [], importers: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
     const r = runCheck({ repoRoot: repo.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
@@ -602,6 +696,17 @@ describe("against the base branch what has to leave only shrinks", () => {
     const more = await against(uses(1), uses(2), { base: code(1), head: code(2) });
     expect(more.ok).toBe(false);
     expect(more.text).toContain(`use of approve in ${FILE} (1 before, 2 now)`);
+  });
+
+  it("the recorded importers only shrink, and only the change that brings them has none to compare with", async () => {
+    const FILE = "src/lib/market.ts";
+    const files = (...names) => Object.fromEntries([[FILE, "export const go = (c, id) => c.approve({ id });\n"], ...names.map((n) => [`src/lib/${n}.ts`, 'import { go } from "./market";\n'])]);
+    const record = (...names) => ({ ...RECORD, uses: [{ file: FILE, issue: "cinatra#1", functions: { approve: 1 } }], importers: names.map((n) => ({ file: `src/lib/${n}.ts`, issue: "cinatra#1", imports: [FILE] })) });
+    expect((await against(record("a"), record("a"), { base: files("a") })).ok).toBe(true);
+    expect((await against({ ...record(), importers: undefined }, record("a"), { base: files("a") })).ok).toBe(true);
+    const more = await against(record("a"), record("a", "b"), { base: files("a"), head: files("b") });
+    expect(more.ok).toBe(false);
+    expect(more.text).toContain(`src/lib/b.ts imports from ${FILE} (new)`);
   });
 
   it("a base record that holds no fields yet is compared by its other names", async () => {

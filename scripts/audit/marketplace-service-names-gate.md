@@ -56,6 +56,20 @@ It also reads where core uses a function in `leaving`:
 function. A use that is not recorded fails, also one more in a recorded file, and so
 does a recorded use that is gone. Against the base branch the list can only shrink.
 
+And it reads which files import from a file with such a use:
+
+5. Among the files of point 4, each one that imports at run time from another file with a
+   use: `import … from "…"`, `import "…"`, `export … from "…"`, `import("…")`,
+   `require("…")` and `import x = require("…")`, with the path written as a plain text. The
+   path is `./…`, `../…` or `@/…`, with or without an ending or as the folder of an index
+   file, or the name of a workspace package whose `exports` name the file. An import of types
+   only (`import type`, or each name with `type`) is none.
+
+`importers` lists them: each file, the issue that removes it, and the files it imports from.
+Only the fact of the import counts, not which name is imported or what is done with it. An
+import that is not recorded fails, and so does a recorded one that is gone, also when only the
+use in the other file is gone. Against the base branch the list can only shrink.
+
 ## What it refuses
 
 - **Every other call with the name `callMarketplaceTool` in what it calls**, also
@@ -102,6 +116,10 @@ for themselves.
 - **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
   the marketplace. It is never recorded, also when it only moves to another file.
 - **A recorded use is gone.** Lower its number under `uses`, or remove its entry.
+- **A new import from a file with a use.** Take it out when it is for the function that has
+  to leave. When the file needs something else from there, move that into a file without such
+  a use, and import it from there. For types write `import type`. It is never recorded.
+- **A recorded import is gone.** Remove it under `importers`.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -119,8 +137,12 @@ for themselves.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
 - Which files and pages of core use a function in `stays`.
-- A page that reaches a function in `leaving` through another file of core, such as a
-  server action that is recorded for its own use.
+- What a file does with an import from a file with a use, and which name it takes: a recorded
+  file can use more of the same file.
+- A page that reaches a use over more than one file: one that draws a recorded button, or
+  imports from a file that gives the function on, such as the index file of a package.
+- An import whose path is put together, or that goes through another function than
+  `import` and `require`.
 - A function in `leaving` whose name is put together at run time.
 - A place where the name `callMarketplaceTool` stands and is not called: a
   declaration, an import, an export, a type, or the function as a value. It is
