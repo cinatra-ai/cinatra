@@ -15,7 +15,8 @@ const own = readdirSync(PACKAGE_DIR, { recursive: true })
   .map((path) => ({ path, bytes: readFileSync(join(PACKAGE_DIR, path)) }));
 
 const digestOf = (files) => rulesVersion(files).digest;
-const changed = (files, path, change) => files.map((file) => (file.path === path ? { path, bytes: Buffer.from(change(file.bytes.toString("utf8"))) } : file));
+// latin1 keeps every byte: the product reads bytes, never text.
+const changed = (files, path, change) => files.map((file) => (file.path === path ? { path, bytes: Buffer.from(change(file.bytes.toString("latin1")), "latin1") } : file));
 const made = (files) => Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
 const small = { "package.json": "{}\n", "src/index.mjs": "a\n", "src/conformance-rules.mjs": "b\n" };
 
@@ -38,13 +39,39 @@ describe("the version of the check", () => {
   });
 
   it("is the same for another order of the list and for CR LF line ends", () => {
-    const crlf = own.map(({ path, bytes }) => ({ path, bytes: Buffer.from(bytes.toString("utf8").replace(/\r?\n/g, "\r\n")) }));
-    expect(digestOf([...own].reverse())).toBe(digestOf(own));
-    expect(digestOf(crlf)).toBe(digestOf(own));
+    const files = [...own, { path: "src/bytes.bin", bytes: Buffer.from([0xff, 0x0a, 0xfe]) }];
+    const crlf = files.reduce((all, { path }) => changed(all, path, (text) => text.replace(/\r?\n/g, "\r\n")), files);
+    expect(digestOf([...files].reverse())).toBe(digestOf(files));
+    expect(digestOf(crlf)).toBe(digestOf(files));
   });
 
   it("takes a Uint8Array that is no Buffer", () => {
     expect(digestOf(made(small).map(({ path, bytes }) => ({ path, bytes: new Uint8Array(bytes) })))).toBe(digestOf(made(small)));
+  });
+
+  it("reads the content as it is, whatever a subclass says of its length", () => {
+    class Short extends Uint8Array {
+      get length() {
+        return 0;
+      }
+    }
+    expect(digestOf(made(small).map(({ path, bytes }) => ({ path, bytes: new Short(bytes) })))).toBe(digestOf(made(small)));
+  });
+
+  it.each(["src/index.mjs", "README.md"])("does not take bytes that are gone for an empty file: %s", (path) => {
+    const bytes = new Uint8Array(4);
+    structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    expect(() => rulesVersion([...made(small).filter((file) => file.path !== path), { path, bytes }])).toThrow(TypeError);
+  });
+
+  it.each(["src/other.mjs", "README.md"])("gives no digest for a look-alike of bytes: %s", (path) => {
+    expect(() => rulesVersion([...made(small), { path, bytes: Object.create(Uint8Array.prototype) }])).toThrow(`${path} is no Uint8Array`);
+  });
+
+  it("gives no digest for a list that is no array", () => {
+    for (const files of [undefined, null, {}, new Set(made(small)), made(small).values()]) {
+      expect(() => rulesVersion(files)).toThrow("the file list is no list");
+    }
   });
 
   it("changes when a rule changes", () => {
@@ -55,7 +82,7 @@ describe("the version of the check", () => {
 
   it("changes with any one of the counted files", () => {
     // A folder on a disk can hold files that are not counted.
-    const files = [...own, ...made({ "src/.DS_Store": "x" })];
+    const files = [...own, ...made({ "src/.DS_Store": "x", "src/sub/data.json": "x" })];
     // package.json and what lies under src/, no part hidden or node_modules.
     const counted = files.filter(({ path }) => /^(package\.json|src(\/(?!\.|node_modules(\/|$))[^/]+)+)$/.test(path));
     expect(counted.length).toBeGreaterThan(10);
@@ -65,6 +92,7 @@ describe("the version of the check", () => {
   it("changes with a new file and with a new name under src/", () => {
     const base = digestOf(made(small));
     expect(digestOf(made({ ...small, "src/more.mjs": "" }))).not.toBe(base);
+    expect(digestOf(made({ ...small, "src/sub/data.json": "" }))).not.toBe(base);
     expect(digestOf(made({ ...small, "src/a.mjs": "" }))).not.toBe(digestOf(made({ ...small, "src/b.mjs": "" })));
   });
 
@@ -74,7 +102,7 @@ describe("the version of the check", () => {
   });
 
   it("counts every code file of the package: each one lies under src/", () => {
-    const elsewhere = own.map(({ path }) => path).filter((path) => /\.[cm]?[jt]s$/.test(path) && !path.startsWith("src/") && !path.split("/").includes("__tests__"));
+    const elsewhere = own.map(({ path }) => path).filter((path) => /\.[cm]?[jt]s$/.test(path) && !path.startsWith("src/") && !path.split("/").some((part) => part === "__tests__" || part.startsWith(".")));
     expect(elsewhere).toEqual([]);
   });
 

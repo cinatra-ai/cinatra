@@ -72,7 +72,7 @@ function forbiddenLoads(rel, code) {
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
   // `node:crypto` only for the digest of the rules.
-  if (rel === join("src", "version.mjs")) allowed.add("node:crypto");
+  if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);

@@ -12,6 +12,7 @@
 // other line ends has the same digest.
 
 import { createHash } from "node:crypto";
+import { isUint8Array } from "node:util/types";
 import { isPlainPath } from "./list-limits.mjs";
 
 export const RULES_NUMBER = 1;
@@ -26,15 +27,19 @@ const counted = (path) =>
 /**
  * `{ number, digest }` for the files of this package: a list of `{ path, bytes }`
  * with paths relative to the package folder, "/" between the parts and `bytes` a
- * Uint8Array. Files that are not counted can be in the list. A list that cannot
- * be the package is an error, never a digest.
+ * Uint8Array. Files that are not counted can be in the list. The list must hold
+ * package.json, src/conformance-rules.mjs and src/index.mjs; without one of
+ * them, or in another form, it is an error, never a digest.
  */
 export function rulesVersion(files) {
+  if (!Array.isArray(files)) throw new Error("the file list is no list.");
   const content = new Map();
-  for (const { path, bytes } of files) {
+  for (const { path, bytes: given } of files) {
     // A lone surrogate is hashed as U+FFFD, so two such names would be one.
     if (!isPlainPath(path) || !path.isWellFormed()) throw new Error(`${JSON.stringify(path)} is no plain path below the package folder.`);
-    if (!(bytes instanceof Uint8Array)) throw new Error(`the content of ${path} is no Uint8Array.`);
+    if (!isUint8Array(given)) throw new Error(`the content of ${path} is no Uint8Array.`);
+    // Copied once, as in submission-rules.mjs: only the copy is read from here on.
+    const bytes = Buffer.from(new Uint8Array(given).buffer);
     if (!counted(path)) continue;
     if (content.has(path)) throw new Error(`${path} stands twice in the files of the check.`);
     content.set(path, bytes);
@@ -44,7 +49,7 @@ export function rulesVersion(files) {
   const hash = createHash("sha256");
   for (const path of [...content.keys()].sort()) {
     // latin1 keeps every byte as it is.
-    const text = Buffer.from(content.get(path)).toString("latin1").replaceAll("\r\n", "\n");
+    const text = content.get(path).toString("latin1").replaceAll("\r\n", "\n");
     hash.update(`${path}\0${text.length}\0`).update(text, "latin1");
   }
   return { number: RULES_NUMBER, digest: hash.digest("hex") };
