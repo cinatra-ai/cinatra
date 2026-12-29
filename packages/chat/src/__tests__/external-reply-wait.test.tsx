@@ -76,6 +76,8 @@ let saving: Promise<void> | undefined;
 let reading: Promise<void> | undefined;
 /** Set: runs before a save is stored, and can refuse it. */
 let beforeSave: ((sent: string) => Promise<void>) | undefined;
+/** The test is over: a save that it left open must not hold those of the next one. */
+let over = Promise.withResolvers<void>();
 /** The turns that Cinatra was asked to answer. */
 const turns: Turn[] = [];
 /** Set: an answer of Cinatra runs until this ends. */
@@ -138,8 +140,8 @@ async function mount(together = false) {
     if (path === "/api/assistants/threads" && init?.method === "POST") {
       const sent = JSON.parse(String(init.body)) as { id: string; messages: unknown[] };
       if (sent.id === THREAD) saves.push(sent as unknown as Saved);
-      await saving;
-      await beforeSave?.(String(init.body));
+      await Promise.race([over.promise, saving]);
+      await Promise.race([over.promise, beforeSave?.(String(init.body))]);
       if (sent.id === THREAD) stored = sent.messages;
       return json({});
     }
@@ -210,6 +212,7 @@ async function openThread(threadId: string) {
 }
 
 beforeEach(() => {
+  over = Promise.withResolvers<void>();
   turns.length = 0;
   saves.length = 0;
   answering = undefined;
@@ -221,9 +224,11 @@ beforeEach(() => {
   resolveMessageRouting.mockResolvedValue(OUTSIDE);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   cleanup();
+  over.resolve();
+  await new Promise((done) => setTimeout(done, 20));
   vi.unstubAllGlobals();
 });
 
@@ -511,7 +516,7 @@ describe("the wait for an assistant behind an outside service", () => {
   });
 
   it("an assistant that is asked after another answer has ended can still answer", async () => {
-    // red-first-expect: to have a length of 1 but got 2
+    // red-first-expect: to deeply equal [ 'a question for Cinatra', …(3) ]
     const view = await mount(true);
     const end = await answerThatRuns(view);
     await send(view, "@acme what is new?");
