@@ -35,6 +35,14 @@ export const AGENT_CREATION_LIMIT_KEYS = [
   "reviewWindowMinutes",
 ] as const satisfies ReadonlyArray<keyof AgentCreationLimits>;
 
+/** What the screen calls each limit; a refusal names it the same way. */
+export const AGENT_CREATION_LIMIT_LABELS: Record<keyof AgentCreationLimits, string> = {
+  maxOpenProposalsPerAuthor: "Open proposals per person",
+  maxOpenProposalsPerOrganization: "Open proposals in this organization",
+  maxReviewsPerAuthorPerWindow: "Creation reviews per person",
+  reviewWindowMinutes: "Review window in minutes",
+};
+
 export type AgentCreationLimitsOverview = {
   limits: AgentCreationLimits;
   defaults: AgentCreationLimits;
@@ -95,7 +103,7 @@ export async function writeAgentCreationLimits(input: {
     const value = /^\d+$/.test(text) ? Number(text) : Number.NaN;
     const ceiling = AGENT_CREATION_LIMIT_CEILINGS[key];
     if (!Number.isSafeInteger(value) || value < 1 || value > ceiling) {
-      return { ok: false, field: key, error: `${key} must be a whole number from 1 to ${ceiling}.` };
+      return { ok: false, field: key, error: `"${AGENT_CREATION_LIMIT_LABELS[key]}" must be a whole number from 1 to ${ceiling}.` };
     }
     next[key] = value;
   }
@@ -125,11 +133,17 @@ export async function writeAgentCreationLimits(input: {
       };
     });
   } catch (err) {
+    // The cause can hold stored content or facts of the database: it stays in the server's log.
+    console.error("[agent-creation] the limits on agent proposals could not be saved:", err);
     if (err instanceof ConnectorConfigChangeUnknownError) return { ok: false, unknown: true };
     if (err instanceof ConnectorConfigChangeNotRecordedError) {
       return { ok: false, error: "Nothing was saved: The change could not be recorded." };
     }
-    return { ok: false, error: `Nothing was saved: ${err instanceof Error ? err.message : String(err)}` };
+    return {
+      ok: false,
+      error:
+        "Nothing was saved: The proposal limits could not be changed. Try again; if it fails again, the reason is in the server log.",
+    };
   }
   return { ok: true, limits: next };
 }

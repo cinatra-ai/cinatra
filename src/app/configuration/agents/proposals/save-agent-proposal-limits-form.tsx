@@ -4,6 +4,8 @@
 // established `Save*Form` + `useNotify` pattern of the other configuration
 // screens.
 
+import { startTransition, type FormEvent } from "react";
+
 import { useNotify } from "@/context/notification-context";
 import { saveAgentProposalLimitsAction } from "@/app/configuration/agents/proposals/actions";
 
@@ -48,8 +50,17 @@ export function SaveAgentProposalLimitsForm({
     }
   }
 
+  // React empties a form to its first values when its action ends, also when
+  // the save was refused. Submitted from here, the fields keep what was typed.
+  // `action` stays for a submit before the page is ready.
+  function submitAndKeepValues(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    startTransition(() => handleSubmit(formData));
+  }
+
   return (
-    <form action={handleSubmit} className={className}>
+    <form action={handleSubmit} onSubmit={submitAndKeepValues} className={className}>
       {children}
     </form>
   );

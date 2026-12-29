@@ -21,6 +21,8 @@ export async function saveAgentProposalLimitsAction(formData: FormData): Promise
     values,
   });
   if (!result.ok && "error" in result) return { ok: false, error: result.error };
+  // Not refreshed: while the database stays away, the page has no form, and what was typed would be gone.
+  if (!result.ok) return { ok: false, unknown: true };
   revalidatePath("/configuration/agents/proposals");
-  return result.ok ? { ok: true } : { ok: false, unknown: true };
+  return { ok: true };
 }

@@ -6,7 +6,7 @@
  *   - the limits and their audit record are there together or not at all;
  *   - limits that cannot be read are never shown as the defaults.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
@@ -22,6 +22,12 @@ const VALUES = {
   maxOpenProposalsPerOrganization: "40",
   maxReviewsPerAuthorPerWindow: "12",
   reviewWindowMinutes: "60",
+};
+/** The answer to every failure that is not told apart: what the database or the parser said stays in the log. */
+const NOT_SAVED = {
+  ok: false,
+  error:
+    "Nothing was saved: The proposal limits could not be changed. Try again; if it fails again, the reason is in the server log.",
 };
 const SAVED = {
   maxOpenProposalsPerAuthor: 7,
@@ -167,12 +173,12 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     await pg(
       `ALTER TABLE cinatra.audit_events ADD CONSTRAINT no_limits_6427 CHECK (resource_type <> 'agent_creation_limits') NOT VALID`,
     );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect(await save()).toMatchObject({
-        ok: false,
-        error: expect.stringMatching(/^Nothing was saved: .*no_limits_6427/),
-      });
+      expect(await save()).toEqual(NOT_SAVED);
+      expect(log.mock.calls.flat().map(String).join(" ")).toContain("no_limits_6427");
     } finally {
+      log.mockRestore();
       await pg(`ALTER TABLE cinatra.audit_events DROP CONSTRAINT no_limits_6427`);
     }
     expect(await stored()).toBe(before);
@@ -225,7 +231,7 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     "a stored setting that is not an object (%s) stops the save and stays",
     async (raw) => {
       await storeSetting(raw);
-      expect(await save()).toMatchObject({ ok: false, error: expect.stringMatching(/^Nothing was saved: /) });
+      expect(await save()).toEqual(NOT_SAVED);
       expect(await stored()).toBe(raw);
       expect(await records()).toEqual([]);
     },
@@ -237,6 +243,7 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
       expect(await save({ ...VALUES, maxOpenProposalsPerAuthor: bad })).toMatchObject({
         ok: false,
         field: "maxOpenProposalsPerAuthor",
+        error: expect.stringMatching(/^"Open proposals per person" must be a whole number from 1 to \d+\.$/),
       });
       expect(await stored()).toBeUndefined();
       expect(await records()).toEqual([]);

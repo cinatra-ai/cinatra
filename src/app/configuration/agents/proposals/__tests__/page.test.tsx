@@ -26,6 +26,12 @@ const html = async () => {
       "maxReviewsPerAuthorPerWindow",
       "reviewWindowMinutes",
     ],
+    AGENT_CREATION_LIMIT_LABELS: {
+      maxOpenProposalsPerAuthor: "Label one",
+      maxOpenProposalsPerOrganization: "Label two",
+      maxReviewsPerAuthorPerWindow: "Label three",
+      reviewWindowMinutes: "Label four",
+    },
     readAgentCreationLimitsOverview: read,
     writeAgentCreationLimits: vi.fn(),
   }));
@@ -40,6 +46,7 @@ describe("the page of the proposal limits", () => {
     const out = await html();
     expect(read).toHaveBeenCalledWith("org-quarry");
     for (const value of [61, 62, 63, 64]) expect(out).toContain(`value="${value}"`);
+    for (const label of ["one", "two", "three", "four"]) expect(out).toContain(`Label ${label}</label>`);
     expect(out).toContain("In use now: 13 by the person with the most.");
     expect(out).toContain("In use now: 17.");
     expect(out).toContain("Save limits");

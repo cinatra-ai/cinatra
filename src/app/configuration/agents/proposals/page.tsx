@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { requireAdminSession } from "@/lib/auth-session";
 import {
   AGENT_CREATION_LIMIT_KEYS,
+  AGENT_CREATION_LIMIT_LABELS,
   readAgentCreationLimitsOverview,
   type AgentCreationLimits,
   type AgentCreationLimitsOverview,
@@ -40,29 +41,14 @@ export const metadata: Metadata = { title: "Agent proposals" };
 // The current use is read on every load.
 export const dynamic = "force-dynamic";
 
-const LIMIT_COPY: Record<
-  keyof AgentCreationLimits,
-  { label: string; use: (o: AgentCreationLimitsOverview) => string }
-> = {
-  maxOpenProposalsPerAuthor: {
-    label: "Open proposals per person",
-    use: (o) =>
-      `The most one person may have waiting for a decision. In use now: ${o.use.mostOpenByOneAuthor} by the person with the most.`,
-  },
-  maxOpenProposalsPerOrganization: {
-    label: "Open proposals in this organization",
-    use: (o) =>
-      `The most the organization may have waiting for a decision. In use now: ${o.use.openInOrganization}.`,
-  },
-  maxReviewsPerAuthorPerWindow: {
-    label: "Creation reviews per person",
-    use: () =>
-      "The most creation reviews one person may run in the review window; each proposal and each edit runs one.",
-  },
-  reviewWindowMinutes: {
-    label: "Review window in minutes",
-    use: () => "The time over which creation reviews are counted. 1440 minutes is one day.",
-  },
+const LIMIT_USE: Record<keyof AgentCreationLimits, (o: AgentCreationLimitsOverview) => string> = {
+  maxOpenProposalsPerAuthor: (o) =>
+    `The most one person may have waiting for a decision. In use now: ${o.use.mostOpenByOneAuthor} by the person with the most.`,
+  maxOpenProposalsPerOrganization: (o) =>
+    `The most the organization may have waiting for a decision. In use now: ${o.use.openInOrganization}.`,
+  maxReviewsPerAuthorPerWindow: () =>
+    "The most creation reviews one person may run in the review window; each proposal and each edit runs one.",
+  reviewWindowMinutes: () => "The time over which creation reviews are counted. 1440 minutes is one day.",
 };
 
 export default async function ConfigurationAgentProposalsPage() {
@@ -115,7 +101,7 @@ function LimitsForm({ overview }: { overview: AgentCreationLimitsOverview }) {
           <FieldGroup>
             {AGENT_CREATION_LIMIT_KEYS.map((key) => (
               <Field key={key}>
-                <FieldLabel htmlFor={key}>{LIMIT_COPY[key].label}</FieldLabel>
+                <FieldLabel htmlFor={key}>{AGENT_CREATION_LIMIT_LABELS[key]}</FieldLabel>
                 <Input
                   id={key}
                   name={key}
@@ -128,7 +114,7 @@ function LimitsForm({ overview }: { overview: AgentCreationLimitsOverview }) {
                   defaultValue={overview.limits[key]}
                 />
                 <FieldDescription>
-                  {LIMIT_COPY[key].use(overview)} Default {overview.defaults[key]}, at most{" "}
+                  {LIMIT_USE[key](overview)} Default {overview.defaults[key]}, at most{" "}
                   {overview.ceilings[key]}.
                 </FieldDescription>
               </Field>
