@@ -450,9 +450,8 @@ describe("cinatra#2580 — the request envelope is unchanged", () => {
     const system = capturedStreamInput!.system as string;
     expect(system.startsWith(SYSTEM_BODY)).toBe(true);
     expect(system).toContain("\n\nUser context:\n");
-    // cinatra#2771 lever 2 — the confirmation policy moved from LAST into the
-    // stable head, ahead of the volatile user context. Same fragments, new
-    // order, so the head is reusable across turns.
+    // cinatra#2771 lever 2 — the volatile user context follows the stable head
+    // (persona, skills, instance identity), so the head is reusable across turns.
     expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(
       system.indexOf("\n\nUser context:\n"),
     );

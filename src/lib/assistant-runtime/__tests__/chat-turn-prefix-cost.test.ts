@@ -528,8 +528,8 @@ describe("lever 2: a changing volatile source moves only the tail", () => {
 
     expect(second).not.toBe(first);
     const shared = commonPrefixLength(first, second);
-    // The head — persona, skills, instance namespace, confirmation policy — is
-    // entirely inside the shared prefix.
+    // The head — persona, skills, instance namespace — is entirely inside the
+    // shared prefix.
     const headEnd = stableHeadEnd(first);
     expect(first.slice(0, headEnd)).toContain("acme");
     expect(shared).toBeGreaterThanOrEqual(headEnd);

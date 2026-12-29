@@ -418,7 +418,10 @@ export async function createMcpRuntimeServer(input: {
           // cinatra#3745: the planned subject fields and the prepared arguments, so
           // a released decision is used only for the item and revision it named.
           outwardSubject: planned.declaredOutward?.subject ?? null,
-          toolArguments: cbArgs[0],
+          // cinatra#6324: a tool registered without an input schema takes no
+          // arguments, so a chat call of it parks with none.
+          toolArguments: ctx?.runId || (config as { inputSchema?: unknown } | undefined)?.inputSchema
+            ? cbArgs[0] : {},
           // cinatra#6324: what a held chat call parks with — the planned
           // declaration and owner, never re-read here.
           outwardDeclaration: planned.declaredOutward,

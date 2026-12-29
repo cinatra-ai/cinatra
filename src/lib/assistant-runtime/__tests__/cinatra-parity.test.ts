@@ -200,7 +200,7 @@ describe("runAssistantTurn(cinatra) → stream() byte-parity on the covered path
     // cinatra#2771 lever 2 — ORDER CHANGED DELIBERATELY. The user context
     // carries live wizard/staging state that chat tool calls mutate during the
     // same session, so it is a VOLATILE fragment and now follows the stable
-    // head (persona → skills → instance namespace → confirmation policy). The
+    // head (persona → skills → instance namespace). The
     // fragments themselves are unchanged; only their order is, so a provider
     // can reuse the head across turns instead of re-billing it.
     expect(system.indexOf(SYSTEM_BODY)).toBeLessThan(system.indexOf("User context:"));
