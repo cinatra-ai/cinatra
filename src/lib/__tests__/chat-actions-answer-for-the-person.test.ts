@@ -16,14 +16,22 @@ const MEMBERS = [
   { team: "team-3", org: "org-3", user: "user-1" },
 ];
 
-const { session, stored, writes, listOf, execute, query } = vi.hoisted(() => ({
+const { session, stored, writes, listOf, teamChat, execute, query, reads, read } = vi.hoisted(() => {
+  /** Every stand-in below that answers something, the sign-in itself left out. */
+  const reads: Record<string, ReturnType<typeof vi.fn>> = {};
+  const read = <F extends (...args: never[]) => unknown>(name: string, answer: F) => (reads[name] = vi.fn(answer)) as unknown as F;
+  return {
+  reads,
+  read,
   session: vi.fn(),
   stored: vi.fn(),
+  teamChat: vi.fn(),
   writes: { upsert: vi.fn(), delete: vi.fn(), deleteAll: vi.fn(), pause: vi.fn(), rename: vi.fn() },
   listOf: vi.fn(),
   execute: vi.fn(),
   query: vi.fn(),
-}));
+  };
+});
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/database", () => ({
@@ -38,31 +46,31 @@ vi.mock("@/lib/auth-session", () => ({
     return current;
   },
   getAuthSession: async () => session(),
-  requireActorContext: vi.fn(),
-  resolveOrgRoleForSession: async () => "member",
-  resolveOrgRoleForUser: async () => "member",
-  isPlatformAdmin: () => false,
+  requireActorContext: read("requireActorContext", () => undefined),
+  resolveOrgRoleForSession: read("resolveOrgRoleForSession", async () => "member"),
+  resolveOrgRoleForUser: read("resolveOrgRoleForUser", async () => "member"),
+  isPlatformAdmin: read("isPlatformAdmin", () => false),
 }));
-vi.mock("@/lib/authz/enforce", () => ({ canDo: () => false }));
-vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute } }));
+vi.mock("@/lib/authz/enforce", () => ({ canDo: read("canDo", () => false) }));
+vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute: read("execute", (q: unknown) => execute(q)) } }));
 // The access rule and its membership query are the real ones; the rows are above.
-vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: query }));
+vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read("query", (q: unknown) => query(q)) }));
 vi.mock("@/lib/postgres-config", () => ({ getPostgresConnectionString: () => "", postgresSchema: "app" }));
-vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: () => undefined }));
+vi.mock("@/lib/postgres-schema-init", () => ({ ensurePostgresSchema: read("ensurePostgresSchema", () => undefined) }));
 vi.mock("@/lib/assistant-thread-store", () => ({
-  getAssistantThread: (id: string) => stored(id),
-  getAssistantThreadByTeamId: () => null,
+  getAssistantThread: read("getAssistantThread", (id: string) => stored(id)),
+  getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
-  listAssistantThreadSummariesForOwnerInOrg: listOf,
-  reconstructThreadPayload: (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null),
+  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (org: string, user: string) => listOf(org, user)),
+  reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
-  buildAudienceRoutingContext: async () => ({
+  buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({
     resolver: { byPackageRef: async () => null, byHandle: async () => null },
     deliveryFor: () => "host-runtime",
     cinatraHostId: "id-host",
-  }),
+  })),
 }));
 
 import * as actions from "../../../packages/chat/src/actions";
@@ -84,13 +92,18 @@ const FOR_A_PERSON: Record<string, unknown[]> = {
 };
 const run = (name: string, args: unknown[]) => (actions as unknown as Record<string, Action>)[name]!(...args);
 const nothingWritten = () => Object.values(writes).every((write) => write.mock.calls.length === 0);
+/** This write once, with these arguments, and no other one. */
+function expectOneWrite(write: keyof typeof writes, ...args: unknown[]) {
+  expect(writes[write]).toHaveBeenCalledExactlyOnceWith(...args);
+  expect(Object.values(writes).flatMap((w) => w.mock.calls)).toHaveLength(1);
+}
 const chat = (id: string, over: Record<string, unknown>) => ({
   id, ownerUserId: null, teamId: null, orgId: ORG, assistantPackage: null, instanceId: null, ...over,
 });
 const CHATS = new Map([
   chat(MINE, { ownerUserId: "user-1" }),
   chat(OF_MY_TEAM, { teamId: "team-1" }),
-  chat(OF_ANOTHER, { ownerUserId: "user-2" }),
+  chat(OF_ANOTHER, { ownerUserId: "user-2", orgId: "org-2" }),
   chat(OF_ANOTHER_TEAM, { teamId: "team-2" }),
 ].map((row) => [row.id, row]));
 
@@ -111,7 +124,15 @@ beforeEach(() => {
   session.mockReturnValue({ user: { id: "user-1" }, session: { activeOrganizationId: ORG } });
   stored.mockReset().mockImplementation((id: string) => CHATS.get(id) ?? null);
   listOf.mockReturnValue([]);
-  execute.mockImplementation(async (q: unknown) => ({ rows: membersSelectedBy(rendered(q).sql, rendered(q).params) }));
+  teamChat.mockReset().mockReturnValue(null);
+  execute.mockImplementation(async (q: unknown) => {
+    const { sql, params } = rendered(q);
+    // The one query that asks for the organization of a team.
+    if (/^\s*SELECT "organizationId" FROM public\.team WHERE id = \$1 LIMIT 1\s*$/.test(sql)) {
+      return { rows: MEMBERS.filter((m) => m.team === params[0]).map((m) => ({ organizationId: m.org })) };
+    }
+    return { rows: membersSelectedBy(sql, params) };
+  });
   query.mockImplementation(({ queries }: { queries: { text: string; values: unknown[] }[] }) =>
     queries.map((q) => ({ rows: membersSelectedBy(q.text, q.values) })));
 });
@@ -128,7 +149,7 @@ describe("without a signed-in person", () => {
       // red-first-expect: promise resolved
       session.mockReturnValue(null);
       await expect(run(name, [...args])).rejects.toThrow("no session");
-      for (const read of [stored, listOf, execute, query]) expect(read).not.toHaveBeenCalled();
+      expect(Object.keys(reads).filter((name) => reads[name].mock.calls.length > 0)).toEqual([]);
       expect(nothingWritten()).toBe(true);
     },
   );
@@ -142,6 +163,20 @@ describe("a chat that this person may not use", () => {
     const absent = await run(name, args(ABSENT));
     if (name === "deleteChatThread") await expect(run(name, args(id))).rejects.toThrow("Forbidden");
     else expect(await run(name, args(id))).toEqual(absent);
+    expect(nothingWritten()).toBe(true);
+  });
+
+  it("deleteChatThread asks for the right in the organization of another person's chat", async () => {
+    await expect(run("deleteChatThread", [OF_ANOTHER])).rejects.toThrow("Forbidden");
+    const chatAsked = { resourceType: "object", resourceId: OF_ANOTHER, organizationId: "org-2" };
+    expect(reads.canDo).toHaveBeenCalledExactlyOnceWith(session(), "object.delete", chatAsked, { orgRole: "member" });
+    expect(nothingWritten()).toBe(true);
+  });
+
+  // A plain member may not delete the chat of a team, the person's own team included.
+  it.each([[OF_MY_TEAM, "org-1"], [OF_ANOTHER_TEAM, "org-2"]])("deleteChatThread asks for the role in the organization of the team of %s", async (id, org) => {
+    await expect(run("deleteChatThread", [id])).rejects.toThrow("Forbidden");
+    expect(reads.resolveOrgRoleForUser).toHaveBeenCalledExactlyOnceWith(org, "user-1");
     expect(nothingWritten()).toBe(true);
   });
 
@@ -162,39 +197,66 @@ describe("a chat that this person may use", () => {
   it.each(cases)("%s changes exactly %s", async (name, id, checked) => {
     // red-first-expect: to be called once with arguments
     const { args, write, values } = ON_A_CHAT[name];
+    // Read again, the chat has another owner: the write names what was checked.
+    stored.mockReturnValueOnce(CHATS.get(id)).mockReturnValue(chat(id, { ownerUserId: "user-2" }));
     await run(name, args(id));
-    expect(writes[write!]).toHaveBeenCalledExactlyOnceWith(id, ...values!, checked);
-    expect(Object.values(writes).flatMap((w) => w.mock.calls)).toHaveLength(1);
+    expectOneWrite(write!, id, ...values!, checked);
+  });
+
+  it("setAssistantPauseState ends a pause when it is asked to", async () => {
+    await run("setAssistantPauseState", [MINE, "helper", false]);
+    expectOneWrite("pause", MINE, "helper", false, { ownerUserId: "user-1", teamId: null });
   });
 
   it("deleteChatThread deletes exactly the person's own chat", async () => {
     await run("deleteChatThread", [MINE]);
-    expect(writes.delete).toHaveBeenCalledExactlyOnceWith(MINE, { orgId: ORG });
+    expectOneWrite("delete", MINE, { orgId: ORG });
   });
 });
 
 describe("the actions without the id of a chat", () => {
   it("lists the chats of the signed-in person", async () => {
     // red-first-expect: to be called once with arguments
-    await run("fetchChatThreads", ["user-2"]);
+    const row = { id: MINE, title: "Mine", createdAt: "2026-01-01", updatedAt: "2026-01-02" };
+    listOf.mockReturnValue([{ ...row, ownerUserId: "user-1" }]);
+    expect(await run("fetchChatThreads", ["user-2"])).toEqual([row]);
     expect(listOf).toHaveBeenCalledExactlyOnceWith(ORG, "user-1");
   });
 
   it("deletes the chats of the signed-in person only", async () => {
     await run("deleteAllChatThreads", ["user-2"]);
-    expect(writes.deleteAll).toHaveBeenCalledExactlyOnceWith("user-1");
+    expectOneWrite("deleteAll", "user-1");
   });
 
   it("lists the teams of the signed-in person", async () => {
     await run("fetchUserTeams", ["user-2"]);
     const { sql, params } = rendered(execute.mock.calls[0]?.[0]);
-    expect(sql).toMatch(/tm\."userId" = \$1[\s\S]*m\."userId" = \$2/);
+    expect(execute).toHaveBeenCalledOnce();
+    // The whole condition: one more "OR" would open the list.
+    expect(sql.replace(/\s+/g, " ").match(/WHERE .* ORDER BY/)?.[0]).toBe(
+      'WHERE EXISTS ( SELECT 1 FROM public."teamMember" tm WHERE tm."teamId" = t.id AND tm."userId" = $1 ) ' +
+        'OR EXISTS ( SELECT 1 FROM public.member m WHERE m."organizationId" = t."organizationId" AND m."userId" = $2 ) ORDER BY',
+    );
     expect(params).toEqual(["user-1", "user-1"]);
   });
 
   it("opens the chat of a team in the person's active organization", async () => {
-    await run("ensureTeamThread", ["team-1", "Team"]);
-    expect(writes.upsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ teamId: "team-1" }));
+    const id = await run("ensureTeamThread", ["team-1", "Team"]);
+    const at = expect.any(String);
+    expect(execute).toHaveBeenCalledOnce();
+    const { sql, params } = rendered(execute.mock.calls[0]?.[0]);
+    expect(sql.replace(/\s+/g, " ").trim()).toBe(
+      'SELECT 1 FROM public.team t JOIN public.member m ON m."organizationId" = t."organizationId" ' +
+        'WHERE t.id = $1 AND t."organizationId" = $2 AND m."userId" = $3 LIMIT 1',
+    );
+    expect(params).toEqual(["team-1", ORG, "user-1"]);
+    expectOneWrite("upsert", { id, title: "#Team", messages: [], createdAt: at, updatedAt: at, teamId: "team-1" });
+  });
+
+  it("opens the chat that the team already has", async () => {
+    teamChat.mockImplementation((team: string) => (team === "team-1" ? CHATS.get(OF_MY_TEAM) : CHATS.get(OF_ANOTHER_TEAM)));
+    expect(await run("ensureTeamThread", ["team-1", "Team"])).toBe(OF_MY_TEAM);
+    expect(nothingWritten()).toBe(true);
   });
 
   // Each case fails on one condition of the query alone.
@@ -205,6 +267,7 @@ describe("the actions without the id of a chat", () => {
   ])("opens no chat of a team %s", async (_which, team, activeOrganizationId) => {
     session.mockReturnValue({ user: { id: "user-1" }, session: { activeOrganizationId } });
     await expect(run("ensureTeamThread", [team, "Team"])).rejects.toThrow("Forbidden");
+    expect(teamChat).not.toHaveBeenCalled();
     expect(nothingWritten()).toBe(true);
   });
 });
