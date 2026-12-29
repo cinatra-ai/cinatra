@@ -3,6 +3,8 @@
 //
 // red-first-expect: the path library was given
 // red-first-pin: gives the answer it always gave for
+// red-first-pin: the reader of the picture finds a picture whose name starts as a drive of Windows
+// red-first-pin: the publication finds a picture whose name starts as a drive of Windows
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,7 @@ import { materializeAgentPackageToDisk } from "../materialize-agent-package";
 import { assertDeclaredLogoShips } from "../verdaccio/client";
 
 const LOGO = "assets/logo.svg";
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>';
 let root: string;
 let folder: string;
 
@@ -40,7 +43,7 @@ beforeEach(() => {
   folder = path.join(root, "source", "example-org", "made-up-agent");
   mkdirSync(path.join(folder, "assets"), { recursive: true });
   mkdirSync(path.join(folder, "cinatra"));
-  writeFileSync(path.join(folder, LOGO), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>');
+  writeFileSync(path.join(folder, LOGO), SVG);
   writeFileSync(path.join(folder, "cinatra", "oas.json"), JSON.stringify({ component_type: "Flow", id: "made-up", name: "Made up" }));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -52,30 +55,30 @@ function declare(logo: string) {
   );
 }
 
-/** Each place, asked whether it finds the picture that `logo` names. */
-const PLACES: Record<string, (logo: string) => boolean | Promise<boolean>> = {
-  "the copy of an agent package": async () => {
+/** Each place, asked whether it finds the picture `file` of the package by the path `logo`. */
+const PLACES: Record<string, (logo: string, file?: string) => boolean | Promise<boolean>> = {
+  "the copy of an agent package": async (_logo, file = LOGO) => {
     const mount = path.join(root, "mount");
     mkdirSync(mount);
     const result = await materializeAgentPackageToDisk({ extractedTempDir: folder, packageName: "@example-org/made-up-agent", agentInstallDir: mount });
     if (!result.materialized) throw new Error("the package was not copied");
     // Nothing is written beside the copy.
     expect(readdirSync(path.join(mount, "example-org"))).toEqual(["made-up-agent"]);
-    return existsSync(path.join(result.targetDir, LOGO));
+    return existsSync(`${result.targetDir}/${file}`);
   },
   "the reader of the picture": (logo) => resolveDeclaredLogoInPackage(folder, logo).dataUri !== null,
-  "the publication": (logo) => {
+  "the publication": (logo, file = LOGO) => {
     try {
-      assertDeclaredLogoShips({ logo, packageRoot: folder, relPaths: ["cinatra/oas.json", LOGO], packageName: "@example-org/made-up-agent" });
+      assertDeclaredLogoShips({ logo, packageRoot: folder, relPaths: ["cinatra/oas.json", file], packageName: "@example-org/made-up-agent" });
       return true;
     } catch (error) {
       expect(String(error)).toContain("does not resolve to a file that ships in the published package");
       return false;
     }
   },
-  "the image seed": () => {
+  "the image seed": (_logo, file = LOGO) => {
     buildRequiredOasSeed({ source: path.join(root, "source"), out: path.join(root, "seed") });
-    return existsSync(path.join(root, "seed", "example-org", "made-up-agent", LOGO));
+    return existsSync(`${path.join(root, "seed", "example-org", "made-up-agent")}/${file}`);
   },
 };
 const NAMES = Object.keys(PLACES);
@@ -90,12 +93,15 @@ describe("the path in cinatra.logo", () => {
     expect(given.filter((part) => String(part).includes(written)), "the path library was given the path as written").toEqual([]);
   });
 
-  it("a name that starts as a drive of Windows stays a name in the package folder", async () => {
-    writeFileSync(path.join(folder, "./C:logo.svg"), "<svg/>");
-    declare("./C:logo.svg");
+  // Windows has no file of such a name, so there is nothing to find there.
+  it.skipIf(path.sep === "\\").each(NAMES)("%s finds a picture whose name starts as a drive of Windows", async (name) => {
+    const file = "C:logo.svg";
+    rmSync(path.join(folder, LOGO));
+    writeFileSync(`${folder}/${file}`, SVG);
+    declare(`./${file}`);
     given.length = 0;
-    for (const name of NAMES) await PLACES[name]("./C:logo.svg");
-    expect(given.filter((part) => part === "C:logo.svg"), "the path library was given the name without its folder").toEqual([]);
+    expect(await PLACES[name](`./${file}`, file)).toBe(true);
+    expect(given.filter((part) => part === file), "the path library was given the name without its folder").toEqual([]);
   });
 
   // "{folder}" stands for the full path of the package folder.
@@ -107,7 +113,8 @@ describe("the path in cinatra.logo", () => {
     ["../assets/logo.svg", []],
     ["assets/../../assets/logo.svg", []],
     ["/assets/logo.svg", []],
-    ["assets\\logo.svg", []],
+    // A backslash separates folders on Windows only.
+    ["assets\\logo.svg", path.sep === "\\" ? NAMES : []],
     [" ./assets/logo.svg", []],
     ["assets/logo.svg ", []],
     // Both name the file through the folder the package lies in, so the copy, which lies in another one, does not hold it.
