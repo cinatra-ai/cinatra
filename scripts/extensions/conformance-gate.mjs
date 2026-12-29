@@ -92,6 +92,7 @@ import {
   connectorWorkFindings,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
+  agentFlowFindings,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -1220,6 +1221,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
     // cinatra#3828: an agent ships no program file, declared or not.
     findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
+    findings.push(...agentFlowFindings(pkg, regularFiles, readText));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;

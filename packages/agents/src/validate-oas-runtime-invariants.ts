@@ -143,12 +143,16 @@ import {
   forEachNestedObject,
   NESTING_KEYS,
   readArtifactReviewTargetsInput,
-  describeRefusedEnvironmentPlaceholders,
-  findRefusedEnvironmentPlaceholdersInDocument,
   componentRefId,
   readContextMarker,
   resolveHeldComponent,
 } from "./artifact-binding";
+import {
+  authoredCatchFindings,
+  CATCH_NODE_KINDS,
+  environmentPlaceholderFindings,
+  OPTIONAL_RESERVED_PREFIX,
+} from "../../extensions/check/src/agent-flow.mjs";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
@@ -158,6 +162,8 @@ import {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+
+export { CATCH_NODE_KINDS, OPTIONAL_RESERVED_PREFIX };
 
 // pyagentspec's exact placeholder regex from
 // `pyagentspec/templating.TEMPLATE_PLACEHOLDER_REGEXP`. Filtered
@@ -246,8 +252,8 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanInputMessageGateMountability(parsed));
   findings.push(...scanReviewStepTargets(parsed));
   findings.push(...scanModelStepsOutsideRunSteps(parsed));
-  findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
-  findings.push(...scanAuthoredCatchConstructs(parsed));
+  findings.push(...environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
+  findings.push(...authoredCatchFindings(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
@@ -2574,65 +2580,8 @@ export function scanOasForInstallFindings(
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanReviewStepTargets(parsed),
     ...scanModelStepsOutsideRunSteps(parsed),
-    ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
-    ...scanAuthoredCatchConstructs(parsed),
-  ];
-}
-
-/** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
-export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
-/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
-export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
-
-/**
- * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
- * `$referenced_components` key with the reserved prefix, anywhere the nesting
- * keys reach. One finding per component, naming where it is written.
- */
-function scanAuthoredCatchConstructs(parsed: Record<string, unknown>): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  forEachNestedObject(parsed, (value, path, _holder, refName) => {
-    const kind = value.component_type;
-    const id = value.id;
-    const reserved = [refName, typeof id === "string" ? id : undefined].some(
-      (name) => name !== undefined && name.startsWith(OPTIONAL_RESERVED_PREFIX),
-    );
-    const catchNode = typeof kind === "string" && CATCH_NODE_KINDS.has(kind);
-    if (!reserved && !catchNode) return;
-    findings.push({
-      code: "OAS-RUNTIME-018",
-      severity: "blocker",
-      message: catchNode
-        ? `The component at ${path} is a catch node of the runtime library; a flow does not write one. ` +
-          `To let a step fail without stopping the run, declare metadata.cinatra.optional on that step.`
-        : `The component at ${path} uses the reserved prefix "${OPTIONAL_RESERVED_PREFIX}" in its id or name; ` +
-          `rename it.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-/**
- * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
- * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
- * names the flow and every refused name; no environment value is read.
- */
-function scanEnvironmentPlaceholders(
-  parsed: Record<string, unknown>,
-  flowLabel: string,
-): ReviewFinding[] {
-  const names = findRefusedEnvironmentPlaceholdersInDocument(parsed);
-  if (names.length === 0) return [];
-  return [
-    {
-      code: "OAS-RUNTIME-017",
-      severity: "blocker",
-      message: describeRefusedEnvironmentPlaceholders(flowLabel, names),
-      location: "$",
-      source: "deterministic",
-    },
+    ...environmentPlaceholderFindings(parsed, packageName || describeAgentForFindings(parsed)),
+    ...authoredCatchFindings(parsed),
   ];
 }
 
