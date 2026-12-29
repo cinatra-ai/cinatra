@@ -199,6 +199,9 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     card: container.querySelectorAll('[data-lifecycle-card="publish_decision"]').length,
     banner: screen.queryAllByRole("link", { name: "Review approval" }).length,
   });
+  // The loading reading is a publish card too, so a test of an OPEN decision also reads the state the card shows.
+  const cardState = (container: HTMLElement) =>
+    container.querySelector('[data-lifecycle-card="publish_decision"]')?.getAttribute("data-lifecycle-card-state");
 
   it("a publish gate reached from an ORDINARY approval gate with NO status change re-reads and draws the card", async () => {
     // The run resumes from an ordinary approval gate and parks at its publish gate before any reading sees the
@@ -302,6 +305,7 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
     publishStateMock.mockImplementation(async () => PENDING);
     const mounted = await mountPanel();
     expect(held(mounted.container)).toEqual({ card: 1, banner: 0, hitl: 0 });
+    expect(cardState(mounted.container)).toBe("pending");
   });
 
   it("an hitl question with NO open publish decision keeps its hitl screen", async () => {
@@ -354,6 +358,7 @@ describe("AgenticRunPanel at a publish gate (cinatra#4150)", () => {
       });
     const mounted = await mountPanel();
     expect(surfaces(mounted.container)).toEqual({ card: 1, banner: 0 });
+    expect(cardState(mounted.container)).toBe("pending");
   });
 
   it("reads none then pending: the banner draws and the card does not", async () => {
