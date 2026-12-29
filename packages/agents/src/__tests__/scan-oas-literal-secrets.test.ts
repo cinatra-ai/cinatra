@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { scanOasForLiteralSecrets } from "../validate-agent-json";
+import { detectCredentialPattern, scanOasForLiteralSecrets } from "../validate-agent-json";
 
 // ---------------------------------------------------------------------------
 // Minimal OAS Flow 26.1.0 fixture builders. Each helper hosts a single
@@ -310,5 +310,167 @@ describe("scanOasForLiteralSecrets — negative fixtures yield zero findings", (
   it.each(NEGATIVE_FIXTURES)("$name", ({ oas }) => {
     const findings = scanOasForLiteralSecrets(oas);
     expect(findings).toEqual([]);
+  });
+});
+
+// cinatra#8339: a placeholder excuses only itself. Every key here is made up and
+// put together at run time.
+describe("a value with a placeholder in it (cinatra#8339)", () => {
+  const tail = "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+  const jwt = (signature: string) => ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJsYW50ZXJuIn0", signature].join(".");
+  const keys: Array<[string, string]> = [
+    ["openai-sk", ["s", "k-"].join("") + tail],
+    ["github-pat", ["gh", "p_"].join("") + tail],
+    ["google-oauth", ["ya", "29."].join("") + tail],
+    ["slack-token", ["xo", "xb-"].join("") + tail],
+    ["aws-access-key", ["AK", "IA"].join("") + "QZ7LANTERN2COURI"],
+    ["jwt", jwt("bGFudGVybi1zaWduZWQ")],
+    ["high-entropy-token", tail],
+  ];
+
+  it.each<[string, (text: string) => string]>([
+    ["after ${NAME}", (text) => `\${HOST} ${text}`],
+    ["before ${NAME}", (text) => `${text} \${HOST}`],
+    ["directly behind ${NAME}", (text) => `v1\${HOST}${text}`],
+    ["after <NAME>", (text) => `<API_URL> ${text}`],
+    ["before <NAME>", (text) => `${text} <API_URL>`],
+    ["directly behind <NAME>", (text) => `v1<API_URL>${text}`],
+    ["between two placeholders of each form", (text) => `\${HOST} \${PORT} <PATH> ${text} <QUERY> \${MODE}`],
+    ["between two placeholders in braces", (text) => `{{first}} ${text} {{last}}`],
+    ["between two placeholders in braces, on lines of their own", (text) => `{{first}}\n${text}\n{{last}}\n`],
+    ["in a JSON file of one line", (text) => `{"url":"\${BASE_URL}","auth":{"token":"${text}"}}`],
+    ["in a header", (text) => `curl -H "Authorization: Bearer ${text}" \${BASE_URL}/v1`],
+  ])("finds a key %s, and nothing where a word stands instead", (_where, write) => {
+    for (const [pattern, key] of keys) {
+      expect([pattern, detectCredentialPattern(write(key))]).toEqual([pattern, pattern]);
+    }
+    expect(detectCredentialPattern(write("lantern"))).toBeNull();
+    expect(detectCredentialPattern(write("sk-EXAMPLE"))).toBeNull();
+  });
+
+  // A sample of a JSON web token, with its word and further header marks in any part.
+  const mark = "ey" + "J";
+  const short = `${mark}h.${mark}z.x`; // so short that only the search for a token finds it
+  const samples = [
+    jwt("redacted"),
+    jwt("EXAMPLE"),
+    `${mark}h.${mark}z.${mark}redacted`,
+    `${mark}h.${mark}z.redacted${mark}`,
+    `${mark}redacted${mark}h.${mark}z.x`,
+    `${mark}h.${mark}placeholder${mark}z.${mark}s`,
+  ];
+  const wordEnds = [" ", "\n", "\t", ",", ", ", '"', "'", '","', "`", ") (", ";", ":", "|"];
+  const separators = [...wordEnds, "/", "=", "&", "\\", "\\n", "\\t", "\\r", "\\r\\n", "+", "@", "#", "?", "%", "*", "~", "$", "!"];
+
+  it("accepts a sample of a JSON web token that stands alone", () => {
+    for (const sample of samples) {
+      for (const text of [sample, `Bearer ${sample}`, `see ${sample} here`, `Use ${sample}.`, `Use ${sample}...`, `...${sample}`, `"Token:\\n${sample}\\n"`, `(${sample})`, `v1/${sample}/x`, `{"token":"${sample}"}`]) {
+        expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+      }
+      for (const between of separators) {
+        for (const other of samples) expect([sample, between, other, detectCredentialPattern(sample + between + other)]).toEqual([sample, between, other, null]);
+      }
+    }
+  });
+
+  it("finds a key on either side of a sample, also behind Bearer: a token and a key without a mark behind every separator, a key with a mark where a word ends", () => {
+    for (const sample of samples) {
+      for (const between of separators) {
+        for (const [pattern, key] of wordEnds.includes(between) ? [...keys, ["jwt", short]] : [keys[5]!, ["jwt", short], keys[6]!]) {
+          for (const text of [sample + between + key, key + between + sample, `Bearer ${sample}${between}${key}`, `Bearer ${key}${between}${sample}`, sample + between + key + between + sample]) {
+            expect([text, detectCredentialPattern(text)]).toEqual([text, pattern]);
+          }
+        }
+      }
+    }
+  });
+
+  it("finds a key beside the sample of another kind behind Bearer, and accepts that sample alone", () => {
+    for (const [pattern, key] of keys) expect(detectCredentialPattern(`Bearer sk-EXAMPLE,${key}`)).toBe(pattern);
+    const example = ["AK", "IA"].join("") + "QZ7LANTERNEXAMPLE";
+    for (const text of [`Bearer ${example}`, `Bearer "${example}"`]) expect(detectCredentialPattern(text)).toBeNull();
+    expect(detectCredentialPattern(example)).toBe("aws-access-key");
+  });
+
+  // The stated limit: without a separator nobody can tell where a sample ends.
+  it("reports a sample that is written together with a second one, a file ending or a letter before it", () => {
+    for (const sample of samples) {
+      for (const text of [`${sample}.txt`, `v1-${sample}`, `x${sample}`, `n${sample}`]) expect([text, detectCredentialPattern(text)]).toEqual([text, "jwt"]);
+      for (const between of ["", "-", "_", "."]) {
+        for (const other of [...samples, short]) {
+          for (const text of [sample + between + other, other + between + sample]) {
+            expect([text, detectCredentialPattern(text)]).toEqual([text, "jwt"]);
+          }
+        }
+      }
+    }
+  });
+
+  it("finds a token behind a header mark that stands alone, and none where a part is missing", () => {
+    expect(detectCredentialPattern(`${mark} ${short}`)).toBe("jwt");
+    expect(detectCredentialPattern(`a.b.${mark}${short}.c`)).toBe("jwt");
+    for (const text of [`${mark}.${mark}h.x`, `a${mark}.${mark}h.x`, `${mark}h.${mark}.x`, `${mark}h.x.${mark}z`, `${mark}h.a${mark}z.x`, `${mark}h.${mark}z`, `${mark}h.${mark}z.`, `${mark}h.${mark}z. x`, `${mark}h .${mark}z.x`]) {
+      expect([text, detectCredentialPattern(text)]).toEqual([text, null]);
+    }
+  });
+
+  // Most names here look like a key, so the placeholder itself has to be excused.
+  const name = ["AS", "IA"].join("") + "PACIFICREGIONKEY";
+  it.each([
+    `{{${name}}}`,
+    `  {{ ${name} }}\n`,
+    `{{\n  ${name} | upper\n}}`,
+    `\${${name}}`,
+    `$${name}`,
+    `$${tail.toUpperCase()}`,
+    ...[`${name.slice(0, -3)}2KEY`, `${tail.toUpperCase().slice(0, 12)}_${tail.toUpperCase().slice(12)}`].flatMap((other) => [
+      `\${${other}}`,
+      `<${other}>`,
+      `$${other}`,
+      `Send \${${other}} to <${other}>.`,
+    ]),
+    `{{{${name}}}}`,
+    ` {{{ ${name} }}} `,
+    `<${name}>`,
+    `Bearer {{${name}}}`,
+    `Bearer \${${name}}`,
+    `Bearer <${name}>`,
+    `Set \${${name}} and <${name}>, then \${${name}} and <${name}> again.`,
+    `https://\${${name}}.acme.test/<${name}>/v1`,
+    "***",
+    " **** ",
+    "REDACTED",
+    " redacted ",
+    "{{first}} and {{last}}",
+    "{{#if user.name}}Hello {{user.name}}{{/if}}",
+    "Use `Bearer {{token}}` or `${TOKEN}`.",
+    "Bearer sk-EXAMPLE",
+  ])("still accepts the placeholder %s", (value) => {
+    expect(detectCredentialPattern(value)).toBeNull();
+  });
+
+  it("is judged the same in a field of the definition file, which the finding names", () => {
+    const [pattern, key] = keys[1]!;
+    const findings = scanOasForLiteralSecrets(buildOasWithApiNodeBody({ url: "${BASE_URL}", note: `\${BASE_URL} ${key}` }));
+    expect(findings.map((f) => f.code)).toEqual(["literal_credential_detected"]);
+    expect(findings[0]!.location).toMatch(/\.body\.note$/);
+    expect(findings[0]!.message).toContain(`pattern=${pattern}`);
+    expect(JSON.stringify(findings)).not.toContain(tail);
+  });
+
+  // The text comes from authors, so a long one must not stall the search.
+  it("reads a long run of header marks, and of letters without an end, at once", () => {
+    for (const text of [`${mark.repeat(200_000)}!.x.x`, `${mark}${"a".repeat(600_000)}!.x.x`, `${mark}h.`.repeat(100_000)]) {
+      const started = performance.now();
+      detectCredentialPattern(text);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
+  });
+  it("reads a long run of opened placeholders at once", () => {
+    for (const open of ["${A", "<A", "{{a", "{{"]) {
+      const started = performance.now();
+      expect(detectCredentialPattern(open.repeat(200_000))).toBeNull();
+      expect(performance.now() - started).toBeLessThan(2_000);
+    }
   });
 });
