@@ -2,7 +2,8 @@
 //
 // Read: `license` of package.json when it is exactly a name of STANDARD, and each file at the
 // top level named LICENSE, LICENSE.md, LICENSE.txt or COPYING, in any case. Every run of white
-// space counts as one space, and a copyright line ends where its line ends; nothing else is evened out. A file that is as a whole the text of
+// space counts as one space, every quotation mark as the same one, and a copyright line ends
+// where its line ends; nothing else is evened out. A file that is as a whole the text of
 // another license of STANDARD is refused, unless another file at the top level has "license" or
 // "copying" in its name: that one is not read and can hold the named license. A file that is no standard text
 // gets one hint, and the check does not say why it differs. A package without a file that is
@@ -14,8 +15,14 @@ const LICENSE_FILE = /^(?:license(?:\.md|\.txt)?|copying)$/i;
 // Such as LICENSE-MIT and MIT-LICENSE. These are not read.
 const LIKE_A_LICENSE_FILE = /^[^/]*(?:licen[cs]e|copying)[^/]*$/i;
 
-/** The text with every run of white space as one space. */
-const oneSpaced = (text) => text.split(/\s+/).filter(Boolean).join(" ");
+// "Any variation of quotations (single, double, curly, etc.) should be considered equivalent":
+// SPDX specification 3.0.1, annex C, license list matching guidelines. The marks are those of the
+// Unicode property, the apostrophe among them, and five signs that people type as one: the
+// backtick, the acute accent, the modifier letter apostrophe and the two primes.
+const QUOTATION_MARKS = /[\p{Quotation_Mark}`\u00b4\u02bc\u2032\u2033]+/gu;
+
+/** The text with every run of white space as one space, and with one kind of quotation mark. */
+const oneSpaced = (text) => text.replace(QUOTATION_MARKS, '"').split(/\s+/).filter(Boolean).join(" ");
 
 // Every character that ends a line, those that editors seldom show included.
 const LINE_END = /[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/;
