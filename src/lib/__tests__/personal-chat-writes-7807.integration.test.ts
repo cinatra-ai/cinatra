@@ -173,9 +173,12 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
 
   async function stored(id: string) {
     const thread = await db.query(`SELECT * FROM "${schema}".assistant_threads WHERE id = $1`, [id]);
-    const turns = await db.query(`SELECT id, content FROM "${schema}".assistant_turns WHERE thread_id = $1 ORDER BY id`, [id]);
-    return { thread: thread.rows, turns: turns.rows };
+    const turns = await db.query(`SELECT * FROM "${schema}".assistant_turns WHERE thread_id = $1 ORDER BY id`, [id]);
+    const paused = await db.query(`SELECT * FROM "${schema}".assistant_thread_pause_state WHERE thread_id = $1 ORDER BY participant_id`, [id]);
+    return { thread: thread.rows, turns: turns.rows, paused: paused.rows };
   }
+  const pause = (id: string) =>
+    db.query(`INSERT INTO "${schema}".assistant_thread_pause_state (thread_id, participant_id) VALUES ($1, 'paused-7807')`, [id]);
 
   /** The status of a save, or what a rename answers. */
   async function change(way: Way, id: string, person: Person): Promise<number | boolean> {
@@ -203,6 +206,7 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     const id = randomUUID();
     const anchor = chat.endsWith("in no organization") ? null : org;
     (await upsert())({ ...payload(id, "original"), ...ownedBy(chat) }, { assistantMirrorOrgId: anchor });
+    await pause(id);
     const original = await stored(id);
     // A chat that names a team is stored without an organization.
     const anchored = ownedBy(chat).teamId ? null : anchor;
@@ -219,7 +223,7 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     // organization the one its writer acts in, as before.
     const then = way === "save" && !ownedBy(chat).teamId ? (anchor ?? people[person].org) : anchored;
     expect(now.thread).toEqual([{ ...original.thread[0], title: "changed", org_id: then }]);
-    if (way === "rename") expect(now.turns).toEqual(original.turns);
+    if (way === "rename") expect(now).toMatchObject({ turns: original.turns, paused: original.paused });
     else expect(now.turns.map((turn) => turn.content.content)).toEqual(["changed"]);
   });
 
@@ -249,7 +253,7 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     const read = () =>
       runPostgresQueriesSync({
         connectionString: DB_URL,
-        queries: ["assistant_threads WHERE id", "assistant_turns WHERE thread_id"].map((from) => ({
+        queries: ["assistant_threads WHERE id", "assistant_turns WHERE thread_id", "assistant_thread_pause_state WHERE thread_id"].map((from) => ({
           text: `SELECT to_jsonb(t) AS row FROM (SELECT * FROM "${schema}".${from} = $1) t`, values: [id],
         })),
       }).map((result) => result.rows);
@@ -300,6 +304,12 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     expect(await stored(id)).toEqual(original);
   });
 
+  /** In a block that the database runs: go on once `seen` has a row. */
+  const until = (seen: string) => `WHILE NOT EXISTS (${seen}) LOOP
+      IF clock_timestamp() > statement_timestamp() + interval '15 seconds' THEN RAISE EXCEPTION 'waited too long'; END IF;
+      PERFORM pg_sleep(0.05); PERFORM pg_stat_clear_snapshot();
+    END LOOP;`;
+
   it("a rename of a team's chat writes nothing when the membership is withdrawn at the same time", async () => {
     const id = randomUUID();
     (await upsert())({ ...payload(id, "original"), teamId: team }, { assistantMirrorOrgId: org });
@@ -308,8 +318,12 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
     const other = new Client({ connectionString: DB_URL });
     await other.connect();
     try {
-      // The database runs this by itself; the rename starts while the withdrawal is not yet committed.
-      const withdrawal = other.query(`BEGIN; DELETE FROM public."member" WHERE id = '${member}'; SELECT pg_sleep(3); COMMIT`);
+      // The database runs this by itself: the withdrawal is committed only once the rename is seen waiting for it,
+      // and fails when nothing waits.
+      const withdrawal = other.query(
+        `BEGIN; DELETE FROM public."member" WHERE id = '${member}';
+         DO $$ BEGIN ${until(`SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)} END $$; COMMIT`,
+      );
       await vi.waitFor(async () => {
         const asleep = await db.query(
           `SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE '%' || $1 || '%'`,
@@ -347,10 +361,6 @@ describe.skipIf(!HAS_DB)("who changes a chat (cinatra#7807)", () => {
       const [holder, replacer] = await Promise.all(
         [holding, replacing].map(async (client) => Number((await client.query(`SELECT pg_backend_pid() AS pid`)).rows[0].pid)),
       );
-      const until = (seen: string) => `WHILE NOT EXISTS (${seen}) LOOP
-          IF clock_timestamp() > statement_timestamp() + interval '15 seconds' THEN RAISE EXCEPTION 'waited too long'; END IF;
-          PERFORM pg_sleep(0.05); PERFORM pg_stat_clear_snapshot();
-        END LOOP;`;
       // The first membership is held until the other transaction has switched the team and is withdrawing the second.
       const held = holding.query(
         `BEGIN; UPDATE public."member" SET role = role WHERE id = '${member}';
