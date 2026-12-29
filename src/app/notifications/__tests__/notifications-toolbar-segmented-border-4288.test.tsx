@@ -9,7 +9,8 @@
  *
  * This test mounts the real <NotificationsFeed>, finds the filter group inside
  * its toolbar, compiles the classes of both with Tailwind, and reads the border
- * widths that jsdom computes on the group and on each pill.
+ * widths that jsdom computes on the group and on each pill. A line drawn as a
+ * ring or a shadow is not part of this reading.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
