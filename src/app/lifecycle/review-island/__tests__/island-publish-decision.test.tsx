@@ -107,7 +107,7 @@ describe("the cookie branch", () => {
     const args = loadPublishDecisionIslandSurface.mock.calls[0][0] as Record<string, unknown>;
     expect(args).toMatchObject({ runId: "run-1", decisionId: "dec-1", input: "reviewTargets", actorCtx: ACTOR });
     // The cookie reader's own roads, as a gate's cookie reader gets them.
-    expect(Object.keys((args.roads as object) ?? {}).sort()).toEqual(["dashboardLiveAddress", "dataRoad"]);
+    expect(Object.keys((args.roads as object) ?? {}).sort()).toEqual(["dataRoad", "recordLiveAddress"]);
     expect(isEmptyIsland(el)).toBe(false);
     expect(bodyProps(el)["data-target-count"]).toBe(2);
     expect(bodyProps(el)["data-review-reading"]).toBe("pending");

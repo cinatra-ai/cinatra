@@ -151,7 +151,7 @@ export const PUBLISH_DECISION_ISLAND_PORTS: PublishDecisionIslandPorts = {
       byteMinter: roads?.byteMinter,
       buildContent: roads?.buildContent,
       dataRoad: roads?.dataRoad,
-      dashboardLiveAddress: roads?.dashboardLiveAddress,
+      recordLiveAddress: roads?.recordLiveAddress,
       // The decision is the card's, not this frame's: no display offers the live navigation.
       reading: "pending",
     }),

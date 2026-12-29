@@ -1,49 +1,50 @@
 import "server-only";
 
 import {
-  isDashboardArtifactType,
-  type DashboardArtifactPointer,
-} from "@/lib/dashboards/dashboard-artifact-surface";
-import { resolveDashboardArtifactPointer } from "@/lib/dashboards/dashboard-artifact-pointer-resolvers";
+  CORE_RECORD_KIND_ENTRIES,
+  type CoreRecordAccess,
+  type CoreRecordKindEntry,
+} from "@/lib/artifacts/core-record-kinds";
+import { coreRecordKindOfType } from "@/lib/artifacts/core-record-type";
+
+type CoreRecordPointer = Extract<CoreRecordAccess, { access: "ok" }>["pointer"];
 
 /**
  * What a type's own read gate answers, past the row's own read authorization.
- * `ok` carries the dashboard's pointer for a dashboard row (null for every other
- * type): the page draws it in place of the generic floor wherever the display
- * dispatch answers a floor for the dashboard. `ok` also carries the dashboard's
- * live address (cinatra#4311): the pointer's canonical path, the address of the
- * canonical /dashboards route that enforces this same gate chain. It is null for
- * every other type, and for a pointer whose path is not one root-relative path.
+ * `ok` carries the pointer of the core record the row stands for (null for a type
+ * that declares no record kind, cinatra#8061) and the record's live address
+ * (cinatra#4311): the pointer's canonical path, whose route enforces this same
+ * access check. The address is null for a type that declares no record kind, and
+ * for a pointer whose path is not one root-relative path.
  */
 export type ArtifactTypeReadGate =
   | {
       readonly access: "ok";
-      readonly dashboardPointer: DashboardArtifactPointer | null;
+      readonly recordPointer: CoreRecordPointer | null;
       readonly liveAddress: string | null;
     }
   | { readonly access: "not-found" }
   | { readonly access: "denied" };
 
-const OK_NO_POINTER: ArtifactTypeReadGate = { access: "ok", dashboardPointer: null, liveAddress: null };
+const OK_NO_POINTER: ArtifactTypeReadGate = { access: "ok", recordPointer: null, liveAddress: null };
 const NOT_FOUND: ArtifactTypeReadGate = { access: "not-found" };
 const DENIED: ArtifactTypeReadGate = { access: "denied" };
 
 /** The gate refuses an answer it does not know. Its message names no value. */
 export class ArtifactTypeReadGateError extends Error {
   constructor() {
-    super("the dashboard read gate answered no known access");
+    super("the record's read gate answered no known access");
     this.name = "ArtifactTypeReadGateError";
   }
 }
 
 /**
- * THE TYPE'S OWN READ GATE (cinatra#3092). A type whose row is a twin of a record
- * with its own authorization keeps that authorization on the artifact page too,
- * before the page reads the row's review or resolves its display. A dashboard
- * row passes the gate chain the canonical /dashboards/[id] route enforces
- * (`resolveDashboardArtifactPointer`): an absent row, a workspace dashboard, a
- * project template, an orphaned or archived extension dashboard is not found,
- * and a reader the dashboard's owner and project grant refuses is denied.
+ * THE TYPE'S OWN READ GATE (cinatra#3092). A type whose rows stand for a core
+ * record with its own authorization keeps that authorization on the artifact page
+ * too, before the page reads the row's review or resolves its display. The type
+ * declares the record kind, and that kind's entry in core's one list
+ * (`CORE_RECORD_KIND_ENTRIES`, cinatra#8061) brings the access check. A declared
+ * kind without an entry throws the gate's own error: the row stays closed.
  *
  * AN ALLOW-LIST, NEVER A PASS-THROUGH. Only the three known answers are read:
  * `ok` with a pointer object, `not-found` and `denied`. Any other answer (an
@@ -57,14 +58,17 @@ export async function readArtifactTypeGate(artifact: {
   artifactId: string;
   objectType: string | null;
 }): Promise<ArtifactTypeReadGate> {
-  if (!isDashboardArtifactType(artifact.objectType)) return OK_NO_POINTER;
-  const dashboard: unknown = await resolveDashboardArtifactPointer(artifact.artifactId);
-  if (typeof dashboard !== "object" || dashboard === null) throw new ArtifactTypeReadGateError();
+  const kind = coreRecordKindOfType(artifact.objectType);
+  if (kind === null) return OK_NO_POINTER;
+  const entry = (CORE_RECORD_KIND_ENTRIES as Readonly<Record<string, CoreRecordKindEntry | undefined>>)[kind];
+  if (entry === undefined) throw new ArtifactTypeReadGateError();
+  const record: unknown = await entry.readAccess(artifact.artifactId);
+  if (typeof record !== "object" || record === null) throw new ArtifactTypeReadGateError();
   let access: unknown;
   let pointer: unknown;
   let canonicalHref: unknown;
   try {
-    ({ access, pointer } = dashboard as { access?: unknown; pointer?: unknown });
+    ({ access, pointer } = record as { access?: unknown; pointer?: unknown });
     if (typeof pointer === "object" && pointer !== null) {
       canonicalHref = (pointer as { canonicalHref?: unknown }).canonicalHref;
     }
@@ -78,7 +82,7 @@ export async function readArtifactTypeGate(artifact: {
   if (access === "ok" && typeof pointer === "object" && pointer !== null) {
     return {
       access: "ok",
-      dashboardPointer: pointer as DashboardArtifactPointer,
+      recordPointer: pointer as CoreRecordPointer,
       liveAddress: rootRelativePathOrNull(canonicalHref),
     };
   }
@@ -99,34 +103,33 @@ function rootRelativePathOrNull(href: unknown): string | null {
 }
 
 /**
- * THE ADMITTED DASHBOARD'S LIVE ADDRESS ON THE ARTIFACT PAGE (cinatra#4311). The
- * gate admits a dashboard row with its pointer; this answers that row's live
- * address (the canonical path, or null where the gate rejected the path). Every
- * other answer, and an admitted row of another type, answers null: that row is
- * not an admitted dashboard, and its record's own address stands. The page reads
- * the decision here, before its display dispatch, so the page itself names the
- * pointer only where it draws it, after the dispatch answered a floor.
+ * THE ADMITTED RECORD'S LIVE ADDRESS ON THE ARTIFACT PAGE (cinatra#4311). The
+ * gate admits a row that stands for a core record with the record's pointer; this
+ * answers that row's live address (the canonical path, or null where the gate
+ * rejected the path). Every other answer, and an admitted row of a type that
+ * declares no record kind, answers null: that row's own address stands. The page
+ * reads the decision here, before its display dispatch.
  */
-export function admittedDashboardLiveAddress(
+export function admittedRecordLiveAddress(
   gate: ArtifactTypeReadGate,
 ): { readonly liveAddress: string | null } | null {
-  if (gate.access !== "ok" || gate.dashboardPointer === null) return null;
+  if (gate.access !== "ok" || gate.recordPointer === null) return null;
   return { liveAddress: gate.liveAddress };
 }
 
 /**
- * THE LIVE ADDRESS OF A DASHBOARD ROW ON A REVIEW SURFACE (cinatra#4311). The
- * review binder reads it for a dashboard target through this same gate, with the
- * reader's session. A row of another type answers null: its record's own address
- * stands. For a dashboard row, every answer that is not `ok` gives no address,
+ * THE RECORD'S LIVE ADDRESS ON A REVIEW SURFACE (cinatra#4311). The review binder
+ * reads it for a target whose type declares a record kind, through this same gate
+ * and with the reader's session. A row of any other type answers null: its own
+ * address stands. Every answer of the record that is not `ok` gives no address,
  * and so does a gate that cannot be read: a review card draws without the live
  * link rather than failing, and the gate's own error never reaches the card.
  */
-export async function readDashboardLiveAddress(artifact: {
+export async function readRecordLiveAddress(artifact: {
   artifactId: string;
   objectType: string | null;
 }): Promise<{ readonly liveAddress: string | null } | null> {
-  if (!isDashboardArtifactType(artifact.objectType)) return null;
+  if (coreRecordKindOfType(artifact.objectType) === null) return null;
   try {
     const gate = await readArtifactTypeGate(artifact);
     return { liveAddress: gate.access === "ok" ? gate.liveAddress : null };

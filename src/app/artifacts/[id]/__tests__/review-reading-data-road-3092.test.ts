@@ -90,7 +90,7 @@ import {
 
 import { bindArtifactReviewPorts } from "../review-target-prepare";
 import { loadReviewGateSurface } from "../review-gate-ports";
-import { readDashboardLiveAddress } from "../artifact-type-read-gate";
+import { readRecordLiveAddress } from "../artifact-type-read-gate";
 import {
   cookieIslandReviewSurfaceRoads,
   firstPartyReviewSurfaceRoads,
@@ -277,16 +277,16 @@ describe("(d) the roads", () => {
     expect(roads.dataRoad).toBeUndefined();
     // cinatra#4311: the island's reader holds no session cookie, so its roads
     // name no dashboard live address reader.
-    expect(roads.dashboardLiveAddress).toBeUndefined();
+    expect(roads.recordLiveAddress).toBeUndefined();
   });
 
   // cinatra#4311: the dashboard read gate is named by the cookie surfaces that
   // choose it, never loaded by the shared preparation path, which the locked
   // routes reach.
   it("a first-party surface and the island's cookie branch carry the dashboard gate's live address reader", () => {
-    expect(typeof readDashboardLiveAddress).toBe("function");
-    expect(firstPartyReviewSurfaceRoads().dashboardLiveAddress).toBe(readDashboardLiveAddress);
-    expect(cookieIslandReviewSurfaceRoads().dashboardLiveAddress).toBe(readDashboardLiveAddress);
+    expect(typeof readRecordLiveAddress).toBe("function");
+    expect(firstPartyReviewSurfaceRoads().recordLiveAddress).toBe(readRecordLiveAddress);
+    expect(cookieIslandReviewSurfaceRoads().recordLiveAddress).toBe(readRecordLiveAddress);
   });
 
   it("the shared preparation path loads no dashboard read gate of its own", () => {
@@ -383,7 +383,7 @@ describe("(e) the surface loader sets the reading from the gate", () => {
     const reader = vi.fn(async (artifact: { artifactId: string }) =>
       artifact.artifactId === "art_image" ? { liveAddress: "/teams/t-1/dashboards/d-1" } : null,
     );
-    const [text, image] = await load({ dashboardLiveAddress: reader });
+    const [text, image] = await load({ recordLiveAddress: reader });
     expect(reader).toHaveBeenCalledTimes(2);
     expect(text.review).toEqual({ reading: "continued", openLive: LIVE });
     expect(image.artifact.sourceUrl).toBe("/teams/t-1/dashboards/d-1");
@@ -443,7 +443,7 @@ describe("(f) the artifact page dispatches every admitted row and hands every di
     expect(CODE).not.toMatch(/DashboardPointerLoading|DashboardPointerError/);
     expect(CODE.indexOf("resolveArtifactDisplayMount(")).toBeGreaterThan(-1);
     // cinatra#4311 deleted the pointer: the page draws it on no road.
-    for (const pointer of ["DashboardPointerDetail", '"dashboard-pointer"', "typeGate.dashboardPointer"]) {
+    for (const pointer of ["DashboardPointerDetail", '"dashboard-pointer"', "typeGate.recordPointer"]) {
       expect(CODE, pointer).not.toContain(pointer);
     }
   });
@@ -508,7 +508,7 @@ describe("(h) a dashboard target's live address is its canonical path (cinatra#4
   it("the continued reading hands a dashboard the canonical path as its record address and its live navigation", async () => {
     admit();
     const [props] = await buildCensus(
-      { reading: "continued", dataRoad: SESSION_ROAD, dashboardLiveAddress: readDashboardLiveAddress } as Partial<BinderCtx>,
+      { reading: "continued", dataRoad: SESSION_ROAD, recordLiveAddress: readRecordLiveAddress } as Partial<BinderCtx>,
       ARTIFACT_RENDERER_PROPS_REVIEW_READING_VERSION,
       [DASHBOARD_TARGET],
     );
@@ -524,7 +524,7 @@ describe("(h) a dashboard target's live address is its canonical path (cinatra#4
       actor,
       buildContent: stubContent,
       reading: "pending",
-      dashboardLiveAddress: readDashboardLiveAddress,
+      recordLiveAddress: readRecordLiveAddress,
     } as BinderCtx);
     const decidedAt = "2026-10-01T12:00:00.000Z";
     const props = await buildProps({
@@ -542,7 +542,7 @@ describe("(h) a dashboard target's live address is its canonical path (cinatra#4
   it("the pending reading never asks the dashboard gate and carries no address", async () => {
     admit();
     const [props] = await buildCensus(
-      { reading: "pending", dataRoad: SESSION_ROAD, dashboardLiveAddress: readDashboardLiveAddress } as Partial<BinderCtx>,
+      { reading: "pending", dataRoad: SESSION_ROAD, recordLiveAddress: readRecordLiveAddress } as Partial<BinderCtx>,
       ARTIFACT_RENDERER_PROPS_REVIEW_READING_VERSION,
       [DASHBOARD_TARGET],
     );
@@ -558,7 +558,7 @@ describe("(h) a dashboard target's live address is its canonical path (cinatra#4
   ])("a dashboard whose gate %s gets no address, and its card is still built", async (_label, arrange) => {
     arrange();
     const [props] = await buildCensus(
-      { reading: "continued", dataRoad: SESSION_ROAD, dashboardLiveAddress: readDashboardLiveAddress } as Partial<BinderCtx>,
+      { reading: "continued", dataRoad: SESSION_ROAD, recordLiveAddress: readRecordLiveAddress } as Partial<BinderCtx>,
       ARTIFACT_RENDERER_PROPS_REVIEW_READING_VERSION,
       [DASHBOARD_TARGET],
     );
@@ -595,7 +595,7 @@ describe("(h) a dashboard target's live address is its canonical path (cinatra#4
   it("a connector row is unchanged and never asks the dashboard gate", async () => {
     admit();
     const [props] = await buildCensus(
-      { reading: "continued", dataRoad: SESSION_ROAD, dashboardLiveAddress: readDashboardLiveAddress } as Partial<BinderCtx>,
+      { reading: "continued", dataRoad: SESSION_ROAD, recordLiveAddress: readRecordLiveAddress } as Partial<BinderCtx>,
       ARTIFACT_RENDERER_PROPS_REVIEW_READING_VERSION,
       [CENSUS[0]],
     );

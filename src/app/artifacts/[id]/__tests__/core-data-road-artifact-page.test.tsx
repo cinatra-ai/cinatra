@@ -33,7 +33,6 @@ const mocks = vi.hoisted(() => ({
   hostArtifactContentBuilder: vi.fn(() => async () => ({ kind: "none" })),
   can: vi.fn(() => false),
   resolveArtifactDisplayMount: vi.fn(),
-  isDashboardArtifactType: vi.fn((_objectType: string | null | undefined): boolean => false),
   resolveDashboardArtifactPointer: vi.fn(async (_artifactId: string): Promise<{ access?: unknown; pointer?: unknown }> => ({
     access: "ok",
     pointer: { dashboardId: "d-1", name: "A dashboard" },
@@ -66,10 +65,10 @@ vi.mock("@/lib/authz/enforce", () => ({ can: mocks.can }));
 vi.mock("@cinatra-ai/agents/artifact-open-review-read", () => ({
   isArtifactUnderOpenReview: mocks.isArtifactUnderOpenReview,
 }));
-vi.mock("@/lib/dashboards/dashboard-artifact-surface", () => ({
-  isDashboardArtifactType: mocks.isDashboardArtifactType,
-  // Read by the pointer frame's meta line.
-  DASHBOARD_ARTIFACT_OBJECT_TYPE: "@example/status-board-artifact:dashboard",
+// The one type of this suite that declares a core record: the dashboard's.
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/generated/agent-bindings")>()),
+  GENERATED_CORE_RECORD_TYPES: { dashboard: "@example/status-board-artifact:dashboard" },
 }));
 vi.mock("@/lib/dashboards/dashboard-artifact-pointer-resolvers", () => ({
   resolveDashboardArtifactPointer: mocks.resolveDashboardArtifactPointer,
@@ -138,7 +137,6 @@ beforeEach(() => {
     organizationId: "org-1",
   });
   mocks.readArtifactForDetail.mockReturnValue({ kind: "ok", artifact: ARTIFACT });
-  mocks.isDashboardArtifactType.mockReturnValue(false);
   mocks.resolveEditorRevisionId.mockResolvedValue(null);
   mocks.can.mockReturnValue(false);
   mocks.resolveArtifactDisplayMount.mockResolvedValue({
@@ -350,7 +348,6 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
       kind: "ok",
       artifact: { ...ARTIFACT, objectType: DASHBOARD_TYPE, artifactType: DASHBOARD_TYPE },
     });
-    mocks.isDashboardArtifactType.mockImplementation((t) => t === DASHBOARD_TYPE);
   }
   beforeEach(() => {
     mocks.resolveDashboardArtifactPointer.mockReset();
@@ -387,7 +384,7 @@ describe("the dashboard's own read gate on the artifact page (cinatra#3092)", ()
   ])("a gate that answers %s throws: nothing is mounted and no review is read", async (_label, answer) => {
     dashboardRow();
     mocks.resolveDashboardArtifactPointer.mockResolvedValue(answer);
-    await expect(renderPage()).rejects.toThrow("the dashboard read gate answered no known access");
+    await expect(renderPage()).rejects.toThrow("the record's read gate answered no known access");
     expect(mocks.mounted).toHaveLength(0);
     expect(mocks.isArtifactUnderOpenReview).not.toHaveBeenCalled();
     expect(mocks.resolveArtifactDisplayMount).not.toHaveBeenCalled();
@@ -496,7 +493,6 @@ describe("the live address of a dashboard row (cinatra#4311)", () => {
       kind: "ok",
       artifact: { ...ARTIFACT, objectType: DASHBOARD_TYPE, artifactType: DASHBOARD_TYPE },
     });
-    mocks.isDashboardArtifactType.mockImplementation((t) => t === DASHBOARD_TYPE);
     mocks.resolveDashboardArtifactPointer.mockResolvedValue({ access: "ok", pointer: POINTER });
     const html = await renderPage();
     expect(mocks.mounted).toHaveLength(1);
@@ -511,7 +507,6 @@ describe("the live address of a dashboard row (cinatra#4311)", () => {
       kind: "ok",
       artifact: { ...ARTIFACT, objectType: DASHBOARD_TYPE, artifactType: DASHBOARD_TYPE, sourceUrl: EXTERNAL },
     });
-    mocks.isDashboardArtifactType.mockImplementation((t) => t === DASHBOARD_TYPE);
     mocks.resolveDashboardArtifactPointer.mockResolvedValue({
       access: "ok",
       pointer: { ...POINTER, canonicalHref: "//other.example/d" },
@@ -532,7 +527,6 @@ describe("the live address of a dashboard row (cinatra#4311)", () => {
       kind: "ok",
       artifact: { ...ARTIFACT, objectType: DASHBOARD_TYPE, artifactType: DASHBOARD_TYPE, sourceUrl: EXTERNAL },
     });
-    mocks.isDashboardArtifactType.mockImplementation((t) => t === DASHBOARD_TYPE);
     mocks.resolveDashboardArtifactPointer.mockResolvedValue({ access: "ok", pointer: POINTER });
     const html = await renderPage();
     expect(mocks.mounted).toHaveLength(1);
@@ -546,7 +540,6 @@ describe("the live address of a dashboard row (cinatra#4311)", () => {
       kind: "ok",
       artifact: { ...ARTIFACT, objectType: DASHBOARD_TYPE, artifactType: DASHBOARD_TYPE },
     });
-    mocks.isDashboardArtifactType.mockImplementation((t) => t === DASHBOARD_TYPE);
     mocks.resolveDashboardArtifactPointer.mockResolvedValue({ access: "ok", pointer: POINTER });
     mocks.isArtifactUnderOpenReview.mockResolvedValue(true);
     await renderPage();

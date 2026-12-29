@@ -41,9 +41,9 @@ import { readDashboardRowById } from "@cinatra-ai/dashboards/extension-dashboard
 import { DASHBOARD_ARTIFACT_OBJECT_TYPE } from "@/lib/dashboards/dashboard-artifact-surface";
 import { resolveDashboardArtifactPointer } from "@/lib/dashboards/dashboard-artifact-pointer-resolvers";
 import {
-  admittedDashboardLiveAddress,
+  admittedRecordLiveAddress,
   readArtifactTypeGate,
-  readDashboardLiveAddress,
+  readRecordLiveAddress,
 } from "../artifact-type-read-gate";
 
 const access = vi.mocked(requireDashboardAccess);
@@ -113,7 +113,7 @@ describe("readArtifactTypeGate", () => {
     access.mockResolvedValue(undefined as never);
     await expect(readArtifactTypeGate(DASHBOARD)).resolves.toEqual({
       access: "ok",
-      dashboardPointer: expect.objectContaining({ dashboardId: "dash-1", name: "Pipeline health" }),
+      recordPointer: expect.objectContaining({ dashboardId: "dash-1", name: "Pipeline health" }),
       liveAddress: "/teams/team-growth/dashboards/dash-1",
     });
   });
@@ -124,7 +124,7 @@ describe("readArtifactTypeGate", () => {
   });
 
   it("a row of another type is ok and never reads a dashboard", async () => {
-    const ok = { access: "ok", dashboardPointer: null, liveAddress: null };
+    const ok = { access: "ok", recordPointer: null, liveAddress: null };
     await expect(readArtifactTypeGate({ artifactId: "a-1", objectType: "acme.note" })).resolves.toEqual(ok);
     await expect(readArtifactTypeGate({ artifactId: "a-2", objectType: null })).resolves.toEqual(ok);
     expect(readRow).not.toHaveBeenCalled();
@@ -148,7 +148,7 @@ describe("readArtifactTypeGate refuses an answer it does not know (fails closed)
     resolver.mockResolvedValueOnce(answer as never);
     const result = readArtifactTypeGate(DASHBOARD);
     await expect(result).rejects.toMatchObject({ name: "ArtifactTypeReadGateError" });
-    await expect(result).rejects.toThrow("the dashboard read gate answered no known access");
+    await expect(result).rejects.toThrow("the record's read gate answered no known access");
   });
 
   // An answer whose own property read throws is no known answer either: the
@@ -184,7 +184,7 @@ describe("readArtifactTypeGate refuses an answer it does not know (fails closed)
     resolver.mockResolvedValueOnce(answer as never);
     const result = readArtifactTypeGate(DASHBOARD);
     await expect(result).rejects.toMatchObject({ name: "ArtifactTypeReadGateError" });
-    await expect(result).rejects.toThrow("the dashboard read gate answered no known access");
+    await expect(result).rejects.toThrow("the record's read gate answered no known access");
     await expect(result).rejects.not.toThrow("private value");
   });
 });
@@ -211,7 +211,7 @@ describe("the dashboard's live address (cinatra#4311)", () => {
     resolver.mockResolvedValueOnce({ access: "ok", pointer } as never);
     await expect(readArtifactTypeGate(DASHBOARD)).resolves.toEqual({
       access: "ok",
-      dashboardPointer: pointer,
+      recordPointer: pointer,
       liveAddress: null,
     });
   });
@@ -232,7 +232,7 @@ describe("the dashboard's live address (cinatra#4311)", () => {
   it("the review road reads the canonical path of a dashboard the grant admits", async () => {
     readRow.mockResolvedValue(dashboardRow() as never);
     access.mockResolvedValue(undefined as never);
-    await expect(readDashboardLiveAddress(DASHBOARD)).resolves.toEqual({
+    await expect(readRecordLiveAddress(DASHBOARD)).resolves.toEqual({
       liveAddress: "/teams/team-growth/dashboards/dash-1",
     });
   });
@@ -246,7 +246,7 @@ describe("the dashboard's live address (cinatra#4311)", () => {
     readRow.mockResolvedValue(dashboardRow() as never);
     access.mockResolvedValue(undefined as never);
     arrange();
-    await expect(readDashboardLiveAddress(DASHBOARD)).resolves.toEqual({ liveAddress: null });
+    await expect(readRecordLiveAddress(DASHBOARD)).resolves.toEqual({ liveAddress: null });
   });
 
   // The artifact page reads the admitted-dashboard decision through this helper,
@@ -254,23 +254,23 @@ describe("the dashboard's live address (cinatra#4311)", () => {
   it("the page's admitted dashboard hands its live address, a rejected path included", () => {
     const pointer = { dashboardId: "dash-1", name: "Pipeline health", canonicalHref: "/dashboards/d" } as never;
     expect(
-      admittedDashboardLiveAddress({ access: "ok", dashboardPointer: pointer, liveAddress: "/dashboards/d" }),
+      admittedRecordLiveAddress({ access: "ok", recordPointer: pointer, liveAddress: "/dashboards/d" }),
     ).toEqual({ liveAddress: "/dashboards/d" });
-    expect(admittedDashboardLiveAddress({ access: "ok", dashboardPointer: pointer, liveAddress: null })).toEqual({
+    expect(admittedRecordLiveAddress({ access: "ok", recordPointer: pointer, liveAddress: null })).toEqual({
       liveAddress: null,
     });
   });
 
   it.each([
-    ["an admitted row of another type", { access: "ok", dashboardPointer: null, liveAddress: null }],
+    ["an admitted row of another type", { access: "ok", recordPointer: null, liveAddress: null }],
     ["not found", { access: "not-found" }],
     ["denied", { access: "denied" }],
   ] as const)("the page reads no admitted dashboard where the gate answers %s", (_label, gate) => {
-    expect(admittedDashboardLiveAddress(gate)).toBeNull();
+    expect(admittedRecordLiveAddress(gate)).toBeNull();
   });
 
   it("the review road answers null for a row of another type and never asks the dashboard gate", async () => {
-    await expect(readDashboardLiveAddress({ artifactId: "a-1", objectType: "acme.note" })).resolves.toBeNull();
+    await expect(readRecordLiveAddress({ artifactId: "a-1", objectType: "acme.note" })).resolves.toBeNull();
     expect(readRow).not.toHaveBeenCalled();
     expect(access).not.toHaveBeenCalled();
   });

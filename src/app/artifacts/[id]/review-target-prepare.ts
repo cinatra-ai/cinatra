@@ -75,7 +75,7 @@ import { reviewTargetVersionPath } from "@cinatra-ai/agent-ui-protocol/renderabl
 import type {
   ArtifactContentBuilder,
   ArtifactByteUrlMinter,
-  DashboardLiveAddressReader,
+  RecordLiveAddressReader,
 } from "./review-surface-roads";
 import {
   beginReviewTargetsCore,
@@ -147,16 +147,16 @@ export function bindArtifactReviewPorts(ctx: {
    */
   reading?: ArtifactRendererReviewReading["reading"];
   /**
-   * HOW THIS SURFACE READS A DASHBOARD TARGET'S LIVE ADDRESS (cinatra#4311).
+   * HOW THIS SURFACE READS THE LIVE ADDRESS OF A TARGET'S CORE RECORD (cinatra#4311).
    *
-   * Present (a cookie surface) and, in the continued reading only, a dashboard
-   * target's live address is its canonical path, read through the dashboard's
+   * Present (a cookie surface) and, in the continued reading only, a record-backed
+   * target's live address is its canonical path, read through the record's
    * own read gate with the reader's session. Absent (the island's credential
    * branch, whose reader holds no cookie, and every caller outside a surface)
-   * and no target reads a dashboard gate. The SURFACE's, like the roads above: this binder never
+   * and no target reads a record gate. The SURFACE's, like the roads above: this binder never
    * loads the gate itself, because the locked routes reach this module.
    */
-  dashboardLiveAddress?: DashboardLiveAddressReader;
+  recordLiveAddress?: RecordLiveAddressReader;
 }): Pick<
   PrepareReviewPorts,
   | "readArtifact"
@@ -170,7 +170,7 @@ export function bindArtifactReviewPorts(ctx: {
   const byteMinter = ctx.byteMinter ?? null;
   const buildContent = ctx.buildContent ?? null;
   const reading = ctx.reading;
-  const readLiveAddress = ctx.dashboardLiveAddress ?? null;
+  const readLiveAddress = ctx.recordLiveAddress ?? null;
 
   const toOutcome = (access: ReturnType<typeof readArtifactForDetail>): ArtifactReadOutcome => {
     if (access.kind === "not-found") return { kind: "not-found" };
@@ -396,23 +396,23 @@ export function bindArtifactReviewPorts(ctx: {
     // href pointing at the byte routes would be a link that 404s from the moment
     // it is drawn — a dead end of exactly the kind this wave exists to remove.
     const { artifact, representationRevisionId, mime } = input;
-    // THE LIVE ADDRESS OF A DASHBOARD TARGET (cinatra#4311). The record carries
-    // a live address from a connector reference only, so a dashboard reads none,
-    // and its display draws "Open live dashboard" from `artifact.sourceUrl`. In
-    // the continued reading, and only there, the address is the dashboard's
-    // canonical path, read through the dashboard's own read gate with the
-    // reader's session: a reader the dashboard refuses, or a gate that cannot be
+    // THE LIVE ADDRESS OF A TARGET'S CORE RECORD (cinatra#4311). The record carries
+    // a live address from a connector reference only, so a row that stands for one reads none,
+    // and its display draws its live link from `artifact.sourceUrl`. In
+    // the continued reading, and only there, the address is the record's
+    // canonical path, read through the record's own read gate with the
+    // reader's session: a reader the record refuses, or a gate that cannot be
     // read, gets no address. A pending reading carries no live link, so it reads
     // nothing. A surface that named no reader (the island, which holds no
     // session cookie) reads nothing either.
     const ownReview = input.propsApiVersion >= 5 && input.review ? input.review : null;
     const continued = (ownReview ? ownReview.reading : reading) === "continued";
-    const dashboardLive = continued && readLiveAddress ? await readLiveAddress(artifact) : null;
-    const shownArtifact: ArtifactSummary = dashboardLive
-      ? { ...artifact, sourceUrl: dashboardLive.liveAddress }
+    const recordLive = continued && readLiveAddress ? await readLiveAddress(artifact) : null;
+    const shownArtifact: ArtifactSummary = recordLive
+      ? { ...artifact, sourceUrl: recordLive.liveAddress }
       : artifact;
     const shownReview =
-      ownReview && dashboardLive ? { ...ownReview, openLive: dashboardLive.liveAddress } : input.review;
+      ownReview && recordLive ? { ...ownReview, openLive: recordLive.liveAddress } : input.review;
     const fileBacked = isFileFormMember(input.member);
     const previewHref = fileBacked
       ? versionPinnedHref(artifact.artifactId, representationRevisionId, "preview")
@@ -577,9 +577,9 @@ export async function prepareArtifactReviewTargets(args: {
   /** The reading of the review this surface draws (props v3). Absent outside
    *  the surface loader. */
   reading?: ArtifactRendererReviewReading["reading"];
-  /** How this surface reads a dashboard target's live address (cinatra#4311).
+  /** How this surface reads the live address of a target's core record (cinatra#4311).
    *  Absent on the island and on a surface that has not named one. */
-  dashboardLiveAddress?: DashboardLiveAddressReader;
+  recordLiveAddress?: RecordLiveAddressReader;
 }): Promise<PrepareReviewResult> {
   const artifactPorts = bindArtifactReviewPorts({
     orgId: args.orgId,
@@ -588,7 +588,7 @@ export async function prepareArtifactReviewTargets(args: {
     buildContent: args.buildContent,
     dataRoad: args.dataRoad,
     reading: args.reading,
-    dashboardLiveAddress: args.dashboardLiveAddress,
+    recordLiveAddress: args.recordLiveAddress,
   });
   return prepareReviewTargetsCore(args.input, { ...artifactPorts, ...args.runGatePorts });
 }
@@ -616,9 +616,9 @@ export async function beginArtifactReviewTargets(args: {
   /** The reading of the review this surface draws (props v3). Absent outside
    *  the surface loader. */
   reading?: ArtifactRendererReviewReading["reading"];
-  /** How this surface reads a dashboard target's live address (cinatra#4311).
+  /** How this surface reads the live address of a target's core record (cinatra#4311).
    *  Absent on the island and on a surface that has not named one. */
-  dashboardLiveAddress?: DashboardLiveAddressReader;
+  recordLiveAddress?: RecordLiveAddressReader;
 }): Promise<BeginReviewResult> {
   // THE ROADS TRAVEL THE STREAMING ARM TOO. The island is the one surface that
   // names a road and, since cinatra#3334, the one surface that enters through
@@ -631,7 +631,7 @@ export async function beginArtifactReviewTargets(args: {
     buildContent: args.buildContent,
     dataRoad: args.dataRoad,
     reading: args.reading,
-    dashboardLiveAddress: args.dashboardLiveAddress,
+    recordLiveAddress: args.recordLiveAddress,
   });
   return beginReviewTargetsCore(args.input, { ...artifactPorts, ...args.runGatePorts });
 }

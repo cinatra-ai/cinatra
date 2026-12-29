@@ -102,7 +102,7 @@ describe("§VIII routing — library rows render as dashboard pointers, dual-aut
     expect(code.indexOf("resolveArtifactDisplayMount(")).toBeGreaterThan(-1);
     expect(code).not.toMatch(/dashboard-pointer-detail/);
     expect(code).not.toMatch(/DashboardPointerDetail/);
-    expect(code).not.toMatch(/typeGate\.dashboardPointer/);
+    expect(code).not.toMatch(/typeGate\.recordPointer/);
     expect(code).not.toContain('"dashboard-pointer"');
   });
 
