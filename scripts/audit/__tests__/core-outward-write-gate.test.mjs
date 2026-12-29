@@ -481,3 +481,33 @@ it("14 against the base branch a table record passes only for a declaration the 
     expect(text(added)).toContain("GREW");
   }
 }, 120_000);
+
+const twice = `${table("project_leases")}export const u = s.table("project_leases", {});\n`;
+const BOTH = { ...TABLE, imports: ["table project_leases", "table project_leases #2"] };
+
+it("15 each declaration of a table in a file is counted, and the count only shrinks", () => {
+  const second = check({ [FILE]: twice }, { recorded: [TABLE] });
+  expect(second.ok, text(second)).toBe(false);
+  expect(text(second)).toContain(`+ ${FILE} table project_leases #2`);
+  const one = check({ [FILE]: table("project_leases") }, { recorded: [BOTH] });
+  expect(one.ok, text(one)).toBe(false);
+  expect(text(one)).toContain(`- ${FILE} table project_leases #2`);
+  const run = (before) => {
+    const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: before }, { recorded: [TABLE] }), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: twice }, { recorded: [BOTH] }) });
+    roots.push(f.root);
+    return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  };
+  const held = run(twice);
+  expect(held.ok, text(held)).toBe(true);
+  const added = run(table("project_leases"));
+  expect(added.ok, text(added)).toBe(false);
+  expect(text(added)).toContain("GREW");
+}, 120_000);
+
+it("16 a record on the base whose declaration the base no longer has does not count", () => {
+  const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: table("project_settings") }, { recorded: [TABLE] }), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: table("project_leases") }, { recorded: [TABLE] }) });
+  roots.push(f.root);
+  const back = gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  expect(back.ok, text(back)).toBe(false);
+  expect(text(back)).toContain("GREW");
+}, 120_000);

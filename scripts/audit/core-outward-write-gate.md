@@ -37,7 +37,8 @@ workspace packages.
 - **Tables of a project tool** (`PROJECT_TABLES`): a table declared through drizzle under `src/` or
   `packages/<name>/src` with the database name `agent_run_pm_links`, `project_instances`,
   `project_leases` or `project_dispatch_attempts`, read with the border check's reader
-  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`.
+  (`coreDeclaredTables`). The list holds it as `table <name>`, only under `recorded`. Each
+  declaration counts: a further one of the same name in a file is `table <name> #2`.
 
 A file must be on the list when it takes one of them in one of these ways:
 
@@ -62,8 +63,8 @@ does a source file that git tracks and the working tree does not hold: the failu
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
 - `recorded`: core writes itself there today. Each entry names the issue that removes it. This part
-  may only shrink: against the base branch a new import fails. A table's record is no growth when
-  the base file declares that table already.
+  may only shrink: against the base branch a new import fails. A table's record is no growth only
+  when the base file declares it that often; the base's list alone does not count for a table.
 
 An import that is not listed fails. A listed import that is gone fails until its entry is corrected.
 
@@ -87,6 +88,8 @@ Each row is one test with the same number.
 | 12 | the id of a project tool's capability written out in core; other ids and a comment / under `recorded`, under `allowed` | fails, passes / passes, fails |
 | 13 | a declaration of one of the four tables / under `recorded` / under `allowed`, another table name, a record whose declaration is gone | fails / passes / fails, passes, fails |
 | 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
+| 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
+| 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
 
 ## Next stage
 
