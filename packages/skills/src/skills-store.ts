@@ -1105,7 +1105,7 @@ export async function upsertSkill(input: {
   /** Required when type === "personal". */
   ownerUserId?: string;
   /** Required when type === "personal". */
-  agentId?: string;
+  agentId?: string; authorUserId?: string | null; // authorUserId: who edits a personal skill, recorded on its revision; the owner when left out, nobody when null
   /**
    * Pre-set the prefillText for this skill. Pass a non-empty string (e.g. "-")
    * to mark the skill as not needing badge generation — useful for agent
@@ -1358,7 +1358,7 @@ export async function upsertSkill(input: {
   // Atomic revision (cinatra#1361; source threaded per cinatra#1367; real disk
   // bundle threaded per cinatra#2274). Dropped ONLY when a disk-derived
   // re-registration would re-record byte-identical authority (see the helper).
-  const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.ownerUserId, input.revisionSource, input.bundleFiles);
+  const revision = buildUpsertRevisionWrite(skillRecord, isPersonal, input.authorUserId === undefined ? input.ownerUserId : input.authorUserId, input.revisionSource, input.bundleFiles);
   const redundant = isRedundantSkillBundleWrite(skillId, revision.bundleFiles, input.bundleFiles != null);
   replaceSkillCatalogInDatabase({ rowGuard: input.guardWrite && [...unmoved, ...(await input.guardWrite())],
     skillPackages: nextCatalog.skillPackages,
@@ -1391,7 +1391,7 @@ export async function createSkillFromTemplate(input: {
   return upsertSkill({ type: "team", ...input });
 }
 
-const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
+export const DEFAULT_CUSTOM_SKILL_PACKAGE_ID = "custom:personal-skills";
 const DEFAULT_CUSTOM_SKILL_PACKAGE_NAME = "Custom Skills";
 
 export async function upsertCustomSkill(input: {

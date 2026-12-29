@@ -235,8 +235,8 @@ async function guardPrivateSkillWrite(
 }
 
 /** Reads the access policy (its own or its package's), the access labels and the co-owners. */
-async function isReadByItsOwnerOnly(
-  skill: NonNullable<Awaited<ReturnType<typeof getCustomSkillForAgent>>>,
+export async function isReadByItsOwnerOnly(
+  skill: Pick<import("./skills-store").PersistedSkill, "id" | "level" | "scope" | "accessPolicy" | "packageId">,
   ownerUserId: string,
   packages?: import("./skill-packages").SkillsCatalogSnapshot["skillPackages"],
 ) {
