@@ -110,8 +110,8 @@ describe("enabler 0.10 — a non-file revision is a MEMBER, not a floor", () => 
       revisionMember: () => ({ mime: "text/markdown", form: "file" }),
       resolveMount: () => ({
         kind: "build-map",
-        packageName: "@cinatra-ai/markdown-artifact",
-        generatedKey: "@cinatra-ai/markdown-artifact::detail",
+        packageName: "@example/plain-note-artifact",
+        generatedKey: "@example/plain-note-artifact::detail",
       }),
       buildProps: (input) =>
         buildArtifactRendererProps({

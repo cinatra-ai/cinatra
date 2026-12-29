@@ -54,11 +54,11 @@ vi.mock("@cinatra-ai/chat/chat-page", () => ({ ChatPage: () => null }));
 import ChatPageMount from "../chat/[[...slug]]/page";
 
 const THREAD_ID = "0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20";
-const ASSISTANT = { packageName: "@cinatra-ai/cinatra-assistant", remoteCapable: false };
+const ASSISTANT = { packageName: "@example/helper-assistant", remoteCapable: false };
 
 async function mountProps() {
   const element = await ChatPageMount({
-    params: Promise.resolve({ slug: ["cinatra-ai", "cinatra-assistant", "a-thread"] }),
+    params: Promise.resolve({ slug: ["example", "helper-assistant", "a-thread"] }),
   });
   return (element as unknown as { props: Record<string, unknown> }).props;
 }
