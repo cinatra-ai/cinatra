@@ -63,6 +63,8 @@ export default defineConfig({
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
       // cinatra#7447: the organizations data of dashboards follows the current memberships.
       "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",
+      // cinatra#8305 — the skills shared with the organization of a limited run.
+      "src/lib/__tests__/organization-skills-of-a-limited-run-8305.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
     ],

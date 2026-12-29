@@ -238,19 +238,12 @@
   --text-badge-xs: var(--badge-text-xs);
   --text-badge-2xs: var(--badge-text-2xs);
   --text-badge-2xs--letter-spacing: var(--badge-tracking);
-  /* The entity page's Dashboards-tab caption — the ratified drawing draws that
-     lede at 13px muted, one step under the 14px body baseline and one over the
-     12px helper. Named here (cinatra#2807) so the site carries a token, never a
-     bracket literal. */
-  --text-scope-caption: 13px;
+  /* Scope dashboards use body text for the caption and empty title. */
+  --text-scope-caption: 14px;
   --text-scope-caption--line-height: 1.5;
-  /* The Dashboards tab's own empty reading — the load-states drawing sets its
-     headline at 12.5px/600 over its helper at 11px/1.5, a real step between the
-     two lines. Named here (cinatra#2807 fix leg 5) for the same reason the
-     caption above is: the site carries a token, never a bracket literal. */
-  --text-scope-empty-title: 12.5px;
+  --text-scope-empty-title: 14px;
   --text-scope-empty-title--line-height: 1.4;
-  --text-scope-empty-help: 11px;
+  --text-scope-empty-help: 12px;
   --text-scope-empty-help--line-height: 1.5;
   /* Three ROLES the scale had no name for, named at the ratified drawing's own
      sizes (cinatra#3029). Named by the ROLE, never by the surface that first
@@ -263,7 +256,7 @@
                          row's own rhythm decides.
        --text-reading    a sentence a surface reports back with (role=status)
                          and the readable control text beside it -- the step
-                         between the 12px helper and the 13px caption.
+                         between the 12px helper and the 13px row title.
        --text-fact-line  the mono line of facts under a title: an identifier, a
                          revision, a media type. Its tracking rides on its own
                          size token the way the badge tracking rides on
