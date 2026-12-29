@@ -266,6 +266,20 @@ describe("settings paths", () => {
     expect(db.rawRow("palette")).toMatchObject({ colors: [{ id: "a" }, { id: "b", tint: { __enc: 1 } }] });
   });
 
+  it("keeps nothing for an id that two stored entries share", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }, { id: "a", tint: "red" }] });
+    db.write("palette", { colors: [{ id: "a", tint: "" }] });
+    expect(db.read("palette", {})).toEqual({ colors: [{ id: "a", tint: "" }] });
+  });
+
+  it("removes the values of a list that is left out", () => {
+    const db = makeFakeDb();
+    db.write("palette", { colors: [{ id: "a", tint: "blue" }] });
+    db.write("palette", { label: "kept" });
+    expect(db.rawRow("palette")).toEqual({ label: "kept" });
+  });
+
   it("refuses a blank list entry that is not an object", () => {
     const db = makeFakeDb();
     db.write("palette", { colors: [{ id: "a", tint: "blue" }] });

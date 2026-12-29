@@ -27,7 +27,9 @@ vi.mock("@/lib/skill-bundle-store", () => ({}));
 vi.mock("@/lib/database-metadata", () => ({
   compareAndSwapMetadataValueInternal: compareAndSwap,
   readRawMetadataStringInternal: (key: string) => readRow(key),
-  writeMetadataValueIfAbsentInternal: vi.fn(),
+  writeMetadataValueIfAbsentInternal: (key: string, value: unknown) => {
+    if (!rows.has(key)) rows.set(key, JSON.stringify(value));
+  },
   writeMetadataValueIfGuardTokenHeldInternal: vi.fn(),
   safeParseJson: JSON.parse,
   readMetadataValueInternal: (key: string, fallback: unknown) => {
@@ -116,6 +118,25 @@ it("does not bring back a value removed while a blank field was being saved", ()
   afterRead.run = () => rows.set(key, "{}");
   write("google_oauth", { clientId: "next-id", clientSecret: "" }, { secretFields: ["clientSecret"] });
   expect(JSON.parse(rows.get(key)!)).toEqual({ clientId: "next-id", clientSecret: "" });
+});
+
+it("keeps the secret of a row that another writer created during a blank save", () => {
+  const key = "connector_config:google_oauth";
+  write("google_oauth", { clientSecret: "dummy" }, { secretFields: ["clientSecret"] });
+  const created = rows.get(key)!;
+  rows.clear();
+  afterRead.run = () => rows.set(key, created);
+  write("google_oauth", { clientSecret: "" }, { secretFields: ["clientSecret"] });
+  expect(JSON.parse(rows.get(key)!).clientSecret.__enc).toBe(1);
+});
+
+it("refuses the save and leaves the row when it changes at every try", () => {
+  const key = "connector_config:google_oauth";
+  write("google_oauth", { clientId: "dummy-id" });
+  const before = rows.get(key);
+  compareAndSwap.mockReturnValue(false);
+  expect(() => write("google_oauth", { clientId: "next-id" })).toThrow("changed while it was being saved");
+  expect(rows.get(key)).toBe(before);
 });
 
 // red-first-expect: OAuth writer names clientSecret

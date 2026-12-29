@@ -247,10 +247,12 @@ export function prepareSealedWrite(
   for (const [head, list] of Object.entries(current)) {
     const next = merged[head];
     if (!Array.isArray(list) || !Array.isArray(next)) continue;
-    const stored = new Map(list.flatMap(entry => {
+    const stored = new Map<string, Row | null>();
+    for (const entry of list) {
       const key = entryId(entry);
-      return key ? [[key, entry as Row] as const] : [];
-    }));
+      // Two stored entries with one id: neither can be told apart, so neither is kept.
+      if (key) stored.set(key, stored.has(key) ? null : (entry as Row));
+    }
     merged[head] = next.map(entry => {
       const key = entryId(entry);
       const prior = key ? stored.get(key) : undefined;

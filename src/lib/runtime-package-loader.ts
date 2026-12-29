@@ -85,6 +85,8 @@ const denyAllResolver: InstallAnchorResolver = async () => null;
 export type RuntimeLoaderHostDeps = {
   /** the installer flow injects the DB-backed resolver; default denies all (fail closed). */
   resolveInstallAnchor?: InstallAnchorResolver;
+  /** Hands the caller what takes back each secret declaration of this pass. */
+  onSecretDeclaration?: (withdraw: () => void) => void;
   /**
    * MULTI-VERSION resolver (cinatra#1040 S4): returns EVERY live version anchor
    * for a package (the default + non-default siblings). When present it takes
@@ -393,7 +395,9 @@ export async function loadRuntimePackageExtensions(
         // Check before migrations, module evaluation and both versions' register calls.
         if (rec.secretSettingsFields !== undefined) {
           try {
-            declarations.push({ packageName: rec.packageName, withdraw: await registerSecretSettings(rec) });
+            const withdraw = await registerSecretSettings(rec);
+            declarations.push({ packageName: rec.packageName, withdraw });
+            hostDeps.onSecretDeclaration?.(withdraw);
           } catch (error) {
             refused.push(`${label}: ${String(error)}`);
             declarationFailures.push({ packageName, status: "failed", error });

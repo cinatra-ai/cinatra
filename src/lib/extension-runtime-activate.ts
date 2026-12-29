@@ -507,8 +507,11 @@ export async function hotUpdateWithDurableRollback(
 
   // (b) ACTIVATE the NEW digest in-process through the shared loader.
   let results: ActivationResult[];
+  const declarations: (() => void)[] = [];
   try {
-    results = await loadOnlyPackage(storeRoot, packageName, newResolver);
+    results = await loadOnlyPackage(storeRoot, packageName, newResolver, {
+      onSecretDeclaration: (withdraw) => declarations.push(withdraw),
+    });
   } catch (err) {
     results = [{ packageName, status: "failed", reason: "register-threw", error: err }];
   }
@@ -541,6 +544,9 @@ export async function hotUpdateWithDurableRollback(
     await retireQuarantinedToStore(quarantined);
     return { activated: true };
   }
+
+  // The previous version comes back: the declarations of the new one go first.
+  for (const withdraw of declarations) withdraw();
 
   // (d) FAILURE — DURABLE ROLLBACK to OLD. Prefer the `failed` result for the
   // reason (a register-then-bootstrap-throw produces both a `registered` and a
@@ -638,7 +644,7 @@ async function loadOnlyPackage(
   storeRoot: string,
   packageName: string,
   resolveInstallAnchor: (pkg: string) => Promise<import("@/lib/extension-package-store").InstallTrustAnchor | null>,
-  opts: { teardownFirst?: boolean } = {},
+  opts: { teardownFirst?: boolean; onSecretDeclaration?: (withdraw: () => void) => void } = {},
 ): Promise<ActivationResult[]> {
   if (opts.teardownFirst) {
     try {
@@ -649,7 +655,9 @@ async function loadOnlyPackage(
     }
   }
   const { loadRuntimePackageExtensions } = await import("@/lib/runtime-package-loader");
-  return loadRuntimePackageExtensions(storeRoot, { onlyPackage: packageName, resolveInstallAnchor });
+  return loadRuntimePackageExtensions(storeRoot, {
+    onlyPackage: packageName, resolveInstallAnchor, onSecretDeclaration: opts.onSecretDeclaration,
+  });
 }
 
 // Canonical activation-result → {activated, reason} verdict, shared by the
@@ -1832,7 +1840,10 @@ export async function reelectDefaultVersion(
     /** Remove every global registry for the package (default: the teardown chokepoint). */
     teardown?: (packageName: string) => void | Promise<void>;
     /** Re-activate the package multi-version (default: plural boot activation, onlyPackage). */
-    activate?: (packageName: string) => Promise<ActivationResult[]>;
+    activate?: (
+      packageName: string,
+      onSecretDeclaration: (withdraw: () => void) => void,
+    ) => Promise<ActivationResult[]>;
     /** Rollback hook if the post-teardown activation fails (default: no-op; the saga is the backstop). */
     reactivatePriorDefault?: () => void | Promise<void>;
   } = {},
@@ -1900,15 +1911,23 @@ export async function reelectDefaultVersion(
   // non-default siblings activate against the side-effect-free context.
   const activate =
     opts.activate ??
-    (async (pkg: string) => {
+    (async (pkg: string, onSecretDeclaration: (withdraw: () => void) => void) => {
       const storeRoot =
         opts.storeRoot ?? (await import("@/lib/extension-data-root")).resolveExtensionDataRoot();
       const { makeDefaultInstallAnchorsResolver } = await import("@/lib/extension-install-anchor");
       const resolveInstallAnchors = await makeDefaultInstallAnchorsResolver(orgId);
       const { loadRuntimePackageExtensions } = await import("@/lib/runtime-package-loader");
-      return loadRuntimePackageExtensions(storeRoot, { onlyPackage: pkg, resolveInstallAnchors });
+      return loadRuntimePackageExtensions(storeRoot, { onlyPackage: pkg, resolveInstallAnchors, onSecretDeclaration });
     });
-  const results = await activate(packageName);
+  const declarations: (() => void)[] = [];
+  const withdrawDeclarations = () => declarations.forEach((withdraw) => withdraw());
+  let results: ActivationResult[];
+  try {
+    results = await activate(packageName, (withdraw) => declarations.push(withdraw));
+  } catch (err) {
+    withdrawDeclarations();
+    throw err;
+  }
 
   // (4) A post-teardown activation failure of the DEFAULT would leave the package
   // globally unregistered — roll back to the prior default (best-effort; the saga
@@ -1919,6 +1938,7 @@ export async function reelectDefaultVersion(
       (r) => r.packageName === packageName && (r.status === "registered" || r.status === "bootstrapped"),
     );
   if (defaultFailed) {
+    withdrawDeclarations();
     console.warn(
       `[extension-runtime-activate] default re-election for "${packageName}" FAILED after teardown — ` +
         `rolling back to the prior default (durable saga restore is the backstop).`,

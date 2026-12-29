@@ -779,8 +779,10 @@ function writeSealedRow(cacheKey: string, connectorId: string, value: unknown, n
     const next = prepareSealedWrite(
       connectorId, value, raw === null ? null : safeParseJson<unknown>(raw, null), named,
     );
-    if (raw === null) writeMetadataValueInternal(cacheKey, next);
-    else if (!compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(next), raw)) continue;
+    if (raw === null) {
+      writeMetadataValueIfAbsentInternal(cacheKey, next);
+      if (readRawMetadataStringInternal(cacheKey) !== JSON.stringify(next)) continue;
+    } else if (!compareAndSwapMetadataValueInternal(cacheKey, JSON.stringify(next), raw)) continue;
     return next;
   }
   throw new Error(`[connector-config-secret] not saved: ${cacheKey} changed while it was being saved`);

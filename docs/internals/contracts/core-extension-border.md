@@ -30,8 +30,11 @@ declared path reads as absent, like an empty field, and the warning names the
 field only. A save with a value of the wrong form at a declared path is refused
 and names the path; such a stored value reads as absent. A save keeps a stored
 value when its field is blank or missing, and removes it when the field is null.
-An entry of a list is the same entry across saves when it carries the same `id`;
-an entry without one has to bring its values again. A blank field never brings
+An entry of a list is the same entry across saves when it carries the same text
+`id`; an entry without one, or with an `id` that two stored entries share, has to
+bring its values again. An entry or a list that is left out is removed with its
+values. A package changes a path from field to list, or back, only across a
+restart. A blank field never brings
 back a value that was removed while the save ran.
 
 ## Family contracts stay in the SDK and are neutral

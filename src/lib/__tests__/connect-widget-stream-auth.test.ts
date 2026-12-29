@@ -41,6 +41,13 @@ import {
   resolveWidgetStreamOrigin,
   originMatchesSiteUrl,
 } from "@/lib/widget-stream-auth";
+import { sealSecretFields } from "@/lib/connector-config-secret-fields";
+
+// A stored row holds its declared key sealed.
+function sealedKey(apiKey: string) {
+  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+  return sealSecretFields("wordpress_widget_auth", { apiKey });
+}
 
 const AUTH = {
   tokenConfigKey: "wordpress_widget_auth",
@@ -267,12 +274,12 @@ describe("validateWidgetStreamToken caller-context gating", () => {
   });
 
   it("legacy shared apiKey accepted on browser path when kill switch ON (default)", () => {
-    dbConfig["wordpress_widget_auth"] = { apiKey: "legacy-key" };
+    dbConfig["wordpress_widget_auth"] = sealedKey("legacy-key");
     expect(validateWidgetStreamToken("legacy-key", AUTH)).toBe(true);
   });
 
   it("legacy shared apiKey rejected when kill switch is OFF", () => {
-    dbConfig["wordpress_widget_auth"] = { apiKey: "legacy-key" };
+    dbConfig["wordpress_widget_auth"] = sealedKey("legacy-key");
     dbConfig["connect_legacy_shared_key_enabled"] = false;
     expect(validateWidgetStreamToken("legacy-key", AUTH)).toBe(false);
   });
