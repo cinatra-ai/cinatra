@@ -364,3 +364,58 @@ describe("the skill read tools do not depend on the row order of the tables", ()
     ]);
   });
 });
+
+describe("installed skill edits", () => {
+  it.each([
+    ["personal", true],
+    ["team", true],
+    ["personal", false],
+  ] as const)("keeps the package, policy and file at %s level (marked %s)", async (level, marked) => {
+    const row = h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)!;
+    const pkg = h.catalog.skillPackages.find((entry) => entry.id === row.packageId)!;
+    const accessPolicy = {
+      runListVisibility: ["workspace"], runDataVisibility: ["workspace"],
+      runExecuteVisibility: ["workspace"], allowRunSharing: false,
+    };
+    pkg.accessPolicy = accessPolicy;
+    const identity = {
+      isCustomSkill: true, ownerUserId: "admin-1", agentId: "writer",
+      level, scope: level === "personal" ? "admin-1" : "editors",
+      packageId: row.packageId, packageName: row.packageName, packageSlug: row.packageSlug,
+      sourcePath: row.sourcePath, slug: row.slug,
+    };
+    Object.assign(row, identity, { isCustomSkill: marked, prefillText: "-" });
+    const before = files();
+    const content = "Use short headings.";
+    expect(await call("skills_installed_upsert", { skillId: TEAM_SKILL, content })).toMatchObject({ content });
+    expect(h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)).toMatchObject(identity);
+    expect(h.catalog.skillPackages.find((entry) => entry.id === identity.packageId)).toMatchObject({ accessPolicy });
+    expect(files()).toEqual({ ...before, [path.relative(root, String(identity.sourcePath))]: content });
+  });
+
+  it.each(["outside", "filename"])("checks the stored personal path before writing (%s)", async (kind) => {
+    const row = h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)!;
+    const sourcePath = kind === "outside" ? path.join(root, "SKILL.md") : path.join(h.storage.storePath, "notes.md");
+    Object.assign(row, { isCustomSkill: true, ownerUserId: "admin-1", sourcePath });
+    const before = files();
+    await expect(call("skills_installed_upsert", { skillId: TEAM_SKILL, content: "Use headings." }))
+      .rejects.toThrow(kind === "outside" ? /outside the canonical/ : /file name/);
+    expect(files()).toEqual(before);
+    expect(h.catalog.skills.find((entry) => entry.id === TEAM_SKILL)?.content).toBe(row.content);
+  });
+
+  it("keeps a personal owner recorded only in scope", async () => {
+    const { id } = await upsertSkill({
+      type: "personal", ownerUserId: "admin-1", agentId: "writer",
+      packageName: "Drafts", name: "Outline", content: "Use headings.",
+    });
+    const row = h.catalog.skills.find((entry) => entry.id === id)!;
+    delete row.ownerUserId;
+    expect(row.scope).toBe("admin-1");
+    const content = "Use short headings.";
+    expect(await call("skills_installed_upsert", { skillId: id, content })).toMatchObject({ content });
+    expect(h.catalog.skills.find((entry) => entry.id === id)).toMatchObject({
+      level: "personal", scope: "admin-1", sourcePath: row.sourcePath, content,
+    });
+  });
+});

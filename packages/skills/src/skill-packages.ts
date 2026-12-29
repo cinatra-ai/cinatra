@@ -656,20 +656,9 @@ function releaseCatalogRebuildLease(db: DatabaseModule, leaseToken: string): voi
 // ---------------------------------------------------------------------------
 
 /**
- * Access-configuration preservation on an EXISTING-skill upsert (AC1/AC8): a
- * metadata / markdown edit of an existing skill must never clobber its canonical
- * accessPolicy nor the (level, scope) tuple projected from it — otherwise
- * "share → edit → grants gone" (silent narrowing). When the existing row carries
- * a canonical policy, carry the policy forward and keep the projected tuple. A
- * shared PERSONAL skill keeps its tuple without a policy too: there the tuple
- * alone says who reads it, and the type "personal" of the write is no new level.
- * All other rows without a policy keep the legacy write shape.
- *
- * `ownerUserId` is persisted separately by the caller as the DURABLE owner
- * identity; the projected `scope` here stays a legacy label/index hint. For a
- * personal skill without a policy, requireResourceAccess keys owner identity off
- * `scope`, so the ownerUserId is projected there too (the read path no longer
- * relies on the legacy back-fill).
+ * Edits keep the policy and its projected level and scope. Without a policy,
+ * a shared personal skill uses that pair for access. A personal scope can
+ * also be the only record of the owner.
  */
 export function resolveUpsertAccessConfig(
   existingSkill: PersistedSkill | undefined,
@@ -678,7 +667,8 @@ export function resolveUpsertAccessConfig(
   ownerUserId: string | undefined,
 ): { accessPolicy: PersistedSkill["accessPolicy"]; level: SkillLevel; scope: string | undefined } {
   const isShared = isPersonal && existingSkill?.level != null && existingSkill.level !== "personal";
-  const keepsTuple = Boolean(existingSkill?.accessPolicy) || isShared;
+  const scopeIsOwner = isPersonal && existingSkill?.level === "personal" && !ownerUserId;
+  const keepsTuple = Boolean(existingSkill?.accessPolicy) || isShared || scopeIsOwner;
   return {
     accessPolicy: existingSkill?.accessPolicy ?? undefined,
     level: keepsTuple ? (existingSkill?.level ?? inputType) : inputType,

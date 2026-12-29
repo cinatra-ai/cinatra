@@ -1105,7 +1105,9 @@ export async function upsertSkill(input: {
   /** Required when type === "personal". */
   ownerUserId?: string;
   /** Required when type === "personal". */
-  agentId?: string; authorUserId?: string | null; // authorUserId: who edits a personal skill, recorded on its revision; the owner when left out, nobody when null
+  agentId?: string;
+  /** Personal revision author. Defaults to the owner, null records no author. */
+  authorUserId?: string | null;
   /**
    * Pre-set the prefillText for this skill. Pass a non-empty string (e.g. "-")
    * to mark the skill as not needing badge generation — useful for agent
@@ -1137,10 +1139,14 @@ export async function upsertSkill(input: {
   const updatedAt = new Date().toISOString();
 
   const isPersonal = input.type === "personal";
-  const packageSlug = isPersonal
-    ? (slugify(DEFAULT_CUSTOM_SKILL_PACKAGE_NAME) || "custom-skills")
-    : (slugify(input.packageName) || "custom-skills");
-  const packageId = isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`;
+  const existingSkill = input.skillId
+    ? existingCatalog.skills.find((entry) => entry.id === input.skillId)
+    : undefined;
+  const personalEdit = isPersonal ? existingSkill : undefined;
+  const packageName = personalEdit?.packageName ??
+    (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_NAME : input.packageName.trim() || "Custom Skills");
+  const packageSlug = personalEdit?.packageSlug ?? (slugify(packageName) || "custom-skills");
+  const packageId = personalEdit?.packageId ?? (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`);
 
   // Derive a stable slug base for ID generation.
   const requestedSlugBase =
@@ -1157,22 +1163,11 @@ export async function upsertSkill(input: {
     suffix += 1;
   }
 
-  // Derive slug by stripping the package prefix. Three cases:
-  //   1. type:"agent" — skillId uses the agent's directory slug
-  //      (e.g. "custom:email-recipients:email-recipients") while packageId
-  //      uses the slugified npm name (e.g. "custom:cinatra-agents-email-recipients").
-  //      The prefixes differ, so we MUST take the last colon-segment of skillId.
-  //      Without this, skillSlug would become the full skillId string and the
-  //      disk path would be data/skills/~agent/<pkg>/<full:skill:id>/SKILL.md
-  //      instead of data/skills/~agent/<pkg>/<skillSlug>/SKILL.md.
-  //   2. Normal case — packageId prefix matches: strip it.
-  //   3. Legacy fallback — strip any "@scope/name:" prefix for non-"agent"
-  //      levels.
+  // Agent ids and package names can use different namespaces.
   let skillSlug: string;
-  if (input.type === "agent") {
-    // Take the last colon-separated segment. For "custom:email-recipients:email-recipients"
-    // this yields "email-recipients". For any future shape where skillId has more
-    // segments, the trailing one is still the conventional slug location.
+  if (personalEdit) {
+    skillSlug = personalEdit.slug;
+  } else if (input.type === "agent") {
     const lastColon = skillId.lastIndexOf(":");
     skillSlug = lastColon >= 0 ? skillId.slice(lastColon + 1) : skillId;
   } else {
@@ -1181,13 +1176,9 @@ export async function upsertSkill(input: {
       ? skillId.slice(packagePrefix.length)
       : skillId.replace(/^[^/]+\/[^:]+:/, "");
   }
-  const existingSkill = existingCatalog.skills.find((e) => e.id === skillId);
 
   // Package record — reuse existing or create fresh.
   const existingPackage = existingCatalog.skillPackages.find((e) => e.packageId === packageId);
-  const packageName = isPersonal
-    ? DEFAULT_CUSTOM_SKILL_PACKAGE_NAME
-    : (input.packageName.trim() || "Custom Skills");
   // Set `level` so the skills surface labels the package correctly
   // (mapSkillLevelToVisibility(pkg.level)), and make workspace/system infra
   // packages NOT user-removable (`isRemovable = pkg.isCustom === true`) — the
@@ -1210,32 +1201,20 @@ export async function upsertSkill(input: {
     level: input.type,
   };
 
-  // Compose disk path — fully internal, never exposed to callers.
-  // Prefer the source-mirroring storagePackagePath when
-  // provided (e.g. `cinatra-ai/assistant-skills`), else fall back to the
-  // packageName-slugified flat slug. The DB packageId/packageRecord still
-  // use the flat `packageSlug` so existing catalog keys stay stable.
-  //
-  // cinatra#537: for AGENT-bound skills the disk layout is
-  // `~agents/<vendor>/<package>/<skill>/`. Deriving that split from the FLAT
-  // slugified `packageSlug` (e.g. "marcushorndt-local-page-summarizer-agent")
-  // is impossible without mis-cutting the scope on a hyphen. So when the caller
-  // didn't pass an explicit storagePackagePath, derive a canonical
-  // `<vendor>/<package>` from the REAL `input.packageName` via parsePackageId
-  // (split on the FIRST `/` only; never on `-`). This makes
-  // "@marcushorndt-local/page-summarizer-agent" land at
-  // `~agents/marcushorndt-local/page-summarizer-agent/` — consistent with the
-  // extensions/<vendor>/<slug>/ writer and the package.json#name.
+  // A personal edit keeps its file even when sharing changed the level.
+  // New agent paths use the vendor and package from the scoped name.
   let agentStoragePath: string | undefined;
   if (input.type === "agent" && !input.storagePackagePath) {
     agentStoragePath = deriveAgentStoragePathFromPackageName(input.packageName);
   }
-  const skillDiskDir = getSkillDiskDir(
-    input.type,
-    input.storagePackagePath ?? agentStoragePath ?? packageSlug,
-    skillSlug,
-    input.ownerUserId,
-  );
+  const storedPath = personalEdit?.sourcePath;
+  if (storedPath && path.basename(storedPath) !== "SKILL.md") {
+    throw new Error("Invalid personal skill file name.");
+  }
+  const storagePath = input.storagePackagePath ?? agentStoragePath ?? packageSlug;
+  const skillDiskDir = storedPath
+    ? path.dirname(storedPath)
+    : getSkillDiskDir(input.type, storagePath, skillSlug, input.ownerUserId);
   const skillFilePath = path.join(skillDiskDir, "SKILL.md");
 
   // Strict write-side containment (js/path-injection). The disk segments are
@@ -1257,7 +1236,7 @@ export async function upsertSkill(input: {
   // (the explicit storagePackagePath, the cinatra#537 agent vendor/package
   // derivation, or the flat packageSlug), so a stray `..` can never escape via
   // any of the three sources.
-  for (const segment of [input.storagePackagePath ?? agentStoragePath ?? packageSlug, skillSlug, input.ownerUserId ?? ""]) {
+  for (const segment of [storedPath ?? "", storagePath, skillSlug, input.ownerUserId ?? ""]) {
     if (segment.split(/[/\\]/).some((part) => part === ".." || part === ".")) {
       throw new Error("Refusing to write a skill to a path containing a traversal segment.");
     }

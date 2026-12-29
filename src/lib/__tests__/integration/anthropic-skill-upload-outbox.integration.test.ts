@@ -1255,8 +1255,8 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     ["a registry package", async () => addSkill("verdaccio:@vendor/plain", "@vendor/plain", "vendor-plain"),
       { level: "workspace", scope: null, packageId: "custom:vendor-plain", folder: "vendor-plain/outline" }],
     ["a repository package with a policy", async () =>
-      addSkill("github:vendor/plain", "vendor/plain", "vendor-plain", { level: "organization", scope: "org", accessPolicy: policy("org:group") }),
-      { level: "organization", scope: "org", packageId: "custom:vendor-plain", folder: "vendor-plain/outline", accessPolicy: policy("org:group") }],
+      addSkill("github:vendor/notes", "vendor/notes", "vendor-notes", { level: "organization", scope: "org", accessPolicy: policy("org:group") }),
+      { level: "organization", scope: "org", packageId: "custom:vendor-notes", folder: "vendor-notes/outline", accessPolicy: policy("org:group") }],
     ["a folder on disk", async () => {
       const id = await onDisk("plain");
       await skillPackages.rebuildSkillsCatalog();
@@ -1286,22 +1286,40 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const before = db.readSkillCatalogFromDatabase() as unknown as Parameters<Database["replaceSkillCatalogInDatabase"]>[0];
     const row = stored(id) as unknown as import("../../../../packages/skills/src/skills-store").PersistedSkill;
     const written = async () => {
-      const { updatedAt: _time, ...skill } = stored(id);
+      const skill = { ...stored(id) };
+      delete skill.updatedAt;
       const pkg = db.readSkillCatalogFromDatabase().skillPackages.find((entry) => entry.id === skill.packageId);
       return { skill, pkg, author: await author(id) };
     };
+    const file = join(storePath, "workspace", folder, "SKILL.md");
+    const readTarget = () => readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    const original = await readTarget();
+    expect(original).not.toBe(content);
     await upsertSkill({
       skillId: id, type: row.level ?? "system", packageName: row.packageName, name: row.name,
       description: row.description, content, prefillText: "-",
     });
     const plain = await written();
+    const referenceId = db.readSkillActiveRevisionFromDatabase(id)?.activeRevisionId;
+    expect(referenceId).toBeTruthy();
     db.replaceSkillCatalogInDatabase(before);
+    if (original === null) await rm(file);
+    else await writeFile(file, original);
+    expect(await readTarget()).toBe(original);
+    const previousId = db.readSkillActiveRevisionFromDatabase(id)?.activeRevisionId;
     expect(stored(id).content).not.toBe(content);
     expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { userId: "draft-admin", admin: true })).toMatchObject({ content });
-    expect(await written()).toEqual(plain);
-    const { skill, author: savedBy } = plain;
+    const revision = db.readSkillActiveRevisionFromDatabase(id);
+    expect(revision).toMatchObject({ activeRevisionId: expect.any(String), content });
+    expect([referenceId, previousId]).not.toContain(revision?.activeRevisionId);
+    const saved = await written();
+    expect(saved).toEqual(plain);
+    const { skill, author: savedBy } = saved;
     expect({ ...skill, scope: skill.scope ?? null, accessPolicy: skill.accessPolicy ?? null }).toMatchObject({
-      accessPolicy: null, ...expected, content, isCustom: true, sourcePath: join(storePath, "workspace", folder, "SKILL.md"),
+      accessPolicy: null, ...expected, content, isCustom: true, sourcePath: file,
     });
     expect([skill.isCustomSkill ?? false, skill.ownerUserId ?? null, skill.agentId ?? null, savedBy]).toEqual([false, null, null, null]);
     expect(await readFile(String(skill.sourcePath), "utf8")).toBe(content);
