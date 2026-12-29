@@ -4,7 +4,7 @@
 //
 // This is the CANONICAL v1 LEAF schema for the versioned top-level
 // `cinatra.llmProvider` manifest field: the declaration surface by which each
-// LLM connector (openai / anthropic / gemini) ships its OWN capability matrix
+// LLM connector ships its own capability matrix
 // (function_tools / media_input / native_mcp) + model catalog, so core stops
 // hardcoding the matrix and keeps only the vocabulary, resolvers, and
 // enforcement.
@@ -34,7 +34,7 @@
 // `checkLlmProvider` branch) and any authoring/host reader import the ONE shared
 // source so no two of them drift. `cinatra.llmProvider` is a TOP-LEVEL manifest
 // field carried on `kind:"connector"` LLM connectors; the gate DERIVES
-// {@link LLM_PROVIDER_ABI_VERSION} and the enum vocabularies from THIS source
+// the ABI version, provider id pattern and enum vocabularies from this source
 // text (never a re-listed copy — the #979 conformance-rules addendum
 // principle), so the leaf stays the single authority. The gate hand-mirrors the
 // object grammar / cross-field rules as plain JS (it runs on bare `node`, no TS
@@ -55,6 +55,10 @@ import { z } from "zod";
 import type {
   LlmAttachmentInputSurface,
   LlmAttachmentRule,
+  LlmToolAnswerInputValidation,
+  LlmToolAnswerPart,
+  LlmToolAnswerRule,
+  PreparedLlmToolAnswer,
 } from "./llm-provider-adapter-contract";
 
 // ===========================================================================
@@ -87,11 +91,10 @@ export const LLM_PROVIDER_ABI_VERSION = 2 as const;
  */
 export const LLM_PROVIDER_ABI_VERSION_V1_LEGACY = 1 as const;
 
-/**
- * The closed provider vocabulary — the `provider` discriminator a connector's
- * `cinatra.llmProvider` block binds to. Byte-mirror of `LLM_PROVIDERS` in the
- * host policy leaf. Derived as a data array by the conformance gate.
- */
+// Declaration ids use strict lowercase kebab case, up to 64 characters, like other SDK ids.
+export const LLM_PROVIDER_ID_PATTERN = "^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$";
+
+// Core offers and routes calls to these providers.
 export const LLM_PROVIDERS = ["openai", "anthropic", "gemini"] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
@@ -263,10 +266,12 @@ export const LlmProviderModelsSchema = z
     path: ["default"],
   });
 
+const LlmProviderIdSchema = z.string().regex(new RegExp(LLM_PROVIDER_ID_PATTERN));
+
 export const LlmProviderDeclarationSchema = z
   .object({
     abiVersion: z.literal(LLM_PROVIDER_ABI_VERSION),
-    provider: z.enum(LLM_PROVIDERS),
+    provider: LlmProviderIdSchema,
     capabilities: LlmProviderCapabilitiesSchema,
     models: LlmProviderModelsSchema,
     // --- ABI v2 (cinatra#2093, epic #2086 S6) ------------------------------
@@ -298,7 +303,7 @@ export const LlmProviderDeclarationSchema = z
 export const LlmProviderDeclarationV1LegacySchema = z
   .object({
     abiVersion: z.literal(LLM_PROVIDER_ABI_VERSION_V1_LEGACY),
-    provider: z.enum(LLM_PROVIDERS),
+    provider: LlmProviderIdSchema,
     capabilities: LlmProviderCapabilitiesSchema,
     models: LlmProviderModelsSchema,
   })
@@ -377,11 +382,11 @@ export function parseLlmProvider(input: unknown): LlmProviderParseResult {
 function migrateAllowlistedV1Declaration(input: unknown): LlmProviderDeclaration | null {
   const legacy = LlmProviderDeclarationV1LegacySchema.safeParse(input);
   if (!legacy.success) return null;
-  const allowlisted = (LLM_PROVIDER_V1_RETIREMENT_ALLOWLIST as readonly string[]).includes(
-    legacy.data.provider,
+  const allowlisted = LLM_PROVIDER_V1_RETIREMENT_ALLOWLIST.find(
+    (provider) => provider === legacy.data.provider,
   );
   if (!allowlisted) return null;
-  const flags = BUILD_KNOWN_LLM_PROVIDER_FLAGS[legacy.data.provider];
+  const flags = BUILD_KNOWN_LLM_PROVIDER_FLAGS[allowlisted];
   // Defense-in-depth: an allowlist member with no flag entry is a ratchet
   // violation (the unit test pins it) — fail closed rather than guess.
   if (!flags) return null;
@@ -524,6 +529,34 @@ function stringListCopy(value: unknown): string[] | null {
   return copy.every((v) => typeof v === "string") ? (copy as string[]) : null;
 }
 
+function checkPrefixes(value: unknown, at: string, problems: string[]): string[] {
+  const prefixes = stringListCopy(value);
+  if (!prefixes?.length) {
+    problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
+    return [];
+  }
+  for (const p of prefixes) {
+    if (p.length === 0 || p !== p.toLowerCase()) {
+      problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
+    }
+  }
+  return prefixes;
+}
+
+function checkMimeTypes(value: unknown, at: string, problems: string[], nonEmpty = false): string[] {
+  const types = stringListCopy(value);
+  if (!types || (nonEmpty && !types.length)) {
+    problems.push(`${at} must be ${nonEmpty ? "a non-empty" : "a"} list of strings`);
+    return [];
+  }
+  for (const m of types) {
+    if (!ATTACHMENT_MIME_ENTRY.test(m)) {
+      problems.push(`${at}: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`);
+    }
+  }
+  return types;
+}
+
 function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
   const copies: LlmAttachmentRule[] = [];
   rules.forEach((rule: unknown, index) => {
@@ -534,28 +567,8 @@ function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
     }
     const r = rule as Record<string, unknown>;
     const before = problems.length;
-    const modelPrefixes = stringListCopy(r.modelPrefixes);
-    if (modelPrefixes === null || modelPrefixes.length === 0) {
-      problems.push(`${at}.modelPrefixes must be a non-empty list of strings`);
-    } else {
-      for (const p of modelPrefixes) {
-        if (p.length === 0 || p !== p.toLowerCase()) {
-          problems.push(`${at}.modelPrefixes: ${JSON.stringify(p)} must be non-empty and lowercase`);
-        }
-      }
-    }
-    const mimeTypes = stringListCopy(r.mimeTypes);
-    if (mimeTypes === null || mimeTypes.length === 0) {
-      problems.push(`${at}.mimeTypes must be a non-empty list of strings`);
-    } else {
-      for (const m of mimeTypes) {
-        if (!ATTACHMENT_MIME_ENTRY.test(m)) {
-          problems.push(
-            `${at}.mimeTypes: ${JSON.stringify(m)} must be a lowercase "type/subtype" or a family "type/"`,
-          );
-        }
-      }
-    }
+    const modelPrefixes = checkPrefixes(r.modelPrefixes, at, problems);
+    const mimeTypes = checkMimeTypes(r.mimeTypes, `${at}.mimeTypes`, problems, true);
     const { maxBytes, nativeKind, cacheTtlMs, providerFileIdIsUrl } = r;
     if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
       problems.push(`${at}.maxBytes must be a positive whole number`);
@@ -572,8 +585,8 @@ function checkRules(rules: unknown[], problems: string[]): LlmAttachmentRule[] {
     if (problems.length > before) return;
     copies.push(
       Object.freeze({
-        modelPrefixes: Object.freeze(modelPrefixes as string[]),
-        mimeTypes: Object.freeze(mimeTypes as string[]),
+        modelPrefixes: Object.freeze(modelPrefixes),
+        mimeTypes: Object.freeze(mimeTypes),
         maxBytes: maxBytes as number,
         nativeKind: nativeKind as string,
         cacheTtlMs: cacheTtlMs as number,
@@ -614,4 +627,153 @@ export function validateLlmAttachmentInput(value: unknown): LlmAttachmentInputVa
       ],
     };
   }
+}
+
+// Tool answers (cinatra#7742). An empty answer list allows message-only models.
+export function validateLlmToolAnswerInput(value: unknown): LlmToolAnswerInputValidation {
+  try {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return { ok: false, problems: ["toolAnswerInput must be an object with a `rules` list"] };
+    }
+    const rules = (value as { rules?: unknown }).rules;
+    if (!Array.isArray(rules)) {
+      return { ok: false, problems: ["toolAnswerInput.rules must be a list"] };
+    }
+    const problems: string[] = [];
+    const copies: LlmToolAnswerRule[] = [];
+    Array.from(rules).forEach((rule: unknown, index) => {
+      const at = `toolAnswerInput.rules[${index}]`;
+      if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+        problems.push(`${at} must be an object`);
+        return;
+      }
+      const r = rule as Record<string, unknown>;
+      const message = r.messageMimeTypes;
+      const maxBytes = r.maxBytes;
+      if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+        problems.push(`${at}.maxBytes must be a positive whole number`);
+      }
+      copies.push(Object.freeze({
+        modelPrefixes: Object.freeze(checkPrefixes(r.modelPrefixes, at, problems)),
+        answerMimeTypes: Object.freeze(checkMimeTypes(r.answerMimeTypes, `${at}.answerMimeTypes`, problems)),
+        ...(message === undefined ? {} : {
+          messageMimeTypes: Object.freeze(checkMimeTypes(message, `${at}.messageMimeTypes`, problems)),
+        }),
+        maxBytes: maxBytes as number,
+      }));
+    });
+    if (problems.length) return { ok: false, problems };
+    return { ok: true, value: Object.freeze({ rules: Object.freeze(copies) }) };
+  } catch {
+    return { ok: false, problems: ["toolAnswerInput could not be read"] };
+  }
+}
+
+/**
+ * In characters of the text as it is sent, for a plain answer its JSON. 40,000
+ * characters of content fit when the fields around them and their escaping add
+ * at most 20,000; content of mostly quotation marks or line ends is cut earlier.
+ */
+export const LLM_TOOL_ANSWER_TEXT_LIMIT = 60_000;
+
+function cutTextPart(text: string, total: number, shown: number): string {
+  let end = LLM_TOOL_ANSWER_TEXT_LIMIT - shown;
+  // A pair can also straddle two text parts. Never leave a high surrogate at the cut.
+  if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+  return text.slice(0, end) + `\nThe tool answer was cut. Showing ${shown + end} of ${total} characters.`;
+}
+
+export function cutLlmToolAnswerText(text: string): string {
+  return text.length <= LLM_TOOL_ANSWER_TEXT_LIMIT ? text : cutTextPart(text, text.length, 0);
+}
+
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/**
+ * The text a model gets for the plain answer of a tool: what `JSON.stringify`
+ * gives for it, cut at the common limit. When that gives no text (`undefined`, a
+ * function) or throws (a cycle), the model gets the one sentence below.
+ */
+export function llmToolAnswerText(value: unknown): string {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    json = undefined;
+  }
+  return json === undefined ? "The tool's answer could not be read." : cutLlmToolAnswerText(json);
+}
+
+// The names, the media types and the number of files come from outside, so the
+// notes about them have limits of their own.
+const NOTE_LABEL_LIMIT = 200;
+const NOTE_LIMIT = 100;
+
+function noteLabel(text: string): string {
+  if (text.length <= NOTE_LABEL_LIMIT) return text;
+  return `${text.slice(0, NOTE_LABEL_LIMIT).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+/**
+ * Sorts the parts of an answer for one model: what it takes in the answer, what
+ * it takes only in the next message, and a note for each file it cannot take.
+ * Core's own code builds the parts. They are passed on as they are, neither
+ * copied nor checked: never hand over what a foreign tool returned.
+ *
+ * Only the text parts spend the shared limit. Notes about files survive a cut.
+ */
+export function prepareLlmToolAnswer(
+  parts: readonly LlmToolAnswerPart[],
+  input: unknown,
+  modelId: string,
+): PreparedLlmToolAnswer {
+  const checked = validateLlmToolAnswerInput(input);
+  const model = asciiLower(modelId);
+  const rule = checked.ok
+    ? checked.value.rules.find((r) => r.modelPrefixes.some((p) => model.startsWith(p)))
+    : undefined;
+  const total = parts.reduce((n, part) => n + (part.type === "text" ? part.text.length : 0), 0);
+  const answer: LlmToolAnswerPart[] = [];
+  const message: LlmToolAnswerPart[] = [];
+  let shown = 0;
+  let cut = false;
+  let notes = 0;
+  const note = (text: string) => {
+    if (++notes <= NOTE_LIMIT) answer.push({ type: "text", text });
+  };
+  for (const part of parts) {
+    if (part.type === "text") {
+      if (cut) continue;
+      const remaining = LLM_TOOL_ANSWER_TEXT_LIMIT - shown;
+      if (total > LLM_TOOL_ANSWER_TEXT_LIMIT && part.text.length >= remaining) {
+        answer.push({ type: "text", text: cutTextPart(part.text, total, shown) });
+        cut = true;
+      } else {
+        answer.push(part);
+        shown += part.text.length;
+      }
+      continue;
+    }
+    const name = noteLabel(part.name);
+    const mime = asciiLower(part.mimeType);
+    const accepts = (entry: string) => entry.endsWith("/") ? mime.startsWith(entry) : mime === entry;
+    const inAnswer = rule?.answerMimeTypes.some(accepts) ?? false;
+    if (!rule || (!inAnswer && !rule.messageMimeTypes?.some(accepts))) {
+      note(`This model cannot open ${name} (${noteLabel(part.mimeType)}).`);
+    } else if (part.bytes.byteLength > rule.maxBytes) {
+      const sizes = `${part.bytes.byteLength} bytes; at most ${rule.maxBytes}`;
+      note(`${name} is too large for this model (${sizes}).`);
+    } else if (inAnswer) {
+      answer.push(part);
+    } else {
+      message.push(part);
+      note(`${name} follows in the next message.`);
+    }
+  }
+  if (notes > NOTE_LIMIT) {
+    answer.push({ type: "text", text: `Notes about ${notes - NOTE_LIMIT} more files are left out.` });
+  }
+  return { answer, message };
 }

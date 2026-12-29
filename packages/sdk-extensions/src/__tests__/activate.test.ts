@@ -60,12 +60,12 @@ describe("activateExtensionModule — gate + register, NO bootstrap", () => {
 
   it("honors a dynamic config.resolve gate", async () => {
     const m = mod({
-      config: { resolve: ({ installedPackages }) => installedPackages.has("@cinatra-ai/nango-connector") },
+      config: { resolve: ({ installedPackages }) => installedPackages.has("@example/vault-connector") },
       register: () => {},
     });
     expect(await activateExtensionModule(m, ctx, { abiCompatible: true, installedPackages: new Set() }))
       .toMatchObject({ status: "skipped", reason: "config-resolve-false" });
-    expect((await activateExtensionModule(m, ctx, { abiCompatible: true, installedPackages: new Set(["@cinatra-ai/nango-connector"]) })).status)
+    expect((await activateExtensionModule(m, ctx, { abiCompatible: true, installedPackages: new Set(["@example/vault-connector"]) })).status)
       .toBe("registered");
   });
 

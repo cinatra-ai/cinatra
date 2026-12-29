@@ -26,7 +26,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 
 import { InstanceNameForm } from "./instance-name-form";
 import { NamespaceValidationProvider } from "./instance-namespace-input";
@@ -109,12 +110,12 @@ export default async function SetupNamePage({ searchParams }: SetupNamePageProps
       </div>
 
       {identity?.instanceNamespace ? (
-        <Alert>
+        <StatusAlert>
           <AlertTitle>Instance identity saved</AlertTitle>
           <AlertDescription>
             Your instance display name and namespace have been configured.
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : null}
 
       {/* cinatra#2477 (owner acceptance review) — the fields sit directly on

@@ -52,15 +52,8 @@ import { resolveTrustedWriteActor } from "@/lib/connector-instance-write-authori
 const WORDPRESS_INVOKER_CONNECTOR_KEY = "wordpress";
 
 /**
- * Resolve the trusted actor this invocation runs as. `publishBlogPostDraftToWordPress`
- * executes inside a queued BullMQ worker job (`BLOG_POST_WORDPRESS_DRAFT_CREATION`),
- * never a live request — but the platform's job dispatcher already re-establishes
- * the ENQUEUING actor's ALS frame around the whole job handler: `enqueueBackgroundJob`
- * attaches the enqueue-time actor context onto the job payload (`__actorContext`,
- * `background-jobs.ts`), and the dispatcher restores it via `withActorContext`
- * before the registered `handle` runs (`background-jobs-registry.ts`'s
- * `BLOG_POST_WORDPRESS_DRAFT_CREATION` entry: `authorityKind: "originating-actor"`,
- * `actorSource: "enqueuer-actor-context"`).
+ * Resolve the trusted actor this invocation runs as. Nothing in core calls `publishBlogPostDraftToWordPress` any
+ * more: the job that ran it is gone, and this file goes with cinatra#4863 (after cinatra#4893).
  *
  * `resolveTrustedWriteActor()` is the SAME host-derived actor resolver the
  * invoker's own MCP-bound guard uses (`resolveConnectorInstanceInvokerContext`,

@@ -36,7 +36,7 @@ const createSemanticArtifact = vi.fn(async (input: { title?: string }) => {
 const resolveUploadArtifactType = vi.fn((mime: string | undefined) =>
   mime === "application/x-nope"
     ? { ok: false as const, kind: "no_type", reason: "nothing accepts it", matched: [] }
-    : { ok: true as const, objectTypeId: "@cinatra-ai/text-artifact:text" },
+    : { ok: true as const, objectTypeId: "@example/plain-text-artifact:text" },
 );
 const emitArtifactReviewGate = vi.fn(async (_input?: unknown) => {
   calls.push("emitArtifactReviewGate");
@@ -402,7 +402,7 @@ describe("the restorable-change-set fixture drives the shipped writers", () => {
     ];
     // The type comes from the SAME resolver the repair fixture uses — one type
     // source, and never a caller-supplied string.
-    expect(input.type).toBe("@cinatra-ai/text-artifact:text");
+    expect(input.type).toBe("@example/plain-text-artifact:text");
     expect(resolveUploadArtifactType).toHaveBeenCalledWith("text/plain");
     expect(Object.keys(input.data).sort()).toEqual(["body", "title"]);
     expect(input.runId).toBe("run-1");

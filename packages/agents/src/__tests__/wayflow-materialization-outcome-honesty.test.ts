@@ -242,7 +242,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: false,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         error: 'contentFrom output "content" did not resolve to a string',
       },
     ]);
@@ -268,7 +268,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: true,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         artifactId: "art-1",
         representationRevisionId: "rev-1",
         deduped: false,
@@ -277,7 +277,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: false,
         outputId: "summary",
         nodeId: "end",
-        extension: "@cinatra-ai/text-artifact",
+        extension: "@example/plain-text-artifact",
         error: 'titleFrom output "summary_title" did not resolve to a non-empty string',
       },
     ]);
@@ -317,7 +317,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: false,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         error: "write refused",
       },
     ]);
@@ -341,7 +341,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: false,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         error: "write refused",
       },
     ]);
@@ -372,7 +372,7 @@ describe("cinatra#2486 — materialization failure is surfaced in the run outcom
         ok: true,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         artifactId: "art-1",
         representationRevisionId: "rev-1",
         deduped: false,
@@ -441,7 +441,7 @@ describe("cinatra#3208 — the stored run outcome follows the declaration that w
         ok: false,
         outputId: "ideaBatchDocument",
         nodeId: "endNode",
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         error: 'titleFrom output "ideaBatchTitle" did not resolve to a non-empty string',
       },
     ]);
@@ -460,7 +460,7 @@ describe("cinatra#3208 — the stored run outcome follows the declaration that w
     expect(error).toContain(
       "artifact materialization failed — the run declared artifact output(s) it did not produce (1 of 1 failed)",
     );
-    expect(error).toContain("ideaBatchDocument [@cinatra-ai/blog-idea-artifact]");
+    expect(error).toContain("ideaBatchDocument [@example/topic-idea-artifact]");
     expect(error).toContain('titleFrom output "ideaBatchTitle" did not resolve to a non-empty string');
   });
 
@@ -470,7 +470,7 @@ describe("cinatra#3208 — the stored run outcome follows the declaration that w
         ok: true,
         outputId: "ideas[0]",
         nodeId: "endNode",
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         artifactId: "art-1",
         representationRevisionId: "rep-1",
         deduped: false,
@@ -479,7 +479,7 @@ describe("cinatra#3208 — the stored run outcome follows the declaration that w
         ok: true,
         outputId: "ideas[1]",
         nodeId: "endNode",
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         artifactId: "art-2",
         representationRevisionId: "rep-2",
         deduped: false,
