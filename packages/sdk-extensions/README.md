@@ -190,6 +190,11 @@ The ABI is semantic-versioned independently of the npm package version (see
   it. `llmToolAnswerText` gives the text of a plain tool answer, and
   `prepareLlmToolAnswer` sorts the text, image and file parts that core hands
   over (cinatra#7742).
+- **`2.24.0`** — added the optional `coreRecord` on an `objectTypes` claim of an
+  artifact manifest: the kind of core record the rows of the type stand for
+  (`dashboard` is the only kind today). Only the package that owns the type may
+  declare it. A kind the host does not know is refused at install, and older
+  hosts refuse the field (cinatra#8061).
 - **`2.25.0`** — removed the host service
   `@cinatra-ai/host:content-editor-dispatch` with its types
   `HostContentEditorDispatchService`, `WidgetActorContext` and
