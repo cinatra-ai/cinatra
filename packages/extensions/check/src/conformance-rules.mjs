@@ -38,6 +38,7 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
+import { contextSlotProblemsInFlow } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings } from "./agent-flow.mjs";
 
 /**
@@ -331,6 +332,7 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2026-12-29": [
     "connector.undeclared-skill",
+    "manifest.context-slots-invalid",
     "flow.catch-node-or-reserved-name",
     "flow.environment-placeholder",
   ],
@@ -3653,6 +3655,10 @@ export function checkManifest(tree, pkg, rules, options = {}) {
   }
   // kind === "workflow" | "skill": metadata-only, no rule (#979 addendum).
 
+  // The context slots of a flow file (cinatra#7743): whatever the kind, because
+  // the flow loader and the install gate go by the file as well.
+  appendAll(findings, checkContextSlots(tree, pkg));
+
   // cinatra.views chat renderable-view providers (cinatra#1626, S9): CROSS-KIND
   // (the carrier kinds are extendable), so this runs regardless of kind —
   // fail-closed on a malformed block, exactly as the host path degrades it.
@@ -4939,6 +4945,23 @@ function llmRequirementsProblem(written, rules) {
     }
   }
   return undefined;
+}
+
+/**
+ * Judges the flow file that ships. A draft that is not published is no part of the
+ * package, and a file that is no JSON has findings of other rules.
+ */
+function checkContextSlots(tree, pkg) {
+  const file = "cinatra/oas.json";
+  if (!tree.exists(file) || !publishedFiles(tree, pkg).isPublished(file)) return [];
+  let oas;
+  try {
+    oas = JSON.parse(tree.readText(file));
+  } catch (err) {
+    if (!isNoJson(err, tree, file)) throw err;
+    return [];
+  }
+  return contextSlotProblemsInFlow(oas).map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
 }
 
 function checkAgentManifest(tree, pkg) {
