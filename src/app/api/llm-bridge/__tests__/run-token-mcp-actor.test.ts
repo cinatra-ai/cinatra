@@ -560,6 +560,17 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(allowlistArg as string[]).toContain(MADE_UP_EDITOR_TOOL);
   });
 
+  // red-first-pin: a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)
+  it("a stored run of the removed content-edit dispatch gets the content editors' tools (cinatra#7789)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, sourceType: "content_editor_dispatch" });
+    const res = await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    const args = buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[];
+    expect(args[3]).toContain(MADE_UP_EDITOR_TOOL);
+  });
+
   // --- #1193 RETIREMENT: the context-id serving channel is GONE --------------
 
   it("RETIRED: a resolvable x-cinatra-a2a-context-id no longer selects a run, and a claimed run without a token is REFUSED", async () => {
@@ -587,15 +598,16 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     expect(resolveAgentRunMcpActorMock).not.toHaveBeenCalled();
   });
 
-  it("RETIRED: a context-id alone (no run claimed) selects no run but still SERVES", async () => {
+  it("RETIRED: a context-id alone (no run claimed) selects no run and still SERVES, with no Cinatra tool", async () => {
     // Availability carve-out: a request that never claimed a run has no identity
-    // to lose, so it proceeds unattributed rather than being refused.
+    // to lose, so it proceeds unattributed rather than being refused. The Cinatra
+    // tool goes with the credential of the run, so it is not offered (cinatra#8217).
     readAgentRunByContextIdMock.mockResolvedValue(VICTIM_RUN);
     const res = await POST(
       makeReqH({ user: "hi" }, { "x-cinatra-a2a-context-id": "ctx-victim" }),
     );
     expect(res.status).toBe(200);
-    await invokeOverride();
+    expect(await invokeOverride()).toBeNull();
     expect(resolveAgentRunMcpActorMock).not.toHaveBeenCalled();
     expect(issueAgentRunMcpActorTokenMock).not.toHaveBeenCalled();
   });
