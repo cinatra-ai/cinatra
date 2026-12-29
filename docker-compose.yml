@@ -606,6 +606,10 @@ services:
     # designed behaviour: extraction is off, nothing reaches a vendor, and the app
     # reports the state. The values are the keyless arm of `buildGraphitiEnv`,
     # and a suite asserts that they stay equal to it.
+    #
+    # One exception: an isolated install made by the command-line tool turns the
+    # literal under OPENAI_API_KEY back into a reference when `.env.local` gives
+    # that key a value, so its start gets this one key (main behaves the same).
     environment:
       # The upstream server is YAML-first: `--config` below selects the file, and env
       # vars (pydantic-settings, `__` nested delimiter) deep-merge OVER it. So

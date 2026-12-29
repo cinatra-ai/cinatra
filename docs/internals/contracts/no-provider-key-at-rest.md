@@ -42,7 +42,8 @@ compose command itself**, with the provider variables set in that child
 process's environment:
 
 ```bash
-npm run kg:up        # resolve, then `docker compose up -d graphiti` with the key set
+npm run kg:up        # resolve, then `up -d graphiti` with the key set
+npm run kg:up:prod   # the same, without the dev compose file
 npm run kg:refresh   # the same, with this checkout's compose scoping resolved first
 npm run services     # brings the whole stack up, then ends with `kg:up`
 ```
@@ -75,10 +76,19 @@ Consequences worth knowing before you are surprised by them:
   an install that was already running on a stored key has just been moved onto
   the environment one, and it stays there until the next successful run — so
   re-run `npm run kg:refresh` once the database is up.
+- **A command that would run the indexer without the key is refused.** Through
+  its `-- <command>` seam the generator refuses a compose command that creates
+  containers (`up`, `create`, `run`, `watch`, `scale`) without `-f -` as the
+  last file, and `start`, `restart` and `unpause`, which recreate nothing. It
+  reports a key as handed over only for a successful `up` or `create` of the
+  indexer with known options; after every other command it says that it does
+  not know.
 - **A whole-stack `up` starts the indexer keyless on purpose**, whatever the
   shell or a `.env` file holds, and `kg:up` hands the key over afterwards. A key
   that did not pass the app's resolver could be one of a provider that is not
-  selected, or one the operator disconnected. The window this leaves is worth
+  selected, or one the operator disconnected. One exception: an isolated install
+  made by the command-line tool starts with `OPENAI_API_KEY` from `.env.local`
+  when that file gives it a value. The window this leaves is worth
   knowing: the whole-stack `up` recreates the indexer keyless, and if the
   `kg:up` that follows cannot read the stored configuration (a database that did
   not come up), it holds back and the indexer stays keyless until the next
@@ -95,8 +105,9 @@ Consequences worth knowing before you are surprised by them:
   handed to.** `docker compose down` is the end of it; a running container is
   not, so rotating a key still means bringing the indexer up again.
 - **The key is never handed to a child that would print it.** `docker compose
-  config` renders every resolved value to stdout, so the generator refuses that
-  subcommand through its `-- <command>` seam. Inspect the rendered configuration
+  config` renders every resolved value to stdout, and `convert` and `bridge`
+  print or write them too, so the generator refuses these
+  subcommands through its `-- <command>` seam. Inspect the rendered configuration
   by running compose directly, where these variables hold the keyless defaults.
 
 ## Dev boot and lane cleanup

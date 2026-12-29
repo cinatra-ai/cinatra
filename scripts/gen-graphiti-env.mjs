@@ -40,6 +40,11 @@
 // which compose reads as well, reaches the container, and a bare
 // `docker compose up` is keyless.
 //
+// A compose command without that file would start the container keyless, so one
+// that creates or starts containers is refused unless it takes the file
+// (`assertRunnableCommand`), and a key is reported as handed to the indexer only
+// for the forms whose outcome is known (`handsKeyToIndexer`).
+//
 // The `secrets:` road was considered and not taken: compose secrets are
 // delivered as FILES under /run/secrets, and this image reads its configuration
 // from environment variables (pydantic-settings) — using secrets would mean
@@ -140,7 +145,9 @@
 //       resolve and REPORT the state; sweep any stale file. Writes nothing.
 //   node scripts/gen-graphiti-env.mjs -- <command> [args…]
 //       the same, then run <command> with the provider variables set in its
-//       environment. Exits with the child's status.
+//       environment. Exits with the child's status. A compose command that
+//       creates containers must end its file list with `-f -`; `start`,
+//       `restart`, `unpause`, `config`, `convert` and `bridge` are refused.
 //   node scripts/gen-graphiti-env.mjs --write-env <path>
 //       materialize the NON-SECRET wiring to <path> for inspection. Refused for
 //       any path that lands under docker/ (physically — a symlinked parent does
@@ -421,11 +428,13 @@ export const composeOverrideText = () =>
   ].join("\n");
 
 /** Whether a compose command takes one of its files from standard input. */
-const readsFileFromStdin = (command) =>
-  composeSubcommand(command) !== null &&
-  command.some(
-    (arg, i) => arg === "--file=-" || ((arg === "-f" || arg === "--file") && command[i + 1] === "-"),
-  );
+const readsFileFromStdin = (command) => composeInvocation(command)?.files.includes("-") === true;
+
+/** Whether that file is named once and last: a later file wins over it. */
+const endsWithStdinFile = ({ files }) => files.length > 0 && files.indexOf("-") === files.length - 1;
+
+/** The one road to name in every message about handing over the key. */
+const USE_KG_UP = "Run `npm run kg:up` (production: `npm run kg:up:prod`).";
 
 /** The subtree no generated file may ever land in. */
 export const FORBIDDEN_WRITE_DIR = path.join(repoRoot, "docker");
@@ -719,20 +728,21 @@ const COMPOSE_VALUE_FLAGS = new Set([
   "--parallel",
   "--progress",
   "--ansi",
+  "--workdir",
 ]);
 
 /** Compose subcommands that RENDER the resolved configuration to stdout — the
  *  provider variables this script sets included. */
-export const CONFIG_RENDERING_SUBCOMMANDS = new Set(["config", "convert"]);
+export const CONFIG_RENDERING_SUBCOMMANDS = new Set(["config", "convert", "bridge"]);
 
 /**
- * The compose subcommand of `command`, or null when this is not a compose
- * invocation at all.
+ * How a compose command reads, or null when `command` is not one: the files it
+ * names, its other options before the subcommand, the subcommand, and what
+ * follows that. A `-f` after the subcommand is not a file of compose.
  *
  * @param {string[]} command
- * @returns {string | null}
  */
-export function composeSubcommand(command) {
+function composeInvocation(command) {
   if (!Array.isArray(command) || command.length === 0) return null;
   const [bin, ...rest] = command;
   const base = path.basename(bin);
@@ -744,20 +754,74 @@ export function composeSubcommand(command) {
   } else if (base !== "docker-compose") {
     return null;
   }
-  for (let i = 0; i < args.length; i += 1) {
+  const files = [];
+  const options = [];
+  let i = 0;
+  for (; i < args.length && args[i].startsWith("-"); i += 1) {
     const arg = args[i];
-    if (COMPOSE_VALUE_FLAGS.has(arg)) {
-      i += 1;
-      continue;
+    // `-fNAME`, `-f=NAME` and `--file=NAME` name a file as `-f NAME` does.
+    const attached = arg.match(/^(?:-f=?|--file=)(.+)$/);
+    if (attached) {
+      files.push(attached[1]);
+    } else if (arg === "-f" || arg === "--file") {
+      files.push(args[(i += 1)]);
+    } else {
+      options.push(arg.split("=")[0]);
+      if (COMPOSE_VALUE_FLAGS.has(arg)) i += 1;
     }
-    if (arg.startsWith("-")) continue;
-    return arg;
   }
-  return null;
+  return { files, options, subcommand: args[i] ?? null, args: args.slice(i + 1) };
 }
 
 /**
- * Refuse a child that would PRINT the credential it is being handed.
+ * The compose subcommand of `command`, or null when this is not a compose
+ * invocation at all.
+ *
+ * @param {string[]} command
+ * @returns {string | null}
+ */
+export function composeSubcommand(command) {
+  return composeInvocation(command)?.subcommand ?? null;
+}
+
+/** Compose subcommands that create containers from the named files. */
+const CREATING_SUBCOMMANDS = new Set(["up", "create", "run", "watch", "scale"]);
+
+/** Compose subcommands that start a container as it was created. */
+const STARTING_SUBCOMMANDS = new Set(["start", "restart", "unpause"]);
+
+/** The options with which the outcome for the indexer is known. */
+const KNOWN_GLOBAL_OPTION =
+  /^(-p.*|--project-name|--profile|--env-file|--project-directory|--parallel|--progress|--ansi|--compatibility)$/;
+const KNOWN_ARGUMENTS = {
+  up: ["-d", "--detach", "--build", "--force-recreate", "--wait"],
+  create: ["--build", "--force-recreate"],
+};
+
+/**
+ * Whether `command`, having succeeded, is known to leave the indexer's container
+ * with the settings of this script: `up` or `create` of the indexer (or of every
+ * service), this script's file last, and no option that could change that
+ * (`--dry-run`, `--no-recreate`, `--scale` and every one not listed).
+ *
+ * @param {string[]} command
+ */
+export function handsKeyToIndexer(command) {
+  const call = composeInvocation(command);
+  if (call === null || !Object.hasOwn(KNOWN_ARGUMENTS, call.subcommand)) return false;
+  if (!endsWithStdinFile(call)) return false;
+  if (!call.options.every((option) => KNOWN_GLOBAL_OPTION.test(option))) return false;
+  const known = KNOWN_ARGUMENTS[call.subcommand];
+  const services = call.args.filter((arg) => !arg.startsWith("-"));
+  return (
+    call.args.every((arg) => !arg.startsWith("-") || known.includes(arg)) &&
+    (services.length === 0 || services.includes("graphiti"))
+  );
+}
+
+/**
+ * Refuse a child that would PRINT the credential it is being handed, and one
+ * that would run the indexer without it.
  *
  * The `-- <command>` seam is deliberately general: this script stands in for
  * `docker compose` in an `&&` chain and must not become a list of blessed
@@ -767,19 +831,40 @@ export function composeSubcommand(command) {
  * thing the road that replaced the key file exists to prevent. The key is
  * handed over to be USED by a container, never to be displayed.
  *
+ * And a compose command that creates containers without this script's file
+ * gives the indexer the keyless values of `docker-compose.yml`, while one that
+ * only starts them leaves them as they were created. Neither hands over a key.
+ *
  * @param {string[]} command
  */
 export function assertRunnableCommand(command) {
-  const subcommand = composeSubcommand(command);
-  if (subcommand === null || !CONFIG_RENDERING_SUBCOMMANDS.has(subcommand)) return;
-  throw new Error(
-    `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\` with the provider ` +
-      "key in its environment: that subcommand PRINTS the resolved environment, credential " +
-      "included, to stdout — a terminal, a CI log, a captured diagnostic. Run it without " +
-      "this script and without `-f -` to inspect the rendered configuration " +
-      "(the provider settings hold their keyless values there), and use this script only for a command that " +
-      "USES the key, such as `docker compose up -d graphiti`.",
-  );
+  const call = composeInvocation(command);
+  if (call === null) return;
+  const { subcommand } = call;
+  if (CONFIG_RENDERING_SUBCOMMANDS.has(subcommand)) {
+    throw new Error(
+      `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\` with the provider ` +
+        "key in its environment: that subcommand PRINTS or writes out the resolved environment, " +
+        "credential included — to a terminal, a CI log, a file. Run it without " +
+        "this script and without `-f -` to inspect the rendered configuration " +
+        "(the provider settings hold their keyless values there). To give the indexer the key: " +
+        USE_KG_UP,
+    );
+  }
+  if (STARTING_SUBCOMMANDS.has(subcommand)) {
+    throw new Error(
+      `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\`: it starts a container ` +
+        `with the settings it was created with, so no key and no change of one reaches it. ${USE_KG_UP}`,
+    );
+  }
+  if (CREATING_SUBCOMMANDS.has(subcommand) && !endsWithStdinFile(call)) {
+    throw new Error(
+      `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\`: its file list does not ` +
+        "take this script's file from standard input, once and as the last file. Without that " +
+        "file the indexer gets the keyless values of docker-compose.yml and extraction is off. " +
+        USE_KG_UP,
+    );
+  }
 }
 
 /** Default child runner. Injectable so a test drives the decision without
@@ -845,6 +930,9 @@ export async function generateGraphitiEnv({
     warn,
   });
 
+  // A command that is refused runs nothing, whatever was resolved.
+  if (command && command.length > 0) assertRunnableCommand(command);
+
   // Opt-in, secret-free template for inspection. Both guards apply, and both
   // THROW: a refusal that only warned would leave the caller believing a file
   // it asked for exists.
@@ -906,21 +994,19 @@ export async function generateGraphitiEnv({
           `the stored provider configuration could not be read (${resolved.reason}), and ` +
           "there is no key to put in its place. Whatever the container is already running " +
           "with is left untouched: recreating it now would start it keyless and silently " +
-          "turn extraction off on a working install. Re-run `npm run kg:refresh` once the " +
-          "database is up.",
+          "turn extraction off on a working install. The command was not run. Once the " +
+          `database is up: ${USE_KG_UP}`,
       );
     } else {
       if (couldNotAsk) {
         warn(
           "[gen-graphiti-env] using the ENVIRONMENT fallback: the stored provider " +
             `configuration could not be read this run (${resolved.reason}). That is the ` +
-            "first-bring-up case the fallback exists for, so the indexer is being " +
-            "recreated with it. If this install was already running on a stored key, it " +
-            "has just been moved onto the environment one — re-run `npm run kg:refresh` " +
-            "once the database is up.",
+            "first-bring-up case the fallback exists for, so the command gets that key. " +
+            "An indexer that ran on a stored key and is recreated by it is now on the " +
+            `environment one. Once the database is up: ${USE_KG_UP}`,
         );
       }
-      assertRunnableCommand(command);
       const [bin, ...args] = command;
       status = run(
         bin,
@@ -932,6 +1018,30 @@ export async function generateGraphitiEnv({
     }
   }
 
+  const result = {
+    state: hasKey ? "configured" : "absent",
+    embedder,
+    keyCount: hasKey ? Object.keys(env).length : 0,
+    ran,
+    status,
+    wrote,
+    swept,
+    sweptKeyBearing,
+  };
+
+  // A command ran, and what the indexer now holds is not known from it.
+  if (ran && (status !== 0 || !handsKeyToIndexer(command))) {
+    warn(
+      `[gen-graphiti-env] ${hasKey ? "a" : "no"} knowledge-graph provider key was resolved — ` +
+        `${resolved.reason}. ` +
+        (status !== 0
+          ? `The command ended with status ${status}`
+          : "This script cannot tell from this command what the indexer received") +
+        `, so whether the indexer holds these settings is not known. ${USE_KG_UP}`,
+    );
+    return result;
+  }
+
   if (hasKey) {
     log(
       `[gen-graphiti-env] knowledge-graph provider key CONFIGURED — ${resolved.reason} ` +
@@ -939,18 +1049,17 @@ export async function generateGraphitiEnv({
         `embedder: ${embedder}). ` +
         (ran
           ? "It was handed to the compose command in its process environment; no file holds it."
-          : "Nothing was written: run `npm run kg:refresh` to hand it to the indexer container."),
+          : `Nothing was handed to the indexer. ${USE_KG_UP}`),
     );
-    return {
-      state: "configured",
-      embedder,
-      keyCount: Object.keys(env).length,
-      ran,
-      status,
-      wrote,
-      swept,
-      sweptKeyBearing,
-    };
+    return result;
+  }
+  if (!ran) {
+    warn(
+      `[gen-graphiti-env] no knowledge-graph provider key to hand over — ${resolved.reason}. ` +
+        "This run did not touch the indexer container: one that runs keeps the settings it " +
+        `was created with. ${USE_KG_UP}`,
+    );
+    return result;
   }
   warn(
     `[gen-graphiti-env] knowledge-graph EXTRACTION is OFF — ${resolved.reason}. ` +
@@ -958,19 +1067,9 @@ export async function generateGraphitiEnv({
       "graph write), so no entities or facts are extracted. Rows ARE still seeded as " +
       "deterministic anchor nodes and ranked on the LOCAL embedder, so recall over your own " +
       "rows keeps working — what you lose is extracted entities and relationships. " +
-      "Configure an OpenAI provider key in the app, then re-run this bring-up " +
-      "(`npm run kg:refresh`).",
+      `Configure an OpenAI provider key in the app, then: ${USE_KG_UP}`,
   );
-  return {
-    state: "absent",
-    embedder,
-    keyCount: 0,
-    ran,
-    status,
-    wrote,
-    swept,
-    sweptKeyBearing,
-  };
+  return result;
 }
 
 /**
