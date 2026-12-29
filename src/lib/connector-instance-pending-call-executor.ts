@@ -819,13 +819,15 @@ export type RunToolCallRelease =
  * The call is taken with one conditional write before anything else can happen, so of two releases at the same time
  * one runs. A call that was taken is never put back: when the run or the person's rights changed since, when the
  * tool's registration changed since the hold, when the boundary refuses, or when the process ends in the middle, it
- * ends as failed. The time limit counts from the moment the call is asked for: past it, the tool does not start.
- * An end that cannot be written is thrown, except after the tool answered; the call stays used up.
+ * ends as failed. The time limit counts from the moment the release is asked for: past it, the tool does not start,
+ * and an answer that arrives past it is late: the caller hears that no answer came in time, and the row says how it ended.
+ * An end that cannot be written is thrown, except after the tool answered in time; the call stays used up.
  */
 export async function releaseRunToolCall(
   input: { pendingCallId: string; runId: string; orgId: string; decidedBy: string },
   deps: PendingCallExecutorDeps = {},
 ): Promise<RunToolCallRelease> {
+  const askedAt = performance.now();
   const d = resolveExecutorDeps(deps);
   const call = deps.callHeldRunPrimitive;
   if (!call) return { outcome: "not_released", reason: "tool_executor_unavailable" };
@@ -848,7 +850,6 @@ export async function releaseRunToolCall(
   const frame = await buildFrame(row);
   if (!frame) return { outcome: "not_released", reason: "run_not_running" };
 
-  const askedAt = performance.now();
   const startedAt = Date.now();
   const taken = await d.consume(row.id, { decidedBy: input.decidedBy, runId: input.runId }, d.storeDeps);
   if (!taken) {
@@ -884,16 +885,19 @@ export async function releaseRunToolCall(
   };
   let told = false;
   const inTime = () => !told && performance.now() - askedAt < d.executeTimeoutMs;
-  type Ended = { ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown };
+  type Ended = { late: boolean } & ({ ok: true; answer: Awaited<ReturnType<typeof call>> } | { ok: false; err: unknown });
   const ended = runWithOutwardHoldRelease({ pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId }, () =>
     mcpRequestContextStorage.run(frame, () => call(taken.toolName, args, { changedSinceHold, frameNow, inTime })),
-  ).then((answer): Ended => ({ ok: true, answer }), (err: unknown): Ended => ({ ok: false, err }));
+    // A tool that keeps the process busy past the limit ends before the timer can run. A refusal is never late: the tool
+    // was not reached.
+  ).then((answer): Ended => ({ ok: true, answer, late: answer.outcome !== "refused" && !inTime() }),
+    (err: unknown): Ended => ({ ok: false, err, late: !inTime() }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const first = await Promise.race([ended, new Promise<null>((resolve) => {
     timer = setTimeout(() => { told = true; resolve(null); }, Math.max(0, d.executeTimeoutMs - (performance.now() - askedAt)));
   })]);
   clearTimeout(timer);
-  if (first === null) {
+  if (first === null || first.late) {
     try {
       await record("failed", { failureCode: "execution_interrupted" });
     } finally {

@@ -15,6 +15,9 @@ import * as augmentModule from "@/lib/authz/inventory-augment";
 import * as extensionRegistryModule from "@/lib/extension-mcp-registry";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { recordLoadedExtensionIdentity, retireLoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
+import {
+  __resetVersionKeyedServingForTests, beginVersionKeyedRegistration, resolveVersionKeyedMcpTool,
+} from "@/lib/extension-version-keyed-serving";
 
 const SEND = "example_mail_send";
 const NEVER = "approvals_decide";
@@ -30,6 +33,9 @@ const h = vi.hoisted(() => {
     onSourceRead: null as null | (() => unknown),
     onRunRead: null as null | (() => unknown),
     onBoundary: null as null | (() => unknown),
+    /** The run is bound to one version of the extension. */
+    pinned: false,
+    onPinnedVersionRead: null as null | (() => unknown),
     limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
     consumeDecision: vi.fn(),
   };
@@ -46,13 +52,23 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   consumeRunActionDecision: (...args: unknown[]) => h.consumeDecision(...args),
 }));
 
-// The run is bound to no version of an extension: the default one serves it.
+// The run is bound to no version of an extension, so the default one serves it, unless a test pins one.
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: async (id: string) => {
     await h.onRunRead?.();
-    return { id, orgId: "org-1", templateId: "t-1", dependentInstallId: null };
+    return { id, orgId: "org-1", templateId: "t-1", dependentInstallId: h.pinned ? "install-agent" : null };
   },
   readAgentTemplateById: async () => null,
+}));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
+  ...(await original<object>()),
+  readInstalledExtensionById: async (id: string) => {
+    if (id === "install-agent") {
+      return { id, status: "active", dependencyEdges: [{ packageName: "@example-org/mail", resolvedInstallId: "install-pinned" }] };
+    }
+    await h.onPinnedVersionRead?.();
+    return { id, status: "active", isDefault: false, version: "1.0.0" };
+  },
 }));
 
 import { __resetHostSelfPrimitiveHandlers, callHeldRunPrimitive, callHostPrimitive, readRunToolRegistration } from "@/lib/extension-self-mcp";
@@ -108,6 +124,22 @@ function registerExtensionTool(answer: unknown, loaded = true, outward: unknown 
   return listed;
 }
 
+/** Register the tool as an extension's in the version the run is bound to. The default registration is not there. */
+function registerPinnedExtensionTool(answer: unknown) {
+  const listed = registerExtensionTool(answer);
+  const [tool] = listed.splice(0);
+  h.pinned = true;
+  const sink = beginVersionKeyedRegistration("@example-org/mail", "1.0.0");
+  sink.retainMcpTool(tool as never);
+  sink.commit();
+  const kept = resolveVersionKeyedMcpTool("@example-org/mail", "1.0.0", SEND);
+  if (kept.kind === "refuse") throw new Error(kept.message);
+  const entry = h.tools.get(SEND) as { planned: { dispatchTarget: object } };
+  h.tools.set(SEND, { ...entry, planned: { ...entry.planned,
+    dispatchTarget: { ...entry.planned.dispatchTarget, kind: "extension-versioned", registration: kept.value } } });
+  __resetHostSelfPrimitiveHandlers();
+}
+
 const delegatedFrame = async () => frame({ delegatedActor: { delegation: "agent_run", runId: "run-1" } as never });
 /** With `delegatedFrame`, the run is read once more after the boundary: at the last lookup of the version, right before
  * the extension's handler. `then` runs at that lookup. */
@@ -161,6 +193,9 @@ beforeEach(async () => {
   h.onSourceRead = null;
   h.onRunRead = null;
   h.onBoundary = null;
+  h.pinned = false;
+  h.onPinnedVersionRead = null;
+  __resetVersionKeyedServingForTests();
   h.limit = { kind: "undeclared" };
   audit.mockClear();
   h.consumeDecision.mockReset().mockRejectedValue(new h.RunStepToolPolicyRefusal("action_person_decision_missing"));
@@ -294,6 +329,28 @@ describe("a held call of an extension's tool", () => {
     expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "failed", failureCode: "action_loaded_identity_stale", refused: true });
     expect(retired).toHaveBeenCalled();
     expect(listed).toHaveLength(1);
+    expect(calls).toEqual([]);
+  });
+
+  it("reaches the handler of the version that the run is bound to", async () => {
+    registerPinnedExtensionTool({ sent: true });
+    await hold();
+    expect(row.targetFingerprint).toBe(computeOutwardTargetFingerprint({ kind: "extension-versioned", packageName: "@example-org/mail", version: "1.0.0", name: SEND }));
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "executed", result: { sent: true } });
+    expect(calls).toMatchObject([{ input: ARGS, frame: { runId: "run-1" } }]);
+  });
+
+  it.each<[string, () => unknown, string]>([
+    ["its loaded files stop being the current ones", () => retireLoadedExtensionIdentity("@example-org/mail", "1.0.0"), "action_loaded_identity_stale"],
+    ["the time limit passes", () => { vi.spyOn(performance, "now").mockReturnValue(performance.now() + LIMIT_MS); }, "execution_not_started"],
+  ])("does not run in the version that the run is bound to, when %s during the last lookup before its handler", async (_name, change, failureCode) => {
+    registerPinnedExtensionTool({ sent: true });
+    await hold();
+    const changed = vi.fn(change);
+    // The first reading of the registration reads the version too; only what is read after the boundary is the last lookup.
+    h.onBoundary = () => { h.onPinnedVersionRead = changed; };
+    expect(await release({ buildRunFrame: delegatedFrame })).toEqual({ outcome: "failed", failureCode, refused: true });
+    expect(changed).toHaveBeenCalledTimes(1);
     expect(calls).toEqual([]);
   });
 
@@ -513,18 +570,42 @@ describe("a released call that does not end well is used up", () => {
     expect((await release()).outcome).toBe("already_decided");
   });
 
-  it.each<[string, number, string | null]>([
-    ["all of it: the tool does not start", LIMIT_MS, "execution_not_started"],
-    ["not all of it: the tool runs", LIMIT_MS - 1, null],
-  ])("taking the call counts for the time limit, and it took %s", async (_name, ms, failureCode) => {
-    stopTheClock();
-    const consumePendingCall: typeof store.consumePendingCall = async (...asked) => {
-      vi.advanceTimersByTime(ms);
-      return store.consumePendingCall(...asked);
+  const slow = <A extends unknown[], R>(ms: number, then: (...asked: A) => R) => {
+    let first = true;
+    return (...asked: A) => {
+      if (first) vi.advanceTimersByTime(ms);
+      first = false;
+      return then(...asked);
     };
-    expect(await release({ consumePendingCall } as never)).toMatchObject(failureCode === null
+  };
+  it.each(([
+    ["reading the call", (ms) => ({ readPendingCall: slow(ms, store.readPendingCall) })],
+    ["reading its run", (ms) => ({ buildRunFrame: slow(ms, async () => frame()) })],
+    ["taking the call", (ms) => ({ consumePendingCall: slow(ms, store.consumePendingCall) })],
+  ] as Array<[string, (ms: number) => object]>).flatMap(([what, over]): Array<[string, (ms: number) => object, number, string | null]> => [
+    [`${what} took all of it: the tool does not start`, over, LIMIT_MS, "execution_not_started"],
+    [`${what} took not all of it: the tool runs`, over, LIMIT_MS - 1, null],
+  ]))("the time limit counts from the start of the release: %s", async (_name, over, ms, failureCode) => {
+    stopTheClock();
+    expect(await release(over(ms) as never)).toMatchObject(failureCode === null
       ? { outcome: "executed" } : { outcome: "failed", failureCode, refused: true });
     expect(calls).toHaveLength(failureCode === null ? 1 : 0);
+  });
+
+  it.each<[string, number, () => unknown, object, object]>([
+    ["then answers", LIMIT_MS, () => ({ structuredContent: { sent: true } }), { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "executed", failureCode: null }],
+    ["then throws", LIMIT_MS, () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "execution_interrupted", refused: false }, { status: "failed", failureCode: "error" }],
+    ["answers just before it", LIMIT_MS - 1, () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }, { status: "executed", failureCode: null }],
+  ])("the tool keeps the process busy up to the time limit, so that no timer runs, and %s", async (_name, ms, end, outcome, written) => {
+    stopTheClock();
+    register(SEND, { handler: async () => {
+      vi.spyOn(performance, "now").mockReturnValue(performance.now() + ms);
+      return end();
+    } });
+    const recordOutcome = vi.fn(store.recordOutcome);
+    expect(await release({ recordOutcome })).toEqual(outcome);
+    await vi.waitFor(() => expect(row).toMatchObject(written));
+    expect(recordOutcome.mock.calls.map(([, { failureCode }]) => failureCode ?? null)[0]).toBe(ms === LIMIT_MS ? "execution_interrupted" : null);
   });
 
   it("the time limit cannot be written: a late answer still is", async () => {

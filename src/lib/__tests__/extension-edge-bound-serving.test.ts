@@ -809,6 +809,18 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  /** The tool may run until the last read of the lookup, and not after it. */
+  function goneAtTheLastRead(deps: ResolveEdgeBoundExtensionDeps, last: string) {
+    let gone = false;
+    const beforeHandler = vi.fn(() => { if (gone) throw new Error("gone"); });
+    const readInstalledExtensionById = async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      if (id === last) gone = true;
+      return found;
+    };
+    return { beforeHandler, deps: { ...deps, readInstalledExtensionById } };
+  }
+
   it("planned DEFAULT + decision none/default → the global handler", async () => {
     const out = await dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: defaultTool },
@@ -819,10 +831,11 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
   });
 
   it("planned DEFAULT that may not run any more after the lookup: its handler does not run", async () => {
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({ edges: false }), DEP_ID);
     const outcome = await dispatchPlannedExtensionMcpTool(
-      { expected: "default", tool: defaultTool, beforeHandler: () => { throw new Error("gone"); } },
+      { expected: "default", tool: defaultTool, beforeHandler },
       {},
-      depsWith({ edges: false }),
+      deps,
     ).catch((err: Error) => err.message);
     expect(outcome).toBe("gone");
     expect(globalHandler).not.toHaveBeenCalled();
@@ -832,12 +845,13 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     const sink = beginVersionKeyedRegistration(TARGET, V);
     sink.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET });
     sink.commit();
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({}), "install-sib");
     const outcome = await dispatchPlannedExtensionMcpTool(
-      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, beforeHandler: () => { throw new Error("late"); } },
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, beforeHandler },
       {},
-      depsWith({}),
+      deps,
     ).catch((err: Error) => err.message);
-    expect(outcome).toBe("late");
+    expect(outcome).toBe("gone");
     expect(versionedHandler).not.toHaveBeenCalled();
   });
 
