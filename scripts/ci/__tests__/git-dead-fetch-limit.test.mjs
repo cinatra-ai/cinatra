@@ -9,10 +9,15 @@
 //     5-byte keep-alive packet every 5 seconds. A higher limit would end a
 //     healthy fetch in that phase.
 //   - 60 seconds: longer than a whole normal fetch, and short enough that three
-//     tries fit into the shortest job limit (5 minutes).
+//     tries fit into the shortest limit of a `merge_group` job (5 minutes).
 //
-// Stated limit: this test reads the workflows of this repository that have a
-// `merge_group` trigger themselves. A called workflow is not read, although it
+// A `pull_request` job that checks out code with 3 minutes or less is read too:
+// it has no `merge_group` run, but one dead fetch takes its whole limit and a
+// person has to start it again. 60 seconds, a pause of at most 20 seconds and a
+// second try fit into 3 minutes; a third try after two dead ones does not.
+//
+// Stated limit: this test reads the workflows of this repository that have one
+// of these two forms themselves. A called workflow is not read, although it
 // does not get the caller's `env:` and has to carry the values itself. An `env:`
 // that is written as one expression, and a value that a step writes to
 // GITHUB_ENV, are not read either.
@@ -47,12 +52,28 @@ const mergeGroupFiles = [...workflows]
   .map(([file]) => file)
   .sort();
 
+const checksOut = (job) =>
+  (job.steps ?? []).some((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+
+/** Every pull_request workflow with a checkout in a job of 3 minutes or less. */
+const shortCheckoutFiles = [...workflows]
+  .filter(
+    ([, workflow]) =>
+      triggers(workflow).includes("pull_request") &&
+      jobsOf(workflow).some((job) => checksOut(job) && job["timeout-minutes"] <= 3),
+  )
+  .map(([file]) => file)
+  .sort();
+
+const checkedFiles = [...new Set([...mergeGroupFiles, ...shortCheckoutFiles])].sort();
+
 describe("a dead git fetch ends before its job does", () => {
   it("reads at least one workflow", () => {
     expect(mergeGroupFiles).not.toEqual([]);
+    expect(shortCheckoutFiles).not.toEqual([]);
   });
 
-  it.each(mergeGroupFiles)("%s sets the git low-speed limit for all its jobs", (file) => {
+  it.each(checkedFiles)("%s sets the git low-speed limit for all its jobs", (file) => {
     const workflow = workflows.get(file);
     for (const [name, value] of Object.entries(WANTED)) {
       // YAML reads an unquoted 1 as a number; the runner hands out the same text.
