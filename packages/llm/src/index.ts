@@ -297,7 +297,6 @@ export {
   hasLlmMcpAccess,
   getLlmMcpAccessStatus,
   getPublicMcpServerUrl,
-  buildA2aBearerToken,
   buildLlmMcpServerTool,
   buildLlmMcpServerToolForChat,
   buildLlmMcpServerToolForAgentRun,
