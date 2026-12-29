@@ -32,6 +32,7 @@ import {
   type AgentContextSlot,
   type ParentSatisfiedContextSlot,
 } from "@cinatra-ai/extensions/agent-context-slots-reader";
+import { isFlowDefinition } from "../../packages/extensions/check/src/context-slots.mjs";
 
 export type DeclaredHostCompat = {
   /** `cinatra.sdkAbiRange` from the package manifest, or null when undeclared. */
@@ -177,17 +178,6 @@ export type ContextSlotComposition = {
   malformed?: string[];
 };
 
-function isFlowDefinition(node: Record<string, unknown>): boolean {
-  // The same shape the loader's `_is_flow_definition` recognises.
-  return (
-    typeof node.id === "string" &&
-    (typeof node.$referenced_components === "object" ||
-      typeof node.start_node === "string" ||
-      typeof node.start_node === "object" ||
-      Array.isArray(node.nodes))
-  );
-}
-
 function metadataCinatra(node: Record<string, unknown>): Record<string, unknown> | null {
   const meta = node.metadata;
   if (!meta || typeof meta !== "object") return null;
@@ -216,6 +206,16 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
   const carriers: ContextSlotCarrier[] = [];
   const malformed: string[] = [];
 
+  // A slot list that is wrong is a conflict of its own, never "no slots".
+  const slotsOf = (flow: Record<string, unknown>, owner: string): AgentContextSlot[] => {
+    try {
+      return readAgentContextSlotsFromOas(flow);
+    } catch (err) {
+      malformed.push(`${owner}: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }
+  };
+
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const item of node) walk(item);
@@ -225,9 +225,9 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
     const record = node as Record<string, unknown>;
     if (record !== root && isFlowDefinition(record)) {
       const cin = metadataCinatra(record);
-      const slots = readAgentContextSlotsFromOas(record);
       const pkg = cin?.packageName;
       const name = typeof pkg === "string" && pkg.length > 0 ? pkg : null;
+      const slots = slotsOf(record, name ?? "an embedded agent");
       const read = readParentSatisfiedContextSlotsStrictFromOas(record);
       if (!read.ok) malformed.push(`${name ?? "an embedded agent"}: ${read.error}`);
       const lines = read.ok ? read.lines : [];
@@ -242,7 +242,7 @@ export function readContextSlotComposition(oas: unknown): ContextSlotComposition
 
   const ownPackage = rootCin?.packageName;
   const name = typeof ownPackage === "string" && ownPackage.length > 0 ? ownPackage : null;
-  const rootSlots = readAgentContextSlotsFromOas(root);
+  const rootSlots = slotsOf(root, name ?? "this agent");
   const rootRead = readParentSatisfiedContextSlotsStrictFromOas(root);
   if (!rootRead.ok) malformed.push(`${name ?? "this agent"}: ${rootRead.error}`);
   const rootLines = rootRead.ok ? rootRead.lines : [];
@@ -421,7 +421,7 @@ export function formatContextSlotCompatRefusal(input: {
   const lines = input.conflicts.map((c) => `  - ${c}`).join("\n");
   return (
     `[install-pipeline] ${input.packageName}@${input.version}: ${input.op} refused — its ` +
-    "declared parent-satisfied context slots do not fit the agents it embeds " +
+    "declared context slots are wrong, or its parent-satisfied context slots do not fit the agents it embeds " +
     `(cinatra#3032, plan (C) item 0.29). ${input.conflicts.length} conflict(s):\n${lines}`
   );
 }

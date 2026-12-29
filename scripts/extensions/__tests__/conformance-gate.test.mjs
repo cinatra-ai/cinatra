@@ -342,7 +342,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -389,7 +389,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -418,7 +418,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         version: "0.0.1",
         license: "Apache-2.0",
         files: pkgFiles,
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       ...files,
@@ -544,6 +544,18 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
+  });
+
+  // Catches a rule that judges a draft in the folder that does not ship.
+  it("judges the context slots of a flow that is published, and not of a draft beside a valid assistant (#7743)", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": JSON.stringify({ metadata: { cinatra: { contextSlots: "no list" } } }),
+    };
+    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    const published = gateOver(agentFixture(files));
+    expect(published.conform).toBe(false);
+    expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
   });
 
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
