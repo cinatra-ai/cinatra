@@ -51,6 +51,7 @@ export {
   updateAgentRunA2AContextId,
   readAgentRunsByParent,
   readAgentRuns,
+  resolveRunCoOwnerUserIds,
 } from "./store";
 
 export type {
@@ -92,6 +93,8 @@ export {
 export { jsonSchemaToZod } from "./json-schema-to-zod";
 
 export { createAgentsModule, createAgentsModule as createAgentBuilderModule } from "./integration/module";
+export { readReadableRunIds } from "./readable-run-ids";
+export { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope } from "./frame-role-hints";
 export { withRunAccess } from "./run-access";
 export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
@@ -117,7 +120,6 @@ export type {
 // notification builder uses to stay off this index's import graph.
 export {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
   isSetupInterruptTaskId,
   runStatusBadgeLabel,
   AWAITING_INPUT_BADGE_LABEL,
@@ -172,7 +174,6 @@ export type { PinnedRunSnapshotFields, PinnedVersionRow } from "./execution";
 // wire (initial message text for a dispatch, message metadata for a resume).
 export {
   mintResumeRunTokenMetadata,
-  buildInitialMessagePayloadWithRunToken,
 } from "./wayflow-run-token-carrier";
 // Compile-time side-effects inference for the trigger gate and UI.
 export {
@@ -462,6 +463,7 @@ export {
   type ResolvedAgentEnvironment,
 } from "./execution-config";
 export { writeAgentExecutionConfig } from "./execution-config-store";
+export { readAgentRunInput } from "./agent-run-input";
 export {
   createAgentRunPendingInput,
   updateAgentRunInputParams,
@@ -497,7 +499,7 @@ export {
 } from "./a2a-actions";
 // Shared pending_approval HITL-context derivation — used by the REST run
 // polling route AND the A2A snapshot path above (single source of truth).
-export { deriveRunHitlContext, type HitlContext } from "./hitl-context";
+export { deriveRunHitlContext, runWaitsForDecision, type HitlContext } from "./hitl-context";
 // The run-start recommendation hold ON THE WIRE (cinatra#2568, epic #2564 S4):
 // the live-state snapshot a late subscriber is reconstructed from, and the
 // stale-hold discriminator the SSE route filters replayed history with. The
@@ -649,7 +651,7 @@ export {
   LLM_CAPABILITIES,
   ALLOWED_MODEL_IDS,
   allowedModelIdsFor,
-  DEFAULT_OPENAI_MODEL_ID,
+  defaultModelIdFor,
   OasCinatraLlmSchema,
   canProviderSatisfyCapability,
   providersForCapability,

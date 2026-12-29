@@ -4,8 +4,24 @@ import {
   applyToolCallEvent,
   applyToolResultEvent,
   hydrateLegacyParts,
+  isLifecycleSlotPart,
+  lifecycleSlotParts,
   type AssistantMessagePart,
 } from "../assistant-parts";
+import { AGENT_RUN_TOOL_NAME, NAMED_AGENT_START_TOOL_NAME } from "../run-start-tool-names";
+
+describe("lifecycleSlotParts", () => {
+  it.each([AGENT_RUN_TOOL_NAME, NAMED_AGENT_START_TOOL_NAME])(
+    "keeps only %s calls with a non-empty run ID",
+    (name) => {
+      const call = { kind: "tool_call", id: "t1", name, status: "completed" } as const;
+      const slot = { ...call, runId: "run-1" };
+      const parts = [call, { ...call, runId: "" }, slot, { ...slot, name: "agent_list" }];
+      expect(parts.map(isLifecycleSlotPart)).toEqual([false, false, true, false]);
+      expect(lifecycleSlotParts(parts)).toEqual([slot]);
+    },
+  );
+});
 
 describe("applyTextDelta", () => {
   it("creates a new text part when parts is empty", () => {

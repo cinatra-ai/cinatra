@@ -4,13 +4,19 @@
  */
 import type { McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { z } from "zod";
-import { RUN_START_REPLY_RULE } from "../run-status";
+import { AGENT_RUN_GET_MAX_WAIT_MS, AGENT_RUN_GET_MIN_WAIT_MS, RUN_START_REPLY_RULE } from "../run-status";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "../wayflow-url";
 import { AGENT_RUN_START_KEY_GRAMMAR, AGENT_RUN_START_KEY_RE } from "../run-status";
 import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
 
-// `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; annotations?: McpToolMarkings };
+/**
+ * One tool's registration data. `outward: {}` states that the tool acts outward
+ * on a person's behalf (it publishes, or answers a person's pending gate): on an
+ * agent run's frame it is served only with the person's recorded decision
+ * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
+ */
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -19,6 +25,9 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       sourceNl: z.string().describe("Natural language description of the workflow to compile."),
       executionProvider: z.enum(["wayflow"]).optional().describe("Execution backend. Only 'wayflow' is accepted because LangGraph is retired. Defaults to 'wayflow'."),
     }),
+    // Saves nothing: the model's usage record and the audit entry of a server
+    // connection are records of the call itself.
+    annotations: { title: "Compile an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   "agent_save": {
     description: "Save a compiled agent definition as a reusable template with a version snapshot.",
@@ -33,6 +42,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       taskSpec: z.string().optional().describe("Free-form task specification string returned by agent_compile."),
       type: z.enum(["leaf", "proxy", "orchestrator", "parallel", "supervisor", "iterative", "flow", "node"]).optional().describe("Agent type classification. 'leaf' = executes steps directly (default); 'proxy' = installed external agent package; 'orchestrator' = multi-agent coordinator composed of sub-agents. 'parallel' = fan-out/map-reduce; 'supervisor' = LLM supervisor loop; 'iterative' = refinement loop. 'flow' = WayFlow multi-step orchestrator (OAS 26.1.0+). 'node' = WayFlow single-step node. Defaults to 'leaf'."),
     }),
+    annotations: { title: "Save an agent template", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   "agent_run": {
     description:
@@ -57,18 +67,21 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
       offset: z.number().int().min(0).optional().describe("Number of results to skip for pagination (default 0)."),
     }),
+    annotations: { title: "List agent templates", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_get": {
     description: "Retrieve a saved agent template by ID. Returns the full template including compiledPlan, taskSpec, inputSchema, and sourceNl.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to retrieve."),
     }),
+    annotations: { title: "Read an agent template", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_get": {
     description:
-      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval' or 'pending_input' — a run in either of those two moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
+      "Get the status and results of an agent run by ID. Returns status, stepResults, error, startedAt, and completedAt. A run ENDS at 'completed', 'failed' or 'stopped', and WAITS ON A PERSON at 'pending_approval', 'pending_input' or 'pending_trigger' — a run in any of those three moves again only when somebody acts, never on its own. Read a run with it when the person asks how that run is doing. When you started another agent and need its result in this same step, pass waitMs: the tool looks every two seconds, for about waitMs, until the run has ended or waits on a person, and the answer is the status of the last look; ask again if it is still queued or running. A run started in a conversation needs none of this: its own card re-reads the run and shows its progress there.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the agent run to retrieve."),
+      waitMs: z.number().int().min(AGENT_RUN_GET_MIN_WAIT_MS).max(AGENT_RUN_GET_MAX_WAIT_MS).optional().describe(`Optional: keep looking for about this many milliseconds (${AGENT_RUN_GET_MIN_WAIT_MS} to ${AGENT_RUN_GET_MAX_WAIT_MS}). Omit it to read the run once.`),
     }),
     annotations: { title: "Read an agent run", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -140,6 +153,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Move an agent run and its outputs to a project", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_resume": {
+    outward: {},
     description: "Resume a pending_approval agent run. Enqueues the resume job immediately. Use agent_run_get to poll until status changes from 'pending_approval'.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the pending_approval run to resume."),
@@ -179,12 +193,12 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Stop an agent run", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_runs_stop": {
-    description: "Bulk-stop agent runs. Accepts either a templateId (stops all active runs for that template) or an explicit list of runIds. Returns a summary of stopped vs. already-terminal counts.",
+    description: "Bulk-stop agent runs. Accepts either a templateId (the active runs of that template) or an explicit list of runIds. Only runs the caller may stop are stopped and counted. Returns a summary of stopped vs. already-terminal counts.",
     inputSchema: z.object({
-      templateId: z.string().optional().describe("Stop all queued/running/pending runs for this template."),
-      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided."),
-    }).refine((v) => v.templateId !== undefined || (v.runIds !== undefined && v.runIds.length > 0), {
-      message: "Provide either templateId or a non-empty runIds array.",
+      templateId: z.string().optional().describe("Stop the active runs of this template that the caller may stop. Used only when no runIds are given."),
+      runIds: z.array(z.string()).optional().describe("Explicit list of run IDs to stop. Takes precedence over templateId when both are provided; an empty list stops nothing."),
+    }).refine((v) => v.templateId !== undefined || v.runIds !== undefined, {
+      message: "Provide either templateId or runIds.",
     }),
     annotations: { title: "Stop several agent runs", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
@@ -193,6 +207,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to delete."),
     }),
+    annotations: { title: "Delete an agent template", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   "agent_template_duplicate": {
     description: "Duplicate an existing agent template. Creates a new draft copy with the same taskSpec, compiledPlan, and schemas. Optionally provide a new name; defaults to 'Copy of <original name>'.",
@@ -200,6 +215,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       templateId: z.string().describe("ID of the template to duplicate."),
       name: z.string().optional().describe("Name for the new copy. Defaults to 'Copy of <original name>'."),
     }),
+    annotations: { title: "Duplicate an agent template", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   "agent_update": {
     description: "Update fields of a saved agent template in place (name, description, taskSpec, sourceNl, status, inputSchema, approvalPolicy, type, executionProvider, agentDependencies). executionProvider only accepts 'wayflow'.",
@@ -223,12 +239,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       agentDependencies: z.record(z.string(), z.string()).optional().describe("[DEPRECATED — use the canonical cinatra.dependencies vocabulary] Child agent dependencies for orchestrator templates. Maps packageName to semver range (e.g. { '@cinatra/stage-1': '^1.0.0' }). Pass {} to clear all dependencies."),
       approvalPolicy: z.record(z.string(), z.unknown()).optional().describe("Replacement approval policy object (e.g. { steps: [...] }). Replaces the entire approvalPolicy field. Use to update HITL step definitions, renderers, gateCount, and hitlOwnedBy without republishing the agent package. For a package whose source the runtime mounts, a run takes its steps from the installed version, so an approvalPolicy edit applies only to agents without a mounted source."),
     }),
+    annotations: { title: "Update an agent template", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_export": {
     description: "Export an agent template's canonical on-disk OAS source package as a portable ZIP archive (base64-encoded). The ZIP contains cinatra/oas.json (the OAS Flow 26.1.0 agent definition), manifest.json with format metadata, and — when present on disk — the package's real sidecar files: package.json (package identity + SPDX license) and LICENSE/LICENSE.md/COPYING/.spdx (required by agent_import's license gate). Use agent_import to restore the agent on any Cinatra instance. Fails with an explicit error (no ZIP) when the template has no canonical on-disk OAS source (e.g. a DB-only template without a packageName): the DB row is a derived cache and cannot be inverted into an importable definition — materialize the source package first via agent_source_write + agent_source_compile.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to export."),
     }),
+    annotations: { title: "Export an agent package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_import": {
     description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
@@ -236,8 +254,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),
     }),
+    annotations: { title: "Import an agent package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_registry_publish": {
+    outward: {},
     description: "Publish an agent template to Verdaccio as an installable Cinatra agent package. Requires a user-supplied semver and returns packageName, packageVersion, registryUrl, published/alreadyPublished flags, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new`) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to publish."),
@@ -252,6 +272,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
       offset: z.number().int().min(0).optional().describe("Number of results to skip for pagination (default 0)."),
     }),
+    annotations: { title: "List agent packages in the registry", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   // Registry delete/unpublish operations live under the kind-agnostic
   // extensions_registry_delete / extensions_registry_unpublish tools
@@ -267,12 +288,14 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       fromVersionId: z.string().min(1).describe("ID of the earlier (from) version."),
       toVersionId: z.string().min(1).describe("ID of the later (to) version."),
     }),
+    annotations: { title: "Compare two agent versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_get": {
     description: "Retrieve a single agent template version record including its full parsed snapshot.",
     inputSchema: z.object({
       versionId: z.string().min(1).describe("ID of the version to retrieve."),
     }),
+    annotations: { title: "Read an agent version", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_list": {
     description: "List version history for an agent template ordered by versionNumber DESC. Returns { items, total, hasMore, nextCursor? } — pass nextCursor as cursor to fetch the next page.",
@@ -281,6 +304,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       limit: z.number().int().min(1).max(100).optional().describe("Max results per page (default 20, max 100)."),
       cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
     }),
+    annotations: { title: "List an agent's versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_rollback": {
     description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Admin-only.",
@@ -288,11 +312,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       templateId: z.string().min(1).describe("ID of the agent template to roll back."),
       targetVersionId: z.string().min(1).describe("ID of the version to roll back to. Must belong to the given templateId."),
     }),
+    annotations: { title: "Restore an agent version", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_source_list": {
     description:
       "Exploration tool — use before starting the source-authoring pipeline. Lists all agent definition files (cinatra/oas.json) in the extension source directory. Returns items[], total, warnings[]. Each item includes path, packageName, packageVersion, name, description, and shadowed (null, or { by, note } when another directory with the same slug is the one agent_source_read selects). A source directory that is not at <vendor>/<slug>/cinatra/oas.json (an agent.json, or a flat <slug>/ directory) is not listed; its warnings[] entry names the directory, the file found and the exact place the definition must be.",
     inputSchema: z.object({}),
+    annotations: { title: "List agent source files", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_source_read": {
     description:
@@ -304,6 +330,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-outreach'). Must not contain path separators.",
         ),
     }),
+    annotations: { title: "Read an agent source file", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_source_write": {
     description:
@@ -336,6 +363,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits a writing_files progress event after the write preflight passes.",
         ),
     }),
+    annotations: { title: "Write an agent definition file", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_source_write_files": {
     description:
@@ -374,6 +402,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits a writing_files progress event after the write preflight passes.",
         ),
     }),
+    annotations: { title: "Write an agent's package files", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "agent_source_validate": {
     description:
@@ -392,6 +421,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
         ),
     }),
+    annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_source_compile": {
     description:
@@ -403,8 +433,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Package directory name under `extensions/<instance namespace>/` whose cinatra/oas.json should be recompiled (e.g. 'my-research-agent'). Must not contain path separators.",
         ),
     }),
+    annotations: { title: "Compile an agent's source", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_source_publish": {
+    outward: {},
     description:
       "Requires the `release_manager` role (gated via the RBAC `marketplace_template::publish` classification); `platform_admin` is a superset bypass. Live source mutation: publish an agent directly from its on-disk source-package directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to Verdaccio. Reads the canonical package name and version from package.json in that directory — the package name's scope IS vendor-aware (the operator's `instanceNamespace`), set by `agent_source_write_files`. Refuses to overwrite an already-published version (returns alreadyPublished: true instead). Returns packageName, packageVersion, registryUrl, published, alreadyPublished, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new` — the workspace route IS vendor-scoped) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself. Source-authoring pipeline step 4 of 5: agent_source_write → agent_source_validate → agent_source_compile → agent_source_publish → agent_run. Authorized via the `requireAccess` primitive (an `audit_events` row is written on both allow and deny); the delegated-chat policy still restricts the chat surface. Non-`release_manager`/non-admin invocations are rejected; non-admin proposal→approval is a separate, later capability.",
     inputSchema: z.object({
@@ -467,6 +499,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Append-only creation-progress emit context; recipient is server-derived from the actor (HumanUser only)."),
     }),
+    annotations: { title: "Write an artifact package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "artifact_source_validate": {
     description:
@@ -475,6 +508,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       content: z.string().optional().describe("JSON string of the cinatra.artifact manifest (or a package.json containing it)."),
       packageSlug: z.string().optional().describe("Package slug to load package.json from disk. Must not contain path separators."),
     }),
+    annotations: { title: "Validate an artifact package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "artifact_source_compile": {
     description:
@@ -482,8 +516,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       packageSlug: z.string().describe("Artifact package slug. Must not contain path separators."),
     }),
+    annotations: { title: "Check an artifact package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "artifact_source_publish": {
+    outward: {},
     description:
       "ADMIN-ONLY (platform_admin). Live source mutation: publish an ARTIFACT PACKAGE from its on-disk directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=artifact) through to the published manifest, and re-runs the manifest validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT publish an artifact INSTANCE. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
@@ -534,6 +570,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .optional()
         .describe("Append-only creation-progress emit context; recipient is server-derived from the actor (HumanUser only)."),
     }),
+    annotations: { title: "Write a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   "skill_source_validate": {
     description:
@@ -541,6 +578,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       packageSlug: z.string().describe("Skill package slug to load from disk. Must not contain path separators."),
     }),
+    annotations: { title: "Validate a skill package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "skill_source_compile": {
     description:
@@ -548,8 +586,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     inputSchema: z.object({
       packageSlug: z.string().describe("Skill package slug. Must not contain path separators."),
     }),
+    annotations: { title: "Check a skill package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "skill_source_publish": {
+    outward: {},
     description:
       "ADMIN-ONLY (platform_admin). Live source mutation: publish a SKILL PACKAGE from its on-disk directory, `extensions/<instance namespace>/<packageSlug>/`, where the instance namespace is the vendor segment this instance publishes under (the read looks in that folder first, then in the default first-party namespace folder), to the configured registry. Reads name + version from package.json, carries the declarative cinatra block (kind=skill) through to the published manifest, and re-runs the capabilities↔SKILL.md validation gate before publishing. Refuses to overwrite an already-published version (returns alreadyPublished: true). Does NOT mutate a personal/installed skill ROW, and does NOT install a package. Source-authoring pipeline step 4 of 4. Non-admin invocations are rejected by the delegated-chat tool policy and the handler's admin gate.",
     inputSchema: z.object({
@@ -626,6 +666,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
           "Optional append-only progress context. When set together with a HumanUser actor, the handler emits creation-progress events tagged with progressContext.runId.",
         ),
     }),
+    annotations: { title: "Review an agent proposal", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 
   "agent_source_review": {
@@ -655,6 +696,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         (v) => (v.packageSlug !== undefined) !== (v.content !== undefined),
         { message: "Provide exactly one of packageSlug or content." },
       ),
+    annotations: { title: "Review an agent's source", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   // Field collection is handled by per-field AG-UI INTERRUPT events at run time,
   // so no MCP primitive is needed for the assist loop.
@@ -671,11 +713,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       scheduledAt: z
         .string()
         .datetime()
+        .nullable()
         .optional()
         .describe(
           "ISO datetime when scheduled triggers fire. Required for triggerType='scheduled'.",
         ),
       cronExpression: z.string().max(256)
+        .nullable()
         .optional()
         .describe(
           "Cron expression (5-field). Required for triggerType='recurring'. Max 256 chars.",
@@ -711,6 +755,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Delete an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   "agent_creation_request_propose": {
+    outward: {},
     description:
       "Chat authoring entry for the agent-creation workflow. Captures the agent " +
       "OAS + package.json as an isolated agent_creation_request row at status 'proposed' " +
@@ -780,6 +825,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         skillMd: z.string().nullable().optional().describe("Optional instruction text; placed into the flow's single model step, as in agent_creation_request_propose."),
       })
       .strict(),
+    annotations: { title: "Resubmit an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_list": {
     description:
@@ -792,12 +838,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         authorId: z.string().optional().describe("Admin-only filter."),
       })
       .strict(),
+    annotations: { title: "List agent proposals", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_creation_request_get": {
     description: "Read one agent creation request by id (author or admin).",
     inputSchema: z.object({ id: z.string() }).strict(),
+    annotations: { title: "Read an agent proposal", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_creation_request_decide": {
+    outward: {},
     description:
       "ADMIN-ONLY decide (CAS on snapshot_hash). Approve dispatches the existing gated publish " +
       "under the approving admin's actor frame (private-scoped, hard-rejects on " +
@@ -819,6 +868,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Decide an agent proposal", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_creation_request_retry_publish": {
+    outward: {},
     description:
       "ADMIN-ONLY retry for a stuck-`approved` row (CAS-to-approved succeeded but the materialize/" +
       "publish step errored). Re-attempts materialize + publish under the admin actor without a " +
@@ -832,9 +882,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
 // Agents-only MCP tool metadata (merged from packages/agents thin layer)
 // ---------------------------------------------------------------------------
 
-export const AGENTS_TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny }> = {
+export const AGENTS_TOOL_META: Record<string, ToolMeta> = {
   "agents_list": {
     description: "List all agents: cinatra-built agent templates with activity (ran or setup started) and all code agent instances (scrape, research, enrichment, ross-index, transcript, campaigns).",
     inputSchema: z.object({}),
+    annotations: { title: "List agent runs by agent", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 };

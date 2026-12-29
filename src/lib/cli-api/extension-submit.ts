@@ -4,26 +4,24 @@
 // Kept out of the route file so the route exports only its handler.
 // ---------------------------------------------------------------------------
 
+import { MAX_DEPS, MAX_DEP_LENGTH, projectSubmitFailure } from "@/lib/marketplace-submit-failure";
+import { projectSubmitNotices, type SubmitNotice } from "@/lib/marketplace-submit-notices";
+
 /** Stable code the CLI keys on when the instance holds no marketplace login. */
 export const MARKETPLACE_LOGIN_MISSING_CODE = "marketplace-login-missing";
 
-// The marketplace caps a tarball at 50 MiB; base64 adds a third, plus the
-// other JSON fields.
+/**
+ * A copy of the marketplace's limit for a package tarball, named by the route's
+ * 413. Change it here when it changes there.
+ */
+export const MAX_SUBMIT_PACKAGE_BYTES = 16 * 1024 * 1024;
+
+// The body carries the package in base64 (a third larger) and the other JSON
+// fields. This limit is set on its own, well above the base64 size of a
+// package at the package limit.
 export const MAX_SUBMIT_BODY_BYTES = 72 * 1024 * 1024;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-// The marketplace takes at most 32 direct dependencies (its submit ability's
-// `MAX_DIRECT_DEPS`). It sets no length per entry; 512 is this route's bound,
-// above any "@scope/name@version" the marketplace accepts.
-export const MAX_DEPS = 32;
-export const MAX_DEP_LENGTH = 512;
-
-// Bounds of the notices in an answer. The marketplace sends at most a few short
-// sentences.
-const MAX_NOTICES = 16;
-const MAX_NOTICE_CODE_LENGTH = 64;
-const MAX_NOTICE_MESSAGE_LENGTH = 1000;
 
 /** The fields the CLI submit sends, and the only ones forwarded. */
 export type ExtensionSubmitInput = {
@@ -37,16 +35,13 @@ export type ExtensionSubmitInput = {
   deps?: string[];
 };
 
-/** A sentence of the marketplace about an accepted submission; it refuses nothing. */
-export type ExtensionSubmitNotice = { code: string; message: string };
-
 /** The documented answer of `extension_submit_for_review`, and nothing else. */
 export type ExtensionSubmitResult = {
   submission_id: string;
   target_final_identity: string;
   status: string;
   idempotent_replay: boolean;
-  notices?: ExtensionSubmitNotice[];
+  notices?: SubmitNotice[];
 };
 
 /**
@@ -94,30 +89,6 @@ function isDepsList(value: unknown): value is string[] {
     value.length <= MAX_DEPS &&
     value.every((dep) => typeof dep === "string" && dep.length <= MAX_DEP_LENGTH)
   );
-}
-
-/** Control and format characters written out, as the CLI prints them. */
-function printable(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);
-}
-
-/**
- * The notices of an answer: only entries with a string code and message, each
- * bounded, nothing else of the entry. `undefined` when there is none to pass on.
- */
-function projectNotices(raw: unknown): ExtensionSubmitNotice[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const notices: ExtensionSubmitNotice[] = [];
-  for (const entry of raw) {
-    if (notices.length === MAX_NOTICES) break;
-    const { code, message } = (entry ?? {}) as Record<string, unknown>;
-    if (typeof code !== "string" || typeof message !== "string") continue;
-    notices.push({
-      code: printable(code.slice(0, MAX_NOTICE_CODE_LENGTH)),
-      message: printable(message.slice(0, MAX_NOTICE_MESSAGE_LENGTH)),
-    });
-  }
-  return notices.length > 0 ? notices : undefined;
 }
 
 /** Validate the body and keep only the fields the CLI submit sends. */
@@ -194,7 +165,7 @@ export function projectSubmitResult(raw: unknown): ExtensionSubmitResult | null 
   ) {
     return null;
   }
-  const notices = projectNotices(r.notices);
+  const notices = projectSubmitNotices(r.notices);
   return {
     submission_id: r.submission_id,
     target_final_identity: r.target_final_identity,
@@ -204,18 +175,8 @@ export function projectSubmitResult(raw: unknown): ExtensionSubmitResult | null 
   };
 }
 
-/**
- * A log- and response-safe description of a failed marketplace call: the
- * error class and the HTTP status the client recorded, never the remote text
- * (it may echo a request header).
- */
-export function describeSubmitFailure(error: unknown): { status: number | null; label: string } {
-  const status =
-    error !== null &&
-    typeof error === "object" &&
-    typeof (error as { httpStatus?: unknown }).httpStatus === "number"
-      ? (error as { httpStatus: number }).httpStatus
-      : null;
+export function describeSubmitFailure(error: unknown) {
+  const { status, message } = projectSubmitFailure(error);
   const name = error instanceof Error ? error.name : typeof error;
-  return { status, label: status === null ? name : `${name} (HTTP ${status})` };
+  return { status, message, label: status === null ? name : `${name} (HTTP ${status})` };
 }

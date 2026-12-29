@@ -46,9 +46,6 @@
     "@cinatra-ai/host:mcp-pagination": {
       "createsArtifact": false
     },
-    "@cinatra-ai/host:mcp-self-client": {
-      "createsArtifact": false
-    },
     "@cinatra-ai/host:notifications": {
       "createsArtifact": false
     },
@@ -71,9 +68,6 @@
       "createsArtifact": false
     },
     "@cinatra-ai/host:youtube-connection": {
-      "createsArtifact": false
-    },
-    "nango-connection-materializer": {
       "createsArtifact": false
     },
     "sign-in-client": {

@@ -52,9 +52,9 @@ function chatThread(children: React.ReactNode) {
 }
 
 const RUN_ID = "85bd2267-3f9a-4f0d-a1da-bb3a54f1a50d";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 /** The same package, in the form the run route and the run-create action read. */
-const SLUG = "cinatra-ai/blog-draft-writer-agent";
+const SLUG = "example/draft-writer-agent";
 
 function seedResponse(over: Record<string, unknown> = {}) {
   return {
@@ -115,7 +115,7 @@ describe("InlineAgentRunCard — the template slug for Start new run (cinatra#30
   it("gives no slug when the package name carries no vendor segment", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => seedResponse({ agentPackageName: "blog-draft-writer-agent" })),
+      vi.fn(async () => seedResponse({ agentPackageName: "draft-writer-agent" })),
     );
 
     render(chatThread(<InlineAgentRunCard runId={RUN_ID} />));

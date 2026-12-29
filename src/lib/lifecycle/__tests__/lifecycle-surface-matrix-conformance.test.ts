@@ -17,35 +17,28 @@
  *   HUMAN surfaces   — the four declared `LifecycleCardHost`s. All four
  *                      interaction kinds, all of them, identically.
  *   BROKER surfaces  — the CMS content-editor carrier run. NO interaction kind,
- *                      ever. A carrier run is headless machinery a CMS tool
- *                      dispatched; there is no human in it to answer a card, so
- *                      a card there is not a reduced experience, it is a
+ *                      ever. Core starts none any more (cinatra#7789); a
+ *                      stored one is headless: there is no human in it to
+ *                      answer a card, so a card there is not a reduced experience, it is a
  *                      question asked of nobody.
  *
  * WHY A CONFORMANCE TEST AND NOT A REVIEW CONVENTION. "All cells true" is not a
  * rule — it is a place for a future reduction to hide, which is why the removed
  * table was deleted rather than re-valued. What replaces it is this file: the
  * HUMAN row is pinned as a TOTAL equality (a kind quietly withheld from one host
- * fails here), and the BROKER row is pinned at the two independent places a
- * carrier run could grow a card — the run's own `humanPresent` lattice and the
- * widget delegation's MCP allowlist.
+ * fails here), and the BROKER row is pinned at the widget delegation's MCP
+ * allowlist. The other place a carrier run could grow a card, the run's own
+ * `humanPresent` lattice, is pinned by the behaviour test named in leg 1.
  *
  * THE THREE LEGS OF THE BROKER EXCLUSION, and why each is needed on its own:
  *
  *   1. THE RUN. `maybeHoldRunForRecommendation` refuses a run that is not
  *      `humanPresent === true` with `reason: "headless"`, BEFORE any candidate
- *      resolve or park write. Both carrier-run creation sites in
- *      `host-content-editor-dispatch.ts` create their run WITHOUT
- *      `humanPresent`, so the refusal is reached by construction rather than by
- *      configuration. The BEHAVIOURAL half is MAPPED (it is already owned by
- *      `recommendation-hold.test.ts`); what is asserted HERE is the structural
- *      half — the dispatch module cannot hand the evaluator a human-present run,
- *      and nothing that mints a park precedes the refusal. "The field is absent"
- *      is exactly the kind of claim a later edit erases silently.
+ *      resolve or park write. That leg is proven by behaviour, in
+ *      `packages/agents/src/__tests__/recommendation-hold.test.ts`, not here.
  *   2. THE TRIGGER. A carrier run has no scheduling path at all: the widget
- *      delegation's tool allowlist holds the CMS content-editor primitive plus
- *      the READ-ONLY lifecycle pulls, and every trigger MUTATION primitive is
- *      denied by name AND by the verb backstop. The schedule PROPOSAL primitive
+ *      delegation's tool allowlist holds no content-editor primitive, and
+ *      every trigger MUTATION primitive is denied by name AND by the verb backstop. The schedule PROPOSAL primitive
  *      is reachable (it creates nothing — parity with first-party chat), which
  *      is why leg 3 exists.
  *   3. THE POLICY, TOTALLY. The widget allowlist is asserted as an EXACT set,
@@ -53,13 +46,12 @@
  *      it carries no denied verb token and even if nobody thought to name it.
  *
  * NEGATIVE CONTROLS. Every exclusion below is paired with a case in which the
- * outcome INVERTS — each kind DOES reach its OWN content-editor primitive, the
- * four read-only pulls DO clear the verb backstop that denies every mutation,
- * and the `humanPresent` guard IS a live discriminator standing in front of the
- * park seam. Without those, a green refusal proves only that nothing tried.
+ * outcome INVERTS — the four read-only pulls DO clear the verb backstop that
+ * denies every mutation. Without that, a green refusal proves only that nothing
+ * tried.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -80,9 +72,6 @@ import {
   delegatedWidgetAllowedToolNames,
   isDelegatedWidgetMcpToolAllowed,
 } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
-
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
-const read = (rel: string) => readFileSync(path.join(REPO_ROOT, rel), "utf8");
 
 /**
  * The BROKER surfaces this matrix knows about — the surfaces on which a
@@ -153,51 +142,14 @@ describe("the surface matrix — HUMAN surfaces carry every interaction kind", (
 });
 
 // ---------------------------------------------------------------------------
-// The BROKER row, leg 1 — the carrier RUN is headless by construction
+// The BROKER row, leg 1 — core starts no carrier run
 // ---------------------------------------------------------------------------
 
 describe("BROKER exclusion, leg 1: a carrier run emits no recommendation hold", () => {
-  // The BEHAVIOURAL half of this leg is already proven, and is MAPPED rather
-  // than re-derived (S7 never duplicates a proof a slice already owns):
-  //   packages/agents/src/__tests__/recommendation-hold.test.ts
-  //     · "a HEADLESS run never parks (never evaluates)"
-  //     · "a null-presence run (pre-backfill / worker origin) never parks"
-  //     · "a HEADLESS run never resolves candidates at all (S3 path byte-unchanged)"
-  // What is NOT proven anywhere else, and is proven HERE, is that the CARRIER
-  // RUN reaches that refusal BY CONSTRUCTION rather than by configuration —
-  // i.e. that the dispatch module cannot hand the evaluator a human-present run.
-
-  it("BY CONSTRUCTION: neither carrier-run creation site sets humanPresent", () => {
-    const dispatch = read("src/lib/host-content-editor-dispatch.ts");
-    // Both launches in this module create carrier runs. Since cinatra#2929 they
-    // go through the coordinator, which DERIVES presence rather than accepting a
-    // claim — so the structural guarantee is stronger than it was: the module
-    // cannot state `humanPresent` at all, and it hands the coordinator no
-    // interactive surface and no frame to derive one from. If a future edit adds
-    // either, the run stops being headless and leg 1's refusal stops being
-    // structural, so the absence of both is pinned.
-    expect(dispatch).toMatch(/launchAgentRun\(/);
-    expect(dispatch).not.toMatch(/humanPresent/);
-    expect(dispatch).not.toMatch(/interactive:/);
-    expect(dispatch).toMatch(/frame:\s*null/);
-    // …and both carrier sourceTypes stay the broker discriminators, so the run
-    // can never be mistaken for a human-dispatched one downstream.
-    expect(dispatch).toMatch(/sourceType:\s*"content_editor_dispatch"/);
-    expect(dispatch).toMatch(/sourceType:\s*"public_site_widget"/);
-  });
-
-  it("the refusal is the FIRST run-shaped gate in the evaluator — nothing can precede it into a park", () => {
-    const hold = read("packages/agents/src/recommendation-hold.ts");
-    const headlessAt = hold.indexOf('return { held: false, reason: "headless" }');
-    expect(headlessAt).toBeGreaterThan(-1);
-    // Everything that could MINT a park must come after the headless refusal.
-    for (const later of ["maybeParkCheckpoint", "resolveRecommendationCandidateSkillIds"]) {
-      const at = hold.indexOf(later, headlessAt);
-      expect(at, later).toBeGreaterThan(headlessAt);
-    }
-    // NEGATIVE CONTROL: the guard is a real discriminator, not a dead line —
-    // the human-present branch is the one that reaches the park seam.
-    expect(hold).toMatch(/run\.humanPresent !== true/);
+  it("core has no module that starts one", () => {
+    const lib = path.resolve(__dirname, "..", "..");
+    expect(existsSync(path.join(lib, "lifecycle"))).toBe(true);
+    expect(existsSync(path.join(lib, "host-content-editor-dispatch.ts"))).toBe(false);
   });
 });
 
@@ -236,7 +188,7 @@ describe("BROKER exclusion, leg 2: a carrier run has no trigger interaction", ()
 });
 
 describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
-  it("a widget delegation reaches its OWN content-editor primitive, the read-only pulls, the ONE lent action and the fill, and nothing else", () => {
+  it("a widget delegation reaches the read-only pulls, the ONE lent action, the ONE named agent start and the fill, and nothing else", () => {
     // AMENDED for cinatra#2932 (lifecycle-b W5a). The set gains exactly one
     // entry — the lent action — and the assertion stays TOTAL, which is the
     // property this case exists for: it is still an exhaustive equality, so a
@@ -259,7 +211,6 @@ describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
       // the call and runs `agent_run`'s own execute gate under it, so an agent
       // they may not start is refused in the platform's own words.
       const expected = [
-        `${kind}_content_editor_run`,
         ...DELEGATED_WIDGET_LIFECYCLE_READ_TOOLS,
         DELEGATED_WIDGET_BOUND_CARD_ACTION,
         DELEGATED_WIDGET_NAMED_AGENT_START,
@@ -283,12 +234,12 @@ describe("BROKER exclusion, leg 3: the broker allowlist is TOTAL", () => {
     }
   });
 
-  it("G9: a kind never reaches the OTHER kind's content-editor primitive", () => {
+  it("G9: a kind never reaches a connector's content-editor primitive, the other kind's or its own", () => {
     expect(isDelegatedWidgetMcpToolAllowed("wordpress", "drupal_content_editor_run")).toBe(false);
     expect(isDelegatedWidgetMcpToolAllowed("drupal", "wordpress_content_editor_run")).toBe(false);
-    // NEGATIVE CONTROL: each kind DOES reach its own.
-    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(true);
-    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(true);
+    // No connector registers its relay as an MCP tool, so the policy names none (cinatra#4515).
+    expect(isDelegatedWidgetMcpToolAllowed("wordpress", "wordpress_content_editor_run")).toBe(false);
+    expect(isDelegatedWidgetMcpToolAllowed("drupal", "drupal_content_editor_run")).toBe(false);
   });
 
   it("THE CONFORMANCE CLAUSE: no lifecycle interaction kind appears on a broker surface", () => {

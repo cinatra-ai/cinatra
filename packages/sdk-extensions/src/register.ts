@@ -81,8 +81,34 @@ import type { ExtensionHostContext } from "./host-context";
  *   (cinatra#5121).
  * 2.17.0: added `HostServiceUsageEvent`, a member of `HostUsageEvent` with
  *   `source: "service"`: an extension reports a billed call together with its
- *   cost, and the host stores that cost as given (cinatra#5066). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.17.0" as const;
+ *   cost, and the host stores that cost as given (cinatra#5066).
+ * 2.18.0: added the optional connector manifest field `cinatra.outsideSystem`
+ *   to name the system the connector connects to (cinatra#7560).
+ * 2.19.0: added optional `describeWorkspace` on `CrmConnector` — the CRM's own
+ *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
+ *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
+ *   the payload must send both, using `null` for `workspaceId` when the CRM
+ *   names no workspace (cinatra#7129).
+ * 2.20.0: the `provider` field of `cinatra.llmProvider` accepts any id that
+ *   matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+ *   provider's declaration and models. It does not yet offer or call that
+ *   provider (cinatra#5115, cinatra#5116). Older hosts do not record it.
+ * 2.21.0: added optional `mcp.readStoredFile` — the bytes of a stored binary
+ *   file, given to a connector's tool by reference during an agent run
+ *   (cinatra#4893).
+ * 2.22.0: added the optional connector manifest field `cinatra.signInMethods`
+ *   — the ids of the sign-in methods whose OAuth client the connector supplies.
+ *   The host checks and stores them at install. Core does not read them yet
+ *   (cinatra#4526).
+ * 2.23.0: added the optional `toolAnswerInput` on LLM adapters, its check, and
+ *   two functions for core: one gives the text of a plain tool answer, one sorts
+ *   the text, image and file parts of an answer for a model (cinatra#7742).
+ * 2.24.0: added the optional `coreRecord` on an `objectTypes` claim of an
+ *   artifact manifest: the kind of core record the rows of the type stand for
+ *   (cinatra#8061). Older hosts refuse the field.
+ * 2.25.0: added optional `settings` and `secrets` ports to
+ *   `ExtensionDevSetupContext`. They end with the hook (cinatra#5574). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.25.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

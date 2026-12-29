@@ -923,7 +923,7 @@ export async function syncInstalledSkillsToDatabase(options?: { catalogWriteGuar
   const current = readSkillCatalogFromDatabase();
   // Keep the DB-persisted rows this disk scanner cannot produce, under TWO keys:
   //  1. `isCustom` — custom rows, incl. the `github:owner/repo` rich rows from
-  //     installSkillPackageFromGitHub (dropping those forced the skills surface
+  //     installSkillPackageFromRepository (dropping those forced the skills surface
   //     onto the minimal `installed:<slug>` scanner row; the scanner honors the
   //     .cinatra-skill-source.json marker so it never duplicates them);
   //  2. EXTENSION PROVENANCE (cinatra#2398) — rows an extension registrar wrote

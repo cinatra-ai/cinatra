@@ -143,12 +143,16 @@ import {
   forEachNestedObject,
   NESTING_KEYS,
   readArtifactReviewTargetsInput,
-  describeRefusedEnvironmentPlaceholders,
-  findRefusedEnvironmentPlaceholdersInDocument,
   componentRefId,
   readContextMarker,
   resolveHeldComponent,
 } from "./artifact-binding";
+import {
+  authoredCatchFindings,
+  CATCH_NODE_KINDS,
+  environmentPlaceholderFindings,
+  OPTIONAL_RESERVED_PREFIX,
+} from "../../extensions/check/src/agent-flow.mjs";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
@@ -158,6 +162,8 @@ import {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+
+export { CATCH_NODE_KINDS, OPTIONAL_RESERVED_PREFIX };
 
 // pyagentspec's exact placeholder regex from
 // `pyagentspec/templating.TEMPLATE_PLACEHOLDER_REGEXP`. Filtered
@@ -246,8 +252,8 @@ export function scanOasForRuntimeInvariantFindings(
   findings.push(...scanInputMessageGateMountability(parsed));
   findings.push(...scanReviewStepTargets(parsed));
   findings.push(...scanModelStepsOutsideRunSteps(parsed));
-  findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
-  findings.push(...scanAuthoredCatchConstructs(parsed));
+  findings.push(...environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
+  findings.push(...authoredCatchFindings(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
@@ -2106,7 +2112,7 @@ function walkPropertyDescriptors(
 // SEPARATE from `scanOasForRuntimeInvariantFindings`: this export is wired ONLY
 // into `/api/oas-lint/scan-all` and emits WARNING-severity findings only, so it
 // can never hard-gate a publish (scan-all re-stamps findings to the
-// blocker-authorized `agent-lint-policy` source — a blocker here WOULD block, so
+// blocker-authorized `rule-check` source — a blocker here WOULD block, so
 // warnings-only is a hard invariant of this surface). It reuses the #923 binding
 // grammar as the SINGLE recognition source (no duplicate parser).
 // ===========================================================================
@@ -2574,65 +2580,8 @@ export function scanOasForInstallFindings(
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...scanReviewStepTargets(parsed),
     ...scanModelStepsOutsideRunSteps(parsed),
-    ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
-    ...scanAuthoredCatchConstructs(parsed),
-  ];
-}
-
-/** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
-export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
-/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
-export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
-
-/**
- * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
- * `$referenced_components` key with the reserved prefix, anywhere the nesting
- * keys reach. One finding per component, naming where it is written.
- */
-function scanAuthoredCatchConstructs(parsed: Record<string, unknown>): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  forEachNestedObject(parsed, (value, path, _holder, refName) => {
-    const kind = value.component_type;
-    const id = value.id;
-    const reserved = [refName, typeof id === "string" ? id : undefined].some(
-      (name) => name !== undefined && name.startsWith(OPTIONAL_RESERVED_PREFIX),
-    );
-    const catchNode = typeof kind === "string" && CATCH_NODE_KINDS.has(kind);
-    if (!reserved && !catchNode) return;
-    findings.push({
-      code: "OAS-RUNTIME-018",
-      severity: "blocker",
-      message: catchNode
-        ? `The component at ${path} is a catch node of the runtime library; a flow does not write one. ` +
-          `To let a step fail without stopping the run, declare metadata.cinatra.optional on that step.`
-        : `The component at ${path} uses the reserved prefix "${OPTIONAL_RESERVED_PREFIX}" in its id or name; ` +
-          `rename it.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-/**
- * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
- * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
- * names the flow and every refused name; no environment value is read.
- */
-function scanEnvironmentPlaceholders(
-  parsed: Record<string, unknown>,
-  flowLabel: string,
-): ReviewFinding[] {
-  const names = findRefusedEnvironmentPlaceholdersInDocument(parsed);
-  if (names.length === 0) return [];
-  return [
-    {
-      code: "OAS-RUNTIME-017",
-      severity: "blocker",
-      message: describeRefusedEnvironmentPlaceholders(flowLabel, names),
-      location: "$",
-      source: "deterministic",
-    },
+    ...environmentPlaceholderFindings(parsed, packageName || describeAgentForFindings(parsed)),
+    ...authoredCatchFindings(parsed),
   ];
 }
 
@@ -2686,13 +2635,14 @@ function scanEnvironmentPlaceholders(
  *                            node does not declare riskClass "read_only"; a node
  *                            inside it declares another risk class; an agent or a
  *                            tool step (its work is not in this flow); a model step
- *                            without a valid tool list, or listing a tool that is
- *                            outward (OUTWARD_EFFECT_TOOL_NAMES), reads as a write
- *                            or is not classified as a read by core's inventory (the
- *                            built-in web search counts as a read: BUILTIN_READ_TOOLS); a
- *                            passthrough step whose tool cannot be read, is outward,
- *                            reads as a write or is not classified as a read by the
- *                            passthrough route; any other call that is not a GET;
+ *                            without a valid tool list, or listing a tool that
+ *                            reads as a write or is not classified as a read by
+ *                            core's inventory (the built-in web search counts as a
+ *                            read: BUILTIN_READ_TOOLS); a passthrough step whose tool
+ *                            cannot be read, reads as a write or is not classified as
+ *                            a read by the passthrough route; either step with a tool
+ *                            whose registration states that it acts outward, whatever
+ *                            its classification says; any other call that is not a GET;
  *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
  *                            AgentNode whose values, as the compile merges them,
  *                            ask for approval or hand its questions to a child; a
@@ -2760,15 +2710,18 @@ export function declaresOptionalStep(document: unknown): boolean {
 }
 
 /**
- * What the optional-step rules read about the tools a step names: core's
- * outward set (the set the outward tool check, scripts/audit/outward-tool-publishing-step-gate.mjs,
- * and the MCP boundary read), and the action core's authorization inventory
- * classifies each tool with (src/lib/authz/inventory-augment.ts): a model step's
- * tool by its MCP classification, a passthrough step's tool by the passthrough
- * route's classification. A tool without a classification has no action.
+ * What the optional-step rules read about the tools a step names: the action
+ * core's authorization inventory classifies each tool with
+ * (src/lib/authz/inventory-augment.ts): a model step's tool by its MCP
+ * classification, a passthrough step's tool by the passthrough route's
+ * classification. A tool without a classification has no action. And the names of
+ * the tools whose own registration states that they act outward (cinatra#6473,
+ * `readOutwardToolNames` in src/lib/extension-self-mcp.ts): such a tool is refused
+ * whatever its classification says. `null` when the registrations could not be
+ * read: then no named tool is proven to only read, and each is refused.
  */
 export type OptionalStepToolReadings = {
-  outwardToolNames: ReadonlySet<string>;
+  outwardToolNames: ReadonlySet<string> | null;
   modelToolAction: (tool: string) => string | undefined;
   passthroughToolAction: (tool: string) => string | undefined;
 };
@@ -2784,13 +2737,11 @@ export type OptionalStepToolReadings = {
  */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
-  const [{ OUTWARD_EFFECT_TOOL_NAMES }, { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS }] = await Promise.all([
-    import("@/lib/authz/mcp-boundary"),
-    import("@/lib/authz/inventory-augment"),
-  ]);
+  const { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
+  const outwardToolNames = await import("@/lib/extension-self-mcp").then((m) => m.readOutwardToolNames()).catch(() => null);
   const declaredReads = new Set<string>();
   const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
-    !Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) && !OUTWARD_EFFECT_TOOL_NAMES.has(tool) && !namesAWrite(tool));
+    !Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool) && !namesAWrite(tool));
   if (unclassified.length > 0) {
     const reader = await import("@/lib/extension-self-mcp").then((m) => m.readDeclaredStepOf).catch(() => null);
     for (const tool of unclassified) {
@@ -2798,7 +2749,7 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
     }
   }
   return {
-    outwardToolNames: OUTWARD_EFFECT_TOOL_NAMES,
+    outwardToolNames,
     modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
@@ -2835,6 +2786,20 @@ const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
  * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
  */
 const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
+/**
+ * Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). Only a
+ * model step can name a built-in kind (`builtin`), which needs no registration; a tool registered under that name is
+ * judged by its registration on either step.
+ */
+function outwardRefusal(tool: string, readings: OptionalStepToolReadings, builtin = false): string | null {
+  if (readings.outwardToolNames === null) {
+    if (builtin) return null;
+    return "names a tool, and what the tools' registrations state could not be read, so it cannot be proven to only read";
+  }
+  return readings.outwardToolNames.has(tool)
+    ? "names a tool whose registration states that it acts outward; an optional step only reads"
+    : null;
+}
 /** Component kinds whose work this flow does not show (an agent and its tools, a tool step): never proven read-only. */
 const UNREADABLE_KINDS: ReadonlySet<string> = new Set(["AgentNode", "ToolNode", "ManagerWorkers", "Swarm"]);
 /**
@@ -2894,7 +2859,7 @@ function heldFlows(node: Obj): unknown[] {
 }
 
 /** Where each component is listed as a node of a flow: the flow, the name it is listed by, and the scopes there. */
-function placeNodes(root: Obj): Map<Obj, Placement[]> {
+function placeNodes(root: Obj, onFlow?: (flow: Obj, scopes: readonly Obj[]) => void): Map<Obj, Placement[]> {
   const placed = new Map<Obj, Placement[]>();
   const seenFlows = new Set<Obj>();
   const visitFlow = (flow: Obj, outer: readonly Obj[], isRoot: boolean): void => {
@@ -2902,6 +2867,7 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
     seenFlows.add(flow);
     const own = flow.$referenced_components;
     const scopes = isObj(own) ? [own, ...outer] : outer;
+    onFlow?.(flow, scopes);
     for (const entry of Array.isArray(flow.nodes) ? flow.nodes : []) {
       const ref = componentRefId(entry);
       const node = resolveHeldComponent(entry, scopes);
@@ -2916,6 +2882,30 @@ function placeNodes(root: Obj): Map<Obj, Placement[]> {
   };
   visitFlow(root, [], true);
   return placed;
+}
+
+type StepDataEdge = { source: Obj; output: string; destination: Obj; input: string };
+
+/** The written data edges between steps of the same flow, at any depth, both ends resolved in that flow's scopes. A
+ *  flow without a list of data edges, which the runtime connects by equal names, gives none. */
+export function readStepDataEdges(document: unknown): StepDataEdge[] {
+  if (!isObj(document) || document.component_type !== "Flow") return [];
+  const edges: StepDataEdge[] = [];
+  try {
+    placeNodes(document, (flow, scopes) => {
+      if (!Array.isArray(flow.nodes) || !Array.isArray(flow.data_flow_connections)) return;
+      for (const entry of flow.data_flow_connections) {
+        const edge = resolveHeldComponent(entry, scopes);
+        if (!edge) continue;
+        const { source_output: output, destination_input: input } = edge;
+        if (typeof output !== "string" || !output || typeof input !== "string" || !input) continue;
+        const source = resolveHeldComponent(edge.source_node, scopes);
+        const destination = resolveHeldComponent(edge.destination_node, scopes);
+        if (source && destination) edges.push({ source, output, destination, input });
+      }
+    });
+  } catch { return []; }
+  return edges;
 }
 
 /**
@@ -3053,13 +3043,12 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
         return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
       }
       for (const tool of reading.tools) {
-        if (readings.outwardToolNames.has(tool)) {
-          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
-        }
         const action = readings.modelToolAction(tool);
         if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
           return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
         }
+        const outward = outwardRefusal(tool, readings, BUILTIN_READ_TOOLS.has(tool));
+        if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
       }
       continue;
     }
@@ -3067,13 +3056,12 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       const data = isObj(comp.data) ? comp.data : null;
       const tool = typeof data?.tool === "string" ? data.tool : null;
       if (tool === null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool cannot be read`;
-      if (readings.outwardToolNames.has(tool)) {
-        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that acts outward (core's OUTWARD_EFFECT_TOOL_NAMES); an optional step only reads`;
-      }
       const action = readings.passthroughToolAction(tool);
       if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
         return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a passthrough step whose tool the passthrough route does not classify as a read; an optional step only reads`;
       }
+      const outward = outwardRefusal(tool, readings);
+      if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
       continue;
     }
     // The method in any letter case, as the creation review reads it and the HTTP client sends it.
@@ -3218,8 +3206,30 @@ export function findOptionalStepOfFailure(
   stepId: string,
   kind: OptionalFailureKind,
 ): { step: string; wrapper: string } | null {
+  const found = innermostOptionalStepOfFailure(document, stepId, kind);
+  return found ? { step: found.step, wrapper: found.wrapper } : null;
+}
+
+/**
+ * cinatra#6415: the title of the declared step a tolerated failure belongs to, for the run page: the `name` of the
+ * step `findOptionalStepOfFailure` finds, as its wrapper's own scopes resolve it (a nested flow's step, not another
+ * of the same key elsewhere in the document). Null when there is no such step or it carries no name.
+ */
+export function findOptionalStepTitleOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): string | null {
+  return innermostOptionalStepOfFailure(document, stepId, kind)?.name ?? null;
+}
+
+function innermostOptionalStepOfFailure(
+  document: unknown,
+  stepId: string,
+  kind: OptionalFailureKind,
+): { step: string; wrapper: string; name: string | null } | null {
   if (!isObj(document)) return null;
-  const candidates: Array<{ wrapper: Obj; step: string; held: ReadonlySet<Obj> }> = [];
+  const candidates: Array<{ wrapper: Obj; step: string; name: string | null; held: ReadonlySet<Obj> }> = [];
   const visit = (value: unknown, scopes: readonly Obj[]): void => {
     if (Array.isArray(value)) return value.forEach((v) => visit(v, scopes));
     if (!isObj(value)) return;
@@ -3241,7 +3251,11 @@ export function findOptionalStepOfFailure(
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {
-          candidates.push({ wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)) });
+          const name = only.node?.name;
+          candidates.push({
+            wrapper: value, step: only.key, held: new Set(held.map(({ comp }) => comp)),
+            name: typeof name === "string" && name.trim() !== "" ? name.trim() : null,
+          });
         }
       }
     }
@@ -3255,5 +3269,5 @@ export function findOptionalStepOfFailure(
   // The innermost: the wrapper that holds no other candidate's wrapper.
   const innermost = candidates.filter((c) => !candidates.some((o) => o !== c && c.held.has(o.wrapper)));
   if (innermost.length !== 1) return null;
-  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string };
+  return { step: innermost[0]!.step, wrapper: innermost[0]!.wrapper.id as string, name: innermost[0]!.name };
 }

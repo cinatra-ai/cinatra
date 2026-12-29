@@ -5,17 +5,31 @@
 //   1. `resolveConnectorBadgeState` is the fail-soft probe pipeline (a throwing
 //      or absent probe degrades to "not connected", never throws) — it now SEEDS
 //      the status cards instead of a header badge.
-//   2. The dispatch route renders NO top-right badge on any branch, and gives
-//      the wp-assistant bundled-react branch the host-owned Connection status
-//      card in a right column (the ask-6 companion to the frozen extension).
+//   2. The dispatch route renders NO top-right badge on any branch.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { evaluateAgentRunReadiness } from "@/lib/agent-run-readiness";
+import { resolveAgentConfigurationNeeds } from "@/lib/configuration-needs.server";
 import {
   registerConnectorReadinessProbe,
   resolveConnectorBadgeState,
 } from "@/lib/connectors-registry.server";
+
+const NEEDED = ["test-failing-connector", "test-no-probe-connector", "test-missing-connector"];
+
+// Three made-up connectors beside the real catalog.
+vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
+  return {
+    ...real,
+    getConnectorDescriptorBySlug: (slug: string) =>
+      NEEDED.includes(slug)
+        ? { packageId: `@test/${slug}`, slug, displayName: slug }
+        : real.getConnectorDescriptorBySlug(slug),
+  };
+});
 
 describe("resolveConnectorBadgeState (host badge data)", () => {
   it("returns the registered probe's {connected,label}", async () => {
@@ -42,7 +56,7 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
       throw new Error("status read blew up");
     });
     const state = await resolveConnectorBadgeState(pkg, { userId: "u-1" });
-    expect(state).toEqual({ connected: false });
+    expect(state).toEqual({ connected: false, unknown: true });
   });
 
   it("threads the readiness context (userId) through to the probe", async () => {
@@ -57,7 +71,39 @@ describe("resolveConnectorBadgeState (host badge data)", () => {
   });
 });
 
-describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card", () => {
+it("a check that fails is unknown and does not refuse the start -6981", async () => {
+  registerConnectorReadinessProbe("@test/test-failing-connector", async () => {
+    throw new Error("status read blew up");
+  });
+  registerConnectorReadinessProbe("@test/test-missing-connector", async () => ({ connected: false }));
+  const summary = await resolveAgentConfigurationNeeds(
+    {
+      kind: "agent",
+      packageName: "@test/some-agent",
+      dependencies: NEEDED.map((slug) => ({
+        packageName: `@test/${slug}`,
+        kind: "connector",
+        edgeType: "runtime",
+        versionConstraint: { kind: "semver-range", range: "*" },
+        requirement: "required",
+      })),
+    },
+    { userId: "u-1" },
+  );
+  expect(summary.needs.map((n) => [n.packageName, n.unknown])).toEqual([
+    ["@test/test-failing-connector", true],
+    ["@test/test-missing-connector", undefined],
+    ["@test/test-no-probe-connector", undefined],
+  ]);
+  const refusal = evaluateAgentRunReadiness({ agentIdentifier: "@test/some-agent", summary });
+  expect(refusal?.unconfiguredConnectors.map((c) => c.packageName)).toEqual([
+    "@test/test-missing-connector",
+    "@test/test-no-probe-connector",
+  ]);
+  expect(refusal?.error).not.toContain("test-failing-connector");
+});
+
+describe("dispatch route: no top-right badge", () => {
   const ROUTE_SRC = readFileSync(
     join(
       __dirname,
@@ -95,21 +141,17 @@ describe("dispatch route: no top-right badge; wp-assistant Setup-tab status card
 
   it("still resolves the readiness state to SEED the connection status cards", () => {
     // badgeState survives only to seed the right-column Connection status card
-    // (Model-A schema-config path + the bundled-react host card below), from the
-    // SAME probe that feeds the /connectors grid badge.
+    // of the schema-config path, from the SAME probe that feeds the /connectors
+    // grid badge.
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
   });
 
-  it("gives the wp-assistant bundled-react branch the host Connection status card", () => {
-    // ask-6 half two: gated to wordpress-assistant-connector, the host wraps the
-    // self-chromed extension page in the shared two-column grid and renders the
-    // host-owned ConnectorStatusProbeCard in the right column (seeded from the
-    // widget-credentials readiness probe). initialConnected comes from badgeState.
-    expect(ROUTE_SRC).toContain('=== "wordpress-assistant-connector"');
-    expect(ROUTE_SRC).toMatch(
-      /ConnectorSetupColumns[\s\S]*?ConnectorStatusProbeCard[\s\S]*?initialConnected=\{badgeState\.connected\}/,
-    );
+  it("names no status card component in the source of the route", () => {
+    // red-first-expect: the route names no status card component
+    // The route test covers what is drawn; this reads the route's text only.
+    const named = ["ConnectorStatusProbeCard", "ConnectionStatusCard", "ConnectionsStatusCard"].filter((card) => ROUTE_SRC.includes(card));
+    expect(named, "the route names no status card component").toEqual([]);
   });
 });
 

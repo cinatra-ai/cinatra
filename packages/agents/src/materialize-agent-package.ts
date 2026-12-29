@@ -26,6 +26,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { listPackageLicenseFiles } from "@cinatra-ai/extensions/license-files";
+import { placeInFolder } from "../../extensions/check/src/package-files.mjs";
 import { moveDirExdevSafe } from "./exdev-safe-move";
 
 // ---------------------------------------------------------------------------
@@ -359,6 +361,10 @@ async function _copyRuntimeFiles(srcRoot: string, dstRoot: string): Promise<void
     { rel: "NOTICE", recursive: false, required: false },
     { rel: "NOTICE.md", recursive: false, required: false },
   ];
+  // The other license files, such as the one `SEE LICENSE IN <file>` names (cinatra#6986).
+  for (const rel of await listPackageLicenseFiles(srcRoot)) {
+    if (!sourcesToCopy.some((entry) => entry.rel === rel)) sourcesToCopy.push({ rel, recursive: false, required: false });
+  }
   for (const entry of sourcesToCopy) {
     const src = path.join(/* turbopackIgnore: true */ srcRoot, entry.rel);
     const dst = path.join(/* turbopackIgnore: true */ dstRoot, entry.rel);
@@ -452,11 +458,13 @@ async function _copyDeclaredLogo(srcRoot: string, dstRoot: string): Promise<void
   // lexical check AND an `lstat` of the final component (that component is a
   // real file), so `/outside/mark.svg` would have been copied into the install.
   //
-  //   (1) LEXICAL — the normalized join must stay under srcRoot (`../` escapes).
-  const rel = path.normalize(declared);
-  const srcAbs = path.resolve(srcRoot, rel);
-  const rootWithSep = path.resolve(srcRoot) + path.sep;
-  if (!srcAbs.startsWith(rootWithSep)) return;
+  //   (1) LEXICAL — the path must stay under srcRoot (`../` escapes), and under
+  //       dstRoot: one that names srcRoot's own folder leaves the copy.
+  const from = placeInFolder(srcRoot, declared);
+  const to = placeInFolder(dstRoot, declared);
+  if (!from.inside || !to.inside) return;
+  // "./": on Windows a name such as "C:logo.svg" would be read as a drive.
+  const srcAbs = path.resolve(srcRoot, `./${from.rel}`);
 
   let st;
   try {
@@ -482,9 +490,7 @@ async function _copyDeclaredLogo(srcRoot: string, dstRoot: string): Promise<void
   }
   if (!realSrc.startsWith(realRoot + path.sep)) return;
 
-  const dstAbs = path.resolve(dstRoot, rel);
-  const dstRootWithSep = path.resolve(dstRoot) + path.sep;
-  if (!dstAbs.startsWith(dstRootWithSep)) return;
+  const dstAbs = path.resolve(dstRoot, `./${to.rel}`);
 
   try {
     await mkdir(path.dirname(dstAbs), { recursive: true });

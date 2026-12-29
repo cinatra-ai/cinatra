@@ -22,7 +22,7 @@ import {
   resolveArtifactDependencyAdmission,
 } from "@/lib/artifacts/extension-artifact-admission";
 
-const CALLER = "@cinatra-ai/blog-pipeline-agent";
+const CALLER = "@example/story-pipeline-agent";
 const ORG = "org-w7-admission";
 
 const manifest = (deps: unknown) => ({ dependencies: deps }) as Record<string, unknown>;
@@ -37,20 +37,20 @@ const CLAIMS: readonly ArbitrableClaim[] = [
   {
     id: "claim-idea",
     scope: "platform",
-    objectTypeId: "@cinatra-ai/blog-idea-artifact:idea",
+    objectTypeId: "@example/topic-idea-artifact:idea",
     claimKind: "dedicated",
     status: "active",
-    extensionPackage: "@cinatra-ai/blog-idea-artifact",
+    extensionPackage: "@example/topic-idea-artifact",
     extensionVersion: "1.0.0",
     generation: 1,
   },
   {
     id: "claim-post",
     scope: "platform",
-    objectTypeId: "@cinatra-ai/blog-post-artifact:post",
+    objectTypeId: "@example/field-note-artifact:post",
     claimKind: "dedicated",
     status: "active",
-    extensionPackage: "@cinatra-ai/blog-post-artifact",
+    extensionPackage: "@example/field-note-artifact",
     extensionVersion: "1.0.0",
     generation: 1,
   },
@@ -63,14 +63,14 @@ const ADMISSION = resolveArtifactDependencyAdmission({
   readClaims: () => CLAIMS,
   cinatra: manifest([
     {
-      packageName: "@cinatra-ai/blog-idea-artifact",
+      packageName: "@example/topic-idea-artifact",
       kind: "artifact",
       edgeType: "runtime",
       versionConstraint: { kind: "semver-range", range: "^1.0.0" },
       requirement: "required",
     },
     {
-      packageName: "@cinatra-ai/email-connector",
+      packageName: "@example/mail-connector",
       kind: "connector",
       edgeType: "runtime",
       versionConstraint: { kind: "semver-range", range: "^2.0.0" },
@@ -81,8 +81,8 @@ const ADMISSION = resolveArtifactDependencyAdmission({
 
 describe("who owns a type", () => {
   it("reads the owner package off the type id", () => {
-    expect(artifactTypeOwnerPackage("@cinatra-ai/blog-idea-artifact:idea")).toBe(
-      "@cinatra-ai/blog-idea-artifact",
+    expect(artifactTypeOwnerPackage("@example/topic-idea-artifact:idea")).toBe(
+      "@example/topic-idea-artifact",
     );
   });
   it("refuses to guess at anything that is not a `@vendor/package:type` id", () => {
@@ -94,16 +94,16 @@ describe("who owns a type", () => {
 
 describe("what the declaration admits", () => {
   it("admits the artifact packages the caller declares, and only those", () => {
-    expect(ADMISSION.admittedPackages).toEqual(["@cinatra-ai/blog-idea-artifact"]);
-    expect(admitsArtifactType(ADMISSION, "@cinatra-ai/blog-idea-artifact:idea")).toBe(true);
+    expect(ADMISSION.admittedPackages).toEqual(["@example/topic-idea-artifact"]);
+    expect(admitsArtifactType(ADMISSION, "@example/topic-idea-artifact:idea")).toBe(true);
   });
 
   it("does NOT admit a connector dependency's namespace", () => {
-    expect(admitsArtifactType(ADMISSION, "@cinatra-ai/email-connector:message")).toBe(false);
+    expect(admitsArtifactType(ADMISSION, "@example/mail-connector:message")).toBe(false);
   });
 
   it("does NOT admit an UNDECLARED artifact type", () => {
-    expect(admitsArtifactType(ADMISSION, "@cinatra-ai/blog-post-artifact:post")).toBe(false);
+    expect(admitsArtifactType(ADMISSION, "@example/field-note-artifact:post")).toBe(false);
   });
 
   it("admits nothing at all when the caller declares nothing", () => {
@@ -115,7 +115,7 @@ describe("what the declaration admits", () => {
       cinatra: {},
     });
     expect(none.admittedPackages).toEqual([]);
-    expect(admitsArtifactType(none, "@cinatra-ai/blog-idea-artifact:idea")).toBe(false);
+    expect(admitsArtifactType(none, "@example/topic-idea-artifact:idea")).toBe(false);
   });
 
   it("never admits a wildcard, however it is spelled", () => {
@@ -130,17 +130,17 @@ describe("what the declaration admits", () => {
       ]),
     });
     expect(wild.admittedPackages).toEqual(["@cinatra-ai/*"]);
-    expect(admitsArtifactType(wild, "@cinatra-ai/blog-idea-artifact:idea")).toBe(false);
+    expect(admitsArtifactType(wild, "@example/topic-idea-artifact:idea")).toBe(false);
   });
 
   it("filters a candidate type set down to the admitted ones", () => {
     expect(
       admittedArtifactTypes(ADMISSION, [
-        "@cinatra-ai/blog-idea-artifact:idea",
-        "@cinatra-ai/blog-post-artifact:post",
+        "@example/topic-idea-artifact:idea",
+        "@example/field-note-artifact:post",
         "cinatra:file",
       ]),
-    ).toEqual(["@cinatra-ai/blog-idea-artifact:idea"]);
+    ).toEqual(["@example/topic-idea-artifact:idea"]);
   });
 });
 
@@ -153,7 +153,7 @@ describe("the admission is bound to the declaration AND the version", () => {
       readClaims: () => CLAIMS,
       cinatra: manifest([
         {
-          packageName: "@cinatra-ai/blog-idea-artifact",
+          packageName: "@example/topic-idea-artifact",
           kind: "artifact",
           edgeType: "runtime",
           versionConstraint: { kind: "semver-range", range: "^1.0.0" },
@@ -172,7 +172,7 @@ describe("the admission is bound to the declaration AND the version", () => {
       readClaims: () => CLAIMS,
       cinatra: manifest([
         {
-          packageName: "@cinatra-ai/blog-idea-artifact",
+          packageName: "@example/topic-idea-artifact",
           kind: "artifact",
           edgeType: "runtime",
           versionConstraint: { kind: "semver-range", range: "*" },
@@ -191,14 +191,14 @@ describe("the admission is bound to the declaration AND the version", () => {
       readClaims: () => CLAIMS,
       cinatra: manifest([
         {
-          packageName: "@cinatra-ai/email-connector",
+          packageName: "@example/mail-connector",
           kind: "connector",
           edgeType: "runtime",
           versionConstraint: { kind: "semver-range", range: "^2.0.0" },
           requirement: "required",
         },
         {
-          packageName: "@cinatra-ai/blog-idea-artifact",
+          packageName: "@example/topic-idea-artifact",
           kind: "artifact",
           edgeType: "runtime",
           versionConstraint: { kind: "semver-range", range: "^1.0.0" },

@@ -58,12 +58,12 @@ import {
  */
 const GITHUB_ROAD_HOST = "github.com";
 
-export const GITHUB_INTAKE_ENTRY_CAP = MAX_SUPPLIED_TREE_ENTRIES;
-export const GITHUB_INTAKE_ENTRY_BYTES_CAP = MAX_SUPPLIED_ENTRY_BYTES;
-export const GITHUB_INTAKE_TOTAL_BYTES_CAP = MAX_SUPPLIED_TREE_BYTES;
+export const REPOSITORY_INTAKE_ENTRY_CAP = MAX_SUPPLIED_TREE_ENTRIES;
+export const REPOSITORY_INTAKE_ENTRY_BYTES_CAP = MAX_SUPPLIED_ENTRY_BYTES;
+export const REPOSITORY_INTAKE_TOTAL_BYTES_CAP = MAX_SUPPLIED_TREE_BYTES;
 
 /** The kinds this road accepts — the SAME list the archive reader resolves through. */
-export const GITHUB_INTAKE_KINDS = SUPPLIED_PACKAGE_KINDS;
+export const REPOSITORY_INTAKE_KINDS = SUPPLIED_PACKAGE_KINDS;
 
 /** An immutable Git commit id. Nothing shorter is a pin. */
 export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -103,11 +103,17 @@ const LFS_POINTER_SCAN_BYTES = Math.max(...LFS_POINTER_PREFIXES.map((prefix) => 
  * importing the client keeps this module free of every transitive concern
  * Octokit carries, and keeps the intake testable without a network.
  */
-export type GitHubTreeClient = {
+export type RepositoryTreeClient = {
   rest: {
     repos: {
       get: (input: { owner: string; repo: string }) => Promise<{
-        data: { default_branch?: string | null; description?: string | null; html_url?: string | null };
+        data: {
+          default_branch?: string | null;
+          description?: string | null;
+          html_url?: string | null;
+          license?: { spdx_id?: string | null } | null;
+          owner?: { login?: string | null } | null;
+        };
       }>;
       getBranch: (input: { owner: string; repo: string; branch: string }) => Promise<{
         data: { commit: { sha?: string | null; commit?: { tree?: { sha?: string | null } } } };
@@ -140,14 +146,14 @@ export type GitHubTreeClient = {
 };
 
 /** The pin: one ref, one immutable commit, one tree. */
-export type GitHubCommitPin = {
+export type RepositoryCommitPin = {
   /** The ref that was submitted, or the default branch when none was. */
   ref: string;
   /** The immutable 40-character commit sha the ref resolved to. */
   resolvedSha: string;
 };
 
-export type GitHubStagedRepositoryTree = {
+export type StagedRepositoryTree = {
   resolvedSha: string;
   treeSha: string;
   /** Every delivered blob, by repository-relative path. In memory, never on disk. */
@@ -156,7 +162,7 @@ export type GitHubStagedRepositoryTree = {
   totalBytes: number;
 };
 
-export type GitHubSuppliedPackagePreview = ResolvedSuppliedPackageTree & {
+export type RepositorySuppliedPackagePreview = ResolvedSuppliedPackageTree & {
   /** "owner/repo". */
   repo: string;
   /** The ref as submitted (or the default branch that stood in for it). */
@@ -204,17 +210,17 @@ function decodeBase64(text: string): Uint8Array {
  * pin reports WHICH branch that was — a pin that says "the default branch" is
  * not a pin, because the default branch can be renamed.
  */
-export async function resolveGitHubCommitSha(input: {
-  client: GitHubTreeClient;
+export async function resolveRepositoryCommitSha(input: {
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   /** A tag, branch or commit sha. Omitted / empty resolves the default branch. */
   ref?: string;
-}): Promise<GitHubCommitPin> {
+}): Promise<RepositoryCommitPin> {
   const { client, owner, repo } = input;
   const submitted = input.ref?.trim() ?? "";
 
-  const pin = (ref: string, sha: unknown): GitHubCommitPin => {
+  const pin = (ref: string, sha: unknown): RepositoryCommitPin => {
     const resolved = typeof sha === "string" ? sha.trim().toLowerCase() : "";
     if (!COMMIT_SHA_PATTERN.test(resolved)) {
       throw new Error(
@@ -292,8 +298,8 @@ export async function resolveGitHubCommitSha(input: {
  * single blob is fetched. A cap that is only noticed while downloading is not a
  * cap on what is downloaded.
  */
-export async function stageGitHubRepositoryTree(input: {
-  client: GitHubTreeClient;
+export async function stageRepositoryTree(input: {
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   /** The pin. Anything that is not a 40-character commit sha is refused. */
@@ -301,11 +307,11 @@ export async function stageGitHubRepositoryTree(input: {
   entryCap?: number;
   entryBytesCap?: number;
   totalBytesCap?: number;
-}): Promise<GitHubStagedRepositoryTree> {
+}): Promise<StagedRepositoryTree> {
   const { client, owner, repo } = input;
-  const entryCap = input.entryCap ?? GITHUB_INTAKE_ENTRY_CAP;
-  const entryBytesCap = input.entryBytesCap ?? GITHUB_INTAKE_ENTRY_BYTES_CAP;
-  const totalBytesCap = input.totalBytesCap ?? GITHUB_INTAKE_TOTAL_BYTES_CAP;
+  const entryCap = input.entryCap ?? REPOSITORY_INTAKE_ENTRY_CAP;
+  const entryBytesCap = input.entryBytesCap ?? REPOSITORY_INTAKE_ENTRY_BYTES_CAP;
+  const totalBytesCap = input.totalBytesCap ?? REPOSITORY_INTAKE_TOTAL_BYTES_CAP;
 
   const commitSha = input.commitSha.trim().toLowerCase();
   if (!COMMIT_SHA_PATTERN.test(commitSha)) {
@@ -450,15 +456,15 @@ export async function stageGitHubRepositoryTree(input: {
  * the sha shown to the operator is the sha the bytes were read at, and the
  * digest is over exactly those bytes.
  */
-export async function previewGitHubSuppliedPackage(input: {
-  client: GitHubTreeClient;
+export async function previewRepositorySuppliedPackage(input: {
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   ref?: string;
-}): Promise<GitHubSuppliedPackagePreview> {
+}): Promise<RepositorySuppliedPackagePreview> {
   const { client, owner, repo } = input;
-  const pin = await resolveGitHubCommitSha({ client, owner, repo, ref: input.ref });
-  const staged = await stageGitHubRepositoryTree({ client, owner, repo, commitSha: pin.resolvedSha });
+  const pin = await resolveRepositoryCommitSha({ client, owner, repo, ref: input.ref });
+  const staged = await stageRepositoryTree({ client, owner, repo, commitSha: pin.resolvedSha });
   return buildPreview({ owner, repo, pin, staged });
 }
 
@@ -467,16 +473,16 @@ export async function previewGitHubSuppliedPackage(input: {
  * criterion 7. The ref is NOT resolved again: re-resolving would reopen the
  * exact window the pin exists to close.
  */
-export async function fetchGitHubSuppliedPackageAtPin(input: {
-  client: GitHubTreeClient;
+export async function fetchRepositorySuppliedPackageAtPin(input: {
+  client: RepositoryTreeClient;
   owner: string;
   repo: string;
   /** The ref the operator submitted, carried for the provenance record only. */
   ref: string;
   resolvedSha: string;
-}): Promise<GitHubSuppliedPackagePreview> {
+}): Promise<RepositorySuppliedPackagePreview> {
   const { client, owner, repo } = input;
-  const staged = await stageGitHubRepositoryTree({ client, owner, repo, commitSha: input.resolvedSha });
+  const staged = await stageRepositoryTree({ client, owner, repo, commitSha: input.resolvedSha });
   return buildPreview({
     owner,
     repo,
@@ -488,9 +494,9 @@ export async function fetchGitHubSuppliedPackageAtPin(input: {
 async function buildPreview(input: {
   owner: string;
   repo: string;
-  pin: GitHubCommitPin;
-  staged: GitHubStagedRepositoryTree;
-}): Promise<GitHubSuppliedPackagePreview> {
+  pin: RepositoryCommitPin;
+  staged: StagedRepositoryTree;
+}): Promise<RepositorySuppliedPackagePreview> {
   const { owner, repo, pin, staged } = input;
   const resolved = await resolveSuppliedPackageTree(staged.entries, SUPPLIED_REPOSITORY_SUBJECT);
   const repository = `${owner}/${repo}`;

@@ -1,0 +1,167 @@
+// cinatra#7137 — a connector states its category in its package.json, and core
+// reads it from there for a connector built into the image and for one installed
+// later: the manifest generator, the install road with its record and the package
+// store. The boot registration stamps the generated map as a whole
+// (static-bundle-lifecycle-connection-declaration.test.ts). Every package and
+// every category here is made up.
+//
+// The test that holds without the change too (it guards the clearing of a stale category):
+// red-first-pin: an update to a version without the field clears it on the record
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
+// The generator refuses a tree without the system extensions, so the made-up package joins the real inventory.
+vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
+  const actual = await importOriginal<{ buildInventory: () => Promise<{ extensions: unknown[] }> }>();
+  return {
+    ...actual,
+    buildInventory: async () => {
+      const real = await actual.buildInventory();
+      return { ...real, extensions: [...real.extensions, ...inventory.extensions] };
+    },
+  };
+});
+
+import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
+import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import { sriForBytes } from "@/lib/extension-package-store-core";
+import { discoverStoreRecordsV2 } from "@/lib/extension-store-io";
+
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+const NAME = "@made-up/parcel-connector";
+const CATEGORY_CONNECTOR = { is: "parcel", label: "Parcel" };
+const NO_PROVIDER_NEEDED = { is: "parcel", label: "Parcel", needsProvider: false };
+const PROVIDER = { provides: ["parcel", "night-mail"] };
+const BOTH = { is: "parcel", label: "Parcel", provides: ["night-mail"] };
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+beforeEach(() => {
+  inventory.extensions = [];
+});
+
+const manifest = (category: unknown) =>
+  JSON.stringify({ name: NAME, version: "1.0.0", cinatra: { kind: "connector", ...(category === undefined ? {} : { category }) } });
+
+function madeUpConnector(category: unknown): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "connector-category-"));
+  roots.push(dir);
+  writeFileSync(path.join(dir, "package.json"), manifest(category));
+  mkdirSync(path.join(dir, "cinatra"));
+  writeFileSync(path.join(dir, "cinatra", "config.json"), JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }));
+  return dir;
+}
+
+async function generate(category: unknown): Promise<unknown> {
+  const dir = path.relative(REPO_ROOT, madeUpConnector(category));
+  inventory.extensions = [{ name: NAME, scope: "made-up", kind: "connector", version: "1.0.0", dir }];
+  const { records } = (await generator.buildManifest()) as unknown as {
+    records: { packageName: string; connectorConnectionDeclaration?: unknown }[];
+  };
+  const own = records.filter((r) => r.packageName === NAME);
+  expect(own).toHaveLength(1);
+  return own[0].connectorConnectionDeclaration;
+}
+
+/** Install the made-up connector: the refusal, or null, and what its record was given. */
+async function install(category: unknown, held?: { category: unknown }) {
+  const storeDir = madeUpConnector(category);
+  const integrity = sriForBytes(Buffer.from("made-up-tarball"));
+  const recorded: unknown[] = [];
+  // An installation that is already there and finished: its record holds `held`.
+  const before = held === undefined ? {} : {
+    readInstallOp: async () => ({ phase: "finalized", digest: "earlier-digest" }),
+    readCurrentConnectorConnectionDeclaration: async () => {
+      recorded.push(held);
+      return held;
+    },
+  };
+  let refusal: string | null = null;
+  try {
+    await installExtensionFromRegistry(
+      { packageName: NAME, version: "1.0.0", orgId: null },
+      {
+        ...makeTestInstallPipelineDeps(),
+        resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai" }),
+        materialize: async () => ({ storeDir, digest: "dgst", integrity, contentHash: "ch" }),
+        persistConnectorConnectionDeclaration: async (p: { declaration: unknown }) => {
+          recorded.push(p.declaration);
+        },
+        ...before,
+      } as Parameters<typeof installExtensionFromRegistry>[1],
+    );
+  } catch (err) {
+    refusal = (err as Error).message;
+  }
+  return { refusal, recorded };
+}
+
+describe("the declared category reaches core", () => {
+  for (const [what, category] of [
+    ["a category connector", CATEGORY_CONNECTOR],
+    ["a category connector that needs no provider", NO_PROVIDER_NEEDED],
+    ["a provider for two categories", PROVIDER],
+    ["a category connector that provides another category", BOTH],
+  ] as const) {
+    it(`the generated manifest and the install record carry ${what} as written`, async () => {
+      expect(await generate(category)).toEqual({ category });
+      expect(await install(category)).toEqual({ refusal: null, recorded: [{ category }] });
+    });
+  }
+
+  it("the package store carries it for a connector installed while the app runs", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "connector-category-store-"));
+    roots.push(root);
+    const dir = path.join(root, "connector", "@made-up", "parcel-connector", "a".repeat(128));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "package.json"), manifest(PROVIDER));
+    const [record] = await discoverStoreRecordsV2(root);
+    expect((record as { connectorConnectionDeclaration?: unknown }).connectorConnectionDeclaration).toEqual({ category: PROVIDER });
+  });
+
+  it("an update to a version without the field clears it on the record", async () => {
+    // The value the record held is read only by the update of a finished installation.
+    const held = { category: CATEGORY_CONNECTOR };
+    expect(await install(undefined, held)).toEqual({ refusal: null, recorded: [held, null] });
+  });
+});
+
+describe("a category of the wrong form", () => {
+  const NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
+  const PROVIDES_FORM = `cinatra.category.provides must be a list of at least one category name (${NAME_FORM}), such as ["example"]; it is`;
+  const WRONG: [what: string, category: unknown, sentence: string][] = [
+    ["a bare name", "parcel", 'cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is "parcel".'],
+    ["an empty object", {}, 'cinatra.category must say "is" (this connector is the category connector) or "provides" (it is a provider); leave the field out for a connector of no category.'],
+    ["a key nobody reads", { ...CATEGORY_CONNECTOR, capability: "x" }, "cinatra.category may only declare is, label, needsProvider, provides; unexpected: capability."],
+    ["a category connector without a label", { is: "parcel" }, 'cinatra.category.label must be the name people read for the category, such as "Example"; it is undefined.'],
+    ["a name with a capital letter", { is: "Parcel", label: "Parcel" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "Parcel".`],
+    ["a name that starts with a digit", { is: "3d-printing", label: "3D printing" }, `cinatra.category.is must be the name of one category, ${NAME_FORM}; it is "3d-printing".`],
+    ["a provider that names its category outside a list", { provides: "parcel" }, `${PROVIDES_FORM} "parcel".`],
+    ["an empty list", { provides: [] }, `${PROVIDES_FORM} [].`],
+    ["the same category twice", { provides: ["parcel", "parcel"] }, 'cinatra.category.provides must name each category once; it is ["parcel","parcel"].'],
+    ["a label on a provider", { provides: ["parcel"], label: "Parcel" }, 'cinatra.category.label belongs to a category connector; write it only beside "is".'],
+    ["a text for needsProvider", { ...CATEGORY_CONNECTOR, needsProvider: "false" }, 'cinatra.category.needsProvider must be true or false; it is "false".'],
+    ["both roles for one category", { ...CATEGORY_CONNECTOR, provides: ["parcel"] }, 'A connector cannot be the category connector and a provider of the same category; take "parcel" out of cinatra.category.is or out of cinatra.category.provides.'],
+  ];
+  for (const [what, category, sentence] of WRONG) {
+    it(`${what} is refused by the install road and by the generator, with the same whole sentence`, async () => {
+      const installed = await install(category);
+      expect(installed.refusal).toBe(
+        `[kind-role-rules] refusing to install ${NAME}:\n  [manifest.connector-connection-fields] package.json: ${sentence}`,
+      );
+      expect(installed.recorded).toEqual([]);
+      const generated = await generate(category).then(
+        () => "generated",
+        (err: Error) => err.message,
+      );
+      expect(generated).toBe(`[extension-manifest] ${NAME}:\n  - ${sentence}`);
+    });
+  }
+});

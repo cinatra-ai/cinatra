@@ -8,13 +8,19 @@
  * session, the runtime probe, the execution queue, and the job queue, which is a
  * clock this file moves: each job is delivered once, when its delay is over.
  *
+ * The same start from a flow step without a model goes through the real route of
+ * such steps, with the run's bound flow and its signed step proof. Stand-ins
+ * there: the bridge token check, and the tool map, which holds this package's
+ * own handlers only.
+ *
  * The person's project grant is a real row. Each write of a schedule can be made
  * to fail once, before or after it lands, or to take long, and the undo can fail.
  *
  * DB-gated: skips when SUPABASE_DB_URL is unset (matches agent-run-start-key).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
+import { inspect } from "node:util";
 import { Client } from "pg";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
@@ -41,6 +47,10 @@ vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
     h.executed.push(runId);
     return { runId, jobId: runId, status: "queued" };
   }),
+}));
+vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
+vi.mock("@/lib/primitive-handlers", () => ({
+  collectAllPrimitiveHandlers: async () => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers(),
 }));
 vi.mock("../wayflow-preflight", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../wayflow-preflight")>()),
@@ -314,6 +324,63 @@ async function setTime(runId: string, at: number) {
   return setRunTriggerForActor({ userId: PERSON, source: "ui" }, { runId, triggerType: "scheduled", scheduledAt: iso(at).slice(0, -1), timezone: "UTC" });
 }
 
+const STEP_KEY = "step-attest-key-under-test";
+const STEP = "plan_later_runs";
+const OTHER = "save_object";
+const FLOW = JSON.stringify({
+  component_type: "Flow", agentspec_version: "26.1.0", id: "flow", name: "flow",
+  start_node: { $component_ref: "start" }, nodes: ["start", STEP, OTHER, "end"].map((id) => ({ $component_ref: id })),
+  control_flow_connections: [], data_flow_connections: [],
+  $referenced_components: {
+    start: { component_type: "StartNode", id: "start", name: "start" },
+    [STEP]: {
+      component_type: "ApiNode", id: STEP, name: STEP, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST",
+      data: { tool: "agent_runs_start_later", input: { starts: "{{ starts }}" }, agent_run_id: "{{ agent_run_id }}" },
+    },
+    [OTHER]: {
+      component_type: "ApiNode", id: OTHER, name: OTHER, url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", http_method: "POST",
+      data: { tool: "objects_save", input: {}, agent_run_id: "{{ agent_run_id }}" },
+    },
+    end: { component_type: "EndNode", id: "end", name: "end" },
+  },
+});
+
+/** A running starter whose bound flow has a step without a model, and the call of that step as the flow runtime signs it. */
+async function flowStep() {
+  const serde = await import("../agent-run-serde");
+  const starter = await makeStarter();
+  const [contextId, attempt] = [`ctx-${randomUUID()}`, randomUUID()];
+  await sql(
+    `UPDATE "${SCHEMA}"."agent_runs" SET status = 'running', execution_attempt_id = $2, a2a_context_id = $3, execution_deadline_at = now() + interval '1 hour' WHERE id = $1`,
+    [starter, attempt, contextId],
+  );
+  const policy = serde.createRunStepToolPolicy({ contextId, rawSource: FLOW });
+  await serde.bindRunStepToolPolicy({ orgId: ORG, runId: starter, executionAttemptId: attempt, authority, policy });
+  return {
+    starter,
+    runs: () => sql(`SELECT id, status FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [starter]),
+    async call(starts: object[], step: string | null = STEP, signingKey = STEP_KEY) {
+      const { POST } = await import("@/app/api/agents/passthrough/route");
+      const expiry = Math.floor(Date.now() / 1000) + 300;
+      const proof = [contextId, step, attempt, policy.sourceSha256, policy.executedSourceSha256, policy.declarationSourceSha256, expiry].join("\n");
+      const response = await POST(new Request("http://localhost:3000/api/agents/passthrough", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json", "x-cinatra-a2a-context-id": contextId,
+          ...(step ? {
+            "x-cinatra-step-node": step, "x-cinatra-execution-attempt": attempt,
+            "x-cinatra-step-attestation": `s2:${expiry}:${createHmac("sha256", signingKey).update(`s2\n${proof}`).digest("hex")}`,
+            "x-cinatra-raw-source": policy.sourceSha256, "x-cinatra-executed-source": policy.executedSourceSha256,
+            "x-cinatra-declaration-source": policy.declarationSourceSha256,
+          } : {}),
+        },
+        body: JSON.stringify({ tool: "agent_runs_start_later", input: { starts: JSON.stringify(starts) }, agent_run_id: starter }),
+      }));
+      return { status: response.status, body: (await response.json()) as { error?: string; runs?: Answer[] } };
+    },
+  };
+}
+
 describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinatra#6834)", () => {
   it("two later runs with different inputs are let go at their times, not before, and exactly once", async () => {
     const { starter, call, runs } = await scene("two");
@@ -349,11 +416,29 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     expect(h.executed).toEqual([first.runId, second.runId]);
   }, 120_000);
 
+  // The stored run is read here by the port's own default read; the records are stand-ins.
+  it("each later run reads the record of its starter that its inputs name, and not the other run's", async () => {
+    const { starter, call } = await scene("record");
+    const t0 = Date.now();
+    const { createExtensionObjectsPort } = await import("@/lib/extension-objects-port");
+    const reads = async (runId: string, objectId: string) =>
+      createExtensionObjectsPort(
+        { packageName: LATER_AGENT, packageVersion: null, cinatra: { kind: "agent" }, run: { id: runId, orgId: ORG, runBy: PERSON }, actor: {} as never },
+        { readObject: (id) => ({ id, type: "record", version: 1, data: { about: id }, runId: starter, orgId: ORG }), audit: async () => {} },
+      ).read({ objectId });
+    const first = await call(t0 + HOUR, { inputParams: { record: "record-1" }, key: "first" });
+    const second = await call(t0 + 2 * HOUR, { inputParams: { record: "record-2" }, key: "second" });
+    expect(await reads(first.runId!, "record-1")).toMatchObject({ data: { about: "record-1" } });
+    expect(await reads(second.runId!, "record-2")).toMatchObject({ data: { about: "record-2" } });
+    await expect(reads(first.runId!, "record-2")).rejects.toThrow("is not an object of this run");
+    await expect(reads(second.runId!, "record-1")).rejects.toThrow("is not an object of this run");
+  });
+
   it("a person who lost the access to the starter's project starts nothing in it, and starts again once it is granted", async () => {
     const { call, runs } = await scene("project");
     const at = Date.now() + HOUR;
     await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = $1`, [PROJECT]);
-    expect(await call(at)).toEqual({ error: "Missing project_access grant for project context." });
+    expect(await call(at)).toEqual({ code: "AGENT_START_PROJECT_DENIED", error: "Missing project_access grant for project context." });
     expect(await runs()).toEqual([]);
     expect(h.jobs.size).toBe(0);
     await grantProject();
@@ -573,7 +658,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     await grantProject(OTHER_PROJECT);
     const other = await makeStarter(OTHER_PROJECT);
     const same = { packageName, startAt: iso(at), key: `${starter}:task` };
-    expect(await start(other, same)).toEqual({ error: expect.stringContaining("names a run in another project. Nothing was started or changed.") });
+    expect(await start(other, same)).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE", error: expect.stringContaining("names a run in another project. Nothing was started or changed.") });
     expect(await sql(`SELECT id FROM "${SCHEMA}"."agent_runs" WHERE started_by_run_id = $1`, [other])).toEqual([]);
     expect(h.jobs.size).toBe(1);
     // Another starter in the first project is the same caller: it finds the run.
@@ -591,7 +676,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
     const own = (await runOf(narrow)).oboCeiling ?? [];
     await sql(`UPDATE "${SCHEMA}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [narrow, JSON.stringify([...own, { tier: "team", id: "team-made-up" }])]);
     const same = { packageName, startAt: iso(at), key: `${starter}:task` };
-    expect(await start(narrow, same)).toEqual({ error: expect.stringContaining("names a run with another scope limit. Nothing was started or changed.") });
+    expect(await start(narrow, same)).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE", error: expect.stringContaining("names a run with another scope limit. Nothing was started or changed.") });
     expect(await call(at)).toMatchObject({ runId: first.runId, alreadyStarted: true, message: expect.any(String) });
   }, 120_000);
 
@@ -613,7 +698,7 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
       clock = vi.spyOn(Date, "now").mockReturnValue(at - 500);
     };
     try {
-      expect(await call(at)).toEqual({ error: expect.stringContaining("less than a second away") });
+      expect(await call(at)).toEqual({ code: "START_AT_PAST", error: expect.stringContaining("less than a second away") });
     } finally {
       clock?.mockRestore();
     }
@@ -668,10 +753,196 @@ describe.skipIf(!hasDb)("a run starts another agent's run at a later time (cinat
 
   it("refuses a time that is over and a time finer than a millisecond, before it creates anything", async () => {
     const { starter, call, runs } = await scene("refused");
-    expect(await call(Date.now() - HOUR)).toEqual({ error: expect.stringContaining("startAt is in the past") });
+    expect(await call(Date.now() - HOUR)).toEqual({ code: "START_AT_PAST", error: expect.stringContaining("startAt is in the past") });
     expect(await start(starter, { packageName: `${LATER_AGENT}-refused`, startAt: "2999-03-01T09:00:00.000500Z" })).toEqual({
       error: expect.stringContaining("at most three digits"),
     });
     expect(await runs()).toEqual([]);
+  }, 120_000);
+});
+
+describe.skipIf(!hasDb)("a flow step without a model starts later runs (cinatra#6834)", () => {
+  const before = process.env.CINATRA_CONTEXT_ATTEST_KEY;
+  beforeAll(() => { process.env.CINATRA_CONTEXT_ATTEST_KEY = STEP_KEY; });
+  afterAll(() => {
+    if (before === undefined) delete process.env.CINATRA_CONTEXT_ATTEST_KEY;
+    else process.env.CINATRA_CONTEXT_ATTEST_KEY = before;
+  });
+
+  /** Two made-up agents, a flow step, and the two starts the step asks for, one of each agent. */
+  async function plan(name: string) {
+    const [packageName, other] = [`${LATER_AGENT}-step-${name}`, `${LATER_AGENT}-step-${name}-other`];
+    const agents = [await makeTemplate(packageName), await makeTemplate(other)];
+    const step = await flowStep();
+    const t0 = Date.now();
+    const start = (agent: string, key: string, startAt: number) => ({ packageName: agent, startAt: iso(startAt), idempotencyKey: `${step.starter}:${key}`, inputParams: { note: key } });
+    return { ...step, t0, agents, first: start(packageName, "first", t0 + HOUR), second: start(other, "second", t0 + 2 * HOUR) };
+  }
+
+  // Fails when a start gets another entry's agent, inputs or time, when the owner's
+  // project grant does not reach it, or when either run is let go before its time.
+  it("starts two runs of two agents with their own inputs, each at its own time and not before", async () => {
+    const { starter, call, runs, t0, agents, first, second } = await plan("two");
+    const made = await call([first, second]);
+    expect(made).toMatchObject({ status: 200, body: { runs: [{ status: "armed", startAt: iso(t0 + HOUR) }, { status: "armed", startAt: iso(t0 + 2 * HOUR) }] } });
+    const [one, two] = made.body.runs!.map((run) => run.runId!);
+    for (const [id, note, templateId] of [[one, "first", agents[0]], [two, "second", agents[1]]] as const) {
+      expect(await runOf(id!)).toMatchObject({ templateId, runBy: PERSON, orgId: ORG, projectId: PROJECT, startedByRunId: starter, inputParams: { note } });
+    }
+    expect(await runs()).toHaveLength(2);
+
+    await reach(t0 + HOUR - 1);
+    expect(h.executed).toEqual([]);
+    await reach(t0 + HOUR + 1_000);
+    expect(h.executed).toEqual([one]);
+    await reach(t0 + 2 * HOUR - 1);
+    expect(h.executed).toEqual([one]);
+    await reach(t0 + 2 * HOUR + 1_000);
+    expect(h.executed).toEqual([one, two]);
+  }, 120_000);
+
+  // Fails when a good entry is started before the whole list is read.
+  it("starts nothing of a list whose second entry is malformed", async () => {
+    const { call, runs, first, second } = await plan("bad");
+    const answer = await call([first, { ...second, inputParams: "" }]);
+    expect(await runs()).toEqual([]);
+    expect(h.jobs.size).toBe(0);
+    expect(answer.status).toBe(400);
+  }, 120_000);
+
+  async function state(starter: string) {
+    const rows = await sql(
+      `SELECT r.id, r.status, t.scheduled_at AS scheduled FROM "${SCHEMA}".agent_runs r
+       LEFT JOIN "${SCHEMA}".agent_run_triggers t ON t.run_id = r.id WHERE r.started_by_run_id = $1 ORDER BY r.id`, [starter]);
+    return { rows, jobs: [...h.jobs.keys()], executed: [...h.executed] };
+  }
+
+  it.each([
+    ["other", "passthrough_step_tool_not_listed", "This step of the agent's flow does not call this tool."],
+    ["missing", "passthrough_step_unverified", "The host could not verify which step of the running agent made this call."],
+    ["changed", undefined, "Executing source could not be verified"],
+    ["redispatched", undefined, "Executing source could not be verified"],
+  ] as const)("refuses the %s step proof before any write", async (kind, code, error) => {
+    const { call, first, starter } = await plan(kind);
+    if (kind === "redispatched") {
+      await sql(`UPDATE "${SCHEMA}".agent_runs SET execution_attempt_id = $2 WHERE id = $1`, [starter, randomUUID()]);
+    }
+    const step = kind === "missing" ? null : kind === "other" ? OTHER : STEP;
+    const result = await call([first], step, kind === "changed" ? "another-test-key" : STEP_KEY);
+    expect(result).toEqual({ status: 403, body: code ? { code, error } : { error } });
+    expect(await state(starter)).toEqual({ rows: [], jobs: [], executed: [] });
+  }, 120_000);
+
+  const unavailable = "This agent was not found, or this run may not start it. Nothing was started.";
+  it.each([
+    ["absent", "AGENT_START_UNAVAILABLE", unavailable],
+    ["denied", "AGENT_START_UNAVAILABLE", unavailable],
+    ["past", "START_AT_PAST", "startAt is in the past or less than a second away. A run can only be set to start later. Nothing was started."],
+    ["project", "AGENT_START_PROJECT_DENIED", "This run may not start a run in its project. Nothing was started."],
+    ["runtime", "WAYFLOW_AGENT_NOT_REGISTERED", "This agent is not ready to run. Nothing was started."],
+  ])("starts nothing for a refused start (%s)", async (kind, code, error) => {
+    const { starter, call, first, agents } = await plan(kind);
+    if (kind === "absent") first.packageName += "-absent";
+    if (kind === "past") first.startAt = iso(Date.now() - 1000);
+    if (kind === "runtime") h.duringPreflight = async () => "refuse";
+    if (kind === "project") await sql(`DELETE FROM "${SCHEMA}".project_access WHERE project_id = $1`, [PROJECT]);
+    if (kind === "denied") {
+      // Only a member of the named team may start this agent.
+      await sql(`UPDATE "${SCHEMA}".agent_templates SET agent_auth_policy = $2 WHERE id = $1`, [agents[0], JSON.stringify({
+        runListVisibility: "owner", runDataVisibility: "owner", runExecuteVisibility: ["team:another-team"], allowRunSharing: false,
+      })]);
+    }
+    const result = await call([first]);
+    expect(result.status).toBe(422);
+    expect(result.body.runs).toEqual([{ code, error }]);
+    expect(await state(starter)).toEqual({ rows: [], jobs: [], executed: [] });
+  }, 120_000);
+
+  it.each(["agent", "project", "scope", "time", "stopped"])("leaves the first run unchanged on a repeat (%s)", async (kind) => {
+    const { starter, call, first, second } = await plan("repeat-" + kind);
+    const made = await call([first]);
+    expect(made.status).toBe(200);
+    const runId = made.body.runs![0]!.runId!;
+    const startAt = first.startAt;
+    if (kind === "agent") first.packageName = second.packageName;
+    if (kind === "time") first.startAt = second.startAt;
+    if (kind === "stopped") expect(await stop(runId)).toMatchObject({ status: "stopped" });
+    if (kind === "project") {
+      await grantProject(OTHER_PROJECT);
+      await sql(`UPDATE "${SCHEMA}".agent_runs SET project_id = $2 WHERE id = $1`, [runId, OTHER_PROJECT]);
+    }
+    if (kind === "scope") {
+      // Change the stored run's limit while keeping the caller and its key the same.
+      const own = (await runOf(runId)).oboCeiling ?? [];
+      await sql(`UPDATE "${SCHEMA}".agent_runs SET obo_ceiling = $2 WHERE id = $1`, [runId, JSON.stringify([...own, { tier: "team", id: "another-team" }])]);
+    }
+    const beforeRepeat = await state(starter);
+    const result = await call([first]);
+    expect(result.status).toBe(422);
+    expect(result.body.runs).toEqual([kind === "time" || kind === "stopped" ? {
+      runId, startAt, alreadyStarted: true, status: kind === "time" ? "armed" : "stopped",
+      error: "This key already names a run that does not wait for this start as asked. Nothing was started or changed.",
+    } : {
+      code: kind === "agent" ? "AGENT_RUN_START_KEY_OTHER_AGENT" : "AGENT_RUN_START_KEY_OTHER_SCOPE",
+      error: "This key already names another run. Nothing was started or changed. Use another key.",
+    }]);
+    expect(await state(starter)).toEqual(beforeRepeat);
+  }, 120_000);
+
+  it.each(["agent_runs", "agent_run_triggers"])("keeps a failed insert into %s private and tries both neighbors", async (table) => {
+    const { starter, call, first, second, agents } = await plan(table.replaceAll("_", "-"));
+    const list = [first, second, { ...first, idempotencyKey: starter + ":third" }];
+    const schedule = table === "agent_run_triggers";
+    const name = `reject_${randomUUID().replaceAll("-", "")}`;
+    const target = schedule ? `(SELECT template_id FROM "${SCHEMA}".agent_runs WHERE id = NEW.run_id)` : "NEW.template_id";
+    const internal = "private insert detail";
+    const logs = (["error", "warn", "info", "log", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+    let result: Awaited<ReturnType<typeof call>>;
+    try {
+      await sql(`CREATE FUNCTION "${SCHEMA}".${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF ${target} = '${agents[1]}' THEN RAISE EXCEPTION '${internal}'; END IF;
+          RETURN NEW;
+        END; $$`);
+      await sql(`CREATE TRIGGER ${name} BEFORE INSERT ON "${SCHEMA}".${table}
+        FOR EACH ROW EXECUTE FUNCTION "${SCHEMA}".${name}()`);
+      result = await call(list);
+      const output = inspect([result, ...logs.map((log) => log.mock.calls)], { depth: null, maxStringLength: null });
+      for (const hidden of [internal, second.packageName, ...list.map((item) => item.idempotencyKey)]) expect(output).not.toContain(hidden);
+      expect(output).not.toMatch(/insert into|raise exception|failed query/i);
+    } finally {
+      for (const log of logs) log.mockRestore();
+      try {
+        await sql(`DROP TRIGGER IF EXISTS ${name} ON "${SCHEMA}".${table}`);
+      } finally {
+        await sql(`DROP FUNCTION IF EXISTS "${SCHEMA}".${name}()`);
+      }
+    }
+    expect(result.status).toBe(422);
+    const made = { runId: expect.any(String), status: "armed" };
+    expect(result.body.runs).toMatchObject([made, {}, made]);
+    const [one, middle, three] = result.body.runs!;
+    expect(middle).toEqual(schedule ? {
+      runId: expect.any(String), error: "A run was created, but it is not confirmed that it will start. Check that run before you start the same work again.",
+    } : { error: "The start could not be confirmed. Repeating the step with the same key is safe." });
+    const after = await state(starter);
+    expect(after.rows).toHaveLength(schedule ? 3 : 2);
+    expect(after.rows.filter((row) => row.scheduled)).toHaveLength(2);
+    expect(after.jobs).toHaveLength(2);
+    if (schedule) expect(after.rows).toContainEqual({ id: middle!.runId, status: "armed", scheduled: null });
+    // A repeat may create a missing run. It never schedules a second time for an existing run.
+    const again = await call(list);
+    expect(again.status).toBe(schedule ? 422 : 200);
+    expect(again.body.runs).toMatchObject([
+      { runId: one!.runId, alreadyStarted: true },
+      schedule ? { runId: middle!.runId, alreadyStarted: true, error: expect.any(String) } : made,
+      { runId: three!.runId, alreadyStarted: true },
+    ]);
+    const final = await state(starter);
+    expect(final.rows).toHaveLength(3);
+    expect(final.rows.filter((row) => row.scheduled)).toHaveLength(schedule ? 2 : 3);
+    expect(final.jobs).toHaveLength(schedule ? 2 : 3);
+    await reach(Date.parse(second.startAt) + 1000);
+    expect(h.executed.sort()).toEqual(final.rows.filter((row) => row.scheduled).map((row) => row.id).sort());
   }, 120_000);
 });

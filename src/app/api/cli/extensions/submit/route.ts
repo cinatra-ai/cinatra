@@ -12,9 +12,9 @@
 // without a marketplace token in the operator's shell.
 //
 // The login never leaves the instance: the response carries only the
-// documented fields of the marketplace's answer, and a failure carries only
-// its HTTP status, never remote text (which may echo a request header). The
-// body is read with a byte limit enforced while reading. The marketplace client
+// documented fields of the marketplace's answer, and a failure uses local
+// wording with checked dependency names. The body is read with a byte
+// limit enforced while reading. The marketplace client
 // comes from the one shared factory, so this route adds no import of the
 // vendored client.
 //
@@ -29,6 +29,7 @@ import { authorizeCliRequest } from "@/lib/cli-api/route-guard";
 import {
   MARKETPLACE_LOGIN_MISSING_CODE,
   MAX_SUBMIT_BODY_BYTES,
+  MAX_SUBMIT_PACKAGE_BYTES,
   describeSubmitFailure,
   parseSubmitBody,
   projectSubmitResult,
@@ -55,7 +56,11 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const bytes = await readBodyWithinLimit(request, MAX_SUBMIT_BODY_BYTES);
     if (bytes === null) {
-      return NextResponse.json({ error: "Upload too large." }, { status: 413 });
+      const limit = MAX_SUBMIT_PACKAGE_BYTES / (1024 * 1024);
+      return NextResponse.json(
+        { error: `The package is larger than the ${limit} MB limit.` },
+        { status: 413 },
+      );
     }
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
@@ -85,15 +90,7 @@ export async function POST(request: Request): Promise<Response> {
   } catch (error) {
     const failure = describeSubmitFailure(error);
     console.error(`[cli-api/extensions/submit] marketplace submit failed: ${failure.label}`);
-    return NextResponse.json(
-      {
-        error:
-          failure.status === null
-            ? "The marketplace submit failed."
-            : `The marketplace refused the submission (HTTP ${failure.status}).`,
-      },
-      { status: 502 },
-    );
+    return NextResponse.json({ error: failure.message }, { status: 502 });
   }
 
   const result = projectSubmitResult(raw);

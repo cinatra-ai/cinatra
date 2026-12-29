@@ -98,7 +98,8 @@ export type RailSource =
   | "stepResult"
   | "gate"
   | "verification"
-  | "lifecycleDecision";
+  | "lifecycleDecision"
+  | "optionalStepFailure";
 
 /** A rail entry's lifecycle state, derived purely from the merged evidence.
  * `skipped` is a TERMINAL, non-blocking state: the lifecycle policy deliberately
@@ -112,7 +113,7 @@ export interface RunStepRailEntry {
   key: string;
   /** Sort position (see ORDERING). */
   ordinal: number;
-  kind: "step" | "gate" | "verification" | "lifecycleDecision";
+  kind: "step" | "gate" | "verification" | "lifecycleDecision" | "optionalStepFailure";
   label: string;
   status: RailStatus;
   /** The union of contributing sources (sorted, stable). */
@@ -171,6 +172,14 @@ export interface RunStepRailEntry {
     latticeOutcome: string | null;
     /** The human-readable "why" the timeline shows. */
     reason: string;
+  };
+  /** Present iff kind==="optionalStepFailure" (cinatra#6415): a step its agent
+   * declared optional failed, and the run went on without it. A terminal,
+   * read-only row: the step's one plain sentence and its short error code. */
+  optionalStepFailure?: {
+    failureId: string;
+    sentence: string;
+    errorCode: string;
   };
 }
 
@@ -245,6 +254,19 @@ export interface RailLifecycleDecision {
   createdAt: string | number | Date;
 }
 
+/** A tolerated failure of a step its agent declared optional, narrowed to what
+ * the rail reads (cinatra#6415; from `readOptionalStepFailuresForRun`). */
+export interface RailOptionalStepFailure {
+  /** The failure record's own id (unique). */
+  id: string;
+  /** The step's title, as its agent's flow names it. */
+  title: string;
+  sentence: string;
+  errorCode: string;
+  /** When the failure was recorded: the ordering key among the trailing rows. */
+  createdAt: string | number | Date;
+}
+
 export interface BuildRunStepRailInput {
   templateSteps?: readonly RailTemplateStep[];
   submissions?: readonly RailSubmissionMarker[];
@@ -264,6 +286,9 @@ export interface BuildRunStepRailInput {
    * SKIPPED / PENDING one — and a fired one whose gate is missing — becomes its
    * own entry carrying the lattice reason. */
   lifecycleDecisions?: readonly RailLifecycleDecision[];
+  /** The tolerated failures of the steps the run's agents declared optional
+   * (cinatra#6415). Each stays on the rail as a terminal "skipped" row. */
+  optionalStepFailures?: readonly RailOptionalStepFailure[];
 }
 
 export interface RunStepRail {
@@ -628,6 +653,55 @@ export function buildRunStepRail(input: BuildRunStepRailInput): RunStepRail {
   });
   // The gate IS the marked step's entry once one stands there.
   for (const stepNumber of foldedKeysByStep.keys()) byKey.delete(`step:${stepNumber}`);
+
+  // (+) OPTIONAL STEP FAILURES (cinatra#6415) — a step its agent declared
+  //     optional failed and the run went on. The rail keeps the step as a
+  //     terminal "skipped" row, read-only history like a passed step. The
+  //     failure record names the step in its agent's flow, which the rail spine
+  //     (the approval policy's gate steps, the step results, the transcript)
+  //     does not carry, so the row takes its place by TIME: after the spine, in
+  //     createdAt order among the trailing gates (a failure recorded before a
+  //     gate was raised stands above it). Keys `optionalStepFailure:<id>` collide
+  //     with nothing. With no failure nothing below runs and every ordinal stays
+  //     as it was.
+  const optionalFailures = [...(input.optionalStepFailures ?? [])].sort((a, b) => {
+    const t = gateTime(a.createdAt) - gateTime(b.createdAt);
+    return t !== 0 ? t : compareCodeUnits(a.id, b.id);
+  });
+  if (optionalFailures.length > 0) {
+    for (const f of optionalFailures) {
+      const key = `optionalStepFailure:${f.id}`;
+      upsert(
+        key,
+        () => ({
+          key,
+          ordinal: 0,
+          kind: "optionalStepFailure",
+          label: f.title,
+          status: "skipped",
+          optionalStepFailure: { failureId: f.id, sentence: f.sentence, errorCode: f.errorCode },
+        }),
+        "optionalStepFailure",
+      );
+    }
+    // The trailing sequence: the gates that trail the spine, in their order,
+    // with each failure placed before the first of them raised after it.
+    const trailingGates = sortedGates.filter((g) => !standsInByGate.has(g.reviewTaskId));
+    const sequence: string[] = [];
+    let next = 0;
+    for (const g of trailingGates) {
+      const raisedAt = gateTime(g.createdAt);
+      while (next < optionalFailures.length && gateTime(optionalFailures[next].createdAt) < raisedAt) {
+        sequence.push(`optionalStepFailure:${optionalFailures[next++].id}`);
+      }
+      sequence.push(`gate:${g.reviewTaskId}`);
+    }
+    while (next < optionalFailures.length) sequence.push(`optionalStepFailure:${optionalFailures[next++].id}`);
+    sequence.forEach((key, i) => {
+      const slot = byKey.get(key);
+      if (slot) slot.entry.ordinal = maxOrdinal + 1 + i;
+    });
+  }
 
   // (+) VERIFICATIONS (S4, cinatra#2042) — a post-change verification record is
   //     woven in RIGHT AFTER the gate it annotates: it shares the gate's ordinal

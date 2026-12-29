@@ -1,4 +1,5 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
+import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -484,7 +485,7 @@ export { deserializeTemplate };
 // compiledPlan/approvalPolicy edge unserialized against the purge saga.
 // Substring detection over-detects by design (fail-safe), so we must
 // conservatively serialize whenever any of those three is written.
-function templateWriteCreatesDependentEdge(v: {
+export function templateWriteCreatesDependentEdge(v: {
   agentDependencies?: AgentDependencyMap | null;
   compiledPlan?: unknown;
   approvalPolicy?: unknown;
@@ -755,11 +756,16 @@ async function _updateAgentTemplateImpl(
   const record = claim || patch.recordSeededFlowDigest
     ? await db.transaction((tx) => _runAgentTemplateUpdate(tx, id, patch, claim))
     : await _runAgentTemplateUpdate(db, id, patch, undefined);
-  if (!record) return null;
+  if (record) mirrorUpdatedAgentTemplate(record);
+  return record;
+}
 
-  // re-upsert the mutated agent template. Deliberately AFTER the transaction
-  // commits (cinatra#2616): mirroring inside it would publish a state a
-  // refusal then rolls back.
+/**
+ * Re-upserts the mutated agent template. Deliberately AFTER the transaction
+ * commits (cinatra#2616): mirroring inside it would publish a state a refusal
+ * then rolls back.
+ */
+export function mirrorUpdatedAgentTemplate(record: AgentTemplateRecord): void {
   shadowUpsertObject({
     id: record.id,
     type: AGENT_TEMPLATE_TYPE_ID,
@@ -771,8 +777,6 @@ async function _updateAgentTemplateImpl(
     orgId: record.orgId ?? null,
     createdBy: record.creatorId ?? null,
   });
-
-  return record;
 }
 
 /**
@@ -821,9 +825,9 @@ async function classifyZeroRowTemplateWrite(
 }
 
 /**
- * Exported ONLY for the ./publish-template vertical slice (cinatra#2653):
- * its transaction threads the status flip through this core so all assistant
- * guard arms apply. Every other caller goes through `updateAgentTemplate`.
+ * For a caller that makes the write part of its own transaction, so that all
+ * assistant guard arms apply there too: ./publish-template (cinatra#2653) and
+ * ./agent-change. Every other caller goes through `updateAgentTemplate`.
  */
 export async function _runAgentTemplateUpdate(
   exec: AgentTemplateWriteExecutor,
@@ -1943,6 +1947,7 @@ export async function readAgentRunsByTemplate(
 // ---------------------------------------------------------------------------
 
 export type ReadAgentRunsOptions = {
+  runBy?: string;
   templateId?: string;
   templateIds?: string[];
   status?: string;
@@ -1963,6 +1968,7 @@ export type ReadAgentRunsOptions = {
 /** Which runs a run list asks for, before anybody's access is looked at. */
 export function runListWhere(opts: Omit<ReadAgentRunsOptions, "limit" | "offset">): SQL | undefined {
   const conditions: SQL[] = [];
+  if (opts.runBy !== undefined) conditions.push(eq(agentRuns.runBy, opts.runBy));
   // templateIds takes precedence over templateId
   if (opts.templateIds && opts.templateIds.length > 0) {
     conditions.push(inArray(agentRuns.templateId, opts.templateIds));
@@ -2091,28 +2097,21 @@ export async function bulkStopAgentRuns(
   const rows = await db
     .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
     .from(agentRuns)
-    .where(inArray(agentRuns.id, runIds));
+    // Bind one array so large batches stay below PostgreSQL's 65,535 parameter limit.
+    .where(sql`${agentRuns.id} = any(${sql.param(runIds)}::text[])`);
   const toStop = rows.filter((r) => BULK_STOPPABLE_STATUSES.includes(r.status as AgentRunStatus));
   const counts = { stopped: 0, alreadyTerminal: rows.length - toStop.length, resuming: 0 };
   for (const row of toStop) counts[await stopRunOrSwallowStale(row, authority)] += 1;
   return { ...counts, total: rows.length };
 }
 
-/**
- * Stop all active runs for a template (same canonical-transition rewrite as
- * bulkStopAgentRuns; the SQL pre-filters to the stoppable set). cinatra#1940 P1.
- */
-export async function bulkStopAgentRunsByTemplate(
-  templateId: string,
-  authority: OrgWriteAuthority | undefined,
-): Promise<BulkStopResult> {
+/** Select active runs for the caller's per-run access check. */
+export async function readStoppableRunIdsByTemplate(templateId: string): Promise<string[]> {
   const rows = await db
-    .select({ id: agentRuns.id, status: agentRuns.status, orgId: agentRuns.orgId })
+    .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(and(eq(agentRuns.templateId, templateId), inArray(agentRuns.status, BULK_STOPPABLE_STATUSES)));
-  const counts = { stopped: 0, alreadyTerminal: 0, resuming: 0 };
-  for (const row of rows) counts[await stopRunOrSwallowStale(row, authority)] += 1;
-  return { ...counts, total: rows.length };
+  return rows.map((row) => row.id);
 }
 
 /**
@@ -2274,11 +2273,7 @@ export async function updateAgentRunAuthPolicy(
     .where(eq(agentRuns.id, id));
 }
 
-// `updateAgentTemplateAuthPolicy` (admin-parity P4 dual-write, cinatra#1129) is
-// a vertical-slice extraction into ./store-agent-template-policy to keep this
-// hub under the file-size ratchet ceiling; re-exported here so
-// `@cinatra-ai/agents/store` consumers are unchanged.
-export { updateAgentTemplateAuthPolicy } from "./store-agent-template-policy";
+export { writeAgentTemplateAccessPolicy } from "./store-agent-template-policy";
 
 // ---------------------------------------------------------------------------
 // run_co_owners DAO — extracted to `./run-co-owners-store` (cinatra#2569).
@@ -2487,7 +2482,7 @@ export async function writeDurableHitlGateArtifact(
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(artifact.inputSchema ?? {}),
+      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       materializedAt,
@@ -2527,7 +2522,7 @@ export async function readLatestDurableHitlGateArtifact(
     runId: row.run_id,
     reviewTaskId: row.review_task_id,
     xRenderer: row.x_renderer,
-    inputSchema: row.input_schema ?? {},
+    inputSchema: restoreGateSchema(row.input_schema ?? {}),
     values: row.gate_values ?? {},
     ...(row.field_name ? { fieldName: row.field_name } : {}),
   };
@@ -4006,14 +4001,13 @@ export { CINATRA_EXPECTED_SOURCE_MESSAGE_KEY } from "./agent-run-serde";
 export {
   readAgentTemplateOrigin,
   updateAgentTemplateOrigin,
-  updateAgentTemplateVisibility,
 } from "./agent-template-identity";
 
 // #3745 public package subpath remains ./store; no held export-map edit.
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalStepToolLimit, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
-export { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
+export { assertPassthroughStepTool, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.
 export { readDecisionOfRun } from "./publish-decision-store";
