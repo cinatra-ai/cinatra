@@ -5,12 +5,12 @@
  * A made-up row is seeded with its digest (serializeTemplate, as the bundled
  * seed and the package install write it). Then the two instance edit paths run
  * for real: the `agent_update` tool handler and the `recompileAgentTemplate`
- * action, through the store's real `updateAgentTemplate` on a `db` double over
+ * action, through the store's real write of an agent on a `db` double over
  * an in-memory agent_templates row (every UPDATE is recorded with the executor
  * it ran on; `transaction` runs its callback with such an executor). After
  * either edit the stored flow differs from the stored digest, and the digest
  * itself is unchanged: that difference is what the next step reads as "edited
- * on the installation". The edit writes no digest and opens no transaction.
+ * on the installation". The edit writes no digest.
  *
  * `@cinatra-ai/a2a` is mocked (as in a2a-actions-external.test.ts): it imports
  * the `@cinatra-ai/agents` barrel, which, loaded while the `../store` mock is

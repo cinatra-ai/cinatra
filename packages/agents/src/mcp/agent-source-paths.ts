@@ -114,8 +114,9 @@ export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | 
 }
 
 /**
- * The definition of the package with exactly this name, `@vendor/name`: only
- * the folder of that vendor is asked, never the same name of another vendor.
+ * The definition of the package with exactly this name, `@vendor/name`, from
+ * the folder of that vendor, never the same name of another vendor. The flat
+ * directory is looked at only to name an old definition file in it.
  */
 export function resolveAgentOasPathForPackage(packageName: string): AgentOasRead | { error: string } | null {
   const [, vendor, name] = /^@([^/]+)\/([^/]+)$/.exec(packageName) ?? [];

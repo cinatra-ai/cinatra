@@ -403,8 +403,8 @@ export async function createAgentTemplateVersionIfChanged(
  * (cinatra#2653 rework): the latest-version read, the version insert AND the
  * `current_version_id` pointer advance all run on the SAME executor, so a
  * caller-supplied transaction makes the whole save atomic. Public callers keep
- * the pool-backed wrapper above, byte-compatible. Exported ONLY for ./store's
- * `publishAgentTemplateAndBindVersion` transaction.
+ * the pool-backed wrapper above, byte-compatible. Exported for the
+ * transactions of ./store's `publishAgentTemplateAndBindVersion` and of ./agent-change.
  */
 export async function _createAgentTemplateVersionIfChanged(
   exec: AgentTemplateWriteExecutor,

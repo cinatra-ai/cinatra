@@ -824,9 +824,9 @@ async function classifyZeroRowTemplateWrite(
 }
 
 /**
- * Exported ONLY for the ./publish-template vertical slice (cinatra#2653):
- * its transaction threads the status flip through this core so all assistant
- * guard arms apply. Every other caller goes through `updateAgentTemplate`.
+ * For a caller that makes the write part of its own transaction, so that all
+ * assistant guard arms apply there too: ./publish-template (cinatra#2653) and
+ * ./agent-change. Every other caller goes through `updateAgentTemplate`.
  */
 export async function _runAgentTemplateUpdate(
   exec: AgentTemplateWriteExecutor,

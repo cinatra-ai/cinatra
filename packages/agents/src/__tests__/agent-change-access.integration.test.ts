@@ -397,8 +397,18 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
 
   it("a change whose version cannot be stored leaves the agent as it was", async () => {
     const templateId = await seedAgent("organization");
-    await admin.query(`UPDATE "${schema}".agent_template_versions SET snapshot = '{' WHERE template_id = $1`, [templateId]);
-    await expectRefused(templateId, () => update("creator", templateId), { error: expect.stringMatching(/^Update failed: /) });
+    // The version it has stays; the database refuses the row of the next one.
+    await admin.query(
+      `ALTER TABLE "${schema}".agent_template_versions
+       ADD CONSTRAINT no_next_version CHECK (template_id <> '${templateId}') NOT VALID`);
+    try {
+      await expectRefused(templateId, () => update("creator", templateId), {
+        error: expect.stringMatching(/^Update failed: .*insert into .*"agent_template_versions"/),
+      });
+    } finally {
+      await admin.query(`ALTER TABLE "${schema}".agent_template_versions DROP CONSTRAINT no_next_version`);
+    }
+    await expectChanged(templateId, await update("creator", templateId));
   });
 
   // Neither person has the right in the old state or in the new one: only a mix of the two gives it.

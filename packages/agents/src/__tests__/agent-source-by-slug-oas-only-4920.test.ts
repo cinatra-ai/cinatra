@@ -427,13 +427,24 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
       expect(await exportOf(`@${FIRST_PARTY}/${SLUG}`)).toEqual(missing);
     });
 
-    it.each([SLUG, `@${FIRST_PARTY}/more/${SLUG}`, `@../${SLUG}`])(
+    it.each([SLUG, `@${FIRST_PARTY}/more/${SLUG}`])(
       "and none for the name %s", async (name) => {
         await putCanonical(FIRST_PARTY);
         expect(await exportOf(name)).toEqual(missing);
         expect(mockCreateZipBuffer).not.toHaveBeenCalled();
       },
     );
+
+    it("and none for a vendor that names a folder outside the source root", async () => {
+      await put(`${SLUG}/cinatra/oas.json`, oas("OUTSIDE"));
+      vi.mocked(resolveDevExtensionSourceRoot).mockReturnValue(path.join(process.cwd(), "inner"));
+      try {
+        expect(await exportOf(`@../${SLUG}`)).toEqual(missing);
+        expect(mockCreateZipBuffer).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(resolveDevExtensionSourceRoot).mockImplementation(() => process.cwd());
+      }
+    });
   });
 
   for (const h of HANDLERS) {
