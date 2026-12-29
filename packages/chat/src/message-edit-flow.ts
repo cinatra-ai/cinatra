@@ -375,10 +375,13 @@ export async function editAndResend(
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;
   } catch {
-    // Routing failed — proceed with current assistant context (legacy stream).
+    // Routing failed: Cinatra answers. The request names it, so that the one who
+    // answers is the one that the reply shows (cinatra#7877).
     // The switch can have landed during a routing await that REJECTED too, and
-    // the legacy stream this falls through to is still the edit's turn.
+    // the stream this falls through to is still the edit's turn.
     if (!stillOnOriginThread()) return;
+    editHandle = "cinatra";
+    editSelector = "cinatra";
   }
 
   if (editDeclined) {

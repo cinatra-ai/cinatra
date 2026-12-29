@@ -782,13 +782,14 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // says. WHO ANSWERS is decided with it, in one place (cinatra#7877), and a null
   // is final.
   const asserted = parsed.data.chatContainer;
-  const answering = await assistantForTurn({
+  const whoAnswers = () => assistantForTurn({
     named: parsed.data.assistant,
     threadId,
     asserted: asserted ? { assistantPackage: asserted.assistantPackage, instanceId: asserted.instanceId ?? null } : null,
     cardWaits: boundCardClaim !== null,
     person: { userId, sessionOrgId, platformRole },
   });
+  const answering = await whoAnswers();
   if (!answering) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
@@ -924,5 +925,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container: answering.home,
+    answersInStoredHome: async () => {
+      const now = await whoAnswers();
+      return now !== null && now.handle === answering.handle;
+    },
   });
 }

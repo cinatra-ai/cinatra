@@ -363,6 +363,20 @@ describe("Cinatra goes on as before, and the request names it", () => {
     await waitFor(() => expect(view.getByText("Here is the news")).toBeTruthy());
     expect(view.queryAllByText(/^(acme|cinatra|other)$/i).map((e) => e.textContent?.toLowerCase())).toEqual([shown]);
   });
+
+  it("an edited message goes to Cinatra when the question who answers fails, and the answer shows Cinatra", async () => {
+    // red-first-expect: to match object
+    tagged = ["id-other"];
+    together = true;
+    answer = "Here is the news";
+    resolveMessageRouting.mockRejectedValue(new Error("offline"));
+    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before", mentions: [mention("other")] }]);
+    await edit(view, "what is new today?");
+    expect(resolveMessageRouting).toHaveBeenCalledTimes(1);
+    ofCinatra();
+    await waitFor(() => expect(view.getByText("Here is the news")).toBeTruthy());
+    expect(view.queryAllByText(/^(acme|cinatra|other)$/i).map((e) => e.textContent?.toLowerCase())).toEqual(["cinatra"]);
+  });
 });
 
 it.each([

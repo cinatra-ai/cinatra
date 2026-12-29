@@ -369,6 +369,8 @@ describe("the create arm does not double-write", () => {
 // that names nobody is answered by the assistant that lives there.
 describe("the assistant that answers a turn", () => {
   const own = entry({ packageName: LOCAL, assistantUserId: "au-helper", handle: "helper" });
+  const SECOND = "@acme/second-assistant";
+  const second = entry({ packageName: SECOND, assistantUserId: "au-second", handle: "second" });
   const stored = (over: Record<string, unknown>) =>
     getAssistantThread.mockReturnValue({
       id: THREAD_ID, ownerUserId: "user-1", orgId: "org-1", teamId: null, assistantPackage: null, instanceId: null, ...over,
@@ -388,10 +390,75 @@ describe("the assistant that answers a turn", () => {
   });
 
   it("is the STORED one, whatever chat the request names", async () => {
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own, second]);
     stored({ assistantPackage: LOCAL });
-    await run(turn);
-    expect(answeredBy()).toBe("au-helper");
+    for (const chatContainer of [undefined, { assistantPackage: SECOND }, { assistantPackage: DEFAULT_ASSISTANT_PACKAGE }]) {
+      runAssistantTurn.mockClear();
+      await run({ ...turn, ...(chatContainer ? { chatContainer } : {}) });
+      expect(answeredBy(), chatContainer?.assistantPackage).toBe("au-helper");
+      expect(runAssistantTurn).toHaveBeenCalledTimes(1);
+    }
     expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
+  // Two turns give one chat a home at the same moment. The other turn, for the second
+  // assistant, stores first.
+  describe("when another turn stores the home first", () => {
+    const visible = [entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own, second];
+    const loses = (how: "bind" | "create", kind: string, home = SECOND) => {
+      const wins = () => stored({ assistantPackage: home });
+      if (how === "bind") {
+        stored({});
+        readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-1", teamId: null });
+      } else {
+        createAssistantThread.mockImplementation(() => {
+          wins();
+          throw new Error("duplicate key value violates unique constraint");
+        });
+      }
+      bindThreadContainerIfUnbound.mockImplementation(() => {
+        wins();
+        return { kind };
+      });
+    };
+    const asks = { ...turn, chatContainer: { assistantPackage: LOCAL } };
+
+    it.each([
+      ["bind", "bound-elsewhere", asks],
+      ["create", "bound-elsewhere", asks],
+      ["bind", "refused-ineligible", asks],
+      ["bind", "bound-elsewhere", turn],
+    ] as const)("does not start with the assistant that lost (%s, %s)", async (how, kind, body) => {
+      readVisibleRegistry.mockResolvedValue(visible);
+      loses(how, kind);
+      // red-first-expect: expected 200 to be 404
+      expect((await run(body)).status).toBe(404);
+      expect(runAssistantTurn).not.toHaveBeenCalled();
+      expect(runChatTurn).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+      // Sent again, the message goes to the assistant of the chat.
+      expect((await run(body)).status).toBe(200);
+      expect(answeredBy()).toBe("au-second");
+    });
+
+    it("starts when the turn names who answers, or when the same assistant won", async () => {
+      readVisibleRegistry.mockResolvedValue(visible);
+      loses("bind", "bound-elsewhere");
+      expect((await run({ ...asks, assistant: "helper" })).status).toBe(200);
+      expect(answeredBy()).toBe("au-helper");
+      runAssistantTurn.mockClear();
+      loses("bind", "already-in-container", LOCAL);
+      expect((await run(asks)).status).toBe(200);
+      expect(answeredBy()).toBe("au-helper");
+    });
+
+    it("is nobody, also for a named one, when this person may not use the home that won", async () => {
+      readVisibleRegistry.mockResolvedValue(visible.slice(0, 2));
+      loses("bind", "bound-elsewhere");
+      expect((await run({ ...asks, assistant: "helper" })).status).toBe(404);
+      expect(runAssistantTurn).not.toHaveBeenCalled();
+      expect(appendAssistantTurn).not.toHaveBeenCalled();
+    });
   });
 
   // red-first-pin: stays Cinatra in a stored chat of Cinatra

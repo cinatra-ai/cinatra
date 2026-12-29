@@ -112,6 +112,13 @@ export async function streamAgUiChatTurn(params: {
   isAdmin: boolean;
   runProducer: AgUiChatRunProducer;
   /**
+   * Asked when another turn has stored a different home for this thread after
+   * `runProducer` was chosen (cinatra#7877): does the same assistant answer there?
+   * If not, the turn is refused and nothing more is stored. Absent where the
+   * assistant does not depend on the home of the thread.
+   */
+  answersInStoredHome?: () => Promise<boolean>;
+  /**
    * OPTIONAL resume-credential mint (S5 broker-auth widget path, cinatra#1221).
    * Given the freshly-minted `runId`, returns a DISTINCT run-bound resume token
    * (`cinatra.widget.chat-resume`) to DELIVER to the cross-origin embed on the
@@ -217,9 +224,21 @@ export async function streamAgUiChatTurn(params: {
     // already-bound thread is simply left in the home it has: a later turn under
     // a different assistant is a PRODUCER change, never a re-homing.
     //
-    // Nothing downstream reads the outcome; it is typed so the decision table is
-    // testable and so a future caller cannot mistake a refusal for a bind.
-    bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    // The outcome is typed so the decision table is testable and so a caller cannot
+    // mistake a refusal for a bind.
+    const { kind } = bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    // WHO ANSWERS was chosen for `container`. Another turn can have stored another home
+    // since (cinatra#7877). A home is stored once, so what is read here is final.
+    if (params.answersInStoredHome && kind !== "bound" && kind !== "already-in-container") {
+      const stored = getAssistantThread(threadId);
+      const moved =
+        !!stored?.assistantPackage &&
+        (stored.assistantPackage.toLowerCase() !== container.assistantPackage.toLowerCase() ||
+          (stored.instanceId ?? null) !== (container.instanceId ?? null));
+      if (moved && !(await params.answersInStoredHome())) {
+        return Response.json({ error: "Assistant not found" }, { status: 404 });
+      }
+    }
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
     // columns. This turn's session is deliberately NOT passed: its participant
