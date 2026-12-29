@@ -7,9 +7,13 @@ import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 const getAuthSession = vi.fn();
 const writeUploadedArtifact = vi.fn();
 const notifyUploadRefusal = vi.fn();
+const authenticateWidget = vi.fn();
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
+}));
+vi.mock("@/lib/widget-conversation-branch", () => ({
+  authenticateWidgetConversationRequest: (...args: unknown[]) => authenticateWidget(...args),
 }));
 vi.mock("@/lib/artifacts/artifact-service", () => ({
   createUploadedArtifact: (i: unknown) => writeUploadedArtifact(i),
@@ -79,6 +83,7 @@ function watchedBody() {
 describe("POST /api/artifacts/upload", () => {
   beforeEach(() => {
     getAuthSession.mockReset();
+    authenticateWidget.mockReset();
     writeUploadedArtifact.mockReset();
     notifyUploadRefusal.mockReset();
     notifyUploadRefusal.mockResolvedValue(undefined);
@@ -89,6 +94,23 @@ describe("POST /api/artifacts/upload", () => {
     getAuthSession.mockResolvedValue(null);
     const { body, pull } = watchedBody();
     expect((await POST(body, { filename: "a.txt" })).status).toBe(401);
+    expect(pull).not.toHaveBeenCalled();
+    expect(writeUploadedArtifact).not.toHaveBeenCalled();
+  });
+
+  it("401 for a refused widget credential, also beside a good session", async () => {
+    getAuthSession.mockResolvedValue({
+      user: { id: "u1" },
+      session: { activeOrganizationId: "org1" },
+    });
+    authenticateWidget.mockResolvedValue(null);
+    const { body, pull } = watchedBody();
+    const res = await POST(body, {
+      filename: "a.txt",
+      headers: { "X-Cinatra-Widget-User-Token": "cwu_refused" },
+    });
+    expect(res.status).toBe(401);
+    expect(authenticateWidget).toHaveBeenCalledTimes(1);
     expect(pull).not.toHaveBeenCalled();
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
@@ -117,7 +139,7 @@ describe("POST /api/artifacts/upload", () => {
     const { body, pull } = watchedBody();
     const res = await POST(body, {
       filename: "big.bin",
-      contentLength: String(60 * 1024 * 1024),
+      contentLength: String(50 * 1024 * 1024 + 1),
     });
     expect(res.status).toBe(413);
     expect(pull).not.toHaveBeenCalled();
@@ -250,28 +272,58 @@ describe("POST /api/artifacts/upload", () => {
         originKind: "upload",
       },
     });
-    // The client asks for a project, an owner and a visibility of its own.
+    // The client asks for every other input of the writer, each as a header and
+    // in the address. Its own to give are only the file, its MIME type, its
+    // name, its title and the chat thread.
+    const choices: Record<string, string> = {
+      orgId: "client-choice",
+      organizationId: "client-choice",
+      userId: "client-choice",
+      createdBy: "client-choice",
+      teamId: "client-choice",
+      projectId: "client-choice",
+      scope: "organization",
+      ownerId: "client-choice",
+      ownerLevel: "organization",
+      visibility: "public",
+      objectType: "client-choice",
+      originKind: "generated",
+      parentId: "client-choice",
+      parentType: "client-choice",
+      maxBytes: "1",
+      runId: "client-choice",
+      createdByRunId: "client-choice",
+      typedData: '{"a":"client-choice"}',
+      skipFallbackClassification: "true",
+      authoringStepId: "client-choice",
+      producerAssertionExtension: "client-choice",
+      expectedAcceptMimes: "client-choice",
+      additionalTx2Queries: "client-choice",
+    };
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(choices)) {
+      const kebab = name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+      for (const prefix of ["x-", "x-artifact-", "x-cinatra-"]) headers[prefix + kebab] = value;
+    }
     const res = await POST("hi", {
       filename: "a.txt",
-      query: "?projectId=client-choice&ownerId=client-choice",
-      headers: {
-        "x-artifact-project-id": "client-choice",
-        "x-project-id": "client-choice",
-        "x-artifact-owner-id": "client-choice",
-        "x-artifact-owner-level": "organization",
-        "x-artifact-visibility": "organization",
-      },
+      query: `?${new URLSearchParams(choices)}`,
+      headers,
     });
     expect(res.status).toBe(201);
-    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(call?.ownerLevel).toBe("user");
-    expect(call?.ownerId).toBe("u1");
-    expect(call?.visibility).toBe("private");
-    expect(call?.createdBy).toBe("u1");
-    // Org boundary still carried, never client-supplied project input.
-    expect(call?.orgId).toBe("org1");
-    expect(call?.projectId).toBeUndefined();
-    expect(JSON.stringify(call)).not.toContain("client-choice");
+    // The whole input: one field more, or one other value, fails here.
+    expect(writeUploadedArtifact.mock.calls[0]?.[0]).toStrictEqual({
+      orgId: "org1",
+      createdBy: "u1",
+      ownerLevel: "user",
+      ownerId: "u1",
+      visibility: "private",
+      declaredMime: "text/plain",
+      title: "a.txt",
+      originKind: "upload",
+      stream: expect.anything(),
+      maxBytes: 50 * 1024 * 1024,
+    });
   });
 
   it("session without a user id is Unauthorized (uploader ownership requires a user)", async () => {
