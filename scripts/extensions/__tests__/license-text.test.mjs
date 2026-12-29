@@ -132,6 +132,12 @@ const OPEN = APACHE.replace(/^ *Copyright \d.*$/m, "   Copyright [yyyy] [name of
 const LINE_ENDS = ["\n", "\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 const withEnds = (text) => LINE_ENDS.map((end) => text.replaceAll("\n", end));
 const SENTENCE = "The software may not be sold.";
+/** `text` with other quotation marks around the same words. */
+const quoted = (text) => {
+  expect(text).toContain('"');
+  return [["'", "'"], ["\u201c", "\u201d"], ["\u2018", "\u2019"], ["\u201e", "\u201c"], ["\u201a", "\u2018"], ["`", "'"], ["''", "''"]].map(([open, close]) =>
+    text.replace(/"([^"]*)"/g, (_, words) => open + words + close));
+};
 const ONE_LINE = (text) => text.replace(/\s+/g, " ");
 
 // Each way in which a whole file is the standard text of a license.
@@ -145,6 +151,7 @@ const STANDARD = {
     ["with each title", ...["MIT", "MIT License", "MIT License (MIT)", "The MIT License", "The MIT License (MIT)", "(The MIT License)"].map((title) => `${title}\n${MIT_BODY}`)],
     ["with other line breaks and indents", MIT.replace(/\n(?!\n)/g, "\r\n   "), MIT.replaceAll("\n", "\r"), `\uFEFF${MIT}`, `MIT License\n\n${MIT_BODY.replace(/\s+/g, " ")}`],
     ["with other spaces, in its title and its copyright line too", ...spaced(MIT), ...spaced(`The MIT License (MIT)\n\nCopyright (c) 2026 Example Org\n\n${MIT_BODY}`)],
+    ["with other quotation marks", ...quoted(MIT)],
     ["in lines of any width", ...folded(`The MIT License (MIT) ${MIT_BODY}`), ...folded(MIT_BODY).map((body) => `MIT License\nCopyright (c) 2026 Example Org\n${body}`)],
     ["with its copyright line in the line of its title", `MIT License Copyright 2026 Example Org\n${MIT_BODY}`, `MIT\nLicense Copyright 2026 Example Org\n${ONE_LINE(MIT_BODY)}`],
     ["with each character that ends a line", ...withEnds(MIT)],
@@ -155,6 +162,7 @@ const STANDARD = {
     ["without the appendix", TERMS],
     ["with other line breaks and indents", APACHE.replaceAll("\n", "\r\n"), APACHE.replace(/^ +/gm, "")],
     ["with other spaces, in its copyright line too", ...spaced(APACHE), ...spaced(TERMS)],
+    ["with other quotation marks and apostrophes", ...quoted(APACHE), APACHE.replaceAll("'", "\u2019")],
     ["in lines of any width", ...folded(OPEN), ...folded(TERMS)],
     ["with each character that ends a line", ...withEnds(APACHE)],
     ["with a line that begins with the word Copyright in its terms", ...brokenBefore(ONE_LINE(OPEN), "Copyright "), ...brokenBefore(ONE_LINE(TERMS), "Copyright ")],
@@ -169,6 +177,7 @@ const STANDARD = {
       ["with an old copyright line", `Copyright (c) 2026, Example Org. All rights reserved.\n\n${body}`],
       ["with each title", ...titles.map((title) => `${title}\n${body}`)],
       ["with other spaces, in its title and its copyright line too", ...spaced(whole)],
+      ["with other quotation marks, in its title too", ...quoted(whole), ...titles.flatMap((title) => (title.includes('"') ? quoted(`${title}\n${body}`) : []))],
       ["in lines of any width", ...folded(`${titles[0]} ${body}`), ...folded(body).map((lines) => `${titles[0]}\n${COPYRIGHT}\n${lines}`)],
       ["with each character that ends a line", ...withEnds(whole)],
     ]];
@@ -184,7 +193,7 @@ describe("a file that is as a whole a standard text", () => {
     }
   });
 
-  // red-first-pin: is accepted under its own name
+  // red-first-expect: with other quotation marks
   it("is accepted under its own name", () => {
     for (const [name, how, texts] of ROWS) for (const text of texts) expect(brief(name, { LICENSE: text }), `${name} ${how}`).toEqual([]);
   });
@@ -216,6 +225,10 @@ const NOT_STANDARD = [
   ["MIT in other capitals", changed(MIT, MIT_BODY, MIT_BODY.toLowerCase())],
   ["MIT with another dash", changed(MIT, "NONINFRINGEMENT", "NON\u2014INFRINGEMENT")],
   ["MIT with a word split by a page break", changed(MIT, "hereby", "here\fby")],
+  ["MIT without its quotation marks", MIT.replaceAll('"', "")],
+  ["MIT with quotation marks around another word", changed(MIT, "hereby", '"hereby"'), changed(MIT, "hereby", "'hereby'")],
+  ["MIT with one quotation mark left out", changed(MIT, '"AS IS"', '"AS IS')],
+  ["MIT with one other word and other quotation marks", ...quoted(changed(MIT, "free of charge", "for a fee"))],
   ["MIT with a tag", changed(MIT, "hereby", "<b>hereby</b>")],
   ["MIT with a sentence below it", `${MIT}\nAll rights reserved\u2014no redistribution permitted.\n`],
   ["MIT with a sentence above it", `All rights reserved\u2014no redistribution permitted.\n${MIT}`],
