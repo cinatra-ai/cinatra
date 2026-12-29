@@ -1293,7 +1293,7 @@ function localBindings(ts) {
   const declared = new Map();
   const declare = (scope, name, value) => {
     if (!declared.has(scope)) declared.set(scope, new Map());
-    declared.get(scope).set(name, value);
+    declared.get(scope).set(name, { value });
   };
   const scopeOf = (node) => {
     if (ts.isParameter(node) || ts.isCatchClause(node.parent)) return node.parent;
@@ -1305,8 +1305,10 @@ function localBindings(ts) {
   };
   // The cases of one `switch` share their names.
   const blockOf = (node) => (ts.isCaseOrDefaultClause(node) ? node.parent : node);
-  // A `var` ends at a function, at a static block and at the body of a namespace.
-  const keepsVar = (node) => ts.isSourceFile(node) || ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node) || ts.isModuleBlock(node);
+  // A `var` ends at the body of a function (a default of a parameter does not
+  // see it), at a static block and at the body of a namespace.
+  const keepsVar = (node) =>
+    ts.isSourceFile(node) || (ts.isBlock(node) && ts.isFunctionLike(node.parent)) || ts.isClassStaticBlockDeclaration(node) || ts.isModuleBlock(node);
   const collect = (node) => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const scope = scopeOf(node);
@@ -1324,14 +1326,18 @@ function localBindings(ts) {
       declare(node, node.name.text, null);
     }
   };
-  const lookup = (identifier) => {
-    for (let scope = identifier.parent; scope; scope = scope.parent) {
+  /** The declaration that `identifier` names, or undefined for one the file does not declare. */
+  const binding = (identifier) => {
+    for (let child = identifier, scope = identifier.parent; scope; child = scope, scope = scope.parent) {
+      // A computed name and a decorator are read outside the member they stand on.
+      if (ts.isComputedPropertyName(child) || ts.isDecorator(child)) continue;
       const names = declared.get(scope);
       if (names?.has(identifier.text)) return names.get(identifier.text);
     }
     return undefined;
   };
-  return { collect, lookup };
+  const lookup = (identifier) => binding(identifier)?.value;
+  return { collect, binding, lookup };
 }
 
 /**
@@ -1343,7 +1349,8 @@ function localBindings(ts) {
  * Two uses are the connector's own method of that name, not the provider's: one
  * on `this` or `super`, and a call whose request is an object literal (in place,
  * or a `const` of the same file that gets no `typeHint` later) without
- * `typeHint`, which the provider's request always carries.
+ * `typeHint`, which the provider's request always carries. A later `typeHint`
+ * counts for the declaration it is given to, not for every name spelled so.
  */
 export function objectWriteLines(rel, text, label = rel) {
   // The parser is loaded only for a file that spells the method.
@@ -1358,16 +1365,16 @@ export function objectWriteLines(rel, text, label = rel) {
   };
   const bindings = localBindings(ts);
   // The names whose object gets a `typeHint`, or unread properties, after it is built.
-  const completed = new Set();
+  const completing = [];
   const collect = (node) => {
     bindings.collect(node);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = ts.isPropertyAccessExpression(node) ? node.name : unwrap(node.argumentExpression);
       const target = unwrap(node.expression);
-      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completed.add(target.text);
+      if (ts.isIdentifier(target) && nameOf(key) === "typeHint") completing.push(target);
     } else if (ts.isCallExpression(node) && node.arguments.length > 1 && node.expression.getText(sf) === "Object.assign") {
       const target = unwrap(node.arguments[0]);
-      if (ts.isIdentifier(target)) completed.add(target.text);
+      if (ts.isIdentifier(target)) completing.push(target);
     }
     ts.forEachChild(node, collect);
   };
@@ -1387,11 +1394,14 @@ export function objectWriteLines(rel, text, label = rel) {
     }
   };
   collect(sf);
+  // Resolved after every declaration is known. A name the file does not declare
+  // is kept by its spelling.
+  const declarationOf = (identifier) => bindings.binding(identifier) ?? identifier.text;
+  const completed = new Set(completing.map(declarationOf));
   const carriesNoTypeHint = (arg) => {
     let value = unwrap(arg);
     if (value && ts.isIdentifier(value)) {
-      const { text: name } = value;
-      if (completed.has(name)) return false;
+      if (completed.has(declarationOf(value))) return false;
       value = unwrap(bindings.lookup(value));
     }
     if (!value || !ts.isObjectLiteralExpression(value)) return false;

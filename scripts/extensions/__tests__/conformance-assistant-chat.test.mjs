@@ -114,6 +114,8 @@ describe("the capability ids in the code", () => {
     ["a const with a ! after its value", "const ID = \"chat-user-context\"!;\nctx.capabilities.registerProvider(ID, {});"],
     ["a const that a var of a static block does not hide", "const ID = \"chat-user-context\";\nclass C { static { var ID = \"email-send\"; } }\nctx.capabilities.registerProvider(ID, {});"],
     ["a const that a var of a namespace does not hide", "const ID = \"chat-user-context\";\nnamespace N { var ID = \"email-send\"; }\nctx.capabilities.registerProvider(ID, {});"],
+    ["a const read by a parameter default, beside a var of the body", "const ID = \"chat-user-context\";\nexport function f(x = ctx.capabilities.registerProvider(ID, {})) { var ID; return x; }"],
+    ["a const read by a computed method name, beside a parameter of that method", "const ID = \"chat-user-context\";\nexport const o = { [ctx.capabilities.registerProvider(ID, {}) || \"run\"](ID) {} };"],
     ["a const given another const", 'const ID = "chat-user-context";\nconst OWN = ID;\nctx.capabilities.registerProvider(OWN, {});'],
     ["the SDK's constant", `import { ${NAME} } from ${SDK};\nctx.capabilities.registerProvider(${NAME}, {});`],
     ["the SDK's constant from its root", `import { ${NAME} } from "@cinatra-ai/sdk-extensions";\nctx.capabilities.registerProvider(${NAME}, {});`],

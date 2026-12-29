@@ -540,6 +540,9 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a method called behind a type in angle brackets", "export const a = (client: any) => (<any>client.saveObject)({ id: \"1\" });\n"],
     ["a method called behind a type after it", "export const a = (client: any) => (client.saveObject as any)({ id: \"1\" });\n"],
     ["a constant that a var of a static block does not hide", "const row = { id: \"2\" };\nclass C { static { var row = 1; } }\nexport const b = (client: any) => client.saveObject(row);\n"],
+    ["a constant read by a parameter default, beside a var of the body", "const row = { id: \"2\" };\nexport function f(client: any, x = client.saveObject(row)) { var row; return x; }\n"],
+    ["a constant beside a same name that gets a typeHint in another function", "export function a(other: any) { const row = other; (<any>row).typeHint = \"t\"; return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
+    ["a constant beside a same name that Object.assign completes elsewhere", "export function a(extra: any) { const row = {}; Object.assign(row, extra); return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
   ])("U-o: a method of the same name is no object write with %s", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/client.ts": source } }));
     expect(r.infra).toBe(false);
