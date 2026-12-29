@@ -110,10 +110,10 @@ const OF_KIND = {
   workflow: { files: {} },
 };
 /** A package of `kind` in which no road finds anything, with `logo` as the file of its logo. */
-const packageOf = (logo, { kind = "connector", declared = `./${FILE}` } = {}) => ({
+const packageOf = (logo, { kind = "connector", declared = `./${FILE}`, published = true } = {}) => ({
   "README.md": README,
   "package.json": JSON.stringify({
-    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "assets", "skills"],
+    name: `@example-org/made-up-${kind}`, version: "0.1.0", license: "MIT", files: ["src", "cinatra", "skills", ...(published ? ["assets"] : [])],
     cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "artifact" ? {} : { sdkAbiRange: "^2" }), ...OF_KIND[kind].cinatra, ...(declared ? { logo: declared } : {}) },
   }),
   ...OF_KIND[kind].files,
@@ -253,13 +253,21 @@ async function overRoad(run, logo, options) {
 describe.each(ROADS)("%s", (_, run, forNames = 0) => {
   it("opens a declared logo within the size once", async () => expect(await overRoad(run, ofSize(LIMIT))).toEqual({ found: [], opens: 1 }), TIMEOUT);
 
-  it("refuses a logo beyond the size, and only the name rules open it", async () => {
+  it("refuses a logo beyond the size; the repository check opens it once, the other roads never", async () => {
     expect(await overRoad(run, ofSize(LIMIT + 1))).toEqual({ found: REFUSED, opens: forNames });
   }, TIMEOUT);
 });
 
-it("only the name rules open a picture that no manifest names", async () => {
+it("a picture that no manifest names: the repository check opens it once, the other roads never", async () => {
   for (const [name, run, forNames = 0] of ROADS) expect(await overRoad(run, "PNG", { declared: null }), name).toEqual({ found: [], opens: forNames });
+}, TIMEOUT);
+
+// The name rules do not read an unpublished file, so here an open would be one of another rule.
+it("the repository check never opens an unpublished picture that is beyond the size or that no manifest names", async () => {
+  const [, run] = ROADS[1];
+  const refused = [...REFUSED, ["manifest.logo-out-of-scope", "package.json", undefined]];
+  expect(await overRoad(run, ofSize(LIMIT + 1), { published: false })).toEqual({ found: refused, opens: 0 });
+  expect(await overRoad(run, "PNG", { published: false, declared: null })).toEqual({ found: [], opens: 0 });
 }, TIMEOUT);
 
 it("the repository check opens each published file of every kind once for all rules", async () => {

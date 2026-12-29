@@ -20,14 +20,15 @@
 // npm publishes that holds no zero byte (npm's list holds README.md and
 // package.json). A file with a zero byte is not read as text (a stated limit,
 // also for UTF-16 text). A listed file that cannot be read fails the package
-// (hygiene.published-file-unreadable). If npm's list is unavailable the name
+// (hygiene.published-file-unreadable), but for package.json: without it there
+// is no package to judge, and the check ends (exit 2). If npm's list is unavailable the name
 // checks read nothing, and the check fails the package
 // (packlist.pack-dry-run-failed); every regular file then counts as published,
 // so one that cannot be read is reported too.
 //
 // A run opens each file of the package once and hands its content to every
-// rule (`packageReader`). A published file that cannot be read has that one
-// finding, and the rules still judge the rest. Another file that a rule needs
+// rule (`packageReader`). A published file other than package.json that cannot
+// be read has that one finding, and the rules still judge the rest. Another file that a rule needs
 // and that cannot be read ends the check (exit 2).
 //
 // Exit codes (same convention as scripts/extension-ioc-gate.mjs in

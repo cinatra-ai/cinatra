@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { EXTENSION_KINDS } from "../../../packages/extensions/src/canonical-types";
 import { runConformanceGate } from "../conformance-gate.mjs";
 import { PRIVATE_ORG_REPO_SLUGS, checkDeclaredLogo, checkManifest, loadLiveRules, resolvePacklist } from "../lib/conformance-rules.mjs";
 
@@ -194,14 +195,15 @@ describe("the published files that the name rules read", () => {
 
   // red-first-pin: once in a run for an agent with a logo
   it("asks the package manager once in a run for an agent with a logo", () => {
-    const files = { ...OF_EACH_KIND.agent, "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>' };
+    const files = { ...OF_EACH_KIND.agent, "assets/logo.svg": LOGO };
     const npm = fakeNpm({ ships: ["package.json", ...Object.keys(files)] });
-    runConformanceGate({ packageDir: packageOfKind("agent", files, { logo: "./assets/logo.svg" }), sdkRoot: REPO_ROOT });
+    runConformanceGate({ packageDir: packageOfKind("agent", files), sdkRoot: REPO_ROOT });
     expect(npm.runs()).toHaveLength(1);
   });
 });
 
 const README = "# Made up\n\nThis package stores a short report.\n\n## Capabilities\n\n- Store a report.\n";
+const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"></svg>';
 /** The files, beside package.json, of a package of each kind whose content some rule reads. */
 const OF_EACH_KIND = {
   connector: {
@@ -216,44 +218,57 @@ const OF_EACH_KIND = {
     "cinatra/config.json": "{}",
     "src/index.ts": "export const made = 1;\n",
   },
-  artifact: { "README.md": README, "src/index.ts": "export const made = 1;\n" },
+  artifact: { "README.md": README, "src/index.ts": "export const made = 1;\n", "assets/logo.svg": LOGO },
+  workflow: { "README.md": README, "src/index.ts": "export const made = 1;\n" },
   skill: { "README.md": README, "skills/made-up/SKILL.md": "---\nname: made-up\ndescription: Writes a report.\n---\n\n# Made up\n" },
 };
-const packageOfKind = (kind, files, cinatra = {}) =>
+/** A package of `kind` with `files`; it declares its logo when it has one. */
+const packageOfKind = (kind, files) =>
   pkgFolder({
     "package.json": JSON.stringify({
       name: `@example-org/made-up-${kind}`, version: "1.0.0", license: "MIT", files: ["src", "cinatra", "skills", "assets"],
-      cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "connector" ? { serverEntry: "./src/index" } : {}), ...cinatra },
+      cinatra: { apiVersion: "cinatra.ai/v1", kind, ...(kind === "connector" ? { serverEntry: "./src/index" } : {}), ...("assets/logo.svg" in files ? { logo: "./assets/logo.svg" } : {}) },
     }),
     ...files,
   });
 
+it("the packages of these tests are of every kind", () => {
+  expect(Object.keys(OF_EACH_KIND).sort()).toEqual([...EXTENSION_KINDS].sort());
+});
+
 describe.skipIf(process.getuid?.() === 0)("a file that cannot be read, for every rule that reads its content", () => {
   const UNREADABLE = "hygiene.published-file-unreadable";
   const FILES = Object.entries(OF_EACH_KIND).flatMap(([kind, files]) => Object.keys(files).map((rel) => [kind, rel]));
-  /** What the check refuses, for the package as it is and with `rel` unreadable. */
+  /** What the check refuses and what it hints at, for the package as it is and with `rel` unreadable. */
   const bothRuns = (kind, rel, npm) => {
-    const refused = (prepare) => {
+    const found = (prepare) => {
       fakeNpm(npm);
       const dir = packageOfKind(kind, OF_EACH_KIND[kind]);
       prepare(dir);
-      const { infra, blocking } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
+      const { infra, blocking, advisory } = runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT });
       expect(infra).toBe(false);
-      return blocking.map((f) => [f.rule, f.file]);
+      return [...blocking, ...advisory].map((f) => [f.rule, f.file, f.severity ?? "refused"]);
     };
-    return { before: refused(() => {}), after: refused((dir) => chmodSync(join(dir, rel), 0o000)) };
+    return { before: found(() => {}), after: found((dir) => chmodSync(join(dir, rel), 0o000)) };
   };
   const sorted = (found) => found.map(String).sort();
 
   it.each(FILES)("%s: a listed %s is the one new finding, and the other rules still run", (kind, rel) => {
     const { before, after } = bothRuns(kind, rel, { ships: ["package.json", ...Object.keys(OF_EACH_KIND[kind])] });
-    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel]]));
+    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel, "refused"]]));
   });
 
   it.each(FILES)("%s: without npm's list %s is reported beside the missing list", (kind, rel) => {
     const { before, after } = bothRuns(kind, rel, { output: "no report" });
     expect(before.map(([rule]) => rule)).toContain("packlist.pack-dry-run-failed");
-    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel]]));
+    expect(sorted(after)).toEqual(sorted([...before.filter(([, file]) => file !== rel), [UNREADABLE, rel, "refused"]]));
+  });
+
+  it("a package.json that cannot be read ends the check, never a pass", () => {
+    fakeNpm({ ships: ["package.json", ...Object.keys(OF_EACH_KIND.artifact)] });
+    const dir = packageOfKind("artifact", OF_EACH_KIND.artifact);
+    chmodSync(join(dir, "package.json"), 0o000);
+    expect(runConformanceGate({ packageDir: dir, sdkRoot: REPO_ROOT })).toEqual({ infra: true, message: `unreadable/missing package.json under ${dir}` });
   });
 
   it("an unpublished file that a rule cannot read ends the check with its name, never a pass", () => {
