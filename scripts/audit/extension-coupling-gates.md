@@ -138,8 +138,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `vendor-outside-system-name-in-core` for the outside system a connector
      declares (cinatra#7560).
      Next stage (cinatra#7325): a declared type or a wrapper on either object,
-     deeper levels, spreads, imported objects, aliases, `.get()`, `.find()` and
-     literal keys in type arguments, computed destructuring
+     deeper levels, spreads, imported objects, aliases, computed destructuring
      (`const { [id]: value } = NAME.inner`) and computed member names
      (`["inner"]`, `[-1]`), and a value assigned after the declaration.
 
