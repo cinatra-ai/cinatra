@@ -2,7 +2,16 @@ import "server-only";
 
 import type { ExtensionKind } from "@cinatra-ai/extensions/canonical-types";
 import { isWorkspaceAnchoredRow } from "@cinatra-ai/extensions/canonical-types";
-import { applyInstallRowPrecedence } from "@cinatra-ai/extensions/static-bundle-anchor";
+import {
+  applyInstallRowPrecedence,
+  pickExactOrgActiveRow,
+  pickSingleActiveRow,
+  pickSingleWorkspaceAnchoredActiveRow,
+} from "@cinatra-ai/extensions/static-bundle-anchor";
+
+// The three picks of one row are kept beside the source precedence they apply,
+// so that the install dispatcher asks them too (cinatra#7404).
+export { pickExactOrgActiveRow, pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow };
 
 // The TRUSTED install-record resolver — closes the runtime-loader loop.
 //
@@ -150,111 +159,6 @@ export function selectActiveDigest(input: {
 }
 
 /**
- * Pick the SINGLE live canonical row for an exact (package, org) scope, or null
- * when none exists OR more than one does. A row is live when its status is
- * `active` OR `locked` (locked = removal-protected, still a live install).
- * Canonical identity is (organization_id, owner_level, owner_id, package_name),
- * so multiple live rows for one (package, org) are legal (different owners). The
- * runtime trust gate must resolve exactly ONE row, so an ambiguous match FAILS
- * CLOSED rather than trusting (and activating) an arbitrary owner's install.
- *
- * SIDE-BY-SIDE VERSIONS (cinatra#1040 S3): with versioned identity a scope can
- * also hold NON-DEFAULT sibling version rows (`isDefault === false`). Single-row
- * surfaces resolve the DEFAULT row — the picker selects EXACTLY ONE live default
- * (a legacy row/fixture without `isDefault` counts as default; the DB enforces
- * at most one default per (org, owner, package)):
- *   - one default + any number of non-default siblings → the default;
- *   - two defaults (cross-owner ambiguity) → null (fail closed, as before);
- *   - ZERO defaults (only non-default siblings remain) → null — a non-default
- *     version row is INVISIBLE to single-row runtime surfaces until the
- *     versioned-activation slice (S4); resolving one here would prematurely
- *     promote it.
- *
- * SUPERSESSION FIRST (cinatra#2698 S4), the same order the sibling seams apply
- * — `pickSingleLiveRowAcrossOrgs` below, `pickActiveInstall`, the installed-rows
- * model and the provider-connection writer. A live WORKSPACE install is the one
- * row in force and supersedes every organization row of the package, so those
- * rows are dropped BEFORE the scope filter and before precedence. Without it
- * this picker disagrees with every other seam about which row is the package:
- * `runInstallAnchorClaimBackstop`
- * (`src/lib/objects/artifact-claim-install-anchor.ts`) loops EVERY live org
- * scope and calls this picker once per scope, so a superseded organization row
- * resolved — and the backstop then activated a claim against a row the rest of
- * the system had already replaced. Scoping is what makes the omission invisible
- * here: the superseding workspace row lives at a DIFFERENT `orgId` than the row
- * it supersedes, so the exact-scope filter alone can never see the pair.
- *
- * SOURCE PRECEDENCE (the shared policy) runs over what supersession leaves, for
- * the same reason it runs in `pickSingleLiveRowAcrossOrgs`. A package that ships
- * in the image AND holds a product install has two live default rows in one
- * scope, and this picker is what the install pipeline's canonical-row deps
- * resolve through — so without the policy that pair reads as cross-owner
- * ambiguity and the install FAILS CLOSED at its own provenance write, rolling
- * back the very install that created the second row. The override wins; the
- * bundled row stays the fallback underneath it. Rows that are genuinely peers
- * still fail closed.
- */
-export function pickSingleActiveRow<
-  T extends {
-    status: string;
-    organizationId: string | null;
-    ownerLevel?: string;
-    ownerId?: string | null;
-    isDefault?: boolean;
-    source?: { type?: string } | null;
-  },
->(rows: readonly T[], orgId: string | null): T | null {
-  const live = rows.filter((r) => r.status === "active" || r.status === "locked");
-  // Mirrors `effectiveInstallRows` rather than re-deriving it: with a live
-  // workspace row present only the org-NULL rows remain candidates, so asking
-  // this picker for a superseded organization scope now correctly resolves
-  // NOTHING. A row set with no live workspace row is passed through untouched,
-  // so every pre-S4 call is byte-identical.
-  const effective = live.some((r) =>
-    isWorkspaceAnchoredRow({
-      ownerLevel: r.ownerLevel ?? "",
-      ownerId: r.ownerId ?? null,
-      organizationId: r.organizationId ?? null,
-    }),
-  )
-    ? live.filter((r) => (r.organizationId ?? null) === null)
-    : live;
-  return pickExactOrgActiveRow(effective, orgId);
-}
-
-/**
- * THIS ORGANIZATION'S OWN live row — the pre-supersession pick, kept as its own
- * named function because one seam asks that question deliberately.
- *
- * `makeDefaultInstallAnchorResolver`'s `"exact-org"` arm binds the row the
- * install actor's org actually holds, and the owner's ruling of 2026-08-16 kept
- * that arm unchanged when the `org-then-workspace` arm was inverted to
- * workspace-first: the two arms answer different questions, and the install path
- * relies on the exact-scope one to bind the row its own pipeline just finalized.
- * `pickSingleActiveRow` (the EFFECTIVE-row pick, supersession applied) is what
- * every other caller wants; this is the narrow one, named for its question so
- * the distinction is legible instead of implicit.
- *
- * Everything else — scope equality, source precedence, the exactly-one-default
- * rule — is identical, because it is the same body.
- */
-export function pickExactOrgActiveRow<
-  T extends {
-    status: string;
-    organizationId: string | null;
-    isDefault?: boolean;
-    source?: { type?: string } | null;
-  },
->(rows: readonly T[], orgId: string | null): T | null {
-  const matching = rows.filter(
-    (r) => (r.status === "active" || r.status === "locked") && (r.organizationId ?? null) === orgId,
-  );
-  const ranked = applyInstallRowPrecedence(matching);
-  const defaults = ranked.filter((r) => r.isDefault !== false);
-  return defaults.length === 1 ? defaults[0] : null;
-}
-
-/**
  * PLATFORM-GLOBAL pick: the SINGLE live (active|locked) canonical row for a
  * package ACROSS ALL org scopes, or null when none exists OR more than one does.
  *
@@ -311,49 +215,6 @@ export function pickSingleLiveRowAcrossOrgs<
   // non-default side-by-side version row must not un-anchor (or replace) the
   // default at boot; zero live defaults stays fail-closed.
   const defaults = ranked.filter((r) => r.isDefault !== false);
-  return defaults.length === 1 ? defaults[0] : null;
-}
-
-/**
- * WORKSPACE-ANCHOR pick (cinatra#2694 / S3 #2697): the SINGLE live (active|
- * locked) canonical row at the PRODUCT-INSTALL WORKSPACE ANCHOR —
- * `owner_level='workspace'`, `organization_id IS NULL`, `owner_id='__platform__'`
- * — or null when none exists OR more than one does.
- *
- * This is the FALLBACK arm of the runtime card record's trust-anchor
- * resolution: an organization actor whose own org holds no row for the package
- * still resolves the ONE workspace-anchored row that serves every organization.
- *
- * It is deliberately NARROWER than `pickSingleActiveRow(rows, null)`, which
- * would also match `owner_level='platform'` bundled/system anchors at the same
- * org-NULL scope (the DB's org-NULL identity index keys on `owner_level`, so a
- * platform anchor and a workspace row may coexist for one package). That pair
- * no longer fails closed there — the shared source-precedence policy resolves
- * it to the product install — but this pick reaches the workspace row by
- * IDENTITY rather than by source discriminant, so it also resolves a row whose
- * provenance the policy deliberately leaves alone. Bundled/system rows keep
- * their existing path; this pick sees only the product-installed workspace
- * tier. Same exact-one-default rule as the other picks.
- */
-export function pickSingleWorkspaceAnchoredActiveRow<
-  T extends {
-    status: string;
-    organizationId: string | null;
-    ownerLevel?: string;
-    ownerId?: string | null;
-    isDefault?: boolean;
-  },
->(rows: readonly T[]): T | null {
-  const matching = rows.filter(
-    (r) =>
-      (r.status === "active" || r.status === "locked") &&
-      isWorkspaceAnchoredRow({
-        ownerLevel: r.ownerLevel ?? "",
-        ownerId: r.ownerId ?? null,
-        organizationId: r.organizationId ?? null,
-      }),
-  );
-  const defaults = matching.filter((r) => r.isDefault !== false);
   return defaults.length === 1 ? defaults[0] : null;
 }
 

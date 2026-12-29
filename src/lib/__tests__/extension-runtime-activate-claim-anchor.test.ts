@@ -10,9 +10,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(),
 }));
-vi.mock("@/lib/extension-install-anchor", () => ({
-  pickSingleActiveRow: vi.fn(),
-}));
 vi.mock("@/lib/extension-install-pipeline", () => ({
   installExtensionFromRegistry: vi.fn(),
   makeDefaultInstallPipelineDeps: vi.fn(async () => ({})),
@@ -35,7 +32,6 @@ vi.mock("@/lib/objects/artifact-claim-install-anchor", () => ({
 }));
 
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
-import { pickSingleActiveRow } from "@/lib/extension-install-anchor";
 import { installExtensionFromRegistry } from "@/lib/extension-install-pipeline";
 import { rescanArtifactBridgeFromStore } from "@/lib/extension-artifact-bridge-rescan";
 import {
@@ -48,6 +44,7 @@ const PKG = "@v/pkg-artifact";
 const ROW = {
   id: "row-1",
   kind: "artifact",
+  status: "active",
   organizationId: "org-1",
   source: { type: "verdaccio", version: "1.0.0" },
 };
@@ -68,7 +65,6 @@ const CLAIMS = [{ type: "@v/pkg:thing", claim: "dedicated" as const }];
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValue([ROW] as never);
-  vi.mocked(pickSingleActiveRow).mockReturnValue(ROW as never);
   vi.mocked(installExtensionFromRegistry).mockResolvedValue(PIPELINE_RESULT as never);
   vi.mocked(rescanArtifactBridgeFromStore).mockResolvedValue({
     registered: [PKG],
@@ -109,7 +105,7 @@ describe("runHostExtensionInstallAndActivate — claim-activation anchor (cinatr
   });
 
   it("a platform-scoped row (organizationId null) activates at 'platform' scope", async () => {
-    vi.mocked(pickSingleActiveRow).mockReturnValue({ ...ROW, organizationId: null } as never);
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValue([{ ...ROW, organizationId: null }] as never);
     await runHostExtensionInstallAndActivate(PKG, null);
     expect(runInstallAnchorClaimActivation).toHaveBeenCalledWith(
       expect.objectContaining({ scope: "platform" }),
@@ -128,7 +124,7 @@ describe("runHostExtensionInstallAndActivate — claim-activation anchor (cinatr
   });
 
   it("does NOT fire for a non-artifact kind", async () => {
-    vi.mocked(pickSingleActiveRow).mockReturnValue({ ...ROW, kind: "connector" } as never);
+    vi.mocked(readInstalledExtensionsByPackageName).mockResolvedValue([{ ...ROW, kind: "connector" }] as never);
     await runHostExtensionInstallAndActivate(PKG, "org-1");
     expect(rescanArtifactBridgeFromStore).not.toHaveBeenCalled();
     expect(runInstallAnchorClaimActivation).not.toHaveBeenCalled();

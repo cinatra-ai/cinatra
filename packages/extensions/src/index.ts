@@ -38,7 +38,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 // itself stays behind its existing dynamic imports.
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { applyInstallRowPrecedence } from "./static-bundle-anchor";
+import { pickRowForInstall } from "./static-bundle-anchor";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -918,28 +918,16 @@ function recordedVersionOf(row: Pick<InstalledExtension, "version" | "source">):
 }
 
 /**
- * The live DEFAULT row at one install's place and whether its own install
- * finished; null when there is none. The pipeline writes onto exactly this row,
- * so it is picked by the pipeline's rule (`pickExactOrgActiveRow`): source
- * precedence, then exactly one default. A copy installed beside it is never it.
- */
-async function liveDefaultAmong(
-  atAnchor: InstalledExtension[],
-): Promise<{ row: InstalledExtension; finished: boolean } | null> {
-  const live = atAnchor.filter((r) => r.status === "active" || r.status === "locked");
-  const defaults = applyInstallRowPrecedence(live).filter((r) => r.isDefault !== false);
-  if (defaults.length !== 1) return null;
-  return { row: defaults[0], finished: !(await isNonFinalizedLiveRowAware(defaults[0])) };
-}
-
-/**
  * cinatra#7404: an install never changes the version of an installed extension.
  * Update does that, with its check of the dependents. Refuses, naming the
- * installed version, when the version in use at this anchor is finished and is
- * not the requested one. Writes nothing.
+ * installed version, when the version in use is finished and is not the
+ * requested one. Writes nothing.
  *
- * The version in use is the live default row's (`liveDefaultAmong`). A copy
- * installed beside it neither allows an install nor stands in for it.
+ * The version in use is that of the row the activation would run on, picked by
+ * the function the activation itself calls. It can stand at another tier than
+ * the install names: a registry version of the workspace outranks the built-in
+ * one, so an install at the platform tier runs on it. A copy installed beside
+ * the default neither allows an install nor stands in for it.
  *
  * It lets pass: an install at the version in use (a connector is loaded
  * again), an earlier attempt that never finished (the install retries it), a
@@ -952,9 +940,9 @@ async function assertInstallKeepsVersion(
   rowAnchor: InstallRowOwnership,
 ): Promise<void> {
   if (!version) return;
-  const inUse = await liveDefaultAmong(rowsAtAnchor(all, rowAnchor));
-  if (!inUse?.finished) return;
-  const installed = recordedVersionOf(inUse.row);
+  const inUse = pickRowForInstall(all, rowAnchor.organizationId ?? null, rowAnchor.ownerLevel);
+  if (!inUse || (await isNonFinalizedLiveRowAware(inUse))) return;
+  const installed = recordedVersionOf(inUse);
   if (installed === null || installed === version) return;
   throw new Error(
     `${packageName} ${installed} is installed. An install does not change the version; ` +

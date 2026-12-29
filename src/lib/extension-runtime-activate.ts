@@ -1408,19 +1408,8 @@ export async function runHostExtensionInstallAndActivate(
       );
     }
   }
-  // The workspace pick is imported ONLY on the branch that needs it, so every
-  // existing caller (and every existing test double of this module) sees the
-  // exact import shape it saw before #2698.
-  let row: (typeof rows)[number] | null;
-  if (orgId === null && anchor?.ownerLevel === "workspace") {
-    const { pickSingleWorkspaceAnchoredActiveRow } = await import(
-      "@/lib/extension-install-anchor"
-    );
-    row = pickSingleWorkspaceAnchoredActiveRow(rows);
-  } else {
-    const { pickSingleActiveRow } = await import("@/lib/extension-install-anchor");
-    row = pickSingleActiveRow(rows, orgId);
-  }
+  const { pickRowForInstall } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+  const row = pickRowForInstall(rows, orgId, anchor?.ownerLevel);
   if (!row) return { finalized: false, activated: false, reason: "no-active-canonical-row" };
   // cinatra#3204 D1 — a SUPPLIED row (local / github) that carries a well-formed
   // content digest IS drivable: the supplied pipeline entry materializes the

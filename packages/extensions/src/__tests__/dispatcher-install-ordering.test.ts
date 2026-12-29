@@ -98,6 +98,7 @@ vi.mock("../activate-hook", () => ({
 import { extensionRegistry, refuseInstallOfAnotherVersion } from "../index";
 import { setExtensionInstallOpPhaseReader } from "../install-op-phase-hook";
 import { deleteNonFinalizedCanonicalRow } from "../lifecycle-primitive";
+import { pickRowForInstall } from "../static-bundle-anchor";
 import { makeHandler, makeRef } from "./__mocks__/extension-handler";
 import type { Actor } from "../index";
 
@@ -1386,9 +1387,15 @@ describe("an install request for an extension that is already installed", () => 
     expect(fireExtensionActivate.mock.calls).toEqual([[PACKAGE, "org-1", "2.0.0"]]);
   });
 
+  // The built-in version of the platform with a registry version of the workspace
+  // over it: the activation runs an install at the platform tier on the workspace row.
+  const builtIn = (more: Partial<Row> = {}) =>
+    row("1.0.0", { id: "built-in", organizationId: null, ownerLevel: "platform", source: { type: "bundled", version: "1.0.0" }, ...more });
+  const ofWorkspace = (more: Partial<Row> = {}) =>
+    row("2.0.0", { id: "workspace", organizationId: null, ownerLevel: "workspace", ...more });
+
   // red-first-expect: is not a function
-  it("answers the same before an install starts, for the place the install goes to", async () => {
-    rows = [row("1.0.0", { organizationId: null, ownerLevel: "workspace" })];
+  it("answers the same before an install starts, for the row the install would run on", async () => {
     const ask = (version: string, ownerLevel?: "workspace" | "platform") =>
       refuseInstallOfAnotherVersion({
         packageName: PACKAGE,
@@ -1396,10 +1403,52 @@ describe("an install request for an extension that is already installed", () => 
         actorOrgId: "org-1",
         ...(ownerLevel ? { rowOwnership: { ownerLevel, ownerId: null, organizationId: null } } : {}),
       });
-    await expect(ask("2.0.0", "workspace")).rejects.toThrow(sentence("1.0.0", "2.0.0"));
-    await expect(ask("1.0.0", "workspace")).resolves.toBeUndefined();
-    // The built-in copy beside it, and the caller's own organization, are other places.
-    await expect(ask("2.0.0", "platform")).resolves.toBeUndefined();
-    await expect(ask("2.0.0")).resolves.toBeUndefined();
+    for (const both of [[builtIn(), ofWorkspace()], [ofWorkspace(), builtIn()]]) {
+      rows = both;
+      for (const tier of ["platform", "workspace"] as const) {
+        await expect(ask("1.0.0", tier)).rejects.toThrow(sentence("2.0.0", "1.0.0"));
+        await expect(ask("3.0.0", tier)).rejects.toThrow(sentence("2.0.0", "3.0.0"));
+        await expect(ask("2.0.0", tier)).resolves.toBeUndefined();
+      }
+      // The caller's own organization has no row of its own.
+      await expect(ask("3.0.0")).resolves.toBeUndefined();
+    }
+    // Without a version of the workspace the built-in one counts, but not for an install at the workspace.
+    rows = [builtIn()];
+    await expect(ask("2.0.0", "platform")).rejects.toThrow(sentence("1.0.0", "2.0.0"));
+    await expect(ask("1.0.0", "platform")).resolves.toBeUndefined();
+    await expect(ask("2.0.0", "workspace")).resolves.toBeUndefined();
+  });
+
+  // red-first-expect: what an install at the platform tier did
+  it.each(KINDS)("an install of a %s at the platform tier does not change the version of the workspace over the built-in one", async (kind) => {
+    const platformActor: Actor = { actorType: "system", userId: "u1", source: "worker" };
+    const seen: unknown[] = [];
+    for (const both of [[builtIn(), ofWorkspace()], [ofWorkspace(), builtIn()]]) {
+      for (const requested of ["1.0.0", "3.0.0", "2.0.0"]) {
+        vi.clearAllMocks();
+        extensionRegistry._resetForTesting();
+        rows = structuredClone(both);
+        extensionRegistry.register(makeHandler(kind));
+        // Like the real pipeline: the requested version goes onto the row the activation picks.
+        fireExtensionActivate.mockImplementation(async (_name: string, org: string | null, version: string, anchor?: { ownerLevel?: string }) => {
+          const target = pickRowForInstall(rows.map((r) => ({ ...r })), org, anchor?.ownerLevel);
+          rows = rows.map((r) => (r.id === target?.id ? { ...r, source: { ...r.source!, version } } : r));
+          return { finalized: true, activated: true };
+        });
+        const answer = await extensionRegistry.install(kind, refAt(requested), platformActor).then(
+          () => "no refusal",
+          (err: Error) => err.message,
+        );
+        seen.push({ requested, answer, versions: Object.fromEntries(rows.map((r) => [r.id, r.source?.version])) });
+      }
+    }
+    const kept = { "built-in": "1.0.0", workspace: "2.0.0" };
+    const once = [
+      { requested: "1.0.0", answer: sentence("2.0.0", "1.0.0"), versions: kept },
+      { requested: "3.0.0", answer: sentence("2.0.0", "3.0.0"), versions: kept },
+      { requested: "2.0.0", answer: "no refusal", versions: kept },
+    ];
+    expect(seen, "what an install at the platform tier did").toEqual([...once, ...once]);
   });
 });
