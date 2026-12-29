@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SQL } from "drizzle-orm";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "@cinatra-ai/agents/agent-builder-ids";
 import { buildChatGateSubmitPayload, buildSchemaFieldGatePayload, carryGateAnswer } from "@cinatra-ai/agents/hitl-gate-submit";
 import { approveReviewTaskInternal } from "@cinatra-ai/agents/review-task-actions";
@@ -121,7 +122,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-function park(inputSchema = question(), xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID, reviewTaskId = "wayflow-task-1", values = {}) {
+function park(inputSchema: Record<string, unknown> = question(), xRenderer = SCHEMA_FIELD_FALLBACK_RENDERER_ID, reviewTaskId = "wayflow-task-1", values = {}) {
   const gate = { runId: run.id, reviewTaskId, inputSchema, xRenderer, values };
   readScreen.mockResolvedValue(gate);
   readGate.mockResolvedValue(gate);
@@ -155,7 +156,7 @@ async function ask(gate: ReturnType<typeof park>, values: Record<string, unknown
   expect(readScreen).toHaveBeenCalledTimes(1);
 }
 
-const plain: { name: string; text: string; optional?: boolean; field?: string; stored?: Record<string, unknown> }[] = [
+const plain: { name: string; text: string; optional?: boolean; field?: string; stored?: Record<string, unknown>; hint?: null }[] = [
   { name: "word", text: "hello" },
   { name: "lines", text: "one\ntwo\nthree" },
   { name: "quotes", text: 'say "hello"' },
@@ -165,23 +166,28 @@ const plain: { name: string; text: string; optional?: boolean; field?: string; s
   { name: "a numbered step", text: "hello", stored: { stepNumber: 1 } },
   { name: "values of the run beside the question", text: "hello", stored: { stepNumber: 1, city: "Paris", output: { a: 1 } } },
   { name: "a stored answer that is changed", text: "hello", stored: { stepNumber: 1, address: "old" } },
+  // The host writes the key on every step pause, with null for a step without a hint.
+  { name: "a step without a drawing hint", text: "hello", hint: null },
 ];
 
 it("Continue: a question with userResponse and a city keeps the city", async () => {
   const schema = question({ userResponse: textField, city: textField });
   const { reviewTaskId } = park(schema);
-  const next = { userResponse: "hello", userResponseFieldName: "userResponse", city: "Paris" };
+  const next = { userResponse: "hello", city: "Paris" };
   const payload = carryGateAnswer({ reviewTaskId, schema, payload: buildSchemaFieldGatePayload({ schema, next }) });
   await approveReviewTaskInternal(reviewTaskId, person.userId, payload);
   expect(result()).toEqual({
     text: "hello",
-    submittedValues: { approved: true, approvedAt: expect.any(String), userResponseFieldName: "userResponse", city: "Paris" },
+    submittedValues: { approved: true, approvedAt: expect.any(String), city: "Paris" },
   });
 });
 
 // red-first-expect: asking should match Continue
-it.each(plain)("$name", async ({ text, optional, field = "address", stored = {} }) => {
-  const schema = question({ [field]: textField }, optional ? [] : [field]);
+it.each(plain)("$name", async ({ text, optional, field = "address", stored = {}, hint }) => {
+  const schema = {
+    ...question({ [field]: textField }, optional ? [] : [field]),
+    ...(hint === null ? { [GATE_DRAWING_HINT]: null } : {}),
+  };
   const gate = park(schema, undefined, undefined, stored);
   const values = { [field]: text };
   const { reviewTaskId, xRenderer } = gate;
@@ -206,7 +212,7 @@ type MainCase = {
   name: string;
   values: Record<string, string>;
   current?: Record<string, string>;
-  schema?: ReturnType<typeof question>;
+  schema?: Record<string, unknown>;
   renderer?: string;
   files?: typeof file[];
   sent: string | null;
@@ -268,6 +274,11 @@ const unchanged: MainCase[] = [
     sent: '{"choiceRetryRecord":"x"}',
   },
   { name: "file", values: { address: "x" }, files: [file], sent: JSON.stringify(withFile) },
+  {
+    name: "drawing hint", values: { address: "x" },
+    schema: { ...question(), [GATE_DRAWING_HINT]: { type: "card_list", title: "Streets", items: [{ title: "Main Street" }] } },
+    sent: '{"address":"x"}',
+  },
   { name: "component", values: { address: "x" }, renderer: "custom", sent: '{"address":"x"}' },
   { name: "setup", values: { address: "x" }, sent: null, merge: '{"address":"x"}' },
 ];

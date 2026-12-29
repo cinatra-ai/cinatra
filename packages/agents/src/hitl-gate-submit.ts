@@ -1739,15 +1739,17 @@ function soleTextField(schema: unknown, xRenderer: unknown): string | null {
 
 /**
  * The payload of an answer sent by asking, as the page's Continue builds it, or
- * null when asking keeps its own form: the question is not one plain text field
- * alone (`soleTextField`), or the text is blank, the approval marker or JSON.
+ * null when asking keeps its own form: the question is a setup question, is
+ * drawn by a drawing hint or is not one plain text field alone
+ * (`soleTextField`), or the text is blank, the approval marker or JSON.
  * The stored values also hold what the question does not declare (the number of
  * the step, values of the run). That is no answer and is not sent.
  */
 export function askedTextPayload(
   reviewTaskId: string, xRenderer: unknown, schema: unknown, value: Record<string, unknown>,
 ): Record<string, unknown> | null {
-  if (isSetupGateTaskId(reviewTaskId)) return null;
+  // A question with a drawing hint is drawn by the hint, not as a form.
+  if (isSetupGateTaskId(reviewTaskId) || gateCarriesPresentationHint({ inputSchema: schema, reviewTaskId })) return null;
   const name = soleTextField(schema, xRenderer);
   if (name === null) return null;
   const text = ownValue(value, name);
