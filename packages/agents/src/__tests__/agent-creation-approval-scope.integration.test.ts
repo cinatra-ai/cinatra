@@ -468,6 +468,75 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
     expect(out.structuredContent?.agentTemplateId).toBe(publishedTemplateIdBySlug.get(slug));
   });
 
+  // cinatra#6427
+  const storedAccess = (requestId: string) =>
+    pg<{ value: string }>(`SELECT value FROM cinatra.metadata WHERE key = $1`, [
+      `agent_creation_approved_access:${JSON.stringify([ORG_ID, requestId])}`,
+    ]);
+  const decideFor = async (requestId: string, snapshotHash: string, accessTarget: { level: string; id: string }) => {
+    const { handleAgentCreationRequestDecide } = await import("../mcp/agent-creation-request-handlers");
+    return (await handleAgentCreationRequestDecide({
+      primitiveName: "agent_creation_request_decide",
+      input: { id: requestId, decision: "approve", expectedSnapshotHash: snapshotHash, accessTarget },
+      actor: { actorType: "human", source: "ui", userId: ADMIN_ID, organizationId: ORG_ID, platformRole: "platform_admin" },
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)) as { error?: string };
+  };
+
+  it("a second approval of a decided request leaves the access of the first one as it is", async () => {
+    const { out, requestId } = await proposeThenApprove(PROPOSED_SCOPE);
+    expect(out.error).toBeUndefined();
+    const stored = await storedAccess(requestId);
+    expect(stored.map((r) => JSON.parse(r.value))).toEqual([{ level: "team", id: TEAM_ID }]);
+
+    const { readAgentCreationRequestById } = await import("@/lib/agent-creation-requests-store");
+    const hash = readAgentCreationRequestById(requestId, ORG_ID)!.snapshotHash;
+    expect((await decideFor(requestId, hash, { level: "organization", id: ORG_ID })).error).toBeDefined();
+    expect(await storedAccess(requestId)).toEqual(stored);
+  });
+
+  it("an approval of a rejected request stores no access", async () => {
+    const { createAgentCreationRequest, decideAgentCreationRequestCas } = await import("@/lib/agent-creation-requests-store");
+    const slug = `uat2597-${randomUUID().slice(0, 8)}`;
+    const row = createAgentCreationRequest({
+      orgId: ORG_ID, authorId: AUTHOR_ID, packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      proposalSnapshot: { oas: smallestAgent(slug), packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0" }, skillMd: null } as any,
+      reviewReport: CLEAN_REVIEW_REPORT,
+    });
+    decideAgentCreationRequestCas({
+      id: row.id, orgId: ORG_ID, decidedBy: ADMIN_ID, decision: "reject", reason: "needs work", expectedSnapshotHash: row.snapshotHash,
+    });
+    expect((await decideFor(row.id, row.snapshotHash, { level: "team", id: TEAM_ID })).error).toMatch(/rejected/);
+    expect(await storedAccess(row.id)).toEqual([]);
+  });
+
+  it("counts the review runs of a request older than the author's newest 200", async () => {
+    const author = `author-${randomUUID()}`;
+    await pg(
+      `INSERT INTO cinatra.agent_creation_request
+         (id, org_id, author_id, package_slug, package_name, package_version, status, proposal_snapshot, review_report, snapshot_hash, created_at, updated_at)
+       SELECT gen_random_uuid()::text, $1, $2, 'many-' || n, '@many/a' || n, '0.1.0', 'rejected', '{}'::jsonb,
+              jsonb_build_object('reviewRuns', CASE WHEN n = 0 THEN $3::jsonb ELSE '[]'::jsonb END), 'h', now() - CASE WHEN n = 0 THEN interval '2 days' ELSE interval '1 day' END, now()
+       FROM generate_series(0, 200) AS n`,
+      [ORG_ID, author, JSON.stringify(Array.from({ length: 10 }, (_, i) => new Date(Date.now() - (i + 1) * 1_000).toISOString()))],
+    );
+    const { handleAgentCreationRequestPropose } = await import("../mcp/agent-creation-request-handlers");
+    const slug = `uat2597-${randomUUID().slice(0, 8)}`;
+    const out = await handleAgentCreationRequestPropose({
+      primitiveName: "agent_creation_request_propose",
+      input: {
+        packageSlug: slug, packageName: `${PROPOSED_SCOPE}/${slug}`, packageVersion: "0.1.0", oas: smallestAgent(slug),
+        packageJson: { name: `${PROPOSED_SCOPE}/${slug}`, version: "0.1.0", license: "MIT", description: slug },
+      },
+      actor: { actorType: "human", source: "ui", userId: author, organizationId: ORG_ID, platformRole: "member" },
+      mode: "deterministic",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    expect(out).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
+  });
+
   it("REFUSES to publish when the canonical name is already owned by another org", async () => {
     // `agent_templates.package_name` carries a UNIQUE index, so a foreign row
     // under the canonical name would be ADOPTED by publish (upsert by package

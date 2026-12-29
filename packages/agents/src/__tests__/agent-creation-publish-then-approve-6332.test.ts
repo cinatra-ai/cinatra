@@ -57,6 +57,7 @@ const storeMock = vi.hoisted(() => {
       return read(id);
     }),
     readAgentCreationRequestById: vi.fn((id: string) => read(id)),
+    listAgentCreationReviewRecords: vi.fn(() => []),
     listAgentCreationRequests: vi.fn(() => []),
     editRejectedRequest: vi.fn((input: { id: string; newSnapshot: unknown; newReviewReport?: unknown; packageVersion?: string }) => {
       const r = state.rows.get(input.id)!;
@@ -68,11 +69,13 @@ const storeMock = vi.hoisted(() => {
       });
       return read(input.id);
     }),
-    decideAgentCreationRequestCas: vi.fn((input: { id: string; decision: string; expectedSnapshotHash: string }) => {
+    decideAgentCreationRequestCas: vi.fn((input: { id: string; decision: string; expectedSnapshotHash: string; metadata?: { key: string; value: unknown } }) => {
       const r = state.rows.get(input.id)!;
       if (r.status !== "proposed") throw new InvalidStateTransitionError(`from ${String(r.status)}`);
       if (r.snapshotHash !== input.expectedSnapshotHash) throw new StaleProposalError("stale");
       r.status = input.decision === "approve" ? "approved" : "rejected";
+      // cinatra#6315 — the access an approval states is kept with the request.
+      if (input.metadata) state.metadata.set(input.metadata.key, input.metadata.value);
       return read(input.id);
     }),
     markAgentCreationRequestPublished: vi.fn((input: { id: string; publishResult: unknown }) => {
@@ -98,7 +101,6 @@ vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
   readMetadataValueFromDatabase: vi.fn((k: string, d: unknown) => (state.metadata.has(k) ? state.metadata.get(k) : d)),
-  // cinatra#6315 — the access an approval states is kept with the request.
   writeMetadataValueToDatabase: vi.fn((k: string, v: unknown) => {
     state.metadata.set(k, v);
   }),

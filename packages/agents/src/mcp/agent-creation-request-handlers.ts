@@ -5,6 +5,7 @@ import {
   createAgentCreationRequest,
   readAgentCreationRequestById,
   listAgentCreationRequests,
+  listAgentCreationReviewRecords,
   editRejectedRequest,
   decideAgentCreationRequestCas,
   markAgentCreationRequestPublished,
@@ -24,7 +25,6 @@ import {
   readMetadataValueFromDatabase,
   readRawMetadataStringFromDatabase,
   writeMetadataValueIfAbsentToDatabase,
-  writeMetadataValueToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
@@ -731,8 +731,8 @@ const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
 };
 
 const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
-/** Runs kept on a row: enough for any window the setting can name. */
-const MAX_KEPT_RUNS = 50;
+/** Runs kept on a row: as many as the highest limit counts, so none that a limit asks for is lost. */
+const MAX_KEPT_RUNS = AGENT_CREATION_LIMIT_CEILINGS.maxReviewsPerAuthorPerWindow;
 /** A hold whose call never ended (the process stalled) stops counting after this. */
 const IN_FLIGHT_TTL_MS = 15 * 60_000;
 
@@ -814,7 +814,7 @@ function inFlight(now: number): InFlight[] {
   return [...map.values()];
 }
 
-function reviewRunsOf(row: AgentCreationRequestRow): string[] {
+function reviewRunsOf(row: Pick<AgentCreationRequestRow, "reviewReport" | "createdAt">): string[] {
   const runs = (row.reviewReport as { reviewRuns?: unknown } | null)?.reviewRuns;
   return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [row.createdAt];
 }
@@ -894,7 +894,7 @@ function checkAgentCreationLimits(input: {
 
   const windowMs = limits.reviewWindowMinutes * 60_000;
   const since = now.getTime() - windowMs;
-  const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
+  const runs = listAgentCreationReviewRecords({ orgId: input.orgId, authorId: input.authorId })
     .flatMap(reviewRunsOf)
     .concat(blockedReviewRunsOf(input.orgId, input.authorId))
     .map((r) => Date.parse(r))
@@ -1301,14 +1301,10 @@ async function approveAndPublishCreationRequest(input: {
     if (target) return target;
   }
 
-  // cinatra#6315 — the access this approval states is kept with the request, so
-  // a retry of a failed publish applies exactly it. Written before the CAS: a
-  // failed write decides nothing; a lost CAS leaves an entry the next approval
-  // of this request overwrites.
-  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
-
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
-  // changed since this approval was prepared.
+  // changed since this approval was prepared. The access this approval states
+  // is kept with the request (cinatra#6315), so a retry of a failed publish
+  // applies exactly it: stored with the decision, never without it.
   let after: AgentCreationRequestRow;
   try {
     after = decideAgentCreationRequestCas({
@@ -1317,6 +1313,10 @@ async function approveAndPublishCreationRequest(input: {
       decidedBy,
       decision: "approve",
       expectedSnapshotHash,
+      metadata: {
+        key: approvedAccessTargetKey(orgId, cur.id),
+        value: { level: accessDecision.target.level, id: accessDecision.target.id },
+      },
     });
   } catch (err) {
     if (err instanceof StaleProposalError || err instanceof InvalidStateTransitionError
@@ -1419,10 +1419,6 @@ async function approveAndPublishCreationRequest(input: {
 /** The access target an approval of this request stated (cinatra#6315). */
 function approvedAccessTargetKey(orgId: string, requestId: string): string {
   return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
-}
-
-function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
-  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
 }
 
 function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {

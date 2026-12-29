@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
 const storeMock = vi.hoisted(() => ({
   createAgentCreationRequest: vi.fn(),
   readAgentCreationRequestById: vi.fn(),
+  listAgentCreationReviewRecords: vi.fn((q: { orgId: string; authorId: string }) =>
+    h.rows.filter((r) => r.orgId === q.orgId && r.authorId === q.authorId),
+  ),
   listAgentCreationRequests: vi.fn(
     (q: { orgId: string; status?: string; authorId?: string; limit?: number }) =>
       h.rows
@@ -256,6 +259,49 @@ describe("cinatra#6318 — limits on agent proposals and their creation reviews"
     const saved = storeMock.editRejectedRequest.mock.calls[0]![0] as { newReviewReport: { reviewRuns: string[] } };
     expect(saved.newReviewReport.reviewRuns).toHaveLength(2);
     expect(saved.newReviewReport.reviewRuns[0]).toBe(earlier);
+  });
+
+  it("a limit above 50 ends too: every run of one proposal that is edited again and again counts", async () => {
+    h.config = { maxReviewsPerAuthorPerWindow: 60, reviewWindowMinutes: 60 };
+    const runs = Array.from({ length: 59 }, (_, i) => new Date(Date.now() - (60 - i) * 1_000).toISOString());
+    const filed = row({
+      id: "req-ember",
+      status: "rejected",
+      reviewReport: { reviewRuns: runs },
+      packageSlug: "tide-notes",
+      proposalSnapshot: { oas: proposal.oas, packageJson: proposal.packageJson, skillMd: null },
+    });
+    h.rows = [filed];
+    storeMock.readAgentCreationRequestById.mockImplementation(() => filed);
+    storeMock.editRejectedRequest.mockImplementation((q: { newReviewReport: unknown }) => {
+      // Filed again, and rejected again.
+      filed.reviewReport = q.newReviewReport;
+      return filed;
+    });
+    const edit = async () =>
+      (await handleAgentCreationRequestEdit(
+        call("agent_creation_request_edit", { id: "req-ember", packageVersion: "0.1.1" }, member),
+      )) as Answer;
+
+    expect((await edit()).code).not.toBe("agent_creation_limit_reached");
+    expect((filed.reviewReport as { reviewRuns: string[] }).reviewRuns).toHaveLength(60);
+    expect(await edit()).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts the runs in the window of a request older than the author's newest 200", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+    h.config = { maxReviewsPerAuthorPerWindow: 10, reviewWindowMinutes: 60 };
+    // Newest first, as the store lists them: 200 requests from yesterday, and one from the day before that was
+    // edited ten times within this hour.
+    h.rows = [
+      ...Array.from({ length: 200 }, (_, i) => row({ id: `req-${i}`, status: "rejected", createdAt: at(DAY + i), reviewReport: { reviewRuns: [at(DAY + i)] } })),
+      row({ id: "req-old", status: "rejected", createdAt: at(2 * DAY), reviewReport: { reviewRuns: Array.from({ length: 10 }, (_, i) => at((i + 1) * 60_000)) } }),
+    ];
+    const out = (await handleAgentCreationRequestPropose(call("agent_creation_request_propose", proposal, member))) as Answer;
+    expect(out).toMatchObject({ code: "agent_creation_limit_reached", limit: "maxReviewsPerAuthorPerWindow" });
+    expect(reviewMock.handleAgentCreationReview).not.toHaveBeenCalled();
   });
 
   it("an edit of a request that is not rejected is refused before its review runs", async () => {

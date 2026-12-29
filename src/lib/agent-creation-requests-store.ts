@@ -262,6 +262,30 @@ LIMIT ${limitParam}`,
   return ((res?.rows ?? []) as Row[]).map(rowToRecord);
 }
 
+/** cinatra#6427 — what the review limit counts of every request row of an
+ *  author: its review report and its creation time. No row is left out, and the
+ *  snapshots stay in the database. */
+export function listAgentCreationReviewRecords(input: {
+  orgId: string;
+  authorId: string;
+}): Array<Pick<AgentCreationRequestRow, "reviewReport" | "createdAt">> {
+  ensurePostgresSchema();
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        text: `SELECT review_report, created_at FROM "${q()}"."agent_creation_request"
+WHERE org_id = $1 AND author_id = $2`,
+        values: [input.orgId, input.authorId],
+      },
+    ],
+  });
+  return ((res?.rows ?? []) as Row[]).map((r) => {
+    const { reviewReport, createdAt } = rowToRecord(r);
+    return { reviewReport, createdAt };
+  });
+}
+
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to
  *  proposed (reopenable). Allowed only when current status is `rejected`. */
 export function editRejectedRequest(input: {
@@ -335,6 +359,9 @@ export function decideAgentCreationRequestCas(input: {
   decision: "approve" | "reject";
   reason?: string;
   expectedSnapshotHash: string;
+  /** A metadata entry that belongs to the decision (cinatra#6427): written by the same statement, and only when the
+   *  decision lands. */
+  metadata?: { key: string; value: unknown };
 }): AgentCreationRequestRow {
   const cur = readAgentCreationRequestById(input.id, input.orgId);
   if (!cur) throw new AgentCreationRequestNotFoundError(input.id);
@@ -355,18 +382,24 @@ export function decideAgentCreationRequestCas(input: {
     decision: nextStatus as "approved" | "rejected",
     claimedAt: new Date().toISOString(),
   };
-  const [res] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `UPDATE "${schema}"."agent_creation_request"
+  const update = `UPDATE "${schema}"."agent_creation_request"
 SET status = $3,
     decided_by = $4,
     decided_at = now(),
     rejection_reason = $5,
     notification_state = $7,
     updated_at = now()
-WHERE id = $1 AND org_id = $2 AND snapshot_hash = $6 AND status = 'proposed'`,
+WHERE id = $1 AND org_id = $2 AND snapshot_hash = $6 AND status = 'proposed'`;
+  const [res] = runPostgresQueriesSync({
+    connectionString: conn(),
+    queries: [
+      {
+        // With an entry, the row count is that of the entry: one when the update changed the row, else none.
+        text: input.metadata
+          ? `WITH decided AS (${update} RETURNING id)
+INSERT INTO "${schema}"."metadata" (key, value) SELECT $8, $9 FROM decided
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
+          : update,
         values: [
           input.id,
           input.orgId,
@@ -375,6 +408,7 @@ WHERE id = $1 AND org_id = $2 AND snapshot_hash = $6 AND status = 'proposed'`,
           input.decision === "reject" ? (input.reason ?? null) : null,
           input.expectedSnapshotHash,
           JSON.stringify(notificationClaim),
+          ...(input.metadata ? [input.metadata.key, JSON.stringify(input.metadata.value)] : []),
         ],
       },
     ],
