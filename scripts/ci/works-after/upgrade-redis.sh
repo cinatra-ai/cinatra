@@ -190,10 +190,10 @@ wa_log "works-after upgrade-redis: guarded path ${REDIS_FROM_TAG} -> ${REDIS_TO_
 # ── 0. fail-closed negatives (no containers) ─────────────────────────────────
 wa_info "negatives: downgrade + unlisted hops must FAIL CLOSED at resolve time"
 rc=0; node "$RESOLVE" platform-redis 8 7 >"${WORK}/downgrade.out" || rc=$?
-[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."
+[ "$rc" -eq 3 ] || { cat "${WORK}/downgrade.out" >&2; fail "platform-redis 8 -> 7 (downgrade) resolved rc=${rc}, expected fail-closed 3."; }
 expect_verdict "${WORK}/downgrade.out" "explicitly-unsupported" "platform-redis 8 -> 7 (downgrade)"
 rc=0; node "$RESOLVE" platform-redis 8 9 >"${WORK}/unlisted.out" || rc=$?
-[ "$rc" -eq 3 ] || fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."
+[ "$rc" -eq 3 ] || { cat "${WORK}/unlisted.out" >&2; fail "platform-redis 8 -> 9 (unlisted) resolved rc=${rc}, expected fail-closed 3."; }
 expect_verdict "${WORK}/unlisted.out" "unsupported" "platform-redis 8 -> 9 (unlisted)"
 node "$RESOLVE" platform-redis "$FROM_MAJOR" "$TO_MAJOR" >/dev/null \
   || fail "platform-redis ${FROM_MAJOR} -> ${TO_MAJOR} should be a supported matrix transition."
@@ -232,7 +232,8 @@ expect_refusal "$rc" 3 "${WORK}/begin.err" "a pending migration journal already 
 cmp -s "${WORK}/pending.before.json" "${WORK}/pending.json" \
   || fail "the pre-existing pending journal must remain exactly as found after a begin refusal."
 [ "$(wa_volume_digest "$VOL1")" = "$PRE_DIGEST" ] || fail "a refused begin changed the source volume."
-[ -z "$(docker volume ls -q --filter "name=${VOL1}-ufcand")" ] || fail "a refused begin left a candidate volume."
+left="$(docker volume ls -q --filter "name=${VOL1}-ufcand")"
+[ -z "$left" ] || fail "a refused begin left a candidate volume."
 
 # ── 2. failure injection (pre-commit): intact source + source ledger ─────────
 wa_info "failure injection: UPGRADE_INJECT_FAILURE=post-verify must roll back"
@@ -247,7 +248,8 @@ POST_DIGEST="$(wa_volume_digest "$VOL1")"
 same_services "${WORK}/ledger1.before.json" "$LEDGER1" \
   || fail "after rollback the ledger must still carry the SOURCE entry, unchanged."
 [ "$(ledger_field "$LEDGER1" 'l.pending')" = "null" ] || fail "after rollback no pending journal may remain."
-[ -z "$(docker volume ls -q --filter "name=${VOL1}-ufcand")" ] || fail "rollback leaked a candidate volume."
+left="$(docker volume ls -q --filter "name=${VOL1}-ufcand")"
+[ -z "$left" ] || fail "rollback leaked a candidate volume."
 assert_probe "$VOL1" "$REDIS_FROM_TAG" yes
 wa_info "rollback verified: source volume byte-identical under ${REDIS_FROM_TAG}, source ledger entry intact"
 
