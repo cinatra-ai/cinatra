@@ -337,6 +337,8 @@ export const RULE_DAYS = Object.freeze({
     "flow.catch-node-or-reserved-name",
     "manifest.sdk-abi-range-missing",
     "flow.environment-placeholder",
+    "manifest.dependency-kind-retired",
+    "manifest.kind-retired",
   ],
 });
 
@@ -1190,9 +1192,15 @@ export function isAgentPack(kind, entries) {
 export function isRolePack(kind, entries) {
   return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
 }
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
+/**
+ * Is `rel` a test file? Every rule that leaves test files out, or refuses them, asks here.
+ * True when its BASE NAME is `*.test.*` or `*.spec.*`, with any number of parts after it
+ * (`a.test.ts`, `a.test.browser.ts`); a folder never decides (a `test/` folder holds helpers and runtime code too).
+ */
 export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+  // Two plain questions, so the time stays linear in the length of the name.
+  const name = rel.slice(rel.lastIndexOf("/") + 1);
+  return !name.endsWith(".") && /\.(?:test|spec)\.[^]/.test(name);
 }
 
 /**
@@ -1509,14 +1517,18 @@ export function uiImportFindings(pkg, files, readText) {
 }
 
 /**
+ * A connector starts no agent and calls no chat route (cinatra#7330).
+ *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
- * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
- * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * Read contentEditorDispatch as any identifier or whole string, whatever the file
+ * imports. The cost: a connector's own thing of exactly this name is refused too.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ * Parentheses, type assertions, satisfies and ! around the route, the callee or
+ * the key "fetch" are looked through: they are gone when the code runs.
  *
- * Ignore comments and escaped spellings. Do not follow constants, wrapped,
- * built or longer routes, or SDK imports via import(), require or another module.
+ * Ignore comments and escaped spellings. Do not follow constants, built or
+ * longer routes.
  */
 export const CONNECTOR_WORK_RULES = Object.freeze({
   startsAgent: "connector.starts-agent",
@@ -1531,25 +1543,24 @@ function connectorWorkInFile(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
-  const sdk = "@cinatra-ai/sdk-extensions";
-  const importsSdk = sf.statements.some((statement) => {
-    if (!ts.isImportDeclaration(statement)) return false;
-    const source = literal(statement.moduleSpecifier);
-    return source === sdk || source?.startsWith(sdk + "/");
-  });
+  const unwrap = (node) => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
+    return n;
+  };
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
-    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+    (ts.isElementAccessExpression(callee) && literal(unwrap(callee.argumentExpression)) === "fetch");
 
   const found = new Set();
   const visit = (node) => {
     const value = literal(node);
-    if (value === DISPATCH_ID || (importsSdk && (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY)) {
+    if (value === DISPATCH_ID || (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
-      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
     ts.forEachChild(node, visit);
@@ -1570,7 +1581,7 @@ export function connectorWorkFindings(pkg, files, readText) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
+      found.push(finding(rule, rel, detail));
     }
   }
   return found;
@@ -1825,15 +1836,31 @@ export const MORE_ROLE_RULES = Object.freeze({
 // (src/lib/extension-kind-role-install-gate.ts, THE EFFECTIVE KIND).
 // ---------------------------------------------------------------------------
 
-export const KIND_RULES = Object.freeze({ extensionKind: "manifest.kind-missing-or-unknown" });
+export const KIND_RULES = Object.freeze({ extensionKind: "manifest.kind-missing-or-unknown", retiredKind: "manifest.kind-retired" });
 
-/** The extension kinds the product knows (`EXTENSION_KINDS` in packages/extensions/src/canonical-types.ts). */
-export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
+/** The extension kinds a package can have (`CinatraManifest["kind"]` in packages/sdk-extensions/src/manifest.ts). */
+export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "skill"]);
 
-/** RULE: a manifest names its extension kind, one the product knows. */
+/**
+ * The kinds the product had once and no longer has (cinatra#7017). A package or
+ * a dependency entry that names one gets a warning, never an error. The product
+ * still reads its stored rows (`EXTENSION_KINDS` in
+ * packages/extensions/src/canonical-types.ts), and the role rules still judge
+ * such a package (`ROLE_KINDS`).
+ */
+export const RETIRED_KINDS = Object.freeze(["workflow"]);
+
+/** The warning that a retired kind is named. */
+const retiredKindFinding = (rule, what, item) => ({
+  ...finding(rule, "package.json", `${what}. This kind is retired: the product has no such extension any more. The kinds are: ${KNOWN_KINDS.join(", ")}.`, item),
+  severity: "advisory",
+});
+
+/** RULE: a manifest names its extension kind, one the product knows; a retired kind is a warning. */
 export function extensionKindFindings(pkg) {
   const kind = kindOf(pkg);
   if (KNOWN_KINDS.includes(kind)) return [];
+  if (RETIRED_KINDS.includes(kind)) return [retiredKindFinding(KIND_RULES.retiredKind, `package.json names the extension kind ${kindLabel(pkg)}`)];
   const what = absent(kind) ? "names no extension kind" : `names the unknown extension kind ${kindLabel(pkg)}`;
   return [finding(KIND_RULES.extensionKind, "package.json", `package.json ${what}. Set cinatra.kind to one of: ${KNOWN_KINDS.join(", ")}.`)];
 }
@@ -2273,10 +2300,15 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // Everything else passes, so an assistant can be a mail or CRM connector too.
 //   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
 //     throws on a port that is not requested.
-//   - A capability id is read in ONE FORM: the text written whole as the first
-//     argument of a call of `registerProvider` on an object,
-//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
-//     it is never a wrong finding.
+//   - A capability id is read in ONE POSITION: the first argument of a call of
+//     `registerProvider` on an object, `x.registerProvider(...)`, also with
+//     `?.`. There it is read written whole; as a name of a `const` of the file
+//     whose value is the text written whole; or as the SDK's constant imported
+//     by its name (also under another name) from `@cinatra-ai/sdk-extensions`
+//     or a subpath of it. Which declaration a name stands for is the parser's
+//     own scope reading of that one file. The id, the name and the call are read
+//     through parentheses, type assertions, `satisfies` and `!`. Any other form
+//     passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2286,10 +2318,10 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
-// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
-// put together from texts, in parentheses or with a type beside it;
-// `registerProvider` in brackets or under another name; a test the package
-// publishes; reading the capability instead of registering it.
+// Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
+// value or got by `require`, a `const` of another file or of another name; an id
+// put together from texts; `registerProvider` in brackets or under another name;
+// a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
 export const ASSISTANT_RULES = Object.freeze({
@@ -2329,16 +2361,73 @@ function assistantMarkOf(pkg, files, readText) {
   }
 }
 
+/** The SDK's constants that name a refused capability id. */
+const ASSISTANT_SDK_ID_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_ID: "chat-user-context" });
+
+/**
+ * The declaration a name of the parsed file `sf` stands for, by the parser's own
+ * scope reading. The program takes that one file: no disk, no library, no other module.
+ */
+function declarationReader(ts, sf) {
+  const host = {
+    getSourceFile: (name) => (name === sf.fileName ? sf : undefined),
+    getDefaultLibFileName: () => "lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (name) => name === sf.fileName,
+    readFile: () => undefined,
+  };
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext, moduleDetection: ts.ModuleDetectionKind.Force };
+  const checker = ts.createProgram([sf.fileName], options, host).getTypeChecker();
+  return (identifier) => {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    // An import shares its name with a type or an interface of the file: the
+    // value the code reads is the import's, wherever the type stands.
+    return symbol?.valueDeclaration ?? symbol?.declarations?.find((node) => ts.isImportSpecifier(node)) ?? symbol?.declarations?.[0];
+  };
+}
+
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
 function refusedRegistrations(rel, text) {
   const ts = loadTypeScriptParser();
-  const sf = parseCodeFile(ts, rel, text, rel);
+  // A name of the program's own, so that the parsed file and the program agree on it.
+  // The ending in lower case, the one form the program takes.
+  const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, rel);
+  const bare = (node) => {
+    let n = node;
+    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
+    return n;
+  };
+  let declarationOf;
+  /** The id the argument stands for, or null where the rule cannot tell. */
+  const idOf = (argument) => {
+    const value = bare(argument);
+    if (!value || ts.isStringLiteralLike(value)) return value?.text ?? null;
+    if (!ts.isIdentifier(value)) return null;
+    declarationOf ??= declarationReader(ts, sf);
+    const declared = declarationOf(value);
+    if (!declared) return null;
+    if (ts.isVariableDeclaration(declared)) {
+      const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
+      return written && ts.isStringLiteralLike(written) ? written.text : null;
+    }
+    const specifier = ts.isImportSpecifier(declared) ? declared.parent.parent.parent.moduleSpecifier : null;
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return null;
+    const from = specifier.text;
+    const imported = (declared.propertyName ?? declared.name).text;
+    const sdk = from === "@cinatra-ai/sdk-extensions" || from.startsWith("@cinatra-ai/sdk-extensions/");
+    return sdk && hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+  };
   const found = [];
   const visit = (node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
-      const [id] = node.arguments;
-      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
-        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+    const callee = ts.isCallExpression(node) ? bare(node.expression) : null;
+    if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "registerProvider") {
+      const id = idOf(node.arguments[0]);
+      if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
     ts.forEachChild(node, visit);
@@ -2552,6 +2641,7 @@ export function sharingPanelsImportFindings(pkg, files, readText, specifiers) {
 
 export const MANIFEST_SHAPE_RULES = Object.freeze({
   dependencies: "manifest.dependencies-malformed",
+  dependencyKindRetired: "manifest.dependency-kind-retired",
   requestedHostPorts: "manifest.requested-host-ports-unknown",
   serverEntry: "manifest.server-entry-unresolved",
   firstPartyDependency: "manifest.first-party-dependency",
@@ -2563,7 +2653,6 @@ export const MANIFEST_SHAPE_RULES = Object.freeze({
 
 const DEPENDENCY_EDGE_TYPES = Object.freeze(["runtime", "install-time", "peer"]);
 const DEPENDENCY_REQUIREMENTS = Object.freeze(["required", "optional"]);
-const DEPENDENCY_KINDS = Object.freeze(["agent", "connector", "artifact", "skill", "workflow"]);
 const DEPENDENCY_SKILL_ROLES = Object.freeze(["matcher", "authoring"]);
 const VERSION_CONSTRAINT_VALUE = Object.freeze({ "semver-range": "range", exact: "version", "git-ref": "ref" });
 
@@ -2579,7 +2668,7 @@ export function dependencyEntryProblems(dep, ownName) {
   else if (dep.packageName === ownName) problems.push("a package cannot depend on itself");
   if (!DEPENDENCY_EDGE_TYPES.includes(dep.edgeType)) problems.push(`edgeType must be one of ${DEPENDENCY_EDGE_TYPES.join(", ")}`);
   if (!DEPENDENCY_REQUIREMENTS.includes(dep.requirement)) problems.push(`requirement must be one of ${DEPENDENCY_REQUIREMENTS.join(", ")}`);
-  if (dep.kind !== undefined && !DEPENDENCY_KINDS.includes(dep.kind)) problems.push(`kind, when present, must be one of ${DEPENDENCY_KINDS.join(", ")}`);
+  if (dep.kind !== undefined && ![...KNOWN_KINDS, ...RETIRED_KINDS].includes(dep.kind)) problems.push(`kind, when present, must be one of ${KNOWN_KINDS.join(", ")}`);
   if (dep.role !== undefined) {
     if (!DEPENDENCY_SKILL_ROLES.includes(dep.role)) problems.push(`role, when present, must be one of ${DEPENDENCY_SKILL_ROLES.join(", ")}`);
     else if (dep.kind !== "skill") problems.push('role is only allowed with kind "skill"');
@@ -2591,7 +2680,7 @@ export function dependencyEntryProblems(dep, ownName) {
   return problems;
 }
 
-/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once. */
+/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once; an entry of a retired kind is a warning. */
 export function dependenciesFindings(pkg) {
   const deps = pkg.cinatra.dependencies;
   if (deps === undefined) return [];
@@ -2604,7 +2693,10 @@ export function dependenciesFindings(pkg) {
       if (seen.has(dep.packageName)) problems.push(`${dep.packageName} is declared twice`);
       seen.add(dep.packageName);
     }
-    return problems.length ? [found(`cinatra.dependencies[${i}] is malformed: ${problems.join("; ")}. An install refuses it.`)] : [];
+    return [
+      ...(problems.length ? [found(`cinatra.dependencies[${i}] is malformed: ${problems.join("; ")}. An install refuses it.`)] : []),
+      ...(RETIRED_KINDS.includes(dep?.kind) ? [retiredKindFinding(MANIFEST_SHAPE_RULES.dependencyKindRetired, `cinatra.dependencies[${i}] names the extension kind ${JSON.stringify(dep.kind)}`, `dependencies[${i}]`)] : []),
+    ];
   });
 }
 
@@ -5177,7 +5269,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: { test: (path) => isTestFile(path) && CODE_FILE_RE.test(path) }, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
