@@ -9,7 +9,7 @@ import Link from "next/link";
 // convention).
 import { resolveGitHubConnectionClient } from "@/lib/connector-client-providers";
 import { getNangoFrontendConfig, getNangoStatus, getPrimarySavedNangoConnection } from "@/lib/nango-system";
-import { NangoUserConnectButton } from "@cinatra-ai/sdk-ui/nango";
+import { UserConnectButton } from "@cinatra-ai/sdk-ui/connect";
 import { StatusPill } from "@/components/ui/status-pill";
 import {
   readAgentSkillMatches,
@@ -319,11 +319,11 @@ async function LibraryTabContent() {
 
           {!savedConnection ? (
             <div className="mt-5 flex flex-wrap items-center gap-4">
-              <NangoUserConnectButton
+              <UserConnectButton
                 connectorKey="github"
                 connected={false}
                 connectLabel="Connect GitHub"
-                nangoFrontendConfig={nangoFrontendConfig}
+                connectSettings={nangoFrontendConfig}
                 className="inline-flex items-center justify-center rounded-control bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/80 disabled:opacity-60"
               />
               {!connectionServiceReady && (
@@ -366,12 +366,12 @@ async function LibraryTabContent() {
                     repositories={repositories}
                     currentRepo={settings.selectedRepositoryFullName}
                   />
-                  <NangoUserConnectButton
+                  <UserConnectButton
                     connectorKey="github"
                     reconnectConnectionId={savedConnection.connectionId}
                     connected={true}
                     reconnectLabel="Reconnect"
-                    nangoFrontendConfig={nangoFrontendConfig}
+                    connectSettings={nangoFrontendConfig}
                     className="inline-flex items-center justify-center rounded-control border border-line bg-surface-strong px-5 py-3 text-sm font-semibold text-foreground transition hover:border-primary disabled:opacity-60"
                   />
                 </div>

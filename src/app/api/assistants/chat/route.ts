@@ -668,6 +668,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     },
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId: widgetPrincipal.userId,
     // The SAME real standing the thread gate above uses (cinatra#2674, codex
     // round 0, finding 5). This one decides the concurrent-turn ownership race;
@@ -929,6 +930,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     scopeActor: actorContext,
     mirrorOrgId: authz.mirrorOrgId,
     needsStructuredRow: authz.needsStructuredRow,
+    checked: authz.checked,
     userId,
     isAdmin,
     runProducer,

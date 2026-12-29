@@ -54,8 +54,12 @@ const ANSWER_RUNNING_CODE = "answer-running";
  *  `done` event, and surfaces a throw as a terminal RUN_ERROR. */
 export type AgUiChatRunProducer = AnswerProducer;
 
+/** Whose conversation the caller was allowed to write in. The claim of the answer
+ *  checks it again (cinatra#7964). */
+type CheckedOwner = { ownerUserId: string | null; teamId: string | null };
+
 export type ThreadAuthorization =
-  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
+  | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean; checked: CheckedOwner }
   | { ok: false; status: number; error: string };
 
 /** Authorize the caller against the thread's PERSISTED ownership axes (the
@@ -80,6 +84,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: sessionOrgId,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     if (legacy.teamId) {
@@ -93,6 +98,7 @@ export function authorizeThreadForTurn(params: {
         ok: true,
         mirrorOrgId: null,
         needsStructuredRow: getAssistantThread(threadId) === null,
+        checked: legacy,
       };
     }
     // Legacy unowned thread — grandfathered writable (save-route parity).
@@ -100,6 +106,7 @@ export function authorizeThreadForTurn(params: {
       ok: true,
       mirrorOrgId: null,
       needsStructuredRow: getAssistantThread(threadId) === null,
+      checked: legacy,
     };
   }
 
@@ -114,12 +121,12 @@ export function authorizeThreadForTurn(params: {
     if (!isAdmin && structured.ownerUserId !== callerId) {
       return { ok: false, status: 403, error: "Forbidden" };
     }
-    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
+    return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false, checked: structured };
   }
 
   // Absent everywhere — a brand-new /chat-initiated personal thread; the
   // caller claims it.
-  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true };
+  return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: true, checked: { ownerUserId: callerId, teamId: null } };
 }
 
 /**
@@ -138,6 +145,7 @@ export async function streamAgUiChatTurn(params: {
   /** From the caller's `authorizeThreadForTurn` result. */
   mirrorOrgId: string | null;
   needsStructuredRow: boolean;
+  checked: CheckedOwner;
   /**
    * The SERVER-RESOLVED container this turn's thread is homed in
    * (cinatra#2650) — the thread's `assistant_package` (+ optional instance
@@ -226,7 +234,9 @@ export async function streamAgUiChatTurn(params: {
   // as part of its atomic INSERT (no separate write to fail, no window), and
   // every other path falls through to ONE conditional set-once bind below.
   let createdHere = false;
+  let { checked } = params;
   if (needsStructuredRow) {
+    checked = { ownerUserId: userId, teamId: null };
     try {
       createAssistantThread({
         id: threadId,
@@ -254,6 +264,7 @@ export async function streamAgUiChatTurn(params: {
       if (!isAdmin && winner.ownerUserId !== userId) {
         return Response.json({ error: "Forbidden" }, { status: 403 });
       }
+      checked = winner;
     }
   }
   if (!createdHere) {
@@ -290,6 +301,8 @@ export async function streamAgUiChatTurn(params: {
   try {
     answer = await startAnswer({
       threadId,
+      checked,
+      askedBy: userId,
       assistantUserId: params.producerAssistantUserId ?? null,
       messageId: params.answer?.messageId ?? null,
       promptMessageId: params.answer?.promptMessageId ?? null,
@@ -302,7 +315,7 @@ export async function streamAgUiChatTurn(params: {
     throw err;
   }
   if (answer.kind === "gone") {
-    // Deleted since the check above, or while the claim waited for its turn.
+    // Deleted, or no longer the checked one, since the check or while the claim waited.
     return Response.json({ error: "Not Found" }, { status: 404 });
   }
   if (answer.kind === "taken") {

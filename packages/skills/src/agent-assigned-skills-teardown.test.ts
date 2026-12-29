@@ -20,8 +20,8 @@ import type { SkillExtensionDescriptor } from "./extension-skill-resolver";
 function descriptor(overrides: Partial<SkillExtensionDescriptor>): SkillExtensionDescriptor {
   return {
     pkgDir: "/x",
-    pkgName: "@cinatra-ai/list-curation-skill",
-    pkgDirName: "list-curation-skill",
+    pkgName: "@example/list-keeping-skill",
+    pkgDirName: "list-keeping-skill",
     kind: "skill",
     dependencies: [],
     capabilities: {},
@@ -68,13 +68,13 @@ describe("skillPackageName — the persisted id shapes", () => {
 
 describe("deriveOwnedSkillIds — the EXACT derived catalog ids", () => {
   it("derives `<pkg>:<slug>` for an ordinary skill package, for every slug", () => {
-    const out = deriveOwnedSkillIds("@cinatra-ai/list-curation-skill", [
+    const out = deriveOwnedSkillIds("@example/list-keeping-skill", [
       descriptor({ slugs: ["list-curation", "list-scoring"] }),
     ]);
-    expect(out.ownerPackageName).toBe("@cinatra-ai/list-curation-skill");
+    expect(out.ownerPackageName).toBe("@example/list-keeping-skill");
     expect(out.skillIds.sort()).toEqual([
-      "@cinatra-ai/list-curation-skill:list-curation",
-      "@cinatra-ai/list-curation-skill:list-scoring",
+      "@example/list-keeping-skill:list-curation",
+      "@example/list-keeping-skill:list-scoring",
     ]);
   });
 
@@ -133,7 +133,7 @@ describe("deriveOwnedSkillIds — the EXACT derived catalog ids", () => {
   });
 
   it("ignores NON-skill-kind extensions with the same name", () => {
-    const out = deriveOwnedSkillIds("@cinatra-ai/list-curation-skill", [
+    const out = deriveOwnedSkillIds("@example/list-keeping-skill", [
       descriptor({ kind: "agent", slugs: ["list-curation"] }),
     ]);
     expect(out).toEqual({ ownerPackageName: null, skillIds: [] });
@@ -184,7 +184,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
           deleted.push(ids);
           return {
             removed: ids.map((skillId) => ({
-              agentPackageName: "@cinatra-ai/web-scrape-agent",
+              agentPackageName: "@example/page-scrape-agent",
               skillId,
             })),
           };
@@ -196,7 +196,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
   it("holds the OWNING package's lock across the DELETE **and** the whole uninstall", async () => {
     const h = harness([descriptor({ slugs: ["list-curation"] })]);
     const out = await withSkillAssignmentTeardown(
-      "verdaccio:@cinatra-ai/list-curation-skill",
+      "verdaccio:@example/list-keeping-skill",
       async () => {
         h.order.push("uninstall");
         return "done" as const;
@@ -208,13 +208,13 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     // happens inside it, and `unlock` comes AFTER the uninstall — the gap an
     // earlier draft left open (sweep → unlock → assign → remove package).
     expect(h.order).toEqual([
-      "lock:@cinatra-ai/list-curation-skill",
+      "lock:@example/list-keeping-skill",
       "scan",
       "delete",
       "uninstall",
       "unlock",
     ]);
-    expect(h.deleted).toEqual([["@cinatra-ai/list-curation-skill:list-curation"]]);
+    expect(h.deleted).toEqual([["@example/list-keeping-skill:list-curation"]]);
     expect(out).toBe("done");
   });
 
@@ -255,7 +255,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     const uninstall = vi.fn(async () => undefined);
     let released = false;
     await expect(
-      withSkillAssignmentTeardown("verdaccio:@cinatra-ai/list-curation-skill", uninstall, {
+      withSkillAssignmentTeardown("verdaccio:@example/list-keeping-skill", uninstall, {
         scanExtensions: async () => {
           throw new Error("scan exploded");
         },
@@ -277,7 +277,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     let released = false;
     const uninstall = vi.fn(async () => undefined);
     await expect(
-      withSkillAssignmentTeardown("verdaccio:@cinatra-ai/list-curation-skill", uninstall, {
+      withSkillAssignmentTeardown("verdaccio:@example/list-keeping-skill", uninstall, {
         scanExtensions: async () => [descriptor({})],
         deleteBySkillIds: async () => {
           throw new Error("delete exploded");
@@ -310,7 +310,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     };
 
     const uninstalling = withSkillAssignmentTeardown(
-      "verdaccio:@cinatra-ai/list-curation-skill",
+      "verdaccio:@example/list-keeping-skill",
       async () => {
         events.push("remove-package:start");
         await new Promise((r) => setTimeout(r, 10));
@@ -326,7 +326,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
         },
       },
     );
-    const assigning = withLifecycleLock("@cinatra-ai/list-curation-skill", async () => {
+    const assigning = withLifecycleLock("@example/list-keeping-skill", async () => {
       events.push("assign");
     });
 
@@ -350,7 +350,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await withSkillAssignmentTeardown(
-        "verdaccio:@cinatra-ai/list-curation-skill",
+        "verdaccio:@example/list-keeping-skill",
         async () => undefined,
         {
           scanExtensions: async () => [descriptor({})],
@@ -376,7 +376,7 @@ describe("withSkillAssignmentTeardown — lock span, ordering, fatality", () => 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await withSkillAssignmentTeardown(
-        "verdaccio:@cinatra-ai/list-curation-skill",
+        "verdaccio:@example/list-keeping-skill",
         async () => undefined,
         {
           scanExtensions: async () => [descriptor({})],

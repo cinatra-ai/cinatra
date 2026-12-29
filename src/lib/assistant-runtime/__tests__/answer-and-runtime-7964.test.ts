@@ -64,7 +64,7 @@ const { startAnswer } = (await import("@/lib/assistant-runtime/answer-run")
 async function ask() {
   expect(startAnswer, "the run of an answer exists").toBeTypeOf("function");
   const answer = await startAnswer({
-    threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
+    threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1",
     produce: (send, signal, turnIdentity, beforeTool) =>
       runAssistantTurn(buildCinatraAssistantRuntimeConfig(), {
         messages: [{ role: "user", content: "Start the agent" }],

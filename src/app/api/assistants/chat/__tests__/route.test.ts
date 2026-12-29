@@ -520,6 +520,30 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
     expect(claimAnswer).toHaveBeenCalledOnce();
   });
 
+  it.each<[string, { ownerUserId: string | null; teamId: string | null } | null, { ownerUserId: string | null; teamId: string | null }]>([
+    ["of the caller", { ownerUserId: "user-1", teamId: null }, { ownerUserId: "user-1", teamId: null }],
+    ["of a team", { ownerUserId: null, teamId: "team-9" }, { ownerUserId: null, teamId: "team-9" }],
+    ["without an owner", { ownerUserId: null, teamId: null }, { ownerUserId: null, teamId: null }],
+    ["that is new", null, { ownerUserId: "user-1", teamId: null }],
+  ])("tells the claim whose conversation was checked, and who asks: one %s", async (_name, stored, checked) => {
+    readChatThreadOwnershipById.mockReturnValue(stored);
+    getAssistantThread.mockReturnValue(stored);
+    isActorTeamMemberForChat.mockReturnValue(true);
+    await readSse(await POST(chatReq({ ...question, answer })));
+    expect(claimAnswer.mock.calls.map(([asked]) => [asked.checked, asked.askedBy])).toEqual([[checked, "user-1"]]);
+  });
+
+  it("tells the claim whose conversation was checked when another request made it first", async () => {
+    isPlatformAdmin.mockReturnValue(true);
+    const first = { ownerUserId: "someone-else", teamId: null };
+    createAssistantThread.mockImplementation(() => {
+      getAssistantThread.mockReturnValue(first);
+      throw new Error("duplicate key");
+    });
+    await readSse(await POST(chatReq({ ...question, answer })));
+    expect(claimAnswer.mock.calls.map(([asked]) => asked.checked)).toEqual([first]);
+  });
+
   it("409s while another answer runs, with a code and its run, and asks no assistant", async () => {
     claimAnswer.mockResolvedValue({ kind: "taken", runId: "run-other" });
     const res = await POST(chatReq({ ...question, answer }));
