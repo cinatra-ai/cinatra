@@ -3,6 +3,7 @@
   "scripts": {
     "test:agent-ui-durable-resume": {},
     "test:async-notification-seam": {},
+    "test:connection-use-for-call": {},
     "test:connector-behaviour": {},
     "test:created-at-immutable": {},
     "test:email-fanout-history": {},
@@ -18,6 +19,7 @@
     "test:run-folder": {},
     "test:run-window": {},
     "test:screen-fill": {},
+    "test:settings-save-keeps-others": {},
     "test:typed-promotion-real-writer": {},
     "test:typed-schedule-adjust": {},
     "test:unknown-cost": {},

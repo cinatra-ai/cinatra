@@ -142,7 +142,7 @@ function byName(a: ScopeDashboardTabRow, b: ScopeDashboardTabRow): number {
  * renders the picker for a non-manager anyway).
  */
 /** The org's dashboard twin objects. None in a build where no pack claims the
- *  dashboard twin role (cinatra#4849): the type is then unknown, so nothing is
+ *  dashboard record (cinatra#8061): the type is then unknown, so nothing is
  *  read. */
 function readDashboardObjects(opts: Parameters<typeof readObjectsByType>[1]) {
   return DASHBOARD_ARTIFACT_OBJECT_TYPE === ""

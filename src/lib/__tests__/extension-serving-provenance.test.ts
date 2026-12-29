@@ -17,7 +17,7 @@ import {
   recordServingImplementation,
 } from "@/lib/extension-capabilities-registry";
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 
 beforeEach(() => {
   __resetServingRecords();

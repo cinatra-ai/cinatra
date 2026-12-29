@@ -43,6 +43,7 @@ that is not checked out fails the check.
 | a `metadata.cinatra.publishRows` row of kind `list` | flow files |
 | a review or publish step that one run can reach more than once | flow files |
 | two review steps, or two publish steps, that one run can pass both | flow files |
+| a publish step with no `publishRows` row of kind `artifacts` | flow files, the root flow's own `$referenced_components` |
 
 A review step is a node with a text in
 `metadata.cinatra.artifactReview.targetsInput`; a publish step is a node with
@@ -70,36 +71,44 @@ A flow file does not say whether two steps carry the same item. So each such pai
 is recorded with a reason that says what the two steps carry, and a person reads
 it in the review. Two parts of one item are not a reason: make it one step.
 
+A publish step shows the item it releases. A row of kind `artifacts` is the one row
+whose value is an item with its revision; a `text` or a `list` row shows a value.
+Only the root flow's own components are read, because core's compile accepts
+`publishes: true` on a node of the root flow only. A step that releases no item, such
+as one that deletes a page, is recorded with that reason.
+
 ### Forms of a flow
 
-Reads: plain references, the form every pinned flow uses. A plain reference is
-`{ "$component_ref": "<id>" }` and nothing else.
+Reads: plain references, the form every pinned flow uses, and a held flow in place. A
+plain reference is `{ "$component_ref": "<id>" }` and nothing else. Its component stands
+under that id in the `$referenced_components` of the same flow, or of a flow around it.
+The nearest flow counts; the runtime refuses a file where one id stands in both.
 
-- an entry of the list `nodes`, a `subflow`, a `flow` and an entry of the list
-  `subflows`, each a plain reference to a component that stands under that id in the
-  `$referenced_components` of the same flow; a held one is of the type `Flow`;
+- an entry of the list `nodes`, by a plain reference;
+- a flow that a node holds as its `subflow`, its `flow` or an entry of its list
+  `subflows`, by a plain reference or written in place; it is of the type `Flow`;
 - an edge that stands in place in the list `control_flow_connections`, with a plain
   reference at both ends.
 
 Passes unread: a file can also be written in other forms. At a place written in one
 of them the check reads nothing and reports nothing. The rest of the flow is read. A
-plain reference at an end of an edge leads on to the next edge also when its name
-stands in a flow around, is a name for another reference, or stands nowhere.
+plain reference at an end of an edge leads on to the next edge also when its name is a
+name for another reference, or stands nowhere.
 
 Forms that the runtime loads (tried with `pyagentspec` 26.1.2):
 
-- a component in place of its reference, such as a flow written inside the node;
+- a node or an end of an edge in place of its reference;
 - a reference with something beside it;
-- a name that stands in a flow around;
 - a name for another reference;
 - the references of a node or an edge that brings `$referenced_components` of its own,
-  also an empty one;
+  also an empty one, and the names that such a node brings for a flow in place in it;
 - an edge that is itself a reference, whatever stands beside it.
 
 Forms that the runtime refuses. The check leaves them to the runtime:
 
 - a bare id;
 - a name that stands nowhere in the file;
+- a flow that holds itself;
 - a list where one value is expected, and one value where a list is expected.
 
 So a step, a way back or a pair behind such a place is not seen (next stage). A
@@ -142,6 +151,10 @@ that are not two parts of one item. An entry names the `pack`, the `file`, the
 `first` and the `second` step as the check prints them, an `issue` and a `reason`.
 The same rules hold as for `returns`. There are two today.
 
+Under `withoutItem` stand the publish steps that show no item. An entry names the
+`pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
+a `reason`. The same rules hold as for `returns`. There are four today.
+
 ## Limits
 
 Not read, and so not caught:
@@ -175,7 +188,8 @@ Not read, and so not caught:
 - two steps whose node ids are chosen so that their printed names are the same (an
   id with `/` or `[0]` in it), or two pairs whose names are the same (an id with
   `, then ` in it): they share one entry under `returns` or `pairs`;
-- a publish step that names no whole revision of an item (next stage).
+- whether a publish step sends the item that its card shows, whether the flow fills
+  the input of that row, and what other rows show beside it (next stage).
 
 The views of an item (the artifact renderers and their fallback) are outside the
 rule: drawing content is their task.

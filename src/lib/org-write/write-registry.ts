@@ -381,7 +381,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // end goes through the ordinary handler in execution.ts), under the sweep's own send fence and the resume-delivery
       // loop's system dispatch authority, handed in. It mints no authority.
       "packages/agents/src/run-dead-sender-sweep.ts",
-      "src/lib/host-content-editor-dispatch.ts",
       // opaque store.ts / agents-barrel accessors (also on updateAgentRunStatus):
       "src/app/plugins-registry.tsx",
       "src/lib/agent-run-enqueue.ts",
@@ -1474,6 +1473,22 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (turn UPDATE keyed by turn id)",
     storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    // cinatra#7807: the rename. Title only, and only while the thread is whose it was
+    // when the caller checked it. Same family, axis and exemption as its siblings.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "renameAssistantThread",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (title-only UPDATE keyed by thread id)",
+    storageReferences: ["assistant_threads"],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {

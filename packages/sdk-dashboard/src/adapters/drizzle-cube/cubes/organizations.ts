@@ -1,18 +1,19 @@
 /**
  * `organizations` cube.
  *
- * Lists every organization the caller is a member of. Visibility comes
- * directly from `SecurityContext.accessibleOrgIds` (populated by the
- * existing `buildSecurityContextWithAccessibleOrgIds` helper that reads
- * Better Auth's `member` table). The cube fails closed when
- * `accessibleOrgIds` is empty.
+ * Platform administrators see their memberships plus the active
+ * organization, even without a membership there. For all other callers,
+ * the query checks for a current membership on each row. Agent runs
+ * require the person's membership and can see only the run's organization.
+ *
+ * `SecurityContext.accessibleOrgIds` limits the organizations considered.
+ * The cube fails closed when that list is empty. The only other data set
+ * that reads it, `agent_runs`, has a rule of its own.
  *
  * Per-row computed columns:
  *   - `role` — the caller's role inside that org. Implemented via a
  *     LEFT JOIN to `public."member"` filtered to the caller's userId in
- *     the ON clause. Coalesced to '' when absent (defensive — every
- *     `accessibleOrgIds` row is membership-derived, so a missing row
- *     would mean upstream drift).
+ *     the ON clause. A null role is coalesced to ''.
  *   - `team_names` — comma-separated list of team names in the org.
  *     Inline `string_agg` subquery over `public."team"`.
  *   - `member_count` — total members of the org. Inline `count(*)`
@@ -33,7 +34,7 @@
  * tables. The host injects live Drizzle table refs at registration time
  * so the canonical bindings stay in `src/lib/better-auth-db.ts`.
  */
-import { and, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { BaseQueryDefinition, QueryContext } from "drizzle-cube/server";
 
 import type { CubeDescriptor } from "../../../types/cube";
@@ -66,8 +67,9 @@ export const ORGANIZATIONS_CUBE_DESCRIPTOR: CubeDescriptor = {
   version: "1.0.0",
   displayName: "Organizations",
   description:
-    "Organizations the caller is a member of via SecurityContext" +
-    ".accessibleOrgIds. The Role / Teams / Members columns are derived per " +
+    "Organizations the caller currently belongs to. Platform administrators " +
+    "also see the active organization. Agent runs see only the run's organization " +
+    "and require a current membership there. The Role / Teams / Members columns are derived per " +
     "row against public.\"member\" and public.\"team\". lifecycle_status is " +
     "'active' or 'archived' (cinatra#1942); the accessible-org predicate is " +
     "unchanged by archive state — only the DEFAULT list view filters to active.",
@@ -129,7 +131,9 @@ export function createOrganizationsCube(
           : (inArray(columns.id, visible as string[]) as SQL<unknown>);
       return {
         from: tableRef as unknown as BaseQueryDefinition["from"],
-        where: visibilityPredicate,
+        where: ctx.securityContext?.isPlatformAdmin === true
+          ? visibilityPredicate
+          : and(visibilityPredicate, isNotNull(memberColumns.userId)),
         // LEFT JOIN the caller's own membership row for each visible org
         // so the `role` dimension can read `m.role` directly. The userId
         // ride in the ON clause via a literal parameter binding — captures

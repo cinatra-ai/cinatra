@@ -87,6 +87,7 @@ export const GENERATED_EXTENSION_SHORT_NAMES_BY_KIND: Readonly<Record<string, re
     "google-oauth-connector",
     "linkedin-connector",
     "linkedin-oauth-connector",
+    "llm-provider-price-list-connector",
     "mcp-client-connector",
     "mcp-server-connector",
     "media-feeds-connector",
