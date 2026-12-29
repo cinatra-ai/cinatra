@@ -287,7 +287,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     openConversation(id);
   }, [openConversation]);
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
-  const { pendingAttachments, clearPendingAttachments, handleAttachmentsSelected, refusalNotice } =
+  const { takePendingAttachments, handleAttachmentsSelected, refusalNotice } =
     useChatAttachments(activeThreadIdRef);
   const externalReplyTimerRef = useRef<number | null>(null);
   // Tracks whether the user has manually renamed the active thread — prevents auto-title from overriding.
@@ -822,10 +822,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       pushChatUrl(threadId);
     }
 
-    // Snapshot + clear pending attachments so this message owns the refs and
-    // the next prompt starts empty.
-    const attachmentsForThisMessage = pendingAttachments;
-    if (attachmentsForThisMessage.length > 0) clearPendingAttachments();
+    // This message owns the files of the box it is sent from; the next prompt starts empty.
+    const attachmentsForThisMessage = takePendingAttachments(activeThreadId, threadId);
     const userMessage: Message = {
       id: generateId(),
       role: "user",

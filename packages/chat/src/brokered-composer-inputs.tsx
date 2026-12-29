@@ -24,7 +24,7 @@
 // inputs is the column's, identically on both surfaces.
 // ---------------------------------------------------------------------------
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Mentionable, PromptFieldAutosave } from "@cinatra-ai/sdk-ui/prompt-field";
 import type { UiMessage } from "./types";
@@ -75,25 +75,13 @@ export function useBrokeredComposerInputs(input: {
     () => ({ current: threadId }),
     [threadId],
   );
-  const {
-    pendingAttachments,
-    clearPendingAttachments,
-    handleAttachmentsSelected,
-    refusalNotice,
-  } = useChatAttachments(threadIdBox, transport);
-  // Read the buffer at SUBMIT and clear it in the same breath, so a file rides
-  // exactly one turn. The mirror is written in an EFFECT, so nothing is mutated
-  // during render; the only reader is a user gesture, which cannot run before
-  // the commit that filled it.
-  const pendingRef = useRef(pendingAttachments);
-  useEffect(() => {
-    pendingRef.current = pendingAttachments;
-  }, [pendingAttachments]);
-  const takePendingAttachments = useCallback(() => {
-    const taken = pendingRef.current;
-    if (taken.length > 0) clearPendingAttachments();
-    return taken;
-  }, [clearPendingAttachments]);
+  const { takePendingAttachments: takeFromBox, handleAttachmentsSelected, refusalNotice } =
+    useChatAttachments(threadIdBox, transport);
+  // Taken at SUBMIT, so a file rides exactly one turn of its own conversation.
+  const takePendingAttachments = useCallback(
+    () => takeFromBox(threadId, threadId),
+    [takeFromBox, threadId],
+  );
 
   // ITEM 4 — the @-mention list, from the SAME directory reader `/chat` uses.
   const [mentionables, setMentionables] = useState<Mentionable[]>(NO_MENTIONABLES);
