@@ -44,7 +44,7 @@ import {
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun, readRunStartedPublishCall, readUnusedReleasedDecisionId } from "./publish-decision-store";
+import { readAllowedRunEnd, readLatestDecisionForRun } from "./publish-decision-store";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
 export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
@@ -153,14 +153,12 @@ async function cardStateForRun(
         return { state: "pending", ...common, decisionId: decision.id, mayDecide, resumeOnly: true };
       }
       if (run.status === "stopped" || run.status === "failed") {
-        const unused = await readUnusedReleasedDecisionId(run.id).catch(() => undefined);
-        if (unused === undefined) return PUBLISH_DECISION_CARD_NONE;
-        if (unused === decision.id) {
-          // Another gate of the run may have published: the card says nothing changed only for a run that started no call.
-          const started = await readRunStartedPublishCall(run.id).catch(() => undefined);
-          if (started === undefined) return PUBLISH_DECISION_CARD_NONE;
-          if (!started) return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
-        }
+        // The run was read before the decision, and a retry may have begun in between: how the run ended is taken from one
+        // reading of this decision's own attempt, never from the two put together. A decision whose attempt is over, or a
+        // reading that faults, draws no card.
+        const end = await readAllowedRunEnd(run.id, decision.id).catch(() => null);
+        if (end === null) return PUBLISH_DECISION_CARD_NONE;
+        if (end === "ended_unchanged") return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
       }
       return settled((deciderName) => ({ state: "approved", ...common, deciderName }));
     }

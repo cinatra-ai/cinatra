@@ -22,8 +22,7 @@ vi.mock("../store", () => storeMock);
 
 const decisions = vi.hoisted(() => ({
   readLatestDecisionForRun: vi.fn(),
-  readUnusedReleasedDecisionId: vi.fn(),
-  readRunStartedPublishCall: vi.fn(),
+  readAllowedRunEnd: vi.fn(),
 }));
 vi.mock("../publish-decision-store", () => decisions);
 
@@ -144,54 +143,36 @@ describe("which card a run shows", () => {
     return publishDecisionCardStateForRun({ ...RUN, status } as unknown as Run, WHO);
   };
 
-  it.each(["stopped", "failed"])("a %s run with an unused release marks the approved card runEnded", async (status) => {
-    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
-    decisions.readRunStartedPublishCall.mockResolvedValue(false);
+  it.each(["stopped", "failed"])("a %s run that ended after Allow with nothing sent marks the approved card runEnded", async (status) => {
+    decisions.readAllowedRunEnd.mockResolvedValue("ended_unchanged");
     expect(await readReleased(status)).toMatchObject({ state: "approved", runEnded: true });
-    expect(decisions.readUnusedReleasedDecisionId).toHaveBeenCalledWith(RUN.id);
+    expect(decisions.readAllowedRunEnd).toHaveBeenCalledWith(RUN.id, "d1");
   });
 
-  // red-first-pin: a stopped run with a used release keeps the usual approved card
-  it("a stopped run with a used release keeps the usual approved card", async () => {
-    decisions.readUnusedReleasedDecisionId.mockResolvedValue(null);
-    const card = await readReleased("stopped");
-    expect(card.state).toBe("approved");
-    expect(card).not.toHaveProperty("runEnded");
-  });
-
-  it("a stopped run whose unused release is another decision's keeps the usual approved card", async () => {
-    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d2");
-    const card = await readReleased("stopped");
-    expect(card.state).toBe("approved");
-    expect(card).not.toHaveProperty("runEnded");
-  });
-
-  // red-first-pin: a running run keeps the usual approved card without checking the release
-  it("a running run keeps the usual approved card without checking the release", async () => {
-    const card = await readReleased("running");
-    expect(card.state).toBe("approved");
-    expect(card).not.toHaveProperty("runEnded");
-    expect(decisions.readUnusedReleasedDecisionId).not.toHaveBeenCalled();
-  });
-
-  // Two gates: the first one published, the second was allowed and the run failed before its call.
-  it("a failed run that published under an earlier gate keeps the usual approved card", async () => {
-    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
-    decisions.readRunStartedPublishCall.mockResolvedValue(true);
+  // red-first-pin: a run that started a publishing call, or that a retry took up again, keeps the usual approved card
+  it("a run that started a publishing call, or that a retry took up again, keeps the usual approved card", async () => {
+    // The run object still says "failed": it was read before the retry. The one reading of the attempt decides.
+    decisions.readAllowedRunEnd.mockResolvedValue("other");
     const card = await readReleased("failed");
     expect(card.state).toBe("approved");
     expect(card).not.toHaveProperty("runEnded");
-    expect(decisions.readRunStartedPublishCall).toHaveBeenCalledWith(RUN.id);
   });
 
-  it("a fault reading the run's publishing calls draws no card", async () => {
-    decisions.readUnusedReleasedDecisionId.mockResolvedValue("d1");
-    decisions.readRunStartedPublishCall.mockRejectedValue(new Error("read failed"));
+  // red-first-pin: a running run keeps the usual approved card without checking how it ended
+  it("a running run keeps the usual approved card without checking how it ended", async () => {
+    const card = await readReleased("running");
+    expect(card.state).toBe("approved");
+    expect(card).not.toHaveProperty("runEnded");
+    expect(decisions.readAllowedRunEnd).not.toHaveBeenCalled();
+  });
+
+  it("a decision whose attempt a retry ended draws no card", async () => {
+    decisions.readAllowedRunEnd.mockResolvedValue(null);
     expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
   });
 
-  it("a fault checking the unused release draws no card", async () => {
-    decisions.readUnusedReleasedDecisionId.mockRejectedValue(new Error("read failed"));
+  it("a fault reading how the run ended draws no card", async () => {
+    decisions.readAllowedRunEnd.mockRejectedValue(new Error("read failed"));
     expect(await readReleased("failed")).toBe(core.PUBLISH_DECISION_CARD_NONE);
   });
 

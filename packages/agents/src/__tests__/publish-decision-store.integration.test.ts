@@ -255,21 +255,46 @@ describe.skipIf(!HAS_DB)("publish-decision store on Postgres", () => {
     expect(rows[0].n).toBe(0);
   });
 
-  it("cinatra#7708: a call started under one gate counts for the whole run, also beside a later allowed gate with none", async () => {
+  it("cinatra#7708: an allowed run that ended says nothing changed only when no call of the whole run ever started", async () => {
     const runId = await seedRun(`run-${randomUUID()}`, "running");
     const first = (await store.insertParkedDecision(park({ runId, nodeId: "announce" }))).decision;
     await store.decide(first.id, { from: "parked", to: "released", actor: "user-1" });
-    expect(await store.readRunStartedPublishCall(runId)).toBe(false);
+    expect(await store.readAllowedRunEnd(runId, first.id)).toBe("other");
+    for (const status of ["stopped", "failed"]) {
+      await setRun(runId, status);
+      expect(await store.readAllowedRunEnd(runId, first.id)).toBe("ended_unchanged");
+    }
+    await setRun(runId, "completed");
+    expect(await store.readAllowedRunEnd(runId, first.id)).toBe("other");
+    // The first gate publishes; the run fails at a second one, before its call.
+    await setRun(runId, "running");
     expect(await store.claimPublishCall(first.id, dbMod.db)).toBe(true);
     await store.endPublishCall(first.id);
     const second = (await store.insertParkedDecision(park({ runId, nodeId: "post", gateTaskId: "task-2" }))).decision;
     await store.decide(second.id, { from: "parked", to: "released", actor: "user-1" });
+    await setRun(runId, "failed");
     expect(await store.readUnusedReleasedDecisionId(runId)).toBe(second.id);
-    expect(await store.readRunStartedPublishCall(runId)).toBe(true);
-    // A retry's new attempt does not undo what the run already did outside.
-    await admin.query(`UPDATE ${RUNS_TABLE} SET reset_generation = reset_generation + 1 WHERE id = $1`, [runId]);
-    expect(await store.readRunStartedPublishCall(runId)).toBe(true);
-    expect(await store.readRunStartedPublishCall(`run-${randomUUID()}`)).toBe(false);
+    expect(await store.readAllowedRunEnd(runId, second.id)).toBe("other");
+    // Another run's id never answers for this decision.
+    expect(await store.readAllowedRunEnd(await seedRun(`run-${randomUUID()}`, "failed"), second.id)).toBeNull();
+  });
+
+  it("cinatra#7708: a retry's allowed decision is not read as ended because the attempt before it failed", async () => {
+    const runId = await seedRun(`run-${randomUUID()}`, "running");
+    const before = await parkAt(runId, "post");
+    await store.decide(before.id, { from: "parked", to: "released", actor: "user-1" });
+    await setRun(runId, "failed");
+    expect(await store.readAllowedRunEnd(runId, before.id)).toBe("ended_unchanged");
+    await reset(runId, 0);
+    // The ended attempt's decision answers for nothing any more, whatever the run does now.
+    expect(await store.readAllowedRunEnd(runId, before.id)).toBeNull();
+    await setRun(runId, "running");
+    const again = await parkAt(runId, "post");
+    await store.decide(again.id, { from: "parked", to: "released", actor: "user-1" });
+    expect(await store.readAllowedRunEnd(runId, again.id)).toBe("other");
+    await setRun(runId, "failed");
+    expect(await store.readAllowedRunEnd(runId, again.id)).toBe("ended_unchanged");
+    expect(await store.readAllowedRunEnd(runId, before.id)).toBeNull();
   });
 
   it("both readers answer the newest row: by created_at, then by id on a tie", async () => {
