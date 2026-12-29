@@ -458,14 +458,6 @@ export async function finalizeInstallOp(
   );
 }
 
-/** Mark the op `failed` (the saga then unwinds; a later compensation sets `rolled_back`). */
-export async function failInstallOp(
-  installOpId: string,
-  deps?: InstallOpsDeps,
-): Promise<InstallOp> {
-  return advanceInstallOpPhase({ installOpId, phase: "failed" }, deps);
-}
-
 /**
  * Journal-unwind an orphaned (crash-abandoned) install op at boot: mark it
  * `rolled_back`, if it is still unsettled, so it is no longer unfinalized and can

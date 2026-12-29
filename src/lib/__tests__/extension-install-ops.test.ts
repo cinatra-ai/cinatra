@@ -3,7 +3,6 @@ import {
   beginInstallOp,
   advanceInstallOpPhase,
   finalizeInstallOp,
-  failInstallOp,
   readInstallOp,
   readInstallOpForVersion,
   readLatestInstallOpPhase,
@@ -163,10 +162,10 @@ describe("extension-install-ops journal store", () => {
     expect(await readInstallOp("@cinatra-ai/foo", null, deps)).toMatchObject({ phase:"finalized" });
   });
 
-  it("failInstallOp marks the row 'failed'", async () => {
+  it("advances a row to 'failed'", async () => {
     const { deps } = makeFakeDeps();
     await beginInstallOp({ installOpId: "op1", packageName: "@cinatra-ai/foo", orgId: null }, deps);
-    await failInstallOp("op1", deps);
+    await advanceInstallOpPhase({ installOpId: "op1", phase: "failed" }, deps);
     expect(await readInstallOp("@cinatra-ai/foo", null, deps)).toMatchObject({ phase:"failed" });
   });
 
@@ -247,7 +246,7 @@ describe("extension-install-ops journal store", () => {
       await finalizeInstallOp("op1", deps);
       // a newer FAILED attempt is terminalized — must NOT make the row look broken.
       await beginInstallOp({ installOpId: "op2", packageName: "@cinatra-ai/foo", orgId: null }, deps);
-      await failInstallOp("op2", deps);
+      await advanceInstallOpPhase({ installOpId: "op2", phase: "failed" }, deps);
       await advanceInstallOpPhase({ installOpId: "op2", phase: "rolled_back" }, deps);
       expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("finalized");
     });
@@ -262,7 +261,7 @@ describe("extension-install-ops journal store", () => {
     it("returns the latest TERMINAL phase when the install only ever rolled back (still non-anchorable)", async () => {
       const { deps } = makeFakeDeps();
       await beginInstallOp({ installOpId: "op1", packageName: "@cinatra-ai/foo", orgId: null }, deps);
-      await failInstallOp("op1", deps);
+      await advanceInstallOpPhase({ installOpId: "op1", phase: "failed" }, deps);
       await advanceInstallOpPhase({ installOpId: "op1", phase: "rolled_back" }, deps);
       expect(await readLatestInstallOpPhase("@cinatra-ai/foo", null, deps)).toBe("rolled_back");
     });
