@@ -85,12 +85,16 @@ it("a person reads the own project, in its organization", async () => {
   expect(await read("cy", run("cy", studio))).toBe("project");
   for (const frame of [{}, chat("cy"), run("cy", studio)]) {
     world.project = { ...world.project, organizationId: "office" };
-    await expect(read("cy", frame)).rejects.toMatchObject({ name: "AuthzError" });
+    await expect(read("cy", frame)).rejects.toMatchObject(hidden);
   }
+  world.project = { ...world.project, organizationId: null };
+  expect(await read("cy")).toBe("project");
 });
 
-describe("a caller that is not the person of the call", () => {
-  const notThePerson: Frame = { userIsCaller: false };
+describe.each<[string, Frame]>([
+  ["a caller that is not the person of the call", { userIsCaller: false }],
+  ["an agent of another system", { a2aActorContext: { principalType: "ExternalA2AAgent", principalId: "agent", organizationId: "studio", authSource: "a2a", policyVersion: "v2" } } as Frame],
+])("%s", (_caller, notThePerson) => {
 
   it("reads a project of the organization", async () => {
     world.project = { ...world.project, ownerLevel: "organization", ownerId: "studio" };
