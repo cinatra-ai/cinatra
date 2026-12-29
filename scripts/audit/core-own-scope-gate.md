@@ -11,7 +11,7 @@ The places that stand on main when the check lands are recorded once, each with
 its reason.
 
 ```
-node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list)
+node scripts/audit/core-own-scope-gate.mjs            # check (exit 0 clean, 1 findings, 2 unreadable list, here or on the base)
 node scripts/audit/core-own-scope-gate.mjs --census   # print what it finds
 ```
 
@@ -61,6 +61,16 @@ the list does not hold, for a recorded place that is gone, and for an entry
 without a reason. So a cleaned-up place leaves the list with the same change, and
 it cannot come back without a new entry.
 
+## Against the base branch
+
+The list only shrinks. It is compared with its copy on the base branch, through
+`scripts/audit/lib/floor-base-guard.mjs`: a new entry or a raised count fails,
+also when the same change writes the place. When the base moved and the change
+does not touch the list, the merge base decides. A list on the base that cannot
+be read fails the run. The base is the revision in `CORE_OWN_SCOPE_BASE`, else
+the base of a merge queue group, else the pull request's base branch. A run with
+none of these, such as a push to the main branch, says so and does not compare.
+
 ## Why it is built
 
 - Wrong code stands in core today: the recorded places.
@@ -68,14 +78,10 @@ it cannot come back without a new entry.
 
 The check reads core only, no extension.
 
-## Next stage
-
-The list is not compared with the base branch yet: a change that writes a new
-place and records it in the same change passes, and the new entry stands in its
-diff. That comparison is the next stage. It needs a base that holds the list.
-
 ## Limits
 
+- An entry is a file and a written piece. A recorded place that moves to another
+  file, or that is written another way, counts as new against the base.
 - No value is followed. A constant that holds the scope is one place, where it
   is written; its uses are not read.
 - A piece that takes the place of an equal one in the same file keeps the count

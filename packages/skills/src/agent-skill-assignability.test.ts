@@ -20,14 +20,14 @@ import type { PersistedSkill } from "./skills-store";
 
 function skill(overrides: Partial<PersistedSkill> = {}): PersistedSkill {
   return {
-    id: "@cinatra-ai/list-curation-skill:list-curation",
+    id: "@example/list-keeping-skill:list-curation",
     name: "List Curation",
     slug: "list-curation",
     description: "Curate lists.",
     content: "",
     packageId: "pkg",
-    packageName: "@cinatra-ai/list-curation-skill",
-    packageSlug: "cinatra-ai-list-curation-skill",
+    packageName: "@example/list-keeping-skill",
+    packageSlug: "example-list-keeping-skill",
     usedBy: [],
     level: "workspace",
     ...overrides,
@@ -36,9 +36,9 @@ function skill(overrides: Partial<PersistedSkill> = {}): PersistedSkill {
 
 function facts(overrides: Partial<AssignabilityFacts> = {}): AssignabilityFacts {
   return {
-    skillId: "@cinatra-ai/list-curation-skill:list-curation",
+    skillId: "@example/list-keeping-skill:list-curation",
     skill: skill(),
-    ownerPackageName: "@cinatra-ai/list-curation-skill",
+    ownerPackageName: "@example/list-keeping-skill",
     installStatus: "active",
     role: "injectable",
     ...overrides,
@@ -48,8 +48,8 @@ function facts(overrides: Partial<AssignabilityFacts> = {}): AssignabilityFacts 
 function descriptor(overrides: Partial<SkillExtensionDescriptor>): SkillExtensionDescriptor {
   return {
     pkgDir: "/x",
-    pkgName: "@cinatra-ai/list-curation-skill",
-    pkgDirName: "list-curation-skill",
+    pkgName: "@example/list-keeping-skill",
+    pkgDirName: "list-keeping-skill",
     kind: "skill",
     dependencies: [],
     capabilities: {},
@@ -217,21 +217,21 @@ describe("evaluateAssignability — the three conjuncts, fail-closed", () => {
 describe("resolveSkillPackageRoles — authoritative manifest data only", () => {
   it("defaults an unreferenced skill package to injectable", () => {
     const roles = resolveSkillPackageRoles([descriptor({})]);
-    expect(roles.get("@cinatra-ai/list-curation-skill")).toBe(DEFAULT_SKILL_ROLE);
+    expect(roles.get("@example/list-keeping-skill")).toBe(DEFAULT_SKILL_ROLE);
     expect(DEFAULT_SKILL_ROLE).toBe("injectable");
   });
 
   it("demotes a package consumed through a role:'matcher' dependency edge", () => {
     const roles = resolveSkillPackageRoles([
-      descriptor({ pkgName: "@cinatra-ai/blog-idea-matcher-skill", pkgDirName: "blog-idea-matcher-skill" }),
+      descriptor({ pkgName: "@example/topic-idea-matcher-skill", pkgDirName: "topic-idea-matcher-skill" }),
       descriptor({
-        pkgName: "@cinatra-ai/blog-idea-artifact",
-        pkgDirName: "blog-idea-artifact",
+        pkgName: "@example/topic-idea-artifact",
+        pkgDirName: "topic-idea-artifact",
         kind: "artifact",
         slugs: [],
         dependencies: [
           {
-            packageName: "@cinatra-ai/blog-idea-matcher-skill",
+            packageName: "@example/topic-idea-matcher-skill",
             kind: "skill",
             role: "matcher",
             edgeType: "runtime",
@@ -240,20 +240,20 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         ],
       }),
     ]);
-    expect(roles.get("@cinatra-ai/blog-idea-matcher-skill")).toBe("matcher");
+    expect(roles.get("@example/topic-idea-matcher-skill")).toBe("matcher");
   });
 
   it("demotes a package consumed through a role:'authoring' edge", () => {
     const roles = resolveSkillPackageRoles([
-      descriptor({ pkgName: "@cinatra-ai/marketing-icp-authoring-skill", pkgDirName: "marketing-icp-authoring-skill" }),
+      descriptor({ pkgName: "@example/buyer-profile-authoring-skill", pkgDirName: "buyer-profile-authoring-skill" }),
       descriptor({
-        pkgName: "@cinatra-ai/marketing-icp-artifact",
-        pkgDirName: "marketing-icp-artifact",
+        pkgName: "@example/buyer-profile-artifact",
+        pkgDirName: "buyer-profile-artifact",
         kind: "artifact",
         slugs: [],
         dependencies: [
           {
-            packageName: "@cinatra-ai/marketing-icp-authoring-skill",
+            packageName: "@example/buyer-profile-authoring-skill",
             kind: "skill",
             role: "authoring",
             edgeType: "runtime",
@@ -262,7 +262,7 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         ],
       }),
     ]);
-    expect(roles.get("@cinatra-ai/marketing-icp-authoring-skill")).toBe("matcher");
+    expect(roles.get("@example/buyer-profile-authoring-skill")).toBe("matcher");
   });
 
   it("an UNROLED edge leaves the package injectable (an absent role means plain delivery)", () => {
@@ -275,7 +275,7 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         slugs: [],
         dependencies: [
           {
-            packageName: "@cinatra-ai/list-curation-skill",
+            packageName: "@example/list-keeping-skill",
             kind: "skill",
             edgeType: "runtime",
             requirement: "required",
@@ -283,7 +283,7 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         ],
       }),
     ]);
-    expect(roles.get("@cinatra-ai/list-curation-skill")).toBe("injectable");
+    expect(roles.get("@example/list-keeping-skill")).toBe("injectable");
   });
 
   it("the package's OWN cinatra.skillRole declaration WINS over consumer edges", () => {
@@ -296,7 +296,7 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         slugs: [],
         dependencies: [
           {
-            packageName: "@cinatra-ai/list-curation-skill",
+            packageName: "@example/list-keeping-skill",
             kind: "skill",
             role: "matcher",
             edgeType: "runtime",
@@ -305,28 +305,28 @@ describe("resolveSkillPackageRoles — authoritative manifest data only", () => 
         ],
       }),
     ]);
-    expect(roles.get("@cinatra-ai/list-curation-skill")).toBe("injectable");
+    expect(roles.get("@example/list-keeping-skill")).toBe("injectable");
   });
 
   it("an `internal` declaration is honored", () => {
     const roles = resolveSkillPackageRoles([descriptor({ skillRole: "internal" })]);
-    expect(roles.get("@cinatra-ai/list-curation-skill")).toBe("internal");
+    expect(roles.get("@example/list-keeping-skill")).toBe("internal");
   });
 
   it("an unrecognized declared value falls back to the inferred role (never trusted verbatim)", () => {
     const roles = resolveSkillPackageRoles([descriptor({ skillRole: "wharrgarbl" })]);
-    expect(roles.get("@cinatra-ai/list-curation-skill")).toBe("injectable");
+    expect(roles.get("@example/list-keeping-skill")).toBe("injectable");
   });
 });
 
 describe("buildSkillIdOwnership — the REAL owning package", () => {
   it("maps a plain skill package's slugs to its own name", () => {
     const owners = buildSkillIdOwnership([descriptor({ slugs: ["list-curation", "second"] })]);
-    expect(owners.get("@cinatra-ai/list-curation-skill:list-curation")).toBe(
-      "@cinatra-ai/list-curation-skill",
+    expect(owners.get("@example/list-keeping-skill:list-curation")).toBe(
+      "@example/list-keeping-skill",
     );
-    expect(owners.get("@cinatra-ai/list-curation-skill:second")).toBe(
-      "@cinatra-ai/list-curation-skill",
+    expect(owners.get("@example/list-keeping-skill:second")).toBe(
+      "@example/list-keeping-skill",
     );
   });
 
@@ -352,8 +352,8 @@ describe("buildSkillIdOwnership — the REAL owning package", () => {
       descriptor({ slugs: ["list-curation"] }),
     ]);
     expect(owners.has("@cinatra-ai/chat:evil")).toBe(false);
-    expect(owners.get("@cinatra-ai/list-curation-skill:list-curation")).toBe(
-      "@cinatra-ai/list-curation-skill",
+    expect(owners.get("@example/list-keeping-skill:list-curation")).toBe(
+      "@example/list-keeping-skill",
     );
   });
 
@@ -375,12 +375,12 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
 
   it("returns an assignable verdict for a live workspace skill", async () => {
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       deps,
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: true,
-      ownerPackageName: "@cinatra-ai/list-curation-skill",
+      ownerPackageName: "@example/list-keeping-skill",
       role: "injectable",
     });
   });
@@ -401,7 +401,7 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
   it("refuses when the INSTALL-STATUS read fails (fail-closed, not fail-open)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       {
         ...deps,
         readInstallStatus: async () => {
@@ -409,7 +409,7 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
         },
       },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: false,
       reason: "lifecycle-read-failed",
     });
@@ -418,10 +418,10 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
 
   it("refuses a package whose install rows are ALL archived", async () => {
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       { ...deps, readInstallStatus: async (names) => new Map(names.map((n) => [n, "archived" as const])) },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: false,
       reason: "archived",
     });
@@ -429,10 +429,10 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
 
   it("refuses a package with NO install row at all", async () => {
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       { ...deps, readInstallStatus: async () => new Map() },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: false,
       reason: "not-installed",
     });
@@ -444,44 +444,44 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
     // whenever it has a row — here it is archived, and the colliding slug row's
     // `active` must not override it.
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       {
         ...deps,
         readInstallStatus: async () =>
           new Map([
-            ["@cinatra-ai/list-curation-skill", "archived" as const],
-            ["cinatra-ai-list-curation-skill", "active" as const],
+            ["@example/list-keeping-skill", "archived" as const],
+            ["example-list-keeping-skill", "active" as const],
           ]),
       },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: false,
       reason: "archived",
     });
   });
 
   it("a drift key that IS another scanned package's canonical name cannot vouch", async () => {
-    // Codex round-2 edge: `slugify("@cinatra-ai/list-curation-skill")` collides
+    // Edge case of the drift key: `slugify("@example/list-keeping-skill")` collides
     // with a package literally NAMED that slug. When the owner has no exact row
     // and the colliding package is itself installed and active, the collision
     // must not read as "the owner is installed".
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       {
         ...deps,
         scanExtensions: async () => [
           descriptor({}),
           descriptor({
-            pkgName: "cinatra-ai-list-curation-skill",
+            pkgName: "example-list-keeping-skill",
             pkgDirName: "impostor",
             slugs: [],
           }),
         ],
         readInstallStatus: async () =>
-          new Map([["cinatra-ai-list-curation-skill", "active" as const]]),
+          new Map([["example-list-keeping-skill", "active" as const]]),
       },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")).toMatchObject({
+    expect(out.get("@example/list-keeping-skill:list-curation")).toMatchObject({
       assignable: false,
       reason: "not-installed",
     });
@@ -491,14 +491,14 @@ describe("resolveSkillAssignability — composed, fail-closed", () => {
     // Legacy rows carry the slugified name; the candidate-key union absorbs it,
     // exactly like the delivery-scan lifecycle gate.
     const out = await resolveSkillAssignability(
-      ["@cinatra-ai/list-curation-skill:list-curation"],
+      ["@example/list-keeping-skill:list-curation"],
       {
         ...deps,
         readInstallStatus: async () =>
-          new Map([["cinatra-ai-list-curation-skill", "active" as const]]),
+          new Map([["example-list-keeping-skill", "active" as const]]),
       },
     );
-    expect(out.get("@cinatra-ai/list-curation-skill:list-curation")?.assignable).toBe(true);
+    expect(out.get("@example/list-keeping-skill:list-curation")?.assignable).toBe(true);
   });
 
   it("returns an empty map for an empty request (no I/O)", async () => {
