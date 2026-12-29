@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Input } from "@/components/ui/input";
-import { AgentHitlScreenCard, useAgentHitlScreenState } from "../agent-hitl-screen-card";
+import { AgentHitlScreenCard, useAgentHitlScreenState, type AgentHitlScreenCarrier } from "../agent-hitl-screen-card";
 import { approveReviewTask } from "../hitl-actions";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { LifecycleCardSurfaceProvider, type LifecycleCardAuth } from "../lifecycle-card-runtime";
@@ -32,10 +32,10 @@ const asking = {
 const none = { state: "none" };
 const fields = '[data-conformance-id="hitl-screen-fields"] input';
 
-function card(wireRef: string | null = "task-7673") {
+function card(wireRef: string | null = "task-7673", carrier?: AgentHitlScreenCarrier) {
   return (
     <LifecycleCardSurfaceProvider host="chat_thread">
-      <AgentHitlScreenCard runId={asking.runId} wireRef={wireRef} />
+      <AgentHitlScreenCard runId={asking.runId} wireRef={wireRef} carrier={carrier} />
     </LifecycleCardSurfaceProvider>
   );
 }
@@ -114,6 +114,52 @@ it("does not repeat a failed read while the form of this signal is on the screen
   await advance(30000);
   expect(read).toHaveBeenCalledTimes(2);
   expect(container.querySelector(fields)).toBe(form);
+});
+
+it("reads again for a new signal when the card was moved with the form of the signal before", async () => {
+  const carrier: AgentHitlScreenCarrier = { current: null };
+  read.mockResolvedValueOnce(asking).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(none);
+  const before = render(card("task-7673", carrier));
+  await advance(0);
+  before.unmount();
+  const { container } = render(card("next", carrier));
+  await advance(2999);
+  // The form comes along, and the first read of the new signal failed.
+  expect(container.querySelector(fields)).not.toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(container.querySelector(fields)).toBeNull();
+});
+
+it("keeps the older signal with the form through a second move", async () => {
+  const carrier: AgentHitlScreenCarrier = { current: null };
+  read.mockResolvedValueOnce(asking).mockRejectedValue(new Error("offline"));
+  const first = render(card("task-7673", carrier));
+  await advance(0);
+  first.unmount();
+  const second = render(card("next", carrier));
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(7);
+  second.unmount();
+  const { container } = render(card("next", carrier));
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(13);
+  expect(container.querySelector(fields)).not.toBeNull();
+});
+
+// True before the change too, when nothing was repeated.
+// red-first-pin: does not repeat a failed read of a card that was moved with the form of the same signal
+it("does not repeat a failed read of a card that was moved with the form of the same signal", async () => {
+  const carrier: AgentHitlScreenCarrier = { current: null };
+  read.mockResolvedValueOnce(asking).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(none);
+  const before = render(card("task-7673", carrier));
+  await advance(0);
+  before.unmount();
+  const { container } = render(card("task-7673", carrier));
+  await advance(30000);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector(fields)).not.toBeNull();
 });
 
 it("reads again after the card's own answer, until the next form comes", async () => {
@@ -283,25 +329,32 @@ it("gives a run and a signal that were cleared together their full round when th
 // True before the change too, when no read waited for another.
 // red-first-pin: ends a request of the widget that hangs, so a focus reads at once
 it("ends a request of the widget that hangs, so a focus reads at once", async () => {
+  const order: string[] = [];
   const sent = vi
     .fn()
-    .mockImplementationOnce(
-      (_path: string, init: RequestInit) =>
-        new Promise((_resolve, reject) =>
-          init.signal?.addEventListener("abort", () => reject(new DOMException("ended", "AbortError"))),
-        ),
-    )
-    .mockImplementation(async () => new Response(JSON.stringify(asking), { status: 200 }));
+    .mockImplementationOnce((_path: string, init: RequestInit) => {
+      order.push("first sent");
+      return new Promise((_resolve, reject) =>
+        init.signal?.addEventListener("abort", () => {
+          order.push("first ended");
+          reject(new DOMException("ended", "AbortError"));
+        }),
+      );
+    })
+    .mockImplementation(async () => {
+      order.push("next sent");
+      return new Response(JSON.stringify(asking), { status: 200 });
+    });
   vi.stubGlobal("fetch", sent);
   const auth: LifecycleCardAuth = { headers: () => ({}), credentials: "omit" };
   const { result } = renderHook(() =>
     useAgentHitlScreenState({ runId: asking.runId, wireRef: "task-7673", reloadToken: 0, auth }),
   );
   await advance(30000);
-  expect(sent).toHaveBeenCalledTimes(1);
+  expect(order).toEqual(["first sent"]);
   fireEvent.focus(window);
   await advance(0);
-  expect(sent).toHaveBeenCalledTimes(2);
+  expect(order).toEqual(["first sent", "first ended", "next sent"]);
   expect(result.current).toMatchObject({ state: "asking" });
 });
 

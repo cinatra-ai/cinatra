@@ -470,6 +470,8 @@ export type AgentHitlScreenCarry = {
   runId: string;
   /** The last authorized answer, or `null` if none has landed yet. */
   state: AgentHitlScreenState | null;
+  /** The signal that answer was read for (cinatra#7673). */
+  wireRef: string | null;
   /** The gate the buffer below was typed into (`hitlGateKey`), so a buffer that
    *  belongs to a question no longer on screen is dropped exactly as it is
    *  inside one instance's lifetime. */
@@ -495,20 +497,20 @@ export function useAgentHitlScreenState(params: {
   /** The answer a previous instance of this same card already held for this
    *  same run (cinatra#3193). Seeds the first frame so a card that was MOVED
    *  rather than opened does not blank while it re-reads. */
-  carried?: AgentHitlScreenState | null;
+  carried?: Pick<AgentHitlScreenCarry, "state" | "wireRef"> | null;
   /** Where to put every answer this hook lands, so it outlives the move. */
-  onResolved?: (state: AgentHitlScreenState) => void;
+  onResolved?: (state: AgentHitlScreenState, wireRef: string | null) => void;
 }): AgentHitlScreenState | null {
   const { runId, wireRef, reloadToken, auth, carried, onResolved } = params;
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
-    () => (runId && carried ? { runId, state: carried } : null),
+    () => (runId && carried?.state ? { runId, state: carried.state } : null),
   );
   const [focusToken, setFocusToken] = useState(0);
   // The read that is open, kept across restarts of the effect below: a server
   // action cannot be cancelled, so the next read starts when this one has ended.
   const openRead = useRef<Promise<void>>(Promise.resolve());
-  // The signal whose form is on the screen. A card that was moved brings its form along.
-  const formOf = useRef(carried?.state === "asking" ? { runId, wireRef } : null);
+  // The signal whose form is on the screen. A card that was moved brings both along.
+  const formOf = useRef(carried?.state?.state === "asking" ? { runId, wireRef: carried.wireRef } : null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -532,7 +534,7 @@ export function useAgentHitlScreenState(params: {
       if (ended.signal.aborted) return;
       if (state !== null) {
         setResolved({ runId, state });
-        onResolved?.(state);
+        onResolved?.(state, wireRef);
         formOf.current = state.state === "asking" ? { runId, wireRef } : null;
       }
       // A failed read leaves the form of this signal where it is. A repeat could only take it away.
@@ -1155,7 +1157,7 @@ export function AgentHitlScreenCard({
       const base: AgentHitlScreenCarry =
         carrier.current?.runId === runId
           ? carrier.current
-          : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+          : { runId, state: null, wireRef: null, gateKey: null, buffered: EMPTY_BUFFER };
       carrier.current = { ...base, ...patch, runId };
     },
     [carrier, runId],
@@ -1243,7 +1245,7 @@ export function AgentHitlScreenCard({
   // or one that supplies its own screen — asks for nothing, because the empty
   // run id short-circuits the read.
   const onResolvedState = useCallback(
-    (next: AgentHitlScreenState) => writeCarry({ state: next }),
+    (next: AgentHitlScreenState, readFor: string | null) => writeCarry({ state: next, wireRef: readFor }),
     [writeCarry],
   );
   const state = useAgentHitlScreenState({
@@ -1251,7 +1253,7 @@ export function AgentHitlScreenCard({
     wireRef: wireRef ?? null,
     reloadToken,
     auth,
-    carried: carriedRef.current?.state ?? null,
+    carried: carriedRef.current,
     onResolved: onResolvedState,
   });
 
