@@ -360,22 +360,27 @@ async function readOwnAssistant(
 ): Promise<ChatOwnAssistant | null> {
   const session = await requireAuthSession();
   const thread = threadId ? getAssistantThread(threadId) : null;
+  const actor = {
+    userId: session.user.id,
+    orgId:
+      (session.session as { activeOrganizationId?: string | null } | undefined)
+        ?.activeOrganizationId ?? null,
+    isAdmin: isPlatformAdmin(session),
+  };
+  // The home first, as the turn route does it: a chat whose home is closed goes nowhere else.
+  const { stored, open } = await homeOfChat(thread, asserted, actor);
+  if (!open) {
+    if (!stored) return { kind: "nobody" };
+    return { kind: "unavailable", assistantUserId: (await resolver.byPackageRef(stored.assistantPackage))?.assistantUserId };
+  }
   const packageName = ownAssistantPackageOfChat({
     thread,
     assertedPackage: asserted?.assistantPackage ?? null,
-    actor: {
-      userId: session.user.id,
-      orgId:
-        (session.session as { activeOrganizationId?: string | null } | undefined)
-          ?.activeOrganizationId ?? null,
-      isAdmin: isPlatformAdmin(session),
-    },
+    actor,
   });
   if (!packageName) return null;
   const found = await resolver.byPackageRef(packageName);
-  if (!found) return { kind: "unavailable" };
-  const { open } = await homeOfChat(thread, asserted);
-  return open ? { kind: "assistant", ...found } : { kind: "unavailable", assistantUserId: found.assistantUserId };
+  return found ? { kind: "assistant", ...found } : { kind: "unavailable" };
 }
 
 /**

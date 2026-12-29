@@ -5,21 +5,25 @@ import "server-only";
 import { findVisibleAssistantByPackage, sessionSelectorCaller } from "@/lib/assistant-selector-audience";
 import { getAssistantThread, type AssistantThread, type ThreadContainer } from "@/lib/assistant-thread-store";
 import { resolveAssistantHandles } from "@/lib/better-auth-db";
-import { CINATRA_SELECTOR, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { CINATRA_SELECTOR, ownAssistantPackageOfChat, takesAssertedHome } from "@/lib/chat-own-assistant";
 import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 
 /**
  * The home of a chat, and whether this person may use it now, its site included.
- * The stored home counts; what the caller says counts only while none is stored.
+ * The stored home counts. What the caller says counts only where this turn may store
+ * it; every other chat without a home, a team chat for one, is a chat of Cinatra.
+ * Neither stored nor open: nobody answers, whoever is named.
  */
 export async function homeOfChat(
   thread: AssistantThread | null,
   asserted: ThreadContainer | null,
+  actor: { userId: string; orgId: string | null },
 ): Promise<{ stored: ThreadContainer | null; open: ThreadContainer | null }> {
   const stored = thread?.assistantPackage
     ? { assistantPackage: thread.assistantPackage, instanceId: thread.instanceId }
     : null;
-  const resolved = await resolveChatContainerForCurrentActor(stored ?? asserted);
+  const named = asserted && takesAssertedHome(thread, asserted.assistantPackage, actor) ? asserted : null;
+  const resolved = await resolveChatContainerForCurrentActor(stored ?? named);
   return { stored, open: resolved.ok ? resolved.container : null };
 }
 
@@ -37,14 +41,14 @@ export async function assistantForTurn(input: {
   /** The assistant that the turn names, when it names one. */
   named: string | undefined;
   threadId: string;
-  /** Whose chat the caller says it is; counts only while nothing is stored. */
+  /** Whose chat the caller says it is; counts only where this turn may store it. */
   asserted: ThreadContainer | null;
   person: { userId: string; sessionOrgId: string | null; platformRole: "platform_admin" | "member" };
 }): Promise<{ handle: string | undefined; home: ThreadContainer } | null> {
   const { userId, sessionOrgId, platformRole } = input.person;
   const caller = sessionSelectorCaller(userId, sessionOrgId, platformRole);
   const thread = getAssistantThread(input.threadId);
-  const { stored, open } = await homeOfChat(thread, input.asserted);
+  const { stored, open } = await homeOfChat(thread, input.asserted, { userId, orgId: sessionOrgId });
   const home = open ?? stored;
   if (!home) return null;
 

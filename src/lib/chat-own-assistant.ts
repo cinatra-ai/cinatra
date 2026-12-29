@@ -34,7 +34,7 @@ export function ownAssistantPackageOfChat(input: {
   if (thread && thread.ownerUserId !== actor.userId && !actor.isAdmin) return null;
   if (thread?.assistantPackage) return notCinatra(thread.assistantPackage);
   const asserted = notCinatra(assertedPackage);
-  return asserted && mayTakeAsserted(thread, asserted, actor) ? asserted : null;
+  return asserted && takesAssertedHome(thread, asserted, actor) ? asserted : null;
 }
 
 function notCinatra(packageName: string | null | undefined): string | null {
@@ -43,8 +43,9 @@ function notCinatra(packageName: string | null | undefined): string | null {
     : null;
 }
 
-/** Only a conversation that this turn binds to the asserted assistant takes it. */
-function mayTakeAsserted(
+/** Whether the home that the request names counts: while nothing is stored, and for a
+ *  stored conversation that has none yet and that this person may bind to it. */
+export function takesAssertedHome(
   thread: AssistantThread | null,
   assertedPackage: string,
   actor: { userId: string; orgId: string | null },

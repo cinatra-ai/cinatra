@@ -478,6 +478,20 @@ describe("the assistant that answers a turn", () => {
     });
   });
 
+  it.each([
+    ["a team", { teamId: "team-1" }],
+    ["another organization", { orgId: "org-2" }],
+  ])("is Cinatra in a stored chat of %s, whatever assistant the page names as its home", async (_whose, over) => {
+    // red-first-expect: expected 404 to be 200
+    stored(over);
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);
+    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+    expect(res.status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(bindThreadContainerIfUnbound.mock.calls.some((call) => (call[1] as { assistantPackage: string }).assistantPackage === LOCAL)).toBe(false);
+  });
+
   it("is nobody when the assistant of the chat is not available: the turn is refused", async () => {
     stored({ assistantPackage: LOCAL });
     readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true })]);

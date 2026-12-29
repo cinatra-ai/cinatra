@@ -78,7 +78,9 @@ export type RoutingBroadcastContext = {
 export type ChatOwnAssistant =
   | { kind: "assistant"; assistantUserId: string; handle: string; packageName: string | null }
   /** With an id: the person may use the assistant, but not in the home of this chat. */
-  | { kind: "unavailable"; assistantUserId?: string };
+  | { kind: "unavailable"; assistantUserId?: string }
+  /** The chat has no home that this person may use: nobody answers, whoever is named. */
+  | { kind: "nobody" };
 
 export type RouteDecisionInput = {
   /** The audience-scoped classification of the message's mention tokens. */
@@ -126,7 +128,7 @@ function routeToOwnAssistant(
 ): MessageRoutingResult {
   // The turn goes out without a name. The server looks the assistant up again
   // and refuses the turn; nobody answers in its place.
-  if (own.kind === "unavailable") return { shouldCallLlm: true };
+  if (own.kind !== "assistant") return { shouldCallLlm: true };
 
   const others = activeParticipants(broadcastContext).filter(
     (m) => m.assistantUserId !== own.assistantUserId,
@@ -168,6 +170,7 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
 
   // Named or not, the assistant of a chat that this person may not use does not answer.
   // The turn goes out without a name, and the server refuses it: nobody is told.
+  if (ownAssistant?.kind === "nobody") return { shouldCallLlm: true };
   if (ownAssistant?.kind === "unavailable" && assistants.some((a) => a.assistantUserId === ownAssistant.assistantUserId)) {
     return { shouldCallLlm: true };
   }

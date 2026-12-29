@@ -226,7 +226,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     creatorTeamIds: teamIds,
     // In the write that creates the row, so no chat is stored without its assistant.
     // A chat of a team is not bound to one, as in the store's own rule.
-    creationHome: !existing && ownerUserId && home?.ok ? home.container : null,
+    ...(!existing && ownerUserId && home?.ok ? { creationHome: home.container } : {}),
   });
   // A chat that was stored without an assistant takes this one. Where the store
   // refuses that, the chat stays as it is, as for a turn.

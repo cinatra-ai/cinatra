@@ -26,16 +26,16 @@ vi.mock("@/lib/chat-thread-store", () => ({ readChatThreadOwnershipById: vi.fn()
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {}, resolveAssistantHandles: vi.fn() }));
 vi.mock("@/lib/assistant-selector-audience", () => ({}));
 vi.mock("@/lib/chat-route-resolver", () => ({
-  resolveChatContainerForCurrentActor: async (container: unknown) => (mayUse(container) ? { ok: true, container } : { ok: false }),
+  resolveChatContainerForCurrentActor: async (container: unknown) => 
+    mayUse(container) ? { ok: true, container: container ?? { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null } } : { ok: false },
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   getAssistantThread: (id: string) => getAssistantThread(id),
   getAssistantThreadByTeamId: vi.fn(),
   setAssistantThreadPauseParticipant: vi.fn(),
   listAssistantThreadSummariesForOwnerInOrg: vi.fn(),
   reconstructThreadPayload: vi.fn(),
-  classifyThreadContainerBind: (thread: { assistantPackage: string | null }) =>
-    thread.assistantPackage ? "bound-elsewhere" : "bindable",
+  classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: async () => ({
@@ -109,5 +109,30 @@ describe("in a stored chat whose site this person may not use any more", () => {
 
   it("another assistant that is named answers", async () => {
     expect((await resolveMessageRouting("@other hi", "th-1")).hostRuntimeMention?.assistantUserId).toBe("id-other");
+  });
+});
+
+describe("when the assistant that the page names as the home of the chat is closed to this person", () => {
+  const tagged = { taggedAssistantUserIds: ["id-other"], pausedParticipants: [], handleMap: { "id-other": "other" } };
+  beforeEach(() => {
+    mayUse.mockImplementation((home: { assistantPackage: string } | null) => home?.assistantPackage !== OWN.packageName);
+  });
+
+  it("a team chat goes on with Cinatra: that assistant is not its home", async () => {
+    getAssistantThread.mockReturnValue({ ...stored(null), ownerUserId: null, teamId: "team-1" });
+    expect(await resolveMessageRouting("hi", "th-1", undefined, undefined, asserted(OWN))).toEqual({ shouldCallLlm: true, hostAssistantUserId: "id-host" });
+  });
+
+  it.each(["hi", "@other hi", "@acme hi"])("a stored chat that would take it as its home tells nobody about '%s'", async (text) => {
+    // red-first-expect: to deeply equal
+    delivery = "webhook";
+    getAssistantThread.mockReturnValue(stored(null));
+    expect(await resolveMessageRouting(text, "th-1", undefined, tagged, asserted(OWN))).toEqual({ shouldCallLlm: true });
+  });
+
+  it("a member of the team in a chat that is stored with it tells nobody either", async () => {
+    delivery = "webhook";
+    getAssistantThread.mockReturnValue({ ...stored(OWN.packageName), ownerUserId: null, teamId: "team-1" });
+    expect(await resolveMessageRouting("hi", "th-1", undefined, tagged)).toEqual({ shouldCallLlm: true });
   });
 });
