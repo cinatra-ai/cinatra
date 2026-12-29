@@ -132,9 +132,11 @@ describe("0.15 — the reader refuses an inconsistent multi-target payload", () 
 
   it("refuses two entries for one pinned target", () => {
     const payload = stored(["art-a", "  a lead  "]);
+    const [entry] = payload.targets;
+    // The second entry has ids of its own, so only the repeated target is wrong.
     const doubled = rehash({
       ...payload,
-      targets: [payload.targets[0], payload.targets[0]],
+      targets: [entry, { ...entry, suggestions: entry!.suggestions.map((x) => ({ ...x, id: `${x.id}-second` })) }],
     });
     expect(verifyGateSuggestionSnapshotPayload(doubled)).toBeNull();
   });

@@ -587,6 +587,8 @@ describe.skipIf(!HAS_DB)("S5 — the ops reads list an intent for its own organi
       acceptedCount: 1,
       appliedCount: 0,
     });
+    const otherAwaiting = await decisionStore.readAwaitingApplicationIntents({ orgId: `${ORG}-b` });
+    expect(otherAwaiting.map((o) => o.gateId)).not.toContain(g.gateId);
 
     await pool(
       `UPDATE "${q(TEST_SCHEMA)}"."suggestion_application_outbox"

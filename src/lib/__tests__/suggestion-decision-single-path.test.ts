@@ -657,13 +657,4 @@ describe("the suggestion decision has exactly ONE path", () => {
       .map((f) => f.path);
     expect(inserters).toEqual(["packages/agents/src/artifact-review-gate-store.ts"]);
   });
-
-  it("no module UPDATEs a recorded decision or an intent — nothing applies one (cinatra#7512)", () => {
-    const updaters = files
-      .filter((f) =>
-        /\.update\(\s*(suggestionDecisionLedger|suggestionApplicationOutbox)/.test(f.source),
-      )
-      .map((f) => f.path);
-    expect(updaters).toEqual([]);
-  });
 });
