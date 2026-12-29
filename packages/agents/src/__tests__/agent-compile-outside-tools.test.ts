@@ -154,6 +154,18 @@ describe("agent_compile reads the outside tools for its caller", () => {
     expect(storeMock.resolveDefaultOrgId).not.toHaveBeenCalled();
   });
 
+  it("for the organization that the transport states when there is no session", async () => {
+    vi.stubEnv("A2A_DEV_BYPASS", "");
+    authSessionMock.getAuthSession.mockResolvedValueOnce(null);
+    const call = { userId: "person-1", orgId: "org-2" };
+    await mcpRequestContextStorage.run({ ...call, userIsCaller: true } as McpRequestContext, () => agentCompile({
+      primitiveName: "agent_compile", input: { sourceNl: "Say hello." }, mode: "agentic",
+      actor: { actorType: "model", source: "agent", ...call },
+    }));
+    // red-first-expect: to deeply equal
+    expect(fetchExternalMcpToolNames.mock.calls).toEqual([[{ userId: "person-1", organizationId: "org-2", authSource: "mcp" }]]);
+  });
+
   const own = { userId: "person-1", orgId: "org-1" };
   const run = { ...own, delegation: "agent_run", runId: "run-1", platformRole: "member" };
   it.each<[string, Partial<McpRequestContext>, string, string | null]>([
