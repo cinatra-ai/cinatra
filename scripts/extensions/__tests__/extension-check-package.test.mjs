@@ -75,6 +75,8 @@ function forbiddenLoads(rel, code) {
   if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
+  // `node:vm` only for the time limit of a run: it starts no process.
+  if (rel === join("src", "run-check.mjs")) allowed.add("node:vm");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -82,6 +84,8 @@ function forbiddenLoads(rel, code) {
   const refuse = (node) => found.push(node.getText(sf));
   const isLoaderCall = (node) => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "createRequire";
   const visit = (node) => {
+    // The module cache, only to drop a parser that an ended run has touched.
+    if (rel === join("src", "run-check.mjs") && ts.isPropertyAccessExpression(node) && node.getText(sf) === "createRequire(import.meta.url).cache") return;
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) {
       constants.set(node.name.text, node.initializer.text);
     }
@@ -159,6 +163,7 @@ describe("the extension check package stands alone", () => {
     ['const load = require;'],
     ['const load = module.require;'],
     ['createRequire(import.meta.url)("node:fs");'],
+    ['createRequire(import.meta.url).cache;'],
     ['createRequire(import.meta.url)("fs");'],
     ['const load = createRequire(import.meta.url);\nload("fs");'],
     ['import { createRequire as make } from "node:module";'],

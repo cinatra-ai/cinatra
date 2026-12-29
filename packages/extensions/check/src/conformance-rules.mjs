@@ -568,6 +568,8 @@ export const OTHER_KIND_EXPORT_SUBPATHS = Object.freeze({
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const kindOf = (pkg) => pkg?.cinatra?.kind;
 const kindLabel = (pkg) => JSON.stringify(kindOf(pkg) ?? null);
+/** A value of a package file where a text or a key is wanted: the text, or "" for any other value. */
+const textOrEmpty = (value) => (typeof value === "string" ? value : "");
 /**
  * A finding. `item` (cinatra#5424) names the one crossing inside `file` when a
  * rule can report several crossings in the same file: the known-findings key
@@ -1048,7 +1050,7 @@ export const AGENT_ROLE_RULES = Object.freeze({
 const AGENT_KIND = "agent";
 /** A manifest of the agent kind: the one whose definition the manifest rules read and the install compiles. */
 export const isAgentManifest = (pkg) => kindOf(pkg) === AGENT_KIND;
-const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, textOrEmpty(key));
 const absent = (v) => v === undefined || v === null;
 
 /** Each `cinatra.tools` declaration as a finding; a value that is present and is not an array is a finding too. Absent, `null` and `[]` pass. */
@@ -1256,6 +1258,11 @@ export function isUiSpecifier(spec) {
 
 const PARSER_PACKAGE = "typescript";
 let parserCache = null;
+
+/** Drops the kept parser, so that the next load asks the loader again (cinatra#7011). */
+export function forgetTypeScriptParser() {
+  parserCache = null;
+}
 
 let parserLoader = () => createRequire(import.meta.url)(PARSER_PACKAGE);
 
@@ -1789,9 +1796,9 @@ export function agentFlowFindings(pkg, files, readText) {
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
     return [
-      ...visibleInputFindings(document, String(pkg.name)),
+      ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...modelStepPlaceFindings(document),
-      ...environmentPlaceholderFindings([text, document], String(pkg.name)),
+      ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
     ].map((f) => ({
       ...finding(AGENT_FLOW_RULES[f.code], rel, `An installation refuses this flow (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
@@ -3702,7 +3709,7 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
   const claims =
     artifact && typeof artifact === "object" ? artifact.objectTypes : undefined;
   if (claims === undefined) return errors;
-  const p = (msg) => `${packageName}: ${msg}`;
+  const p = (msg) => `${textOrEmpty(packageName)}: ${msg}`;
   if (!Array.isArray(claims) || claims.length === 0) {
     return [p("cinatra.artifact.objectTypes must be a non-empty array of claim entries")];
   }
@@ -3886,7 +3893,7 @@ export function isFileAt(tree, rel) {
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
 export function isInScope(relPath, filesField) {
-  const entries = Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS;
+  const entries = (Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS).map(textOrEmpty);
   // npm's `files` glob entries tolerate a trailing slash on a directory
   // entry ("src/__tests__/" === "src/__tests__") — strip it before matching,
   // or a trailing-slash negation silently fails to exclude anything (found
@@ -4656,7 +4663,7 @@ function checkArtifactUiRenderers(tree, pkg, renderers, rules) {
             detail:
               `${at} declares a display but the package declares NO "exports" subpath map — an artifact extension ` +
               `publishes its display through its OWN exports, so a consumer imports ` +
-              `"${pkg.name}/${generatorExportsKeyForEntry(renderer.entry).slice(2)}" rather than a deep internal path the ` +
+              `"${textOrEmpty(pkg.name)}/${generatorExportsKeyForEntry(renderer.entry).slice(2)}" rather than a deep internal path the ` +
               `host has to keep alive with a per-extension alias. Add ` +
               `"exports": { "${generatorExportsKeyForEntry(renderer.entry)}": "${renderer.entry}" }.`,
           });
@@ -5635,7 +5642,7 @@ export function applyConnectorKnownFindingsFloor(pkg, findings, CONNECTOR_KNOWN_
   }
   const seenKeys = new Set();
   for (const f of findings) {
-    const floorKey = `${pkg.name}:${f.file}:${f.rule}`;
+    const floorKey = `${textOrEmpty(pkg.name)}:${f.file}:${f.rule}`;
     const hard = f.severity !== "advisory" && f.severity !== "info";
     if (hard && KNOWN_FINDINGS_FLOOR_RULES.has(f.rule) && Object.prototype.hasOwnProperty.call(CONNECTOR_KNOWN_FINDINGS_FLOOR, floorKey)) {
       seenKeys.add(floorKey);
@@ -5644,7 +5651,7 @@ export function applyConnectorKnownFindingsFloor(pkg, findings, CONNECTOR_KNOWN_
       out.findings.push(f);
     }
   }
-  const prefix = `${pkg.name}:`;
+  const prefix = `${textOrEmpty(pkg.name)}:`;
   for (const key of Object.keys(CONNECTOR_KNOWN_FINDINGS_FLOOR)) {
     if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
     const rest = key.slice(prefix.length);
@@ -5680,7 +5687,7 @@ export function findingKey(f) {
 export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
   const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
   const hard = findings.filter((f) => !advisory.includes(f));
-  const recorded = Object.prototype.hasOwnProperty.call(baseline, pkgName) ? baseline[pkgName] : {};
+  const recorded = hasOwn(baseline, pkgName) ? baseline[pkgName] : {};
   const blocking = [];
   const known = [];
   const matched = new Set();
