@@ -80,7 +80,7 @@ vi.mock("@cinatra-ai/agents/artifact-open-review-read", () => ({
 }));
 vi.mock("@/lib/dashboards/dashboard-artifact-surface", () => ({
   isDashboardArtifactType: mocks.isDashboardArtifactType,
-  DASHBOARD_ARTIFACT_OBJECT_TYPE: "@cinatra-ai/dashboard-artifact:dashboard",
+  DASHBOARD_ARTIFACT_OBJECT_TYPE: "@example/status-board-artifact:dashboard",
 }));
 vi.mock("../renderer-resolution", () => ({
   resolveArtifactDisplayMount: mocks.resolveArtifactDisplayMount,
@@ -361,8 +361,8 @@ describe("a dashboard: exactly one settled marker, the host's (§XI.5)", () => {
       kind: "ok",
       artifact: {
         ...ARTIFACT,
-        objectType: "@cinatra-ai/dashboard-artifact:dashboard",
-        artifactType: "@cinatra-ai/dashboard-artifact:dashboard",
+        objectType: "@example/status-board-artifact:dashboard",
+        artifactType: "@example/status-board-artifact:dashboard",
       },
     });
     mocks.resolveArtifactVersionForServe.mockReturnValue(null);

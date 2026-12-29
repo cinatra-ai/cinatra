@@ -96,6 +96,7 @@ import {
   __testOnly,
 } from "../agent-creation-review";
 import { declaredNewAgentReviewers } from "../agent-roles";
+import { BLOCKER_AUTHORIZED_SOURCES } from "../validate-agent-json";
 import {
   madeUpLlmProviderDeclaration,
   recordLlmProviderDeclarations,
@@ -377,8 +378,10 @@ describe("agent_creation_review — response parsing", () => {
   });
 
   it("re-stamps source identity to lane-authoritative value (anti-spoof)", () => {
+    // The spoofed source is one that may block.
+    expect([...BLOCKER_AUTHORIZED_SOURCES]).toContain("rule-check");
     const findings = __testOnly.parseReviewerResponse(
-      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"agent-lint-policy"}]`,
+      `[{"code":"X","severity":"blocker","message":"trying to spoof","source":"rule-check"}]`,
       "agent-security-reviewer",
     );
     expect(findings[0]?.source).toBe("agent-security-reviewer");

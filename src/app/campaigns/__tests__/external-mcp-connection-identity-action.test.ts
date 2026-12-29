@@ -355,6 +355,35 @@ describe("the host MCP-server actions reconcile the keyless connection identity 
     expect(liveIdentities()).toHaveLength(0);
   });
 
+  it("a changed address asks for the key again, and the row stays as it is (cinatra#8258)", async () => {
+    const stored = {
+      id: "srv-keyed",
+      label: "Keyed",
+      serverUrl: "https://mcp.example",
+      scope: "user",
+      userId: "u1",
+      nangoConnectionId: "external-mcp-stored",
+    };
+    servers.set("srv-keyed", stored);
+    const refusal = await saveExpectingRefusal({ id: "srv-keyed", label: "New name", serverUrl: "https://moved.example", scope: "user" }).catch(
+      (err: Error) => err.message,
+    );
+    expect(refusal).toBe(
+      "The URL of Keyed changed, and the saved API key belongs to the old one. Enter the key again, or delete this server and add it with the new URL.",
+    );
+    expect(servers.get("srv-keyed")).toBe(stored);
+    expect(liveIdentities()).toHaveLength(0);
+    // A server that has no name is named by its id.
+    servers.set("srv-keyed", { ...stored, label: " " });
+    expect(await saveExpectingRefusal({ id: "srv-keyed", label: "Keyed", serverUrl: "https://moved.example", scope: "user" })).toMatch(
+      /^The URL of srv-keyed changed/,
+    );
+    // A server without a key is not asked for one.
+    servers.set("srv-keyed", { ...stored, nangoConnectionId: null });
+    await save({ id: "srv-keyed", label: "Keyed", serverUrl: "https://moved.example", scope: "user" });
+    expect(servers.get("srv-keyed")?.serverUrl).toBe("https://moved.example");
+  });
+
   it("the host action never retires the orphan identity of somebody else's deleted server", async () => {
     // The first person's server, and the identity their delete failed to retire.
     sessionUserId = "u2";

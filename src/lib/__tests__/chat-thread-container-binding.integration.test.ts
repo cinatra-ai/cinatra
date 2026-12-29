@@ -28,6 +28,7 @@
 //
 // The suite owns a lane-unique schema, dropped in `afterAll`.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -41,7 +42,8 @@ const RUN = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && CONNECTION.lengt
 
 const SCHEMA = `t2650_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 
-const DEFAULT_PACKAGE = "@cinatra-ai/cinatra-assistant";
+const DEFAULT_PACKAGE = DEFAULT_ASSISTANT_PACKAGE;
+const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
 const OTHER_PACKAGE = "@acme/helper-assistant";
 const REMOTE_PACKAGE = "@cinatra-ai/wordpress-assistant";
 
@@ -376,7 +378,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     await resetUpdateAudit();
 
     const res = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(res).toMatchObject({ kind: "resolved", threadId: id });
@@ -590,7 +592,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
       [id, OWNER.userId, OWNER.orgId],
     );
     const res = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(res).toMatchObject({ kind: "resolved", threadId: id });
@@ -606,7 +608,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
       [other, OWNER.userId, OWNER.orgId],
     );
     expect(
-      await resolver.resolveChatRoute(["cinatra-ai", "cinatra-assistant", other], depsFor(STRANGER)),
+      await resolver.resolveChatRoute([vendor, slug, other], depsFor(STRANGER)),
     ).toEqual({ kind: "not-found" });
     expect((await row(other)).assistant_package).toBeNull();
   });
@@ -623,8 +625,72 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     expect(store.getOwnedUnboundAssistantThreadById(id, OWNER)).toBeNull();
     expect(store.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false);
     expect(
-      await resolver.resolveChatRoute(["cinatra-ai", "cinatra-assistant", id], depsFor(OWNER)),
+      await resolver.resolveChatRoute([vendor, slug, id], depsFor(OWNER)),
     ).toEqual({ kind: "not-found" });
     expect((await row(id)).assistant_package).toBe(OTHER_PACKAGE);
+  });
+});
+
+describeDb("cinatra#7807 — a write on a chat counts while it is still whose it was (real Postgres)", () => {
+  const mine = { ownerUserId: OWNER.userId, teamId: null };
+  const team = { ownerUserId: null, teamId: "team-1" };
+  async function chatOf(whose: { ownerUserId: string | null; teamId: string | null }) {
+    const id = randomUUID();
+    await mirrorSave({ id, title: "before", messages: [{ id: "m1", role: "user", content: "hello" }], ...(whose.ownerUserId ? { ownerUserId: whose.ownerUserId } : {}), ...(whose.teamId ? { teamId: whose.teamId } : {}) });
+    return id;
+  }
+  /** The rows of a chat, its messages and its pauses, so that a write of anything else shows. */
+  async function stateOf(id: string) {
+    const all = async (table: string, column: string, order: string) =>
+      (await admin.query(`SELECT * FROM "${SCHEMA}"."${table}" WHERE ${column} = $1 ORDER BY ${order}`, [id])).rows;
+    return {
+      thread: (await all("assistant_threads", "id", "id"))[0],
+      turns: await all("assistant_turns", "thread_id", "id"),
+      paused: await all("assistant_thread_pause_state", "thread_id", "participant_id"),
+    };
+  }
+  const participants = (state: { paused: { participant_id: string }[] }) => state.paused.map((p) => p.participant_id);
+
+  it("changes a personal chat and a team chat, one row each, and nothing else", async () => {
+    for (const whose of [mine, team]) {
+      const [id, other] = [await chatOf(whose), await chatOf(whose)];
+      // Both chats have the same participants paused, so a wider write shows in the other one.
+      for (const chat of [id, other]) for (const participant of ["cinatra", "helper"]) store.setAssistantThreadPauseParticipant(chat, participant, true, whose);
+      const [before, untouched] = [await stateOf(id), await stateOf(other)];
+      expect(before.turns).toHaveLength(1);
+      expect(participants(untouched)).toEqual(["cinatra", "helper"]);
+      expect(store.listPausedParticipants(id)).toEqual(["cinatra", "helper"]);
+
+      store.renameAssistantThread(id, "after", whose);
+      const renamed = { ...before, thread: { ...before.thread, title: "after" } };
+      expect(await stateOf(id)).toEqual(renamed);
+      store.setAssistantThreadPauseParticipant(id, "cinatra", false, whose);
+      expect(await stateOf(id)).toEqual({ ...renamed, paused: before.paused.slice(1) });
+      expect(await stateOf(other)).toEqual(untouched);
+
+      for (let twice = 0; twice < 2; twice += 1) store.setAssistantThreadPauseParticipant(id, "third", true, whose);
+      expect(await stateOf(id)).toEqual({ ...renamed, paused: [before.paused[1], expect.objectContaining({ participant_id: "third" })] });
+      expect(await stateOf(other)).toEqual(untouched);
+    }
+  });
+
+  it("changes nothing when the chat has another owner or team than the one checked, or is absent", async () => {
+    const pauses = async () => (await admin.query(`SELECT count(*)::int AS n FROM "${SCHEMA}"."assistant_thread_pause_state"`)).rows[0].n;
+    for (const [stored, checked] of [[mine, { ...mine, ownerUserId: STRANGER.userId }], [mine, team], [team, { ...team, teamId: "team-2" }], [team, mine]]) {
+      const id = await chatOf(stored);
+      store.setAssistantThreadPauseParticipant(id, "held", true, stored);
+      const [before, count] = [await stateOf(id), await pauses()];
+      store.renameAssistantThread(id, "after", checked);
+      store.setAssistantThreadPauseParticipant(id, "cinatra", true, checked);
+      store.setAssistantThreadPauseParticipant(id, "held", false, checked);
+      expect(await stateOf(id)).toEqual(before);
+      expect(participants(before)).toEqual(["held"]);
+      expect(await pauses()).toBe(count);
+    }
+    const [absent, count] = [randomUUID(), await pauses()];
+    store.renameAssistantThread(absent, "after", mine);
+    store.setAssistantThreadPauseParticipant(absent, "cinatra", true, mine);
+    expect(await stateOf(absent)).toEqual({ thread: undefined, turns: [], paused: [] });
+    expect(await pauses()).toBe(count);
   });
 });
