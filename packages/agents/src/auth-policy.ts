@@ -27,7 +27,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   readTeamsForUser,
-  readProjectGrantsForUser,
+  readProjectGrantsForUserInOrg,
   type ProjectGrant,
 } from "@/lib/better-auth-db";
 import { isPlatformAdmin, resolveActorGrantsForUserInOrg, resolveOrgRoleForUser } from "@/lib/auth-session";
@@ -548,8 +548,9 @@ function skillResourceToCeilingFacets(
  *
  * A person's own call takes them from the one place the pages use
  * (`resolveActorGrantsForUserInOrg`). A call from a run, from another agent or
- * with a bounded token gets the memberships without team roles. A failed read of
- * the memberships is never read as "none": it stops the call.
+ * with a bounded token gets the memberships without team roles. Both have the
+ * project grants of `orgId`, and of projects that belong to no organization. A
+ * failed read of the memberships is never read as "none": it stops the call.
  *
  * PRECONDITION: actor.userId and orgId must both be non-null for DB queries
  * to run. If either is falsy, teamIds/projectIds remain undefined and any
@@ -568,10 +569,10 @@ export async function actorContextFromMcpRequest(
 
   if (actor.userId && orgId) {
     if (ownRolesCountIn(orgId, actor)) {
-      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId));
+      ({ teamIds, teamRoles, projectGrants } = await resolveActorGrantsForUserInOrg(actor.userId, orgId, undefined, readProjectGrantsForUserInOrg));
     } else {
       teamIds = (await readTeamsForUser(actor.userId, orgId)).map((team) => team.id);
-      projectGrants = await readProjectGrantsForUser(actor.userId, orgId, { teamIds });
+      projectGrants = await readProjectGrantsForUserInOrg(actor.userId, orgId, { teamIds });
     }
   }
 
