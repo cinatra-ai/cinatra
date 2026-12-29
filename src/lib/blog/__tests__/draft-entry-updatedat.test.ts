@@ -6,7 +6,6 @@
  *
  * Current invariants:
  *  - The field is part of the type.
- *  - `saveWordPressDraftReference` stamps it on the new entry.
  *  - `update{LinkedIn,WordPress}DraftReference` bumps it on the matched entry.
  *  - `readStore()` backfills the field for legacy entries (read-time normalize).
  */
@@ -122,13 +121,15 @@ vi.mock("@/lib/background-jobs", () => ({
 
 import {
   readBlogPostsProjectById,
-  saveWordPressDraftReference,
   updateLinkedInDraftReference,
   updateWordPressDraftReference,
 } from "../store";
 import { decomposeStoreToObjectRows } from "../integration/asset-blog-store-codec";
 
-function seedProjectWithPost(linkedinDrafts: Array<Record<string, unknown>> = []): void {
+function seedProjectWithPost(
+  linkedinDrafts: Array<Record<string, unknown>> = [],
+  wordpressDrafts: Array<Record<string, unknown>> = [],
+): void {
   dbStore["asset-blog"] = {
     projects: [
       {
@@ -149,7 +150,7 @@ function seedProjectWithPost(linkedinDrafts: Array<Record<string, unknown>> = []
             createdAt: "2026-01-01T00:00:00.000Z",
             updatedAt: "2026-01-01T00:00:00.000Z",
             linkedinDrafts,
-            wordpressDrafts: [],
+            wordpressDrafts,
           },
         ],
         ideaGeneration: { status: "idle" },
@@ -212,33 +213,20 @@ describe("updateLinkedInDraftReference — bumps updatedAt", () => {
   });
 });
 
-describe("saveWordPressDraftReference — stamps updatedAt", () => {
-  it("new entry has a non-empty updatedAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
-    const project = await readBlogPostsProjectById("proj-1");
-    const draft = project!.posts[0].wordpressDrafts![0];
-    expect(draft.updatedAt).toBeTruthy();
-    expect(draft.updatedAt).toBe(draft.createdAt);
-  });
-});
-
 describe("updateWordPressDraftReference — bumps updatedAt", () => {
   it("bumps updatedAt later than createdAt", async () => {
-    await saveWordPressDraftReference({
-      projectId: "proj-1",
-      postId: "post-1",
-      wordpressInstanceId: "wp-1",
-      wordpressInstanceName: "Site",
-      wordpressPostId: 42,
-      adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
-    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    seedProjectWithPost([], [
+      {
+        id: "wpd-1",
+        wordpressInstanceId: "wp-1",
+        wordpressInstanceName: "Site",
+        wordpressPostId: 42,
+        adminUrl: "https://site.example.com/wp-admin/post.php?post=42",
+        createdAt,
+        updatedAt: createdAt,
+      },
+    ]);
     const before = await readBlogPostsProjectById("proj-1");
     const draftId = before!.posts[0].wordpressDrafts![0].id;
     const originalCreatedAt = before!.posts[0].wordpressDrafts![0].createdAt;
@@ -372,6 +360,8 @@ describe("the store functions without a caller are gone (cinatra#4863)", () => {
     "saveGeneratedBlogPostDraft",
     "saveGeneratedIdeas",
     "saveLinkedInDraftReference",
+    "saveWordPressDraftReference",
+    "updateBlogPostWordPressDraftGenerationState",
   ])("the store no longer exports %s", async (name) => {
     expect(Object.keys(await import("../store"))).not.toContain(name);
   });

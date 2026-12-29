@@ -328,6 +328,9 @@ export const RULE_DAYS = Object.freeze({
     "manifest.logo-not-shown",
     "manifest.logo-too-large",
   ],
+  "2026-12-29": [
+    "connector.undeclared-skill",
+  ],
 });
 
 // ---------------------------------------------------------------------------
@@ -1760,6 +1763,7 @@ export const MORE_ROLE_RULES = Object.freeze({
   hitlDeclaration: "roles.hitl-declaration-outside-agent",
   primitiveCopy: "roles.primitive-copy-in-agent-skill-or-workflow",
   screenFile: "roles.screen-file-in-skill-or-workflow",
+  connectorSkill: "connector.undeclared-skill",
 });
 
 // ---------------------------------------------------------------------------
@@ -2146,6 +2150,36 @@ export function hitlDeclarationFindings(pkg, files) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// cinatra#7999: a connector ships no skill it does not declare. Work that needs
+// judgement or writing is done by an agent with a skill; a connector carries a
+// call to its outside system.
+//
+// WHAT IT READS: file paths only, no file content. Every path the road gives
+// whose file name is exactly `SKILL.md`, outside `node_modules`, `__tests__` and
+// `__fixtures__`.
+// WHAT PASSES: `skills/<name>/SKILL.md` at the package root where <name> is a
+// value of `cinatra.capabilities`, the field by which core finds a skill of a
+// connector. Every other such path is refused.
+// NOT READ: whether a connector asks a model; instruction text in code or in a
+// file of another name; a `SKILL.md` inside a bundled package or a test folder.
+// ---------------------------------------------------------------------------
+
+const SKILL_NOT_READ_DIRS = new Set(["node_modules", "__tests__", "__fixtures__"]);
+
+export function connectorSkillFindings(pkg, files) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const declared = isPlainObject(pkg.cinatra.capabilities) ? Object.values(pkg.cinatra.capabilities) : [];
+  return files
+    .filter((rel) => {
+      const parts = rel.split("/");
+      if (parts.at(-1) !== "SKILL.md" || parts.some((part) => SKILL_NOT_READ_DIRS.has(part))) return false;
+      return !(parts.length === 3 && parts[0] === "skills" && declared.includes(parts[1]));
+    })
+    .sort()
+    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+}
+
 /** The folder a pack keeps its own copies of the product's design primitives in. */
 export const PRIMITIVE_COPY_DIR = "src/components/ui/";
 
@@ -2173,7 +2207,7 @@ export function screenFileFindings(pkg, files) {
 
 /** The five rules and the assistant rule over one package: its manifest, its regular files and their text. */
 export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+  return [...connectorSkillFindings(pkg, files), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
