@@ -22,6 +22,7 @@ import "server-only";
 //      lets installAgentFromPackage own the materialize↔DB transaction
 //      atomicity and rollback chain.
 
+import { beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -51,7 +52,7 @@ function createLockState() {
     installLocks: new Map<string, Promise<void>>(),
     heldLocks: new AsyncLocalStorage<Set<string>>(),
     globalChain: Promise.resolve(),
-    globalHeld: new AsyncLocalStorage<boolean>(),
+    globalHeld: new AsyncLocalStorage<{ active: boolean }>(),
   };
 }
 const shared = globalThis as typeof globalThis & { [lockKey]?: ReturnType<typeof createLockState> };
@@ -129,22 +130,37 @@ async function _withInstallLockInner<T>(
 // state as a normal "missing dependency" — never a half-done dependent).
 // Re-entrant via ALS so nested calls (install → materialize → withInstallLock,
 // purge → dbPurge) do not self-deadlock.
+const BOOT_EXTENSION_WAIT_MS = 10 * 60_000;
+// Set by src/lib/boot/boot-phase.ts while a start step runs.
+const inBootPhase = () =>
+  (globalThis as { __cinatraBootPhase?: AsyncLocalStorage<{ active: boolean }> })
+    .__cinatraBootPhase?.getStore()?.active === true;
 
 export async function withGlobalExtensionLifecycleLock<T>(
   fn: () => Promise<T>,
+  waitMs = inBootPhase() ? BOOT_EXTENSION_WAIT_MS : 60_000,
 ): Promise<T> {
-  if (locks.globalHeld.getStore()) {
-    return fn(); // already holding it in this async context — re-entrant
-  }
-  let release!: () => void;
-  const ourDone = new Promise<void>((res) => {
-    release = res;
+  if (locks.globalHeld.getStore()?.active) return fn();
+  const deadline = Date.now() + waitMs;
+  const timeout = Object.assign(new Error("Another installation is running. Try again in a moment."), {
+    code: "EXTENSION_CHANGE_IN_PROGRESS",
   });
   const prev = locks.globalChain;
-  locks.globalChain = ourDone;
-  await prev.catch(() => undefined);
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => { release = resolve; });
+  // A cancelled waiter must still pass on its predecessor's turn.
+  locks.globalChain = prev.then(() => done);
+  const scope = { active: true };
   try {
-    return await locks.globalHeld.run(true, fn);
+    await beforeDeadline(prev, deadline, timeout);
+    return await withDatabaseLock(deadline, timeout, async () => {
+      try {
+        return await locks.globalHeld.run(scope, fn);
+      } finally {
+        // Work that outlives the operation has no turn any more, before the lock is given back.
+        scope.active = false;
+      }
+    });
   } finally {
     release();
   }
