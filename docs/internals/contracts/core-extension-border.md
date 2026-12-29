@@ -2077,10 +2077,10 @@ spelled decides nothing. TypeScript's own checker finds the declaration in the s
 | An import from another product file, through the path alias and from a workspace package too | yes, to what that file exports |
 | A name that a file passes on: `export { a } from`, `export * from`, `export * as` | yes |
 | A property of an object literal or of a whole module (`import * as`), `marks.site`, `marks["site"]`, `marks.sites.quill` | yes, to that member |
-| A property of what `await`, a getter or a call of a product function gives, `(await readLogo()).src` | yes, to that member |
+| A property of what `await`, a getter or a call of a product function gives, `(await readLogo()).src` | yes, to that member (not through a condition, see the limits) |
 | A parameter, a `let` or `var`, a caught error, a destructured name, a class | no |
 | A property of an imported image | its address only: `mark.src`, `mark.blurDataURL` |
-| A property of an icon | no |
+| A property of an icon, a member of the `icons` object of `lucide-react` included | no |
 | A name that `export *` passes on both from an icon package, directly or through another file, and from a product file | to the product file |
 | A member that a spread brings, or one under a name of the program, `marks[kind]` | no |
 | An import from a file outside the product code, a test or a generated file | no |
@@ -2124,6 +2124,8 @@ syntax in all files this rule reads):
   `list.map(…)`. And one behind a comma, `(log(), <Mark />)`.
 - Next stage: a property picked from an expression with a condition (a choice, `&&`, `||` or `??`):
   `(name === "LinkedIn" ? { icon: <Mark /> } : other).icon`. It needs the property in the branch of that name.
+  Also when the condition stands behind a name, `const m = dark ? a : b; m.src`, or in what a called function
+  returns, `return stored ?? mark` with `(await readLogo()).src`.
 - A text method on an image address: `(name === "LinkedIn" ? "/marks/x.svg" : "").trim()`.
 - A picture as a child of a component that has the name as a property: `<Tile name="LinkedIn"><Mark /></Tile>`.
   The one such element of product code is the settings dialog of a model provider; it holds a form, no picture.

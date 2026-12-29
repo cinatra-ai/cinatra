@@ -190,7 +190,7 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["no picture", '<Tile name="QuillPress" href="/connectors" open />', []],
     ["a picture for another name", '<Tile name="Quill presses" logo="/marks/one.svg" />', []],
     ["a picture on another element", '<><Tile name="QuillPress" /><img src="/marks/one.svg" /></>', []],
-    ["properties that a spread brings", '<Tile name="QuillPress" {...rest} />', []],
+    ["properties that a spread brings", '<Tile name="QuillPress" {...{ logo: <svg /> }} />', []],
     ["a common word", '<Tile name="Email" logo={<svg />} />', []],
   ];
   it.each(ELEMENTS)("reads a name in a JSX element beside %s", (_form, element, found) => {
