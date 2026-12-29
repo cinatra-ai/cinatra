@@ -91,6 +91,8 @@ vi.mock("@cinatra-ai/a2a", () => ({
   resolveLatestWayflowGateTaskId: vi.fn(async () => h.taskId),
   // The terminal edge's best-effort stream expiry (a stop is terminal).
   expireRunStream: vi.fn(async () => undefined),
+  // The resume of a stopped run clears that expiry (cinatra#7854).
+  keepRunStream: vi.fn(async () => undefined),
 }));
 vi.mock("../execution", () => ({
   handleWayflowTaskState: vi.fn(async (input: { fromStatus: string }) => {
@@ -413,6 +415,15 @@ describe.skipIf(!HAS_DB)("(c) the stopped-orchestrator resume", () => {
     expect(cb.runAttempt).not.toBe(attemptA);
     expect(cb.boundAttempt).toBe(cb.runAttempt);
     expect(await rows()).toEqual({ status: "running", runAttempt: cb.runAttempt, boundAttempt: cb.runAttempt });
+  });
+
+  it("clears the expiry of the stopped run's log (cinatra#7854)", async () => {
+    await seedDispatchedRun("stopped");
+    const { keepRunStream } = await import("@cinatra-ai/a2a");
+    vi.mocked(keepRunStream).mockClear();
+    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: true });
+    expect(vi.mocked(keepRunStream).mock.calls).toEqual([[h.runId]]);
   });
 
   it("a proof minted under the old attempt is no longer current after the resume", async () => {

@@ -129,6 +129,7 @@ export {
   readRunEvents,
   readRecentRunEventsReverse,
   expireRunStream,
+  keepRunStream,
   __disconnectSharedEventLogPublisher,
   type StreamReadOptions,
   type A2UiEntryBoundOptions,

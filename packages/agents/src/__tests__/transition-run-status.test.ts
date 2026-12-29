@@ -41,6 +41,7 @@ const shared = vi.hoisted(() => ({
   // 1-indexed update-call ordinal whose write should REJECT (meta-write-failure sim).
   failOnUpdateCall: null as number | null,
   expireRunStream: vi.fn(async () => undefined),
+  keepRunStream: vi.fn(async () => undefined),
   dispatchRunWaitTransition: vi.fn(async () => undefined),
 }));
 
@@ -154,7 +155,7 @@ vi.mock("@/lib/authz/build-actor-context-from-run", () => ({
 
 vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = await orig<typeof import("@cinatra-ai/a2a")>();
-  return { ...actual, expireRunStream: shared.expireRunStream };
+  return { ...actual, expireRunStream: shared.expireRunStream, keepRunStream: shared.keepRunStream };
 });
 vi.mock("../run-wait-notifier", async (orig) => {
   const actual = await orig<typeof import("../run-wait-notifier")>();
@@ -203,6 +204,35 @@ beforeEach(() => {
   shared.failOnUpdateCall = null;
   shared.kernelAnswers.organization = { archivedAt: null, archiveEpoch: 0 };
   shared.kernelAnswers.leaseHeld = false;
+});
+
+describe("transitionRunStatus — an ended run that goes on keeps its log (cinatra#7854)", () => {
+  it("keepRunStream fires once for Retry and for Resume, and for no other edge", async () => {
+    await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
+    await transitionRunStatus(RUN, "stopped", "queued", undefined, SESSION);
+    expect(shared.keepRunStream.mock.calls).toEqual([[RUN], [RUN]]);
+    expect(expireRunStream).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    await transitionRunStatus(RUN, "pending_input", "queued", undefined, SESSION);
+    await transitionRunStatus(RUN, "queued", "stopped", undefined, SESSION);
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
+
+  it("a store that cannot clear the expiry is told in the server log and does not refuse the Retry", async () => {
+    const told = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fault = new Error("store down");
+    shared.keepRunStream.mockRejectedValueOnce(fault);
+    await transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION);
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringContaining("still expires"), RUN, fault));
+    told.mockRestore();
+  });
+
+  it("a Retry that lost to another writer clears nothing", async () => {
+    shared.returningRows = [[]];
+    await expect(transitionRunStatus(RUN, "failed", "pending_input", { resetGeneration: 0 }, SESSION))
+      .rejects.toMatchObject({ code: "stale_from_status" });
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
+  });
 });
 
 describe("transitionRunStatus — required authority + pre-guard (§1b)", () => {
@@ -415,14 +445,12 @@ describe("mid-attempt wait marker stamping (#1938)", () => {
 });
 
 describe("working time across human waits (#7240)", () => {
-  // red-first-expect: executionSecondsLeft
   it("saves seconds in SQL and keeps the deadline while waiting", async () => {
     await transitionRunStatus(RUN, "running", "pending_approval", undefined, SESSION);
     expect(shared.setPayloads[0]).toHaveProperty("executionSecondsLeft", expect.any(SQL));
     expect(shared.setPayloads[0]).not.toHaveProperty("executionDeadlineAt");
   });
 
-  // red-first-expect: executionSecondsLeft
   it.each([
     ["queued", "pending_approval"],
     ["queued", "running"],
