@@ -218,6 +218,9 @@ export type StreamAssistantTurnOptions = {
    *  runtime config + audience gate. OMITTED for the @cinatra host default (an
    *  absent selector keeps the byte-identical `runChatTurn` path). */
   assistant?: string;
+  /** Whom the page shows as the author when `assistant` is absent (cinatra#7877). Chooses
+   *  nobody: the server refuses the turn when another assistant would answer. */
+  shownAssistant?: string;
   /** OPTIONAL /chat CONTAINER (cinatra#1878 W3 binding, persisted by
    *  cinatra#2650): the assistant container the browser is IN, sent as
    *  `body.chatContainer` so the server binds a newly-created thread to its home
@@ -421,6 +424,7 @@ export async function streamAssistantTurn(
       // broker-auth branch needs it); an absent field keeps the endpoint's
       // byte-identical @cinatra default (`assistant === undefined` → `runChatTurn`).
       ...(options.assistant ? { assistant: options.assistant } : {}),
+      ...(options.shownAssistant ? { shownAssistant: options.shownAssistant } : {}),
       // The thread's CONTAINER (cinatra#2650) — the assistant this conversation
       // is HOMED in, which is not the same question as who answers this turn.
       ...(options.chatContainer ? { chatContainer: options.chatContainer } : {}),
@@ -624,6 +628,8 @@ export type DriveAssistantChatTurnOptions = {
    *  assistant to drive this turn AS (forwarded to the endpoint as `body.assistant`).
    *  Omitted for the @cinatra host default. */
   assistant?: string;
+  /** Forwarded as `body.shownAssistant`: whom the page shows when nobody is named. */
+  shownAssistant?: string;
   /** The /chat CONTAINER this turn's thread is homed in (cinatra#2650) —
    *  forwarded as `body.chatContainer` so a thread created by this turn is bound
    *  to its assistant from its first persisted moment. DISTINCT from
@@ -725,6 +731,7 @@ export async function driveAssistantChatTurn(
         // @cinatra turn.
         ...(options.endpoint ? { endpoint: options.endpoint } : {}),
         ...(options.assistant ? { assistant: options.assistant } : {}),
+        ...(options.shownAssistant ? { shownAssistant: options.shownAssistant } : {}),
         // Same reason: a retry must assert the SAME container, or the retried
         // turn would home the thread in the default instead (cinatra#2650).
         ...(options.chatContainer ? { chatContainer: options.chatContainer } : {}),

@@ -22,6 +22,7 @@ import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
 import { assistantForTurn } from "@/lib/assistant-for-turn";
+import { CINATRA_SELECTOR } from "@/lib/chat-thread-access";
 import {
   isSelectedAssistantVisible,
   sessionSelectorCaller,
@@ -150,6 +151,10 @@ const assistantChatBodySchema = z.object({
   // turn is driven by that assistant's OWN persisted `assistant_config` resolved
   // through its `assistant_user_id` link — never the hardcoded Cinatra fallback.
   assistant: z.string().min(1).max(200).optional(),
+  // Whom the page is going to show as the author when `assistant` is absent
+  // (cinatra#7877). It chooses nobody. The page asked before it sent this, and the home
+  // of the chat can have been stored since: the turn is refused when another one answers.
+  shownAssistant: z.string().min(1).max(200).optional(),
   // OPTIONAL /chat CONTAINER assertion (cinatra#2650): the assistant container
   // the browser is IN, so a thread created by this turn is bound to its home
   // from its first persisted moment. DISTINCT from `assistant` above, which
@@ -790,7 +795,8 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     person: { userId, sessionOrgId, platformRole },
   });
   const answering = await whoAnswers();
-  if (!answering) {
+  const shown = parsed.data.shownAssistant?.trim().toLowerCase();
+  if (!answering || (shown !== undefined && shown !== (answering.handle?.toLowerCase() ?? CINATRA_SELECTOR))) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 

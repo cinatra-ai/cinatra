@@ -93,7 +93,7 @@ vi.mock("../inline-hitl-classify", async (importOriginal) => {
   };
 });
 
-type Drive = { ui: { updateMessages: (next: (prev: unknown[]) => unknown[]) => void }; boundCard?: unknown; assistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
+type Drive = { ui: { updateMessages: (next: (prev: unknown[]) => unknown[]) => void }; boundCard?: unknown; assistant?: string; shownAssistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
 const drives: Drive[] = [];
 /** What a turn answers, when it does. */
 let answer = "";
@@ -243,7 +243,7 @@ describe("the page in the chat of another assistant", () => {
     await waitFor(() => expect(drives).toHaveLength(1));
     expect(resolveMessageRouting.mock.calls[0]?.[4]).toEqual(CONTAINER);
     // Nobody was named, so the request names nobody: the server decides with the pause that is stored then.
-    expect(drives[0]).toMatchObject({ authorUserId: "id-acme" });
+    expect(drives[0]).toMatchObject({ authorUserId: "id-acme", shownAssistant: "acme" });
     expect(drives[0].assistant).toBeUndefined();
   });
 
@@ -297,6 +297,7 @@ describe("a message without a name while somebody is paused", () => {
 const ofCinatra = () => {
   expect(drives).toHaveLength(1);
   expect(drives[0]).toMatchObject({ assistant: "cinatra", chatContainer: CONTAINER });
+  expect(drives[0].shownAssistant).toBeUndefined();
   expect(drives[0].authorUserId).toBeUndefined();
 };
 
@@ -347,8 +348,8 @@ describe("Cinatra goes on as before, and the request names it", () => {
   });
 
   it.each([
-    ["nobody", "what is new today?", { assistant: undefined, authorUserId: "id-acme" }, "acme"],
-    ["Cinatra", "@cinatra what is new today?", { assistant: "cinatra" }, "cinatra"],
+    ["nobody", "what is new today?", { assistant: undefined, shownAssistant: "acme", authorUserId: "id-acme" }, "acme"],
+    ["Cinatra", "@cinatra what is new today?", { assistant: "cinatra", shownAssistant: undefined }, "cinatra"],
   ] as const)("an edited message that names %s follows the rule where others take part, and the answer shows who gave it", async (_whom, text, turn, shown) => {
     // red-first-expect: expected undefined to deeply equal
     tagged = ["id-other"];
@@ -359,7 +360,7 @@ describe("Cinatra goes on as before, and the request names it", () => {
     expect(resolveMessageRouting.mock.calls.at(-1)?.[4]).toEqual(CONTAINER);
     expect(resolveMessageRouting.mock.calls.at(-1)?.[0]).toBe(text);
     expect(drives).toHaveLength(1);
-    expect({ assistant: undefined, ...drives[0] }).toMatchObject(turn);
+    expect({ assistant: undefined, shownAssistant: undefined, ...drives[0] }).toMatchObject(turn);
     await waitFor(() => expect(view.getByText("Here is the news")).toBeTruthy());
     expect(view.queryAllByText(/^(acme|cinatra|other)$/i).map((e) => e.textContent?.toLowerCase())).toEqual([shown]);
   });
@@ -390,7 +391,7 @@ it.each([
   const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
   await send(view, "yes, go on");
   await waitFor(() => expect(drives).toHaveLength(1));
-  expect(drives[0]).toMatchObject({ authorUserId: "id-host", boundCard });
+  expect(drives[0]).toMatchObject({ authorUserId: "id-host", shownAssistant: "cinatra", boundCard });
   expect(drives[0].assistant).toBeUndefined();
 });
 

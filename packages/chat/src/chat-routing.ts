@@ -102,6 +102,13 @@ export function turnSelector(routing: MessageRoutingResult): string | undefined 
   return routing.nobodyNamed ? undefined : routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
 
+/** Whom the page shows as the author of an answer whose request names nobody. The
+ *  request says it apart from the name: the server chooses, and refuses the turn when
+ *  it is another one (cinatra#7877). */
+export function shownAssistant(routing: MessageRoutingResult): string | undefined {
+  return turnSelector(routing) === undefined ? routing.hostRuntimeMention?.handle ?? "cinatra" : undefined;
+}
+
 /** Newly-tagged external assistant ids from a routing result's mentions. */
 export function collectNewlyTaggedIds(externalMentions: Mention[] | undefined): string[] {
   return (externalMentions ?? [])

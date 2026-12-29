@@ -401,6 +401,39 @@ describe("the assistant that answers a turn", () => {
     expect(runChatTurn).not.toHaveBeenCalled();
   });
 
+  it("is the one the page is going to show, or the turn is refused", async () => {
+    readVisibleRegistry.mockResolvedValue([entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true }), own, second]);
+    // The page asked who answers while the chat had no home: the helper, or Cinatra. Then
+    // another turn stored the home, and only now does the request arrive.
+    stored({ assistantPackage: SECOND });
+    for (const shownAssistant of ["helper", "cinatra"]) {
+      const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL }, shownAssistant });
+      // red-first-expect: expected 200 to be 404
+      expect(res.status, shownAssistant).toBe(404);
+    }
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
+    expect(createAssistantThread).not.toHaveBeenCalled();
+    expect(bindThreadContainerIfUnbound).not.toHaveBeenCalled();
+    expect(appendAssistantTurn).not.toHaveBeenCalled();
+    expect((await run({ ...turn, shownAssistant: "Second" })).status).toBe(200);
+    expect(answeredBy()).toBe("au-second");
+    // The other way round: the page shows the helper, and the chat is Cinatra's.
+    runAssistantTurn.mockClear();
+    stored({ assistantPackage: DEFAULT_ASSISTANT_PACKAGE });
+    expect((await run({ ...turn, shownAssistant: "helper" })).status).toBe(404);
+    expect((await run({ ...turn, shownAssistant: "cinatra" })).status).toBe(200);
+    expect(runChatTurn).toHaveBeenCalledTimes(1);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+  });
+
+  it("is not chosen by what the page shows: a pause still counts", async () => {
+    stored({ assistantPackage: LOCAL });
+    listPausedParticipants.mockReturnValue(["au-helper"]);
+    expect((await run({ ...turn, shownAssistant: "helper" })).status).toBe(404);
+    expect(runAssistantTurn).not.toHaveBeenCalled();
+  });
+
   // Two turns give one chat a home at the same moment. The other turn, for the second
   // assistant, stores first.
   describe("when another turn stores the home first", () => {

@@ -18,7 +18,7 @@
 import { saveChatThreadInOrder, generateId, deriveThreadTitle } from "./ag-ui-chat-client";
 import { resolveMessageRouting } from "./actions";
 import type { ChatTurnContainer } from "./chat-client-url";
-import { applyExternalMentionsToMessages, applyHostRuntimeMentionToMessages, turnSelector } from "./chat-routing";
+import { applyExternalMentionsToMessages, applyHostRuntimeMentionToMessages, shownAssistant, turnSelector } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
@@ -93,6 +93,9 @@ export type EditAndResendDeps = {
     authorUserId?: string,
     assistant?: string,
     anchorMessageId?: string | null,
+    boundCard?: undefined,
+    threadId?: undefined,
+    shown?: string,
   ) => Promise<void>;
 };
 
@@ -338,6 +341,7 @@ export async function editAndResend(
   let editHandle: string | undefined = activeAssistantHandle;
   let editAuthorId: string | undefined;
   let editSelector: string | undefined;
+  let editShown: string | undefined;
   // A routing decline (honest no-responder / out-of-band push) must NOT force a
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
@@ -368,6 +372,7 @@ export async function editAndResend(
     editHandle = routing.hostRuntimeMention?.handle ?? nextHandle ?? activeAssistantHandle;
     editAuthorId = routing.hostRuntimeMention?.assistantUserId;
     editSelector = turnSelector(routing);
+    editShown = shownAssistant(routing);
     // The edited message carries who answers it, as a sent one does: the answer shows that name.
     const answers = routing.hostRuntimeMention;
     if (answers) setMessages((prev) => applyHostRuntimeMentionToMessages(prev, editedMessage.id, answers));
@@ -394,5 +399,5 @@ export async function editAndResend(
   }
 
   // Fire the stream so the user gets a regenerated response on edit.
-  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id);
+  void streamResponse(dispatchContext, editHandle, editEndpoint, editAuthorId, editSelector, editedMessage.id, undefined, undefined, editShown);
 }
