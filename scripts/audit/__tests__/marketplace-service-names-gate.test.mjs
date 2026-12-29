@@ -501,10 +501,11 @@ describe("where core uses a function that has to leave", () => {
 });
 
 describe("against the base branch what has to leave only shrinks", () => {
+  // Both records get an empty list of uses unless they say otherwise, so that the lists are compared; `uses: undefined` leaves it out.
   async function against(baseRecord, headRecord, { gate = "// the check\n", base = {}, head = {} } = {}) {
     const { runCheck } = await load();
     const repo = makeFloorRepo({
-      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: baseRecord }), ...base },
+      base: { [CLIENT]: client(), [HTTP]: http(), [TYPES]: types(), ...(gate && { [GATE]: gate }), ...(baseRecord && { [RECORDED]: { uses: [], ...baseRecord } }), ...base },
       head: { [RECORDED]: { uses: [], ...headRecord }, ...head },
     });
     cleanups.push(repo.cleanup);
@@ -590,9 +591,12 @@ describe("against the base branch what has to leave only shrinks", () => {
     const FILE = "src/lib/decide.ts";
     const code = (n) => ({ [FILE]: `export const decide = async (client) => {\n${"  await client.approve({});\n".repeat(n)}};\n` });
     const uses = (n, file = FILE) => ({ ...RECORD, uses: [{ file, issue: "cinatra#1", functions: { approve: n } }] });
+    const same = await against(uses(2), uses(2), { base: code(2) });
+    expect(same.ok).toBe(true);
+    expect(same.text).toContain("does not grow against the base");
     expect((await against(uses(2), uses(1), { base: code(2), head: code(1) })).ok).toBe(true);
-    expect((await against(RECORD, uses(1), { head: code(1) })).ok).toBe(true);
-    const first = await against({ ...RECORD, uses: [] }, uses(1), { head: code(1) });
+    expect((await against({ ...RECORD, uses: undefined }, uses(1), { head: code(1) })).ok).toBe(true);
+    const first = await against(RECORD, uses(1), { head: code(1) });
     expect(first.ok).toBe(false);
     expect(first.text).toContain(`use of approve in ${FILE} (0 before, 1 now)`);
     const more = await against(uses(1), uses(2), { base: code(1), head: code(2) });
