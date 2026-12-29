@@ -2263,10 +2263,15 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // Everything else passes, so an assistant can be a mail or CRM connector too.
 //   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
 //     throws on a port that is not requested.
-//   - A capability id is read in ONE FORM: the text written whole as the first
-//     argument of a call of `registerProvider` on an object,
-//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
-//     it is never a wrong finding.
+//   - A capability id is read in ONE POSITION: the first argument of a call of
+//     `registerProvider` on an object, `x.registerProvider(...)`, also with
+//     `?.`. There it is read written whole; as a name of a `const` of the file
+//     whose value is the text written whole; or as the SDK's constant imported
+//     by its name (also under another name) from `@cinatra-ai/sdk-extensions`
+//     or a subpath of it. Which declaration a name stands for is the parser's
+//     own scope reading of that one file. The id, the name and the call are read
+//     through parentheses, type assertions, `satisfies` and `!`. Any other form
+//     passes.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2276,10 +2281,10 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
-// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
-// put together from texts, in parentheses or with a type beside it;
-// `registerProvider` in brackets or under another name; a test the package
-// publishes; reading the capability instead of registering it.
+// Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
+// value or got by `require`, a `const` of another file or of another name; an id
+// put together from texts; `registerProvider` in brackets or under another name;
+// a test the package publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
 export const ASSISTANT_RULES = Object.freeze({
@@ -2319,16 +2324,71 @@ function assistantMarkOf(pkg, files, readText) {
   }
 }
 
+/** The SDK's constants that name a refused capability id. */
+const ASSISTANT_SDK_ID_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_ID: "chat-user-context" });
+
+/**
+ * The declaration a name of the parsed file `sf` stands for, by the parser's own
+ * scope reading. The program takes that one file: no disk, no library, no other module.
+ */
+function declarationReader(ts, sf) {
+  const host = {
+    getSourceFile: (name) => (name === sf.fileName ? sf : undefined),
+    getDefaultLibFileName: () => "lib.d.ts",
+    writeFile: () => {},
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    fileExists: (name) => name === sf.fileName,
+    readFile: () => undefined,
+  };
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.ESNext, moduleDetection: ts.ModuleDetectionKind.Force };
+  const checker = ts.createProgram([sf.fileName], options, host).getTypeChecker();
+  return (identifier) => {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  };
+}
+
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
 function refusedRegistrations(rel, text) {
   const ts = loadTypeScriptParser();
-  const sf = parseCodeFile(ts, rel, text, rel);
+  // A name of the program's own, so that the parsed file and the program agree on it.
+  // The ending in lower case, the one form the program takes.
+  const sf = parseCodeFile(ts, `/checked${rel.slice(rel.lastIndexOf(".")).toLowerCase()}`, text, rel);
+  const bare = (node) => {
+    let n = node;
+    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
+    return n;
+  };
+  let declarationOf;
+  /** The id the argument stands for, or null where the rule cannot tell. */
+  const idOf = (argument) => {
+    const value = bare(argument);
+    if (!value || ts.isStringLiteralLike(value)) return value?.text ?? null;
+    if (!ts.isIdentifier(value)) return null;
+    declarationOf ??= declarationReader(ts, sf);
+    const declared = declarationOf(value);
+    if (!declared) return null;
+    if (ts.isVariableDeclaration(declared)) {
+      const written = ts.isIdentifier(declared.name) && (declared.parent.flags & ts.NodeFlags.Const) !== 0 ? bare(declared.initializer) : null;
+      return written && ts.isStringLiteralLike(written) ? written.text : null;
+    }
+    const specifier = ts.isImportSpecifier(declared) ? declared.parent.parent.parent.moduleSpecifier : null;
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return null;
+    const from = specifier.text;
+    const imported = (declared.propertyName ?? declared.name).text;
+    const sdk = from === "@cinatra-ai/sdk-extensions" || from.startsWith("@cinatra-ai/sdk-extensions/");
+    return sdk && hasOwn(ASSISTANT_SDK_ID_CONSTANTS, imported) ? ASSISTANT_SDK_ID_CONSTANTS[imported] : null;
+  };
   const found = [];
   const visit = (node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
-      const [id] = node.arguments;
-      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
-        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+    const callee = ts.isCallExpression(node) ? bare(node.expression) : null;
+    if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "registerProvider") {
+      const id = idOf(node.arguments[0]);
+      if (id !== null && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
     ts.forEachChild(node, visit);
