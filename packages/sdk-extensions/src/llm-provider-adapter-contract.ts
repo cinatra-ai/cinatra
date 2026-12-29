@@ -73,12 +73,23 @@ export type LlmToolAnswerPart =
   | { type: "image"; mimeType: string; name: string; bytes: Uint8Array }
   | { type: "file"; mimeType: string; name: string; bytes: Uint8Array };
 
+/**
+ * Finishes the answer of a tool for the model that asked (cinatra#7758). Only the
+ * host sets it, and only for an adapter that states `toolAnswerInput`. The adapter
+ * runs `execute` as always, hands its result to this function (for the shell and the
+ * sandbox the text it makes of it) and sends the parts: `answer` in the answer of the
+ * tool, `message` in the message after it. The text is already cut at the common
+ * limit. A tool without it is answered as before.
+ */
+export type LlmFinishToolAnswer = (result: unknown) => PreparedLlmToolAnswer;
+
 export type LlmFunctionTool = {
   type?: "function";
   name: string;
   description: string;
   parameters: LlmToolParameterSchema;
   execute: (args: Record<string, unknown>) => Promise<unknown>;
+  finishAnswer?: LlmFinishToolAnswer;
 };
 
 export type LlmShellSkill = {
@@ -89,6 +100,7 @@ export type LlmShellSkill = {
 
 export type LlmShellTool = {
   type: "shell";
+  finishAnswer?: LlmFinishToolAnswer;
   skills: LlmShellSkill[];
   /**
    * Execute shell commands in a sandboxed environment.
@@ -262,6 +274,7 @@ export type SandboxExecuteOutput = {
  */
 export type LlmSandboxExecutionTool = {
   type: "sandbox_execution";
+  finishAnswer?: LlmFinishToolAnswer;
   /**
    * The stable, provider-agnostic tool name the model calls. Fixed to
    * `"sandbox_execute"` by contract — the provider translation layer keys
