@@ -1134,15 +1134,32 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(stored(id)).toEqual(before);
   }, 120_000);
 
+  /** The skill of a made-up extension on disk, as its registrar takes it. */
+  async function source(slug: string) {
+    const dir = join(await mkdtemp(join(storePath, "source-")), "extensions", "vendor", slug, "skills", "outline");
+    await mkdir(dir, { recursive: true });
+    const skillMdPath = join(dir, "SKILL.md");
+    await writeFile(skillMdPath, "---\nname: outline\ndescription: Write outlines\n---\nUse short headings.\n");
+    return { skillId: `@vendor/${slug}:outline`, packageName: `@vendor/${slug}`, skillMdPath };
+  }
+
+  it("an edit of an extension's skill keeps it the extension's, and its package stays over a rebuild", async () => {
+    const { registerExtensionSkill } = await import("../../../../packages/skills/src/register-extension-skill");
+    const { writeSkillPackageAccessPolicy } = await import("../../../../packages/skills/src/skills-store");
+    const { id } = await registerExtensionSkill(await source("kept-outlines"));
+    const { packageId, isCustom } = stored(id);
+    expect(isCustom).toBe(false);
+    expect(await writeSkillPackageAccessPolicy(String(packageId), policy("workspace") as Parameters<typeof writeSkillPackageAccessPolicy>[1])).toEqual({ ok: true });
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { userId: "draft-admin", admin: true })).toMatchObject({ content });
+    expect(stored(id), "the skill must stay the extension's").toMatchObject({ content, packageId, isCustom: false, source: { origin: "extension" } });
+    await skillPackages.rebuildSkillsCatalog();
+    expect(stored(id)).toMatchObject({ content, packageId, isCustom: false });
+    expect(db.readSkillCatalogFromDatabase().skillPackages.find((row) => row.id === packageId))
+      .toMatchObject({ accessPolicy: { runListVisibility: ["workspace"] } });
+  }, 120_000);
+
   it("a run does not change a skill that comes from a package", async () => {
     const { registerExtensionSkill, registerPackageAgentSkill } = await import("../../../../packages/skills/src/register-extension-skill");
-    const source = async (slug: string) => {
-      const dir = join(await mkdtemp(join(storePath, "source-")), "extensions", "vendor", slug, "skills", "outline");
-      await mkdir(dir, { recursive: true });
-      const skillMdPath = join(dir, "SKILL.md");
-      await writeFile(skillMdPath, "---\nname: outline\ndescription: Write outlines\n---\nUse short headings.\n");
-      return { skillId: `@vendor/${slug}:outline`, packageName: `@vendor/${slug}`, skillMdPath };
-    };
     const agentSource = await source("outline-agent");
     for (const { id, sourcePath } of [
       await registerPackageAgentSkill({ ...agentSource, agentId: agentSource.packageName }),
@@ -1283,8 +1300,11 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(stored(id)).toEqual(next);
   }, 120_000);
 
-  it.each(moments)("a save leaves a skill alone whose package got another access policy %s", async (moment, at) => {
-    const slug = "policy-" + moment.replaceAll(" ", "-");
+  it.each(moments.flatMap(([moment, at]) => [
+    ["without a policy of its own", moment, undefined, at] as const,
+    ["with a policy of its own", moment, policy("workspace"), at] as const,
+  ]))("a save leaves a skill %s alone whose package got another access policy %s", async (word, moment, accessPolicy, at) => {
+    const slug = `policy-${word}-${moment}`.replaceAll(" ", "-");
     const pkg = { id: "github:vendor/" + slug, packageId: "github:vendor/" + slug, name: "@vendor/" + slug, slug, description: "Notes.", isCustom: true, level: "workspace", accessPolicy: policy("workspace") };
     const id = pkg.id + ":outline";
     const setPackage = (skills: Array<{ id: string }>, row: { id: string }) => db.replaceSkillCatalogInDatabase({
@@ -1293,7 +1313,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     const catalogSkills = () => db.readSkillCatalogFromDatabase().skills as Array<{ id: string }>;
     setPackage([...catalogSkills(), {
       id, slug: "outline", name: "outline", description: "Write outlines", content: "Use short headings.",
-      packageId: pkg.id, packageName: pkg.name, packageSlug: slug, isCustom: true, level: "workspace",
+      packageId: pkg.id, packageName: pkg.name, packageSlug: slug, isCustom: true, level: "workspace", accessPolicy,
     } as { id: string }], pkg);
     const before = stored(id);
     at(() => setPackage(catalogSkills(), { ...pkg, accessPolicy: policy("team:group") } as { id: string }));

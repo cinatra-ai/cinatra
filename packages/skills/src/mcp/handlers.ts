@@ -23,6 +23,7 @@ import {
 // it makes, so it writes no row and queues no job (cinatra#6471).
 import {
   buildPrivateSkillUnchangedGuard,
+  isExtensionRegisteredSkill,
   PRIVATE_SKILL_CHANGED,
   readSkillsCatalogSnapshot,
   rebuildSkillsCatalog,
@@ -1055,16 +1056,20 @@ export function createSkillsPrimitiveHandlers() {
           return { error: "This skill can be read by other people, so it was not changed." };
         }
       }
-      // The write goes through only on the row and the access policy that were
-      // checked above: owner, agent, package, level, scope and text. It runs after
-      // the write has read its generation token, so a later change stops it as well.
+      // The write goes through only on the row and the package policy that were
+      // checked above: owner, agent, package, level, scope, own policy and text. The
+      // two policies count each on its own, because an own policy hides the other.
+      // It runs after the write has read its generation token, so a later change
+      // stops it as well.
       // A stopped write is not repeated: its permission would have to be checked anew.
+      const packagePolicyIn = ({ skillPackages }: typeof checked) =>
+        resolveEffectiveSkillAccessPolicy({ packageId: existing.packageId }, skillPackages);
       const guardWrite = async () => {
         const catalog = await readSkillsCatalogSnapshot();
         const current = catalog.skills.find((skill) => skill.id === existing.id);
         if (
           !current || !isDeepStrictEqual(current, existing) ||
-          !isDeepStrictEqual(resolveEffectiveSkillAccessPolicy(current, catalog.skillPackages), accessPolicy)
+          !isDeepStrictEqual(packagePolicyIn(catalog), packagePolicyIn(checked))
         ) {
           throw new Error(PRIVATE_SKILL_CHANGED);
         }
@@ -1081,6 +1086,7 @@ export function createSkillsPrimitiveHandlers() {
           ownerUserId,
           authorUserId,
           agentId: existing.agentId,
+          extensionRegistered: isExtensionRegisteredSkill(existing),
           packageId: existing.packageId,
           packageName: existing.packageName,
           name: existing.name,
