@@ -167,6 +167,7 @@ describe("the uses of a constant that holds the scope", () => {
     ["an open name", 'const OWN = "@cinatra-ai/";', `use(OWN, ${T}\${OWN}\${slug}${T});`, ["OWN", `${T}\${OWN}\${slug}${T}`]],
     ["a value with its type", 'const OWN = ("@cinatra-ai" as const) satisfies string;', "use(OWN);", ["OWN"]],
     ["a constant of a function", "", 'function f(scope) { const OWN = "@cinatra-ai"; return scope === OWN; }', ["OWN"]],
+    ["a constant beside a type of its name", 'type OWN = "@acme";\nconst OWN = "@cinatra-ai";', "use(OWN);", ["OWN"]],
     ["a constant made of another one", `${SCOPE}const OPEN = ${T}\${SCOPE}/${T};`, "name.startsWith(OPEN);", ["OPEN", `${T}\${SCOPE}/${T}`]],
     ["a text before the scope", `${SCOPE}const NPM = "npm:" + SCOPE;`, `use(${T}\${NPM}/\${slug}${T});`, [`${T}\${NPM}/\${slug}${T}`]],
   ])("reads a constant that is %s", async (_what, first, code, uses) => {
@@ -210,6 +211,12 @@ describe("the uses of a constant that holds the scope", () => {
       ["an import inside a function", 'async function f() { const { OWN_SCOPE, other } = await import("@example-org/made-up"); return `@${x}` === OWN_SCOPE; }', ["OWN_SCOPE"]],
       ["an import inside a function under another name", 'async function f() { const { OWN_SCOPE: own } = await import("@example-org/made-up"); return own; }', ["own"]],
       ["the whole module inside a function", 'async function f() { const made = await import("@example-org/made-up"); return made.OWN_SCOPE; }', ["made.OWN_SCOPE"]],
+      ["the whole module without a name", 'async function f() { return (await import("@example-org/made-up")).OWN_SCOPE; }', ['(await import("@example-org/made-up")).OWN_SCOPE']],
+      ["the whole module with its type", 'async function f() { const made = (await import("@example-org/made-up")) as Made; return made.OWN_SCOPE; }', ["made.OWN_SCOPE"]],
+      ["one of several modules that are loaded together", 'async function f() { const [other, { OWN_SCOPE }] = await Promise.all([import("./other"), import("@example-org/made-up")]); return x === OWN_SCOPE; }', ["OWN_SCOPE"]],
+      ["the whole of several modules that are loaded together", 'async function f() { const [other, made] = await Promise.all([import("./other"), import("@example-org/made-up")]); return [other.OWN_SCOPE, made.OWN_SCOPE]; }', ["made.OWN_SCOPE"]],
+      ["a class made of it", 'import { SCOPE } from "./scope";\nexport class Made extends make<Kind>(SCOPE)<Kind> {}', ["SCOPE"]],
+      ["no module of a call that gives something else", 'async function f() { const [made] = await Promise.allSettled([import("@example-org/made-up")]); return made.OWN_SCOPE; }', []],
       ["a full package name", `import { SCOPE } from "./scope";\nuse(${T}\${SCOPE}/host${T});`, []],
       ["a name of another module", 'import { SCOPE } from "elsewhere";\nimport { OWN_SCOPE } from "./other";\nuse(SCOPE, OWN_SCOPE);', []],
       ["an import that is not used", 'import { SCOPE } from "./scope";\nexport { SCOPE };', []],
@@ -257,6 +264,14 @@ describe("the uses of a constant that holds the scope", () => {
       }
       const types = run(m, project({ ...own, "src/lib/only.d.ts": "export declare const SCOPE: string;\n", "src/lib/a.ts": 'import { SCOPE } from "./only";\nuse(SCOPE);\n', [LIST]: listOf() }));
       expect(types.code, types.text).toBe(2);
+    });
+
+    it("passes a type of a file that writes types only", async () => {
+      const m = await gate();
+      const code = 'import type { Shape } from "./shape";\nimport { type Shape as Same } from "./shape";\nexport interface Wide extends Shape { b: string }\nexport class Made implements Same { a = "" }\nexport const f = (x: Shape, y: Array<Same>): Shape => x satisfies Shape;\n';
+      const root = project({ ...MAPPED, "src/lib/scope.ts": SCOPE, "src/lib/shape.d.ts": "export interface Shape { a: string }\n", "src/lib/a.ts": `${code}// cinatra-ai\n`, [LIST]: listOf(["src/lib/scope.ts", '"@cinatra-ai"'], ["packages/mapped/src/scope.ts", '"@cinatra-ai"']) });
+      const got = run(m, root);
+      expect(got.code, got.text).toBe(0);
     });
 
     it("passes an outside package and a style sheet, which no file of core stands for", async () => {

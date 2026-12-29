@@ -64,7 +64,8 @@ template or a `+` of fixed texts, or another such constant. Its uses are read in
   that is spelled alike is another name;
 - a file that takes it from another file of core: `import { X }` (also under
   another name), `import * as m` with `m.X`, `const { X } = await import("...")`,
-  `const m = await import("...")` with `m.X`, and through files that pass it on
+  `const m = await import("...")` with `m.X`, `(await import("...")).X`, and both
+  forms in `const [a, b] = await Promise.all([import("..."), ...])`, and through files that pass it on
   with `export { X }`, `export { X } from` or `export * from`.
 
 An import is resolved by TypeScript with the project's own `tsconfig.json`: a
@@ -84,7 +85,7 @@ A template or a `+` is read as one text with the constants filled in. With
 | an open name: `` `${SCOPE}/` ``, `` `${SCOPE}/${slug}` ``, `SCOPE + "/"` | reported |
 | a full package name: `` `${SCOPE}/host` ``, `SCOPE + "/host"` | passes |
 | the scope in the middle of a longer text: `` `a package of ${SCOPE} is meant` `` | passes |
-| the constant in an import, an export or a type: `typeof SCOPE` | passes |
+| the constant in an import, an export list or a type: `typeof SCOPE` | passes |
 
 An entry of a use is the file and the expression as it is written, with the count
 of equal ones. The place where the constant is written is an entry of its own.
@@ -123,8 +124,10 @@ The check reads core only, no extension.
   an object, an item of an array, a member of a class or an enum, a value chosen
   by a condition, a parameter's default, what a function returns, a constant that
   holds a regular expression, a default export, `export * as`, `require`, a
-  `.then` on an import, and a constant that is written outside the files the
-  check reads.
+  `.then` on an import, `m["X"]`, a list of modules that is not written as
+  `Promise.all([...])`, names exported out of an import
+  (`export const { X } = await import("...")`), and a constant that is written
+  outside the files the check reads.
 - A piece that takes the place of an equal one in the same file keeps the count
   and is not seen.
 - A regular expression that is written as a string is read as a string.

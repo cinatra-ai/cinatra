@@ -177,10 +177,10 @@ function bare(node) {
   return node;
 }
 
-/** Is this name where a value is read, and not where a name is declared, passed on or used as a type? */
+/** Is this name where a value is read, and not where a name is declared or passed on? Types are not visited. */
 function isRead(name) {
   const { parent } = name;
-  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isTypeQueryNode(parent) || ts.isQualifiedName(parent)) return false;
+  if (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) return false;
   return !(ts.isVariableDeclaration(parent) && parent.name === name) && !(ts.isBindingElement(parent) && parent.initializer !== name);
 }
 
@@ -209,16 +209,32 @@ function constantReader(repoRoot) {
   };
   const symbolOf = (rel, name) =>
     ts.isShorthandPropertyAssignment(name.parent) ? checkerOf(rel).getShorthandAssignmentValueSymbol(name.parent) : checkerOf(rel).getSymbolAtLocation(name);
+  /** What a name was declared as: the value, where a type is spelled alike. */
+  const declaredAs = (symbol) => symbol?.valueDeclaration ?? symbol?.declarations?.[0];
   const isConst = (node) => ts.isVariableDeclaration(node) && node.initializer !== undefined && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0;
+
+  /**
+   * The module that a name or a pattern of names is filled with: by its own constant, or
+   * by its place in `const [a, b] = await Promise.all([import("..."), import("...")])`.
+   */
+  const moduleBehind = (rel, declared) => {
+    if (isConst(declared)) return moduleOf(rel, declared.initializer);
+    const list = declared.parent;
+    if (!ts.isBindingElement(declared) || !ts.isArrayBindingPattern(list) || !isConst(list.parent)) return undefined;
+    const call = bare(list.parent.initializer);
+    const all = ts.isCallExpression(call) && call.expression.getText() === "Promise.all" ? call.arguments[0] : undefined;
+    const part = all && ts.isArrayLiteralExpression(all) ? all.elements[list.elements.indexOf(declared)] : undefined;
+    return part && moduleOf(rel, part);
+  };
 
   /** The module an expression stands for: `await import("...")`, a namespace import, or a constant that holds one. */
   const moduleOf = (rel, expression) => {
     const node = bare(expression);
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) return node.arguments[0].text;
-    const declared = ts.isIdentifier(node) ? symbolOf(rel, node)?.declarations?.[0] : undefined;
+    const declared = ts.isIdentifier(node) ? declaredAs(symbolOf(rel, node)) : undefined;
     if (!declared) return undefined;
     if (ts.isNamespaceImport(declared)) return declared.parent.parent.moduleSpecifier.text;
-    return isConst(declared) && ts.isAwaitExpression(declared.initializer) ? moduleOf(rel, declared.initializer) : undefined;
+    return moduleBehind(rel, declared);
   };
 
   /**
@@ -259,7 +275,7 @@ function constantReader(repoRoot) {
         else if (ts.isNamedExports(statement.exportClause)) {
           const one = statement.exportClause.elements.find((element) => element.name.text === name);
           if (one && specifier !== undefined) return exported(rel, specifier, (one.propertyName ?? one.name).text, seen);
-          if (one) return declaredText(rel, checkerOf(rel).getExportSpecifierLocalTargetSymbol(one)?.declarations?.[0], seen);
+          if (one) return declaredText(rel, declaredAs(checkerOf(rel).getExportSpecifierLocalTargetSymbol(one)), seen);
         }
       }
     }
@@ -275,9 +291,9 @@ function constantReader(repoRoot) {
     if (!declared) return undefined;
     if (isConst(declared)) return fixedText(rel, declared.initializer, seen);
     if (ts.isImportSpecifier(declared)) return exported(rel, declared.parent.parent.parent.moduleSpecifier.text, (declared.propertyName ?? declared.name).text, seen);
-    if (ts.isBindingElement(declared) && ts.isObjectBindingPattern(declared.parent) && isConst(declared.parent.parent)) {
+    if (ts.isBindingElement(declared) && ts.isObjectBindingPattern(declared.parent)) {
       const name = declared.propertyName ?? declared.name;
-      return ts.isIdentifier(name) ? exported(rel, moduleOf(rel, declared.parent.parent.initializer), name.text, seen) : undefined;
+      return ts.isIdentifier(name) ? exported(rel, moduleBehind(rel, declared.parent.parent), name.text, seen) : undefined;
     }
     return undefined;
   };
@@ -313,7 +329,7 @@ function constantReader(repoRoot) {
         read(node.right);
       } else {
         let text;
-        if (ts.isIdentifier(node) && isRead(node)) text = declaredText(rel, symbolOf(rel, node)?.declarations?.[0], seen);
+        if (ts.isIdentifier(node) && isRead(node)) text = declaredText(rel, declaredAs(symbolOf(rel, node)), seen);
         else if (ts.isPropertyAccessExpression(node)) text = exported(rel, moduleOf(rel, node.expression), node.name.text, seen);
         parts.push(text === undefined ? null : { text, constant: ENDS_IN_SCOPE.test(text) });
       }
@@ -340,6 +356,9 @@ function constantReader(repoRoot) {
       const uses = [];
       const done = new Set();
       const visit = (node) => {
+        // A type is no use: only the class behind `extends` is a value.
+        if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return;
+        if (ts.isTypeNode(node) && !(ts.isExpressionWithTypeArguments(node) && ts.isClassLike(node.parent.parent) && node.parent.token === ts.SyntaxKind.ExtendsKeyword)) return;
         const joins = ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
         if (!done.has(node) && (joins || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) {
           if (runs(rel, node, new Set(), done).some((one) => one.constant && OWN_SCOPE.test(one.text))) uses.push(node.getText(source));
