@@ -484,10 +484,60 @@ describe("required preflight preserves canonical shared ambiguity", () => {
     metadataList.mockResolvedValue({state:"present",addresses:[{connectionId:"address-a",providerConfigKey:"cinatra-github"}]});
     await expect(resolveConnectionForUse({connectorKey:"github",actor})).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
     await expect(hasRequiredConnectorConnectionForUse({packageId:"@cinatra-ai/github-connector",actor})).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
-    expect(metadataList).not.toHaveBeenCalled();expect(configRead).not.toHaveBeenCalled();
+    expect(metadataList).not.toHaveBeenCalled();
   });
 });
 
+
+describe("a connection without its saved record is no candidate", () => {
+  const before = row({ id: "row-before", connectionId: "before" });
+  const now = row({ id: "row-now", connectionId: "now" });
+  const start = () => hasRequiredConnectorConnectionForUse({ packageId: "@cinatra-ai/github-connector", actor });
+  const use = async () => (await resolveConnectionForUse({ connectorKey: "github", actor })).connectionId;
+  const records = (...ids: unknown[]) => ({ connections: { github: ids.map((connectionId) => ({ connectionId, providerConfigKey: "cinatra-github" })) } });
+  const rows = (...list: NangoConnectionIdentity[]) => {
+    listNangoConnectionsForScopeFilter.mockResolvedValue(list);
+    listNangoConnectionsByConnector.mockResolvedValue(list);
+  };
+
+  beforeEach(() => {
+    readExtensionAccessPolicy.mockResolvedValue(policy("workspace"));
+    getNangoSystem.mockReturnValue({ providerConfigKeys: { github: "cinatra-github" } });
+    listSavedNangoConnections.mockReturnValue(records("now").connections.github);
+    configRead.mockReset().mockResolvedValue(records("now"));
+    metadataList.mockReset().mockResolvedValue({ state: "present", addresses: [{ connectionId: "now", providerConfigKey: "cinatra-github" }] });
+    rows(before, now);
+  });
+
+  it("a member starts an agent after a connection was removed and another one was added", async () => {
+    expect(await start().catch((error: unknown) => error)).toBe(true);
+    expect(await use().catch((error: unknown) => error)).toBe("now");
+  });
+
+  it("a person whose own connection was removed uses the shared one", async () => {
+    rows({ ...before, ownerUserId: ME }, now);
+    expect(await start().catch((error: unknown) => error)).toBe(true);
+    expect(await use().catch((error: unknown) => error)).toBe("now");
+  });
+
+  it.each([
+    ["the records cannot be read", () => configRead.mockRejectedValue(new Error("made-up"))],
+    ["no list of the connector is stored", () => configRead.mockResolvedValue({ connections: {} })],
+    ["a record names no connection", () => configRead.mockResolvedValue(records("now", undefined))],
+    ["both have a record", () => configRead.mockResolvedValue(records("before", "now"))],
+  ])("two shared connections stay ambiguous when %s", async (_what, stored) => {
+    stored();
+    await expect(start()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
+    await expect(use()).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
+  });
+
+  it("external MCP servers have no saved record and stay candidates", async () => {
+    const server = { connectorPackageId: "@cinatra-ai/host:external-mcp", connectorKey: "externalMcp" };
+    rows({ ...before, ...server }, { ...now, ...server });
+    configRead.mockResolvedValue({ connections: { externalMcp: [] } });
+    await expect(hasRequiredConnectorConnectionForUse({ packageId: "@cinatra-ai/host:external-mcp", actor })).rejects.toBeInstanceOf(AmbiguousSharedConnectionError);
+  });
+});
 
 describe("required preflight keeps own primary before presence",()=>{
   it("does not switch from absent own primary to another present own address",async()=>{
