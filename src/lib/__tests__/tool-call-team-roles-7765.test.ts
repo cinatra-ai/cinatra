@@ -12,6 +12,7 @@
  * red-first-pin: a read that fails leaves the project tools without any role: teams
  * red-first-pin: a read that fails leaves the project tools without any role: projects
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server";
@@ -27,6 +28,8 @@ const PEOPLE: Record<string, Person> = {
   dan: { orgs: { studio: "member" }, teams: [{ id: "board", org: "studio", role: "admin" }] },
   // Administers the organization and no team.
   eve: { orgs: { studio: "admin" }, teams: [] },
+  // Administers the organization and the team.
+  fay: { orgs: { studio: "admin" }, teams: [{ id: "art", org: "studio", role: "admin" }] },
 };
 
 const PROJECTS = [
@@ -119,7 +122,8 @@ async function onPage(id: string) {
   return rightsOf(await requireActorContext());
 }
 
-const RAN: McpRequestContext = { userId: "ada", orgId: "studio", orgRole: "member" };
+// The stored roles of Fay are those of an administrator; her request carries a member.
+const RAN: McpRequestContext = { userId: "fay", orgId: "studio", orgRole: "member" };
 const CEILING = [{ tier: "organization", id: "studio" }, { tier: "team", id: "art" }] as NonNullable<McpRequestContext["oboCeiling"]>;
 const inChat = (id: string): McpRequestContext["delegatedActor"] =>
   ({ delegation: "chat", userId: id, orgId: "studio", platformRole: "member" });
@@ -190,10 +194,13 @@ describe("a person's own call", () => {
     expect(now).toEqual(await onPage("cem"));
   });
 
-  it("has the organization role of the organization that was asked for", async () => {
-    expect((await throughTool("ada", { orgId: "office", frame: { orgRole: "member" } })).orgRole).toBe("org_admin");
-    expect((await throughTool("ada", { frame: { orgId: "office", orgRole: "org_admin" } })).orgRole).toBe("member");
-    expect((await throughTool("eve", { orgId: "office", frame: { orgRole: "org_admin" } })).orgRole).toBeUndefined();
+  it("has the organization role of the organization it acts in, and none in another one", async () => {
+    expect((await throughTool("ada", { orgId: "office", frame: { orgId: "office", orgRole: "member" } })).orgRole).toBe("org_admin");
+    expect((await throughTool("ada", { orgId: "office", frame: { orgRole: "member" } })).orgRole).toBeUndefined();
+    const elsewhere = await throughTool("ada", { frame: { orgId: "office", orgRole: "org_admin" } });
+    expect(elsewhere.orgRole).toBeUndefined();
+    expect(elsewhere).toMatchObject({ teamIds: ["art"], teamRoles: undefined });
+    expect((await throughTool("eve", { orgId: "office", frame: { orgId: "office", orgRole: "org_admin" } })).orgRole).toBeUndefined();
   });
 
   it.each(["office", undefined])("a chat gets no role in an organization it does not act in: %s", async (orgId) => {
@@ -298,16 +305,16 @@ describe("a call made for a person", () => {
     ["an agent run", { frame: { ...RAN, runId: "run-1", oboCeiling: CEILING } }],
     ["the job of a run", { frame: { ...RAN, runAttempt: { runId: "run-1", resetGeneration: 0 } } }],
     ["a token of a run", {
-      frame: { ...RAN, delegatedActor: { delegation: "agent_run", userId: "ada", orgId: "studio", runId: "run-1", platformRole: "member", oboCeiling: CEILING } },
+      frame: { ...RAN, delegatedActor: { delegation: "agent_run", userId: "fay", orgId: "studio", runId: "run-1", platformRole: "member", oboCeiling: CEILING } },
     }],
     ["a site widget", {
-      frame: { ...RAN, delegatedActor: { delegation: "public_site_widget", userId: "ada", orgId: "studio" } as McpRequestContext["delegatedActor"] },
+      frame: { ...RAN, delegatedActor: { delegation: "public_site_widget", userId: "fay", orgId: "studio" } as McpRequestContext["delegatedActor"] },
     }],
     ["another agent", { frame: RAN, actor: { actorType: "a2a", source: "a2a" } }],
     ["a token with bounded scopes", { frame: RAN, actor: { tokenScopes: ["agent.read"] } }],
     ["a borrowed user id", { frame: { ...RAN, userIsCaller: false } }],
   ])("%s keeps its limits", async (_label, call) => {
-    expect(rightsOf(await throughTool("ada", call))).toEqual({
+    expect(rightsOf(await throughTool("fay", call))).toEqual({
       organizationId: "studio",
       orgRole: "member",
       teamIds: ["art"],
@@ -325,6 +332,24 @@ describe("a call made for a person", () => {
     const asMember = { ...frame, orgRole: "member" as const };
     expect((await throughTool("eve", { frame: asMember })).orgRole).toBe("member");
     expect(await throughProjectTool("eve", asMember)).toEqual({ platformRole: "member", orgRole: "member" });
+  });
+
+  it("a job that a run queued has the memberships of the person and none of the roles", async () => {
+    // As the dispatcher of package jobs runs its worker: the run is named here only.
+    const worker = new AsyncLocalStorage<{ jobName: string; agentRun?: object }>();
+    vi.stubGlobal(Symbol.for("@cinatra-ai/host:package-job-worker-frame") as never, worker);
+    const both = async () => [await throughTool("fay"), await throughProjectTool("fay")];
+    for (const caller of await worker.run({ jobName: "sample", agentRun: { runId: "run-1" } }, both)) {
+      expect(caller).toMatchObject({
+        teamIds: ["art"],
+        projectGrants: [grant("p-art", "read", "team"), grant("p-studio", "read", "organization")],
+      });
+      expect(caller.orgRole).toBeUndefined();
+      expect(caller.teamRoles).toBeUndefined();
+    }
+    for (const caller of await worker.run({ jobName: "sample" }, both)) {
+      expect(caller).toMatchObject({ orgRole: "org_admin", teamRoles: { art: "team_admin" } });
+    }
   });
 
   it("a run of a team administrator does not reach what is outside its ceiling", async () => {

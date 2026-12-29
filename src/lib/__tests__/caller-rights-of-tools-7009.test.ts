@@ -230,7 +230,8 @@ const restricted: Record<string, McpRequestContext> = {
   a2a: { a2aActorContext: { userId: member.userId } },
 };
 it.each(Object.entries(restricted))("withholds grants from %s", async (_, frame) => {
-  const actor = await projectActor({ ...member, ...frame });
+  const actor = await projectActor({ ...member, orgRole: "org_admin", ...frame });
+  expect(actor, "the role the request carries").toMatchObject({ orgRole: "org_admin" });
   for (const key of ["roles", "teamIds", "projectIds", "projectGrants"]) expect(actor, "no delegated memberships").not.toHaveProperty(key);
   expect(mocks.teams, "no delegated memberships").not.toHaveBeenCalled();
 });

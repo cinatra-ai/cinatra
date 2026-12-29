@@ -92,15 +92,30 @@ function actsOnBehalf(actor: CallerEnvelope): boolean {
 }
 
 /**
+ * Whether a package job queued from an agent run makes the call. Its request frame
+ * names the person alone; the run stands in the frame of the job's worker
+ * (`src/lib/extension-job-dispatch.ts`), read by its key as the MCP boundary does.
+ */
+function isJobOfRun(): boolean {
+  const worker = (globalThis as unknown as Record<symbol, { getStore(): { agentRun?: unknown } | undefined } | undefined>)[
+    Symbol.for("@cinatra-ai/host:package-job-worker-frame")
+  ];
+  return worker?.getStore()?.agentRun !== undefined;
+}
+
+/**
  * Whether the roles a person holds in `organizationId` count for this call: the
- * person calls for themselves, never when the request names another person, and in
- * the chat only in the organization the chat acts in.
+ * person calls for themselves, not a job that a run queued, never when the request
+ * names another person, and only in the organization the call or the chat acts in,
+ * as on a page.
  */
 export function ownRolesCountIn(organizationId: string, actor: CallerEnvelope): boolean {
   const frame = mcpRequestContextStorage.getStore();
   const delegated = frame?.delegatedActor;
   return isPersonalCall(actor) &&
+    !isJobOfRun() &&
     (!frame?.userId || frame.userId === actor.userId) &&
+    (!frame?.orgId || frame.orgId === organizationId) &&
     (!delegated || delegated.orgId === organizationId);
 }
 
