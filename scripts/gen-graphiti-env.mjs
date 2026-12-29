@@ -928,7 +928,10 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 2) {
     const [option, value] = [argv[i], argv[i + 1]];
     if (option === "--write-env" && writeEnvPath === null) {
-      if (!value) throw new Error("[gen-graphiti-env] --write-env needs a path.");
+      // A word that starts with a dash is an option or `--`, not a path.
+      if (!value?.trim() || value.startsWith("-")) {
+        throw new Error("[gen-graphiti-env] --write-env needs a path.");
+      }
       writeEnvPath = value;
     } else if (option === "--start" && start === null && Object.hasOwn(INDEXER_FILES, value ?? "")) {
       start = value;

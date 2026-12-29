@@ -44,6 +44,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseDocument } from "yaml";
 
 import {
   GRAPHITI_ALL_KEY_NAMES,
@@ -140,83 +141,97 @@ const STATIC_NAMES = [
 /** The text of a compose file of the checkout. */
 const composeText = (file) => readFileSync(path.join(CHECKOUT_ROOT, file), "utf8");
 
-/** The graphiti service block of one compose file's text, from its own key to
- *  the next service's; null when the file has none. */
-function serviceBlock(text) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => /^  graphiti:\s*(#.*)?$/.test(line));
-  if (start === -1) return null;
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
-  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
-}
-
 /** The file names compose reads, `compose.yaml` and its override included. */
 const COMPOSE_FILE = /^(docker-)?compose[^/]*\.ya?ml$/;
 
-/** The keys of the graphiti service that the readers below know. */
-const SERVICE_KEYS = ["build", "image", "ports", "environment", "volumes", "command", "depends_on", "healthcheck"];
+/** A `$` that compose fills in; `$$` is a written dollar. */
+const VARIABLE = /(?<!\$)(\$\$)*\$(?!\$)/;
 
-/** What one compose file holds in a form the readers below do not read. */
-function unreadForms(text) {
-  const code = text.split("\n").filter((line) => !/^\s*(#|$)/.test(line));
-  const found = [];
-  if (code.some((line) => /^include\s*:/.test(line))) found.push("include");
-  if (code.some((line) => /^ {0,2}<<\s*:|^services\s*:\s*[^\s#]/.test(line))) found.push("services as a whole");
-  const named = code.filter((line) => /(^\s*|[{,]\s*)["']?graphiti["']?\s*:(\s|$)/.test(line));
-  if (named.some((line) => !/^ {2}graphiti:\s*(#.*)?$/.test(line))) found.push("the service name");
-  for (const line of (serviceBlock(code.join("\n")) ?? "").split("\n")) {
-    if (/<<\s*:|(^|[\s[{,])[&*][A-Za-z0-9_]/.test(line)) found.push(`an anchor, alias or merge key: ${line}`);
-    if (!/^ {4}\S/.test(line)) continue;
-    const key = line.match(/^ {4}([a-z_]+):/)?.[1];
-    if (!SERVICE_KEYS.includes(key)) found.push(`a key: ${line}`);
-    // A command can set a variable itself: one line, a list, no interpolation.
-    if (key === "command" && !/^ {4}command: \[[^$]*\]\s*$/.test(line)) found.push(`a command: ${line}`);
-  }
-  return found;
+/** A compose file as compose reads it: comments, anchors, aliases and merge keys
+ *  resolved. A tag or anything else the parser does not resolve is a problem. */
+function readCompose(text) {
+  const document = parseDocument(text, { merge: true });
+  return {
+    problems: [...document.errors, ...document.warnings].map((problem) => problem.message),
+    file: document.toJS() ?? {},
+  };
 }
 
-/** Every provider entry of the graphiti service's `environment:` block in one
- *  compose file, by name, with its text as written ("" without a value). Every
- *  entry counts, and a line of any other shape fails instead of being passed
- *  over. Read by line rather than with a YAML parser so this suite stays free
- *  of a dependency the gate half cannot use. */
-function providerSettings(text, label) {
-  const block = serviceBlock(text);
-  if (block === null) return {};
-  const lines = block.split("\n");
-  const start = lines.indexOf("    environment:");
-  if (start === -1) {
-    // A form this reader does not read must not pass as "nothing there".
-    expect(block, `${label}: an environment block of another form`).not.toMatch(/^ {4}environment/m);
-    return {};
+/** `environment:` in its map or list form, as pairs. null is an entry without a
+ *  value, which compose fills from the shell. */
+function environmentOf(service) {
+  const written = service.environment ?? {};
+  if (Array.isArray(written)) {
+    return written.map((entry) => {
+      const [name, ...value] = entry.split("=");
+      return [name, value.length ? value.join("=") : null];
+    });
   }
-  const entries = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*(#.*)?$/.test(line)) continue;
-    if (!/^ {6}/.test(line)) break;
-    const match = line.match(/^ {6}([^\s:#]+):(?:\s+(.*?))?\s*$/);
-    expect(match, `${label}: ${line}`).not.toBeNull();
-    // A number is quoted in the file, as YAML would otherwise type it.
-    if (!STATIC_NAMES.includes(match[1])) {
-      entries.push([match[1], (match[2] ?? "").replace(/^"(.*)"$/, "$1")]);
-    }
+  return Object.entries(written).map(([name, value]) => [name, value === null ? null : String(value)]);
+}
+
+/** A volume in its short or long form. */
+function mountOf(volume) {
+  if (typeof volume !== "string") {
+    return { source: volume.source, target: volume.target, readOnly: volume.read_only === true };
   }
-  return Object.fromEntries(entries);
+  const [source, target, mode = ""] = volume.split(":");
+  return { source, target: target ?? source, readOnly: mode.split(",").includes("ro") };
+}
+
+/** The graphiti service of these files as compose merges them: provider settings
+ *  by name and mounts by target, a later file winning. */
+function graphiti(...texts) {
+  const services = texts.map((text) => {
+    const { problems, file } = readCompose(text);
+    expect(problems).toEqual([]);
+    return file.services?.graphiti ?? {};
+  });
+  const settings = services.flatMap(environmentOf).filter(([name]) => !STATIC_NAMES.includes(name));
+  const mounts = services.flatMap((service) => (service.volumes ?? []).map(mountOf));
+  return {
+    settings: Object.fromEntries(settings),
+    mounts: Object.fromEntries(mounts.map((mount) => [mount.target, mount])),
+    command: services.reduce((command, service) => service.command ?? command, undefined),
+    environment: Object.fromEntries(services.flatMap(environmentOf)),
+  };
+}
+
+/** What one compose file, for itself, could let into the indexer. */
+function providerFaults(text) {
+  const { problems, file } = readCompose(text);
+  const service = file.services?.graphiti ?? {};
+  const faults = [...problems];
+  if (file.include !== undefined) faults.push("include");
+  for (const key of ["env_file", "extends"]) if (service[key] !== undefined) faults.push(key);
+  if (VARIABLE.test(JSON.stringify([service.command, service.entrypoint]))) faults.push("a variable in the command");
+  // An env file carries keys, mounted as well as read; a variable can name one.
+  if (JSON.stringify(service).includes(".graphiti.env")) faults.push("the old key file");
+  if (VARIABLE.test(JSON.stringify(service.volumes ?? []))) faults.push("a variable in a mount");
+  for (const { source } of (service.volumes ?? []).map(mountOf)) {
+    if (/\.env(\.|$)/.test(path.basename(source ?? ""))) faults.push("a mount of an env file");
+  }
+  for (const [name, value] of environmentOf(service)) {
+    if (STATIC_NAMES.includes(name)) continue;
+    if (value === null) faults.push(`${name} is taken from the shell`);
+    else if (VARIABLE.test(`${name}=${value}`)) faults.push(`${name} reads a variable`);
+  }
+  return faults;
 }
 
 /** What the container gets from these file texts when compose holds
- *  `variables`. A later file wins, and `:?` refuses a variable that is not set. */
+ *  `variables`. `:?` refuses a variable that is not set. */
 function containerSettings(texts, variables = {}) {
-  const written = Object.assign({}, ...texts.map((text, i) => providerSettings(text, `file ${i + 1}`)));
   return Object.fromEntries(
-    Object.entries(written).map(([name, text]) => [
+    Object.entries(graphiti(...texts).settings).map(([name, text]) => [
       name,
-      text.replace(/\$\{([A-Z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
-        if (variables[variable]) return variables[variable];
-        if (operator === "?") throw new Error(`compose refuses: ${variable} is not set`);
-        return rest ?? "";
-      }),
+      text === null
+        ? variables[name]
+        : text.replace(/\$\{([A-Za-z0-9_]+)(?::([-?])([^}]*))?\}/g, (_, variable, operator, rest) => {
+            if (variables[variable]) return variables[variable];
+            if (operator === "?") throw new Error(`compose refuses: ${variable} is not set`);
+            return rest ?? "";
+          }),
     ]),
   );
 }
@@ -229,7 +244,7 @@ function received() {
   const files = args.flatMap((arg, i) => (arg === "-f" ? [args[i + 1]] : []));
   expect(files.at(-1), "the last file of the command").toBe(GENERATOR_FILE);
   expect(input, "the standard input of the command").toBeDefined();
-  const supplied = Object.keys(providerSettings(input, "standard input"));
+  const supplied = Object.keys(graphiti(input).settings);
   expect(
     GRAPHITI_GENERATED_NAMES.filter((name) => !supplied.includes(name)),
     "settings the standard input does not supply",
@@ -907,6 +922,15 @@ describe("the command line", () => {
   )("refuses `%s` with a sentence", (_, argv) => {
     expect(() => parseArgs(argv)).toThrow(/unknown option or value at .*\. Usage: /);
   });
+
+  it.each(
+    [[], [""], ["  "], ["--"], ["--", "docker"], ["--start", "production"], ["-x"]].map((rest) => [
+      JSON.stringify(rest),
+      rest,
+    ]),
+  )("takes no path for --write-env from %s", (_, rest) => {
+    expect(() => parseArgs(["--write-env", ...rest])).toThrow(/--write-env needs a path/);
+  });
 });
 
 describe("carriesMaterializedKey (pure)", () => {
@@ -937,7 +961,7 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
 
   it("writes every generated name with its keyless value, and no others", () => {
     expect(Object.keys(KEYLESS).sort()).toEqual([...GRAPHITI_GENERATED_NAMES].sort());
-    expect(providerSettings(composeText("docker-compose.yml"))).toEqual(KEYLESS);
+    expect(graphiti(composeText("docker-compose.yml")).settings).toEqual(KEYLESS);
   });
 
   it.each(Object.entries(BUILT))("takes no provider setting from a shell or a `.env` file on an ordinary start (`%s`)", (_, [start]) => {
@@ -952,12 +976,9 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   // Each file for itself, before any merge: a variable of ANY name would be a
   // road for a key, and its default could pass for the keyless value.
   it.each(readdirSync(CHECKOUT_ROOT).filter((name) => COMPOSE_FILE.test(name)))(
-    "reads no variable in any provider entry of %s",
+    "lets no variable into the indexer through %s",
     (file) => {
-      for (const [name, text] of Object.entries(providerSettings(composeText(file), file))) {
-        expect(text, `${file}: ${name}`).not.toContain("$");
-      }
-      expect(unreadForms(composeText(file)), file).toEqual([]);
+      expect(providerFaults(composeText(file))).toEqual([]);
     },
   );
 
@@ -969,29 +990,38 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
   );
 
   const service = (...lines) => ["services:", "  graphiti:", ...lines].join("\n");
+  const merged = (entry) => ["x-env: &env", `  ${entry}`, service("    environment:", "      <<: *env")].join("\n");
   it.each([
-    ["an anchor", service("    environment: &shared")],
-    ["an alias", service("    environment: *shared")],
-    ["a merge key", service("    environment:", "      <<: *shared")],
-    ["an anchored value", service("    environment:", "      OPENAI_API_KEY: &key value")],
-    ["a merged service", service("    <<: *base")],
+    ["an entry without a value", service("    environment:", "      OPENAI_API_KEY:")],
+    ["a list entry without a value", service("    environment:", "      - OPENAI_API_KEY")],
+    ["another variable", service("    environment:", "      - OPENAI_API_KEY=$OTHER_KEY")],
+    ["a variable behind a comment", service("  # note", "    environment:", "      OPENAI_API_KEY: ${OTHER_KEY:-x}")],
+    ["a variable behind a merge key", merged("OPENAI_API_KEY: ${OTHER_KEY:-x}")],
     ["a command with a variable", service('    command: ["sh", "-c", "K=${OTHER_KEY} run"]')],
-    ["a command over several lines", service("    command:", "      - run")],
-    ["an entrypoint", service('    entrypoint: ["sh"]')],
+    ["an entrypoint with a variable", service("    entrypoint: run ${OTHER_KEY}")],
     ["env_file", service("    env_file: .env")],
     ["extends", service("    extends: base")],
-    ["a quoted key", service('    "environment":')],
-    ["an anchored service", "services:\n  graphiti: &base\n    image: x"],
-    ["a service on one line", "services: { graphiti: { image: x } }"],
-    ["a service by alias", "services:\n  graphiti: *base"],
-    ["merged services", "services:\n  <<: *all"],
     ["include", "include:\n  - other.yml"],
-  ])("fails on %s, which it does not read", (_, text) => {
-    expect(unreadForms(text)).not.toEqual([]);
+    ["a mount of the old key file", service("    volumes:", "      - ./docker/graphiti/.graphiti.env:/x")],
+    ["a mount of the project's env file", service("    volumes:", "      - ./.env.local:/app/mcp/.env")],
+    ["a variable in a mount", service("    volumes:", "      - ${OTHER_PATH}:/x")],
+    ["a tag of compose", service("    environment: !reset []")],
+  ])("finds %s", (_, text) => {
+    expect(providerFaults(text)).not.toEqual([]);
+  });
+
+  it("does not fail on what gives the indexer nothing from outside", () => {
+    const text = service(
+      "    restart: unless-stopped",
+      "    environment:",
+      "      DATABASE__PROVIDERS__NEO4J__PASSWORD: ${NEO4J_PASSWORD:-x}",
+      '    command: ["sh", "-c", "echo $$HOME"]  # not ${OTHER_KEY}',
+    );
+    expect(providerFaults(text)).toEqual([]);
   });
 
   it("reads the generator's names, all of them and no others, in the generator's file", () => {
-    expect(providerSettings(composeOverrideText())).toEqual(
+    expect(graphiti(composeOverrideText()).settings).toEqual(
       Object.fromEntries(
         GRAPHITI_GENERATED_NAMES.map((name) => [
           name,
@@ -1074,25 +1104,17 @@ describe("docker-compose.yml declares exactly what the generator hands over", ()
     }
   });
 
-  it("names the mounted configuration with the argument the server reads", () => {
-    const block = serviceBlock(composeText("docker-compose.yml"));
-    expect(block).not.toMatch(/^\s+CONFIG_PATH:/m);
-    const mounted = block.match(/docker\/graphiti\/config\.yaml:([^:\s]+):ro/)[1];
-    const command = JSON.parse(block.match(/^ {4}command: (\[.*\])$/m)[1]);
-    expect(command.slice(-2)).toEqual(["--config", mounted]);
-  });
-
-  it("does NOT read an env_file — that road is gone", () => {
-    // `env_file:` on this service is the defect: it is what made a decrypted
-    // key on disk the way the container got configured. Comment lines are
-    // stripped first — the block explains the old road at length, and the
-    // assertion is about the WIRING, not the prose describing it.
-    const directives = serviceBlock(composeText("docker-compose.yml"))
-      .split("\n")
-      .filter((line) => !/^\s*#/.test(line))
-      .join("\n");
-    expect(directives).not.toContain("env_file");
-    expect(directives).not.toContain(".graphiti.env");
+  // The merged forms the repository starts: each command of the generator, whose
+  // files the whole-stack bring-ups use too.
+  it.each(Object.entries(BUILT))("mounts the configuration the server is told to read (`%s`)", (_, [start]) => {
+    const files = indexerStartCommand(start).flatMap((word, i, words) => (words[i - 1] === "-f" ? [word] : []));
+    const texts = files.map((file) => (file === GENERATOR_FILE ? composeOverrideText() : composeText(file)));
+    const { command, mounts, environment } = graphiti(...texts);
+    const words = typeof command === "string" ? command.trim().split(/\s+/) : command;
+    const [option, target] = words.slice(-2);
+    expect(option).toBe("--config");
+    expect(mounts[target]).toEqual({ source: "./docker/graphiti/config.yaml", target, readOnly: true });
+    expect(environment).not.toHaveProperty("CONFIG_PATH");
   });
 });
 
