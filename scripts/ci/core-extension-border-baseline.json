@@ -2444,11 +2444,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/register-host-connector-services.ts::wordpress vs input.connectorKey (comparison) [vendor-short-name-decision-in-core]",
-      "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/widget-auth-provider.ts::export isWordPressWidgetAuthProvider carries wordpress [vendor-short-name-in-core-export]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
@@ -4859,11 +4854,6 @@
     },
     {
       "rule": "vendor-name-in-call-argument",
-      "key": "src/lib/connector-client-providers.ts::argument saveAccountFromNangoConnection of structuralGuard carries nango",
-      "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
       "key": "src/lib/connector-readiness.server.ts::argument anthropic-connector of loadConnectorModule carries anthropic",
       "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
     },
@@ -5476,11 +5466,6 @@
       "rule": "vendor-short-name-decision-in-core",
       "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs provider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/lib/register-host-connector-services.ts::linkedin vs input.connectorKey (comparison)",
-      "reason": "The host connector services branch on one connector key to shape its connect session. cinatra#4520 removes it."
     },
     {
       "rule": "vendor-short-name-decision-in-core",
@@ -6795,11 +6780,6 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/connector-client-providers.ts::export requireGitHubConnectionClient carries github",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/connector-client-providers.ts::export requireLinkedInConnectionClient carries linkedin",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
     {
