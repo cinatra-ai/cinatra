@@ -45,10 +45,10 @@ if (job) {
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       const result = await installExtensionWithDependencies({ packageName: task.pkg, version: "1.0.0", actor })
         .catch((error: unknown) => error);
-      if (result instanceof Error) {
-        expect(result.message).toContain("too many connections");
-        expect((result as { compensationFailures?: unknown[] }).compensationFailures ?? []).toEqual([]);
-      } else expect(result).toMatchObject({ rootPackage: task.pkg });
+      expect(result).toMatchObject({ message: expect.stringContaining("too many connections") });
+      // Before the batch exists there is nothing to undo; afterwards the batch reports its undo.
+      if (task.started) expect(result).toMatchObject({ compensationFailures: [] });
+      else expect(result).not.toHaveProperty("compensationFailures");
       return pause();
     }
     const db = new Client({ connectionString });
@@ -508,8 +508,10 @@ if (job) {
       }
     }
 
-    // The lock needs one connection more. With too few the installation fails, at another place for each number.
-    it.each([2, 3, 4])("an installation with %i database connections leaves nothing half done", async (limit) => {
+    // This installation needs five connections, the lock's own included. With fewer it fails, at another place each time.
+    it.each([
+      { limit: 2, started: false }, { limit: 3, started: false }, { limit: 4, started: true },
+    ])("an installation with $limit database connections fails and leaves nothing", async ({ limit, started }) => {
       const id = randomUUID();
       const role = `lock_${id.slice(0, 8)}`;
       const extra = await publish(`@x7108/few-extra-${limit}`);
@@ -518,7 +520,7 @@ if (job) {
       await db.query(`CREATE ROLE ${role} LOGIN PASSWORD '${id}' CONNECTION LIMIT ${limit} IN ROLE ${admin}`);
       try {
         const url = Object.assign(new URL(connectionString!), { username: role, password: id });
-        await withLockChild({ action: "install with few connections", pkg: root.packageName, url: url.href }, async (release) => {
+        await withLockChild({ action: "install with few connections", pkg: root.packageName, url: url.href, started }, async (release) => {
           expect(await lockHolder(db)).toBeUndefined();
           await release();
         });
@@ -526,11 +528,12 @@ if (job) {
         await db.query(`DROP ROLE ${role}`);
       }
       const states = async () => [...await rows(extra.packageName), ...await rows(root.packageName)].map((row) => row.status);
-      const left = await states();
-      if (limit === 2) expect(left).toEqual([]);
-      if (left.length > 0) expect(left).toEqual(["active", "active"]);
-      const { listActiveInstallBatches } = await import("@/lib/extension-install-batch-ops");
-      expect((await listActiveInstallBatches()).filter((batch) => batch.rootPackage === root.packageName)).toEqual([]);
+      expect(await states()).toEqual([]);
+      const batches = await db.query(`SELECT phase FROM "${schema}".extension_install_batches WHERE root_package = $1`, [root.packageName]);
+      expect(batches.rows).toEqual(started ? [{ phase: "compensated" }] : []);
+      const steps = await db.query(`SELECT phase FROM "${schema}".extension_install_ops WHERE package_name = ANY($1)`,
+        [[extra.packageName, root.packageName]]);
+      expect(steps.rows).toEqual([]);
       const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
       await installExtensionWithDependencies({ packageName: root.packageName, version: "1.0.0", actor });
       expect(await states()).toEqual(["active", "active"]);

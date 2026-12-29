@@ -9,7 +9,7 @@ import { expect } from "vitest";
 
 export type Job =
   | { action: "hold" }
-  | { action: "install with few connections"; pkg: string; url: string }
+  | { action: "install with few connections"; pkg: string; url: string; started: boolean }
   | { action: "archive" | "batch between packages" | "batch before its end" | "batch before its undo"; pkg: string };
 
 export async function withLockChild(job: Job, run: (release: () => Promise<void>, kill: () => Promise<void>) => Promise<void>) {
