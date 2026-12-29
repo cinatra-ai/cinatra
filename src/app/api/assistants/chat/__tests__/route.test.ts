@@ -313,6 +313,13 @@ describe("POST /api/assistants/chat — authorization", () => {
     );
   });
 
+  it("rejects a blank thread id before starting a turn", async () => {
+    const res = await POST(chatReq({ threadId: " \t ", messages: [{ role: "user", content: "hi" }] }));
+    expect(res.status).toBe(400);
+    expect(createAssistantThread).not.toHaveBeenCalled();
+    expect(runChatTurn).not.toHaveBeenCalled();
+  });
+
   it("rejects a malformed body (strict schema)", async () => {
     const res = await POST(chatReq({ messages: [{ role: "user", content: "hi", extra: 1 }] }));
     expect(res.status).toBe(400);

@@ -22,6 +22,7 @@
  * install row, so the installed-agent read below does not list it, exactly as
  * the real read does not.
  */
+import type { LlmTool } from "@cinatra-ai/llm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ME = "user_me";
@@ -57,7 +58,6 @@ const state = vi.hoisted(() => ({
   // assistant_threads, by id.
   threads: new Map<string, Record<string, unknown>>(),
   delivered: [] as string[][],
-  streamed: 0,
 }));
 
 // --- the one assignment table, written by the page and read by the turn ------
@@ -156,9 +156,6 @@ vi.mock("@/lib/postgres-sync", () => ({
     }),
 }));
 
-// The made-up assistant's own template record. Both reader names are served, so
-// this suite also runs on the code before the change and fails there on the
-// missing skill, not on a missing function.
 vi.mock("@cinatra-ai/agents", () => {
   const config = JSON.stringify({
     persona: "You are the Helper assistant.",
@@ -171,7 +168,6 @@ vi.mock("@cinatra-ai/agents", () => {
   return {
     readAssistantRecordByPrincipalId: async (id: string) =>
       linked(id) ? { assistantConfig: config, packageName: "@acme-made-up/helper-assistant" } : null,
-    readAssistantConfigByPrincipalId: async (id: string) => (linked(id) ? config : null),
   };
 });
 vi.mock("@/lib/assistant-users", () => ({
@@ -192,7 +188,18 @@ vi.mock("@/app/api/chat/extension-confirmation", () => ({
   buildExtensionImplementationConfirmationPolicy: () => "",
 }));
 vi.mock("@cinatra-ai/skills/mcp-client", () => ({
-  createDeterministicSkillsClient: () => ({ installed: { get: async () => ({ body: "SYSTEM" }) } }),
+  createDeterministicSkillsClient: () => ({
+    installed: {
+      get: async (id: string) => ({
+        id,
+        slug: id.split(":")[1],
+        name: id,
+        description: id,
+        sourcePath: import.meta.filename,
+        body: "SYSTEM",
+      }),
+    },
+  }),
 }));
 vi.mock("@cinatra-ai/skills", () => ({
   ensureInstalledSkillsRegistered: vi.fn(async () => undefined),
@@ -229,27 +236,12 @@ vi.mock("@cinatra-ai/llm", () => {
     resolveBoundDefaultAdapter: adapter,
     resolveProviderAdapter: adapter,
     BoundDefaultProviderUnavailableError: class extends Error {},
-    // The catalog lookup is stated; the tool is the real one: ONE shell tool
-    // that carries every offered skill.
     selectSkillDeliveryAdapter: () => ({
-      provider: "openai",
-      deliver: async ({ skillIds }: { skillIds: string[] }) => {
-        state.delivered.push([...skillIds]);
-        const { createLocalSkillShellTool } = await vi.importActual<
-          typeof import("../../../packages/llm/src/tools/skills")
-        >("../../../packages/llm/src/tools/skills");
-        const mountedSkills = skillIds.map((id) => ({
-          id,
-          slug: id.split(":")[1],
-          name: id,
-          description: "A made-up skill.",
-          directoryPath: `/nowhere/${id.split(":")[1]}`,
-        }));
-        return {
-          tools: [createLocalSkillShellTool({ mountedSkills: mountedSkills as never })],
-          systemContext: "SKILLS_CUE",
-          exposure: [],
-        };
+      deliver: async (input: { skillIds: string[] }) => {
+        const { HostedShellSkillDelivery } = await import(
+          "../../../packages/llm/src/tools/skill-delivery"
+        );
+        return new HostedShellSkillDelivery("openai").deliver(input);
       },
     }),
     deliverInjectedSkillsInline: vi.fn(),
@@ -260,8 +252,12 @@ vi.mock("@cinatra-ai/llm", () => {
       serverLabel: "cinatra",
       serverUrl: "https://mcp.example.test/api/mcp",
     })),
-    stream: vi.fn(async (input: { onTextDelta?: (delta: string) => void }) => {
-      state.streamed += 1;
+    stream: vi.fn(async (input: { tools?: LlmTool[]; onTextDelta?: (delta: string) => void }) => {
+      state.delivered.push(
+        (input.tools ?? []).flatMap((tool) =>
+          tool.type === "shell" ? (tool.stagedSkills ?? []).map((skill) => skill.skillId) : [],
+        ),
+      );
       input.onTextDelta?.("Hi");
     }),
   };
@@ -345,8 +341,9 @@ import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assig
 
 /** The page's own write, signed in as one person with one team; its store call
  *  is the real default one and lands in the table above. */
-const writeDepsOf = (userId: string, teamId: string): ScopeAssignmentWriteDeps => ({
+const writeDepsOf = (userId: string, teamId: string, admin = false): ScopeAssignmentWriteDeps => ({
   ...defaultScopeAssignmentWriteDeps,
+  bypass: async () => ({ auditEventId: "audit" }),
   withInstallLock: (async (_pkg: string, fn: () => Promise<unknown>) => fn()) as never,
   target: {
     readSession: async () => ({ userId, activeOrgId: ORG }),
@@ -357,7 +354,7 @@ const writeDepsOf = (userId: string, teamId: string): ScopeAssignmentWriteDeps =
         authSource: "ui",
         policyVersion: "v2",
         organizationId: ORG,
-        platformRole: "member",
+        platformRole: admin ? "platform_admin" : "member",
         orgRole: "member",
         teamIds: [teamId],
         projectGrants: [],
@@ -425,7 +422,6 @@ async function offeredInTurn(
   sessionId: string = THREAD,
 ): Promise<string[]> {
   state.delivered = [];
-  state.streamed = 0;
   const send = vi.fn();
   await runAssistantTurn(config, {
     messages: [{ role: "user", content: "hi" }],
@@ -438,7 +434,6 @@ async function offeredInTurn(
     turnIdentity: { turnId: "turn-7008", runId: "run-7008" },
   });
   expect(send).not.toHaveBeenCalledWith("error", expect.anything());
-  expect(state.streamed).toBe(1);
   expect(state.delivered).toHaveLength(1);
   return state.delivered[0];
 }
@@ -572,6 +567,25 @@ describe("a skill set on an assistant's settings page", () => {
 describe("the scopes of the conversation, on every road that opens or continues one", () => {
   const mine = [BUILT_IN_SKILL, TEAM_SKILL];
 
+  it.each([{ kind: "organization", id: ORG }, { kind: "workspace" }] as const)(
+    "delivers the $kind assignment to the turn and manifest",
+    async (scope) => {
+      const skillId = `@acme-made-up/skills:for-${scope.kind}`;
+      const target = {
+        surface: "assistant",
+        vendor: "cinatra-ai",
+        name: "cinatra",
+        scope,
+        section: scope,
+      } as const;
+      expect(await assignScopeSkill(target, skillId, writeDepsOf(ME, TEAM, true))).toEqual({ ok: true });
+      const config = await getCinatraAssistantRuntimeConfig();
+      const expected = [...config.skillIds, skillId];
+      expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+      expect(await composerManifest()).toEqual(expected);
+    },
+  );
+
   it("a conversation that assistant_send creates gets its person's and team's skills, nobody else's", async () => {
     await assignForTwoPeople();
     const { skillIds } = await getCinatraAssistantRuntimeConfig();
@@ -633,7 +647,14 @@ describe("the id of the conversation", () => {
 });
 
 describe("the assistant's own skills", () => {
-  // red-first-pin: the chat skills stay offered, with and without an assignment
+  it("keeps the bundled mount when an assignment has the same slug", async () => {
+    const duplicate = "@acme-made-up/skills:chat-assistant-core";
+    expect(await assign("cinatra-ai", "cinatra", duplicate)).toEqual({ ok: true });
+    const config = await getCinatraAssistantRuntimeConfig();
+    expect(await offeredInTurn(config)).toEqual(config.skillIds);
+    expect(await composerManifest()).toEqual(config.skillIds);
+  });
+
   it("the chat skills stay offered, with and without an assignment", async () => {
     const config = await getCinatraAssistantRuntimeConfig();
     const before = await offeredInTurn(config);

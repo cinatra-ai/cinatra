@@ -141,7 +141,7 @@ const NOT_FOUND_MESSAGE = "assistant thread or handle not found";
 const sendSchema = z
   .object({
     handle: z.string().min(1).max(120),
-    threadId: z.string().min(1).optional(),
+    threadId: z.string().regex(/\S/).optional(),
     message: z.string().min(1).max(64_000),
     waitMs: z
       .number()
@@ -160,7 +160,7 @@ const listSchema = z
 
 const getSchema = z
   .object({
-    threadId: z.string().min(1),
+    threadId: z.string().regex(/\S/),
   })
   .strict();
 

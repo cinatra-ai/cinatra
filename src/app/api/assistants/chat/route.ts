@@ -140,7 +140,7 @@ const chatMessageSchema = z
   .strict();
 
 const assistantChatBodySchema = z.object({
-  threadId: z.string().min(1).max(200),
+  threadId: z.string().max(200).regex(/\S/),
   messages: z.array(chatMessageSchema),
   // OPTIONAL assistant selector (cinatra#1823, epic #1037 P4.1): the mention
   // handle of the registered assistant to drive this turn (e.g. "wordpress",

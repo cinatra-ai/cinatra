@@ -330,6 +330,14 @@ describe("caller identity", () => {
     expect(out.code).toBe("AUTH_REQUIRED");
   });
 
+  it("rejects blank thread ids on send and read", async () => {
+    const threadId = " \t ";
+    const send = await call("assistant_send", { handle: "cinatra", message: "hi", threadId }, memberFrame);
+    const read = await call("assistant_thread_get", { threadId }, memberFrame);
+    expect(send.code).toBe("INVALID_INPUT");
+    expect(read.code).toBe("INVALID_INPUT");
+  });
+
   it("REFUSES a spoofed identity operand in tool input (no self-assertion carried forward)", async () => {
     for (const spoof of [
       { assistantClientId: "attacker-client" },

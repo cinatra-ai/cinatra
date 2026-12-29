@@ -57,6 +57,17 @@ function shell() {
 }
 
 describe("local skill shell — probe handling (cinatra#361)", () => {
+  it("reads the first skill when two packages share a slug", async () => {
+    const first = MOUNTED[0];
+    const second = { ...first, id: "@other/pkg:chat-extension-authoring", directoryPath: "/other" };
+    const tool = createLocalSkillShellTool({ mountedSkills: [first, second] });
+    readSkillFileContentMock.mockResolvedValueOnce("body");
+    await tool.execute({ commands: [`cat /skills/${first.slug}/SKILL.md`] });
+    expect(readSkillFileContentMock).toHaveBeenLastCalledWith(first.sourcePath);
+    expect(tool.skills).toHaveLength(1);
+    expect(tool.stagedSkills?.map((skill) => skill.skillId)).toEqual([first.id]);
+  });
+
   it("returns self-correcting guidance for a `find /skills/<slug>` probe (no throw, exit 1)", async () => {
     const tool = shell();
     const [out] = await tool.execute({
