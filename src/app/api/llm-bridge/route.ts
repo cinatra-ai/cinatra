@@ -1294,7 +1294,7 @@ function toPersonalDelta(
  * offered only the listed tools (readTrustedOptionalStepToolLimit, read in the
  * same statement; a failed read is the same 403). A run-bound call without a
  * verified executing source is offered no tool; a call with no resolved run is
- * not restricted.
+ * not restricted here.
  */
 async function readRunPolicyBeforeProvider(
   run: { id: string; orgId?: string | null } | null,
@@ -2619,7 +2619,9 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
           : // cinatra#3745: a source-bound step on a provider without the
             // on-behalf-of road still gets an authoritative override, so the
             // orchestration never mints its own machine bearer for it.
-            verifiedExecutedSource
+            // cinatra#8217: the tool goes with the credential of the run, so a call
+            // of a run without that credential gets an authoritative null as well.
+            verifiedExecutedSource || (runFromContextId && !runFromToken)
             ? async () => null
             : undefined;
 
