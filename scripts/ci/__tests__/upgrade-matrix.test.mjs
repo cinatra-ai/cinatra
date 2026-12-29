@@ -98,7 +98,7 @@ const startedAndAwaited = (text) => {
   const commands = shellCommands(text);
   return [
     ...[...commands.matchAll(/--profile[=\s]+["']?([\w.-]+)/g)].map((m) => m[1]),
-    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,:${}-]+)/g)].flatMap((m) => m[1].split(",")),
+    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,:+${}-]+)/g)].flatMap((m) => m[1].split(/:-|[^\w.-]+/)),
     ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
   ];
 };
@@ -109,7 +109,7 @@ const composeNames = (text) => {
   return [...Object.keys(services ?? {}), ...Object.keys(volumes ?? {})];
 };
 const composeImages = (text) => Object.values(parse(text)?.services ?? {}).map((service) => service?.image ?? "");
-const demoImages = (images) => images.filter((image) => /(^|\/)(makeplane|twentycrm)\//.test(image));
+const demoImages = (images) => images.filter((image) => /(^|\/|:?-)(makeplane|twentycrm)\//.test(image));
 
 // The names Plane and Twenty had among core's services and volumes: they begin
 // with the app's name. A name that only holds the word ("control-plane") is not theirs.
@@ -136,9 +136,9 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
   });
 
   it("the names and the images are read in every way a compose file writes them", () => {
-    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
-    expect(composeNames(text)).toEqual(["twenty-db", "api", "cinatra-twenty-db", "plane"]);
-    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x"]);
+    const text = 'services:\n  twenty-db: # demo\n    image: "twentycrm/twenty:v2"\n  api: { image: makeplane/x }\n  crm:\n    image: ${CRM_IMAGE:-twentycrm/twenty:v3}\nvolumes:\n  cinatra-twenty-db: {}\n  plane: # data\n';
+    expect(composeNames(text)).toEqual(["twenty-db", "api", "crm", "cinatra-twenty-db", "plane"]);
+    expect(demoImages(composeImages(text))).toEqual(["twentycrm/twenty:v2", "makeplane/x", "${CRM_IMAGE:-twentycrm/twenty:v3}"]);
   });
 
   it("the setup starts and awaits neither of them itself", () => {
@@ -173,11 +173,13 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
     ["inside a message", 'info "Started: $(docker compose --profile twenty up -d)"\n'],
     ["in text handed back", 'docker compose $([ "$DEMO" = 1 ] && echo "--profile twenty") up -d\n'],
     ["added to a list", 'COMPOSE_PROFILES="${COMPOSE_PROFILES:-},twenty" docker compose up\n'],
+    ["added behind a condition", 'COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}twenty" docker compose up\n'],
+    ["as the default of a list", 'export COMPOSE_PROFILES="${COMPOSE_PROFILES:-twenty}"\n'],
     ["in a line written to a file", "printf 'COMPOSE_PROFILES=twenty\\n' >> .env\n"],
     ["in a line given to another command", "echo 'COMPOSE_PROFILES=twenty' | tee -a .env\n"],
     ["in a block written to a file", "cat > .env <<'EOF'\nCOMPOSE_PROFILES=twenty\nEOF\n"],
   ])("a start next to a message is still read: %s", (_form, line) => {
-    expect(startedAndAwaited(line).filter((name) => /^\w+$/.test(name))).toEqual(["twenty"]);
+    expect(startedAndAwaited(line).filter((name) => /^[a-z]+$/.test(name))).toEqual(["twenty"]);
   });
 
   it("their own names are refused, and a name that only holds the word is not", () => {
