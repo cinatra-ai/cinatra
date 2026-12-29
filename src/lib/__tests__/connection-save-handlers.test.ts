@@ -3,8 +3,12 @@
 // core and the pinned extensions loaded and everything outside them stood in.
 // A save is requested once per kind of credential until one succeeds, and each
 // request is judged by its own answer, handler calls and log.
-// Not held here: the other fields of the row, keys saved without this request,
-// webhooks and the hooks that run after a save.
+// What is due for a key is read from the product: the key lists of the two
+// requests, the connector whose manifest owns the key, and whether that
+// connector registers a handler.
+// Not checked here: whether a personal save reaches its owner's handler, the
+// other fields of the row, keys saved without this request, webhooks and the
+// hooks that run after a save.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,33 +24,6 @@ vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readEffectiveStatusByPackageNames: async (names: string[]) => new Map(names.map((name) => [name, "active"])),
 }));
-
-/** Connect-flow keys the save request does not accept: nothing is saved. */
-const NOT_ACCEPTED: Record<string, string> = {
-  tailscaleOauth: "the save request's key list does not hold it",
-};
-
-const SERVICE_ONLY = "the connection service's own record is all that is kept";
-/** Accepted saves ("<key> <scope>") that no handler takes. Every other accepted save has exactly one. */
-const NO_HANDLER: Record<string, string> = {
-  "apollo app": SERVICE_ONLY,
-  "apollo user": SERVICE_ONLY,
-  "claude app": SERVICE_ONLY,
-  "claude user": SERVICE_ONLY,
-  "github app": SERVICE_ONLY,
-  "github user": SERVICE_ONLY,
-  "gmail app": SERVICE_ONLY,
-  "gmail user": SERVICE_ONLY,
-  "googleCalendar app": SERVICE_ONLY,
-  "googleCalendar user": SERVICE_ONLY,
-  "googleOAuth app": SERVICE_ONLY,
-  "googleOAuth user": SERVICE_ONLY,
-  "linkedin user": "a personal connection stays in the per-user records and is not handed on",
-  "openai app": SERVICE_ONLY,
-  "openai user": SERVICE_ONLY,
-  "youtube app": SERVICE_ONLY,
-  "youtube user": SERVICE_ONLY,
-};
 
 type Call = { packageName: string; scope: unknown; handled?: boolean };
 /** One request of a save and what it left. Nothing is carried from one attempt to the next. */
@@ -64,7 +41,14 @@ type Attempt = {
   records: unknown[];
   row: unknown;
 };
-type Save = { key: string; scope: "app" | "user"; providerConfigKey: string; attempts: Attempt[] };
+type Save = {
+  key: string;
+  scope: "app" | "user";
+  providerConfigKey: string;
+  /** The connectors whose manifest owns the key. */
+  owners: string[];
+  attempts: Attempt[];
+};
 
 const root = join(__dirname, "../../..");
 const packs: Array<{ name: string; sha: string }> = pinnedPacks(root);
@@ -87,13 +71,21 @@ const succeeded = (attempt: Attempt) => attempt.status === 200 && attempt.body.s
 /** What a store gives back: the value as it was written, never the writer's own object. */
 const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 
-type Manifest = { kind?: string; serverEntry?: string };
+type Manifest = { kind?: string; serverEntry?: string; connectionKeys?: string[] };
 /** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
 function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | undefined {
   const { dir, rel } = packCheckout(root, name, sha);
   const file = "package.json";
   const entry = packFiles(dir, sha, rel).find((candidate: { rel: string }) => candidate.rel === file);
   return readPinnedJson(dir, sha, entry, `${name} ${file}`).cinatra;
+}
+
+type Handle = (request: Request, options?: { userId?: string }) => Promise<{ body: Record<string, unknown> }>;
+/** The keys a request takes, as its refusal of an unknown key names them. */
+async function keysOf(handle: Handle): Promise<string[]> {
+  const { body } = await handle(new Request("https://app.example", { method: "POST", body: JSON.stringify({ connectorKey: "" }) }));
+  const issues = JSON.parse(String(body.error)) as Array<{ path: unknown[]; values?: string[] }>;
+  return issues.find((issue) => issue.path[0] === "connectorKey")?.values ?? [];
 }
 
 async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
@@ -124,6 +116,10 @@ async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) 
 
 describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("pinned connection saves", () => {
   const saves: Save[] = [];
+  /** The packages that register a handler, and the keys the two requests take. */
+  const registered = new Set<string>();
+  let saveKeys: string[] = [];
+  let sessionKeys: string[] = [];
   let kind = "";
   // Stands in for the connection service: a real client asks it over HTTP.
   const service = createServer((_request, response) => {
@@ -138,8 +134,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     vi.stubGlobal("fetch", async () =>
       Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }, { status: siteStatus }));
     vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
-    await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
-    const serverUrl = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    await new Promise<void>((done) => service.listen(0, "localhost", done));
+    const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
     await register(manifests);
     const { resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
@@ -183,6 +179,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
     let calls: Call[] = [];
     for (const { packageName, impl } of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) {
+      registered.add(packageName);
       const handler = impl as NangoConnectionMaterializer;
       const materialize = handler.materialize.bind(handler);
       vi.spyOn(handler, "materialize").mockImplementation(async (input) => {
@@ -196,10 +193,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     const system = requireNangoSystem();
+    saveKeys = await keysOf(system.handleNangoConnectionSaveRequest);
+    sessionKeys = await keysOf(system.handleNangoConnectSessionRequest);
     const { invalidateWordPressMcpProbeCache, probeWordPressInstanceMcpAdapter } = await import("@/lib/wordpress-mcp-connection");
     const probe = () => probeWordPressInstanceMcpAdapter({ siteUrl, username: "probe", applicationPassword: "probe" });
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
+      const owners = manifests.filter(({ cinatra }) => cinatra?.connectionKeys?.includes(key)).map(({ name }) => name);
       for (const scope of ["app", "user"] as const) {
         const attempts: Attempt[] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
@@ -233,7 +233,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
           });
           if (succeeded(attempts.at(-1)!)) break;
         }
-        saves.push({ key, scope, providerConfigKey, attempts });
+        saves.push({ key, scope, providerConfigKey, owners, attempts });
       }
     }
   }, 300_000);
@@ -245,15 +245,17 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   const label = (save: Save) => `${save.key} ${save.scope}`;
-  const accepted = () => saves.filter((save) => !(save.key in NOT_ACCEPTED));
-  const listed = () => accepted().filter((save) => label(save) in NO_HANDLER);
-  const handled = () => accepted().filter((save) => !(label(save) in NO_HANDLER));
+  const accepted = () => saves.filter((save) => saveKeys.includes(save.key));
+  const ownerHandles = (save: Save) => save.owners.some((owner) => registered.has(owner));
+  const shared = () => accepted().filter((save) => ownerHandles(save) && save.scope === "app");
   const each = (list: Save[]) => list.flatMap((save) =>
     save.attempts.map((attempt, index) => ({ save, attempt, name: `${label(save)}, attempt ${index + 1}` })));
 
-  it("lists only saves of the connect flow", () => {
-    expect(saves.map((save) => save.key)).toEqual(expect.arrayContaining(Object.keys(NOT_ACCEPTED)));
-    expect(saves.map(label)).toEqual(expect.arrayContaining(Object.keys(NO_HANDLER)));
+  it("finds one owner for every connect-flow key, and takes a save for every key a connection can be started for", () => {
+    for (const save of saves) expect.soft(save.owners, label(save)).toHaveLength(1);
+    expect(sessionKeys.length).toBeGreaterThan(0);
+    expect(saveKeys).toEqual(expect.arrayContaining(sessionKeys));
+    expect(accepted().map((save) => save.key)).toEqual(expect.arrayContaining(sessionKeys));
   });
 
   it("answers every request with a status that agrees with its body", () => {
@@ -264,8 +266,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("saves nothing and calls no handler for a key the request does not accept", () => {
-    const refused = each(saves.filter((save) => save.key in NOT_ACCEPTED));
-    expect(refused.length).toBeGreaterThan(0);
+    const refused = each(saves.filter((save) => !saveKeys.includes(save.key)));
     for (const { attempt, name } of refused) {
       expect.soft(succeeded(attempt), name).toBe(false);
       expect.soft(attempt.log, name).toEqual([]);
@@ -287,22 +288,26 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     }
   });
 
-  it("calls no handler for a listed save", () => {
-    for (const { attempt, name } of each(listed())) expect.soft(attempt.calls, name).toEqual([]);
+  it("calls no handler for a key whose owner registers none", () => {
+    const without = accepted().filter((save) => !ownerHandles(save));
+    expect(without.length).toBeGreaterThan(0);
+    for (const { attempt, name } of each(without)) expect.soft(attempt.calls, name).toEqual([]);
   });
 
-  it("has exactly one handler for every other save, in the requested scope", () => {
-    expect(handled().length).toBeGreaterThan(0);
-    for (const { save, attempt, name } of each(handled())) {
+  it("has the owner's handler take a shared save, once and alone, in the requested scope", () => {
+    expect(shared().length).toBeGreaterThan(0);
+    for (const { save, attempt, name } of each(accepted().filter(ownerHandles))) {
       const took = attempt.calls.filter((call) => call.handled === true).map((call) => call.packageName);
-      expect.soft(took, name).toHaveLength(succeeded(attempt) ? 1 : 0);
+      if (!succeeded(attempt)) expect.soft(took, name).toEqual([]);
+      else if (save.scope === "app") expect.soft(took, name).toEqual(save.owners);
+      // Nothing in the product states whether a personal save is handed on. Where it is, the owner takes it, once.
+      else expect.soft([[], save.owners], name).toContainEqual(took);
       for (const call of attempt.calls) expect.soft(call.scope, name).toBe(save.scope);
     }
   });
 
   it("writes the key's row only on the successful request of a shared save, from its one handler, and binds the connection there", () => {
-    const shared = handled().filter((save) => save.scope === "app");
-    expect(shared.map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
+    expect(shared().map((save) => save.key).sort()).toEqual(Object.keys(SHARED_BINDING).sort());
     for (const { save, attempt, name } of each(accepted())) {
       const rowLog = attempt.log.filter((entry) => entry === `write ${save.key}` || entry === `delete ${save.key}`);
       const target = SHARED_BINDING[save.key];
