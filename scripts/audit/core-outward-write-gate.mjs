@@ -164,7 +164,7 @@ function tablesOf({ file, text }) {
   };
   const tables = [];
   walk(sf, (n) => {
-    const name = ts.isCallExpression(n) ? stringText(n.arguments[0]) : undefined;
+    const name = ts.isCallExpression(n) && n.arguments.length ? stringText(ts.skipOuterExpressions(n.arguments[0])) : undefined;
     if (name === undefined) return;
     const to = n.expression;
     if (isImported(to, "pgTable") || (ts.isPropertyAccessExpression(to) && to.name.text === "table" && isSchema(to.expression))) tables.push({ name, columns: n.arguments[1] });

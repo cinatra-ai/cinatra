@@ -599,6 +599,8 @@ it("22 each written form of such a table is read", () => {
     [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task table project_tasks"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task table project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task table tasks"],
+    [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks" as const, { name: text("name"), startDate: text() });`]: ["task table tasks"],
+    [`import { pgSchema } from "drizzle-orm/pg-core";\nexport const t = pgSchema("c").table("project_leases" as const, {});`]: ["table project_leases"],
   };
   const fields = ["dueDate", "dueAt", "dueOn", "deadline", "startDate", "assignee", "assignees", "assigneeId", "assigneeIds", "dependsOn"].map((f) => columns(`{ title: text(), ${f}: text() }`));
   const files = [...Object.keys(forms), ...fields];
@@ -623,16 +625,43 @@ export type Row = { title: string; dueDate: string };
 
 const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWorkItem", "getWorkItemByKey", "listWorkItems", "upsertTriggerTask", "readTriggerTask", "deleteTriggerTask"];
 
+/** Each form written with each of the nine operations, one file each, and the place each must give. */
+const crossed = (forms) => {
+  const files = OPERATIONS.flatMap((name) => forms.map((form, i) => ({ file: `src/lib/form-${i}-${name}.ts`, source: `${form(name)}\nexport {};\n`, name })));
+  return { files: Object.fromEntries(files.map(({ file, source }) => [file, source])), places: files.map(({ file, name }) => `${file} operation ${name}`).sort() };
+};
+
 it("24 each operation on tasks that core declares itself counts, in each written form", () => {
-  const each = found(Object.fromEntries(OPERATIONS.map((name) => [`src/lib/${name}.ts`, `export async function ${name}() {}\n`])));
-  expect(each).toEqual(OPERATIONS.map((name) => `src/lib/${name}.ts operation ${name}`).sort());
-  const forms = ["export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };", "export class T { constructor(readonly readTriggerTask: () => Promise<void>) {} }", "export class T { #readTriggerTask() {} }", "export const t = { [\"readTriggerTask\"]: () => null };", "export const t = { get readTriggerTask() { return null; } };", "export class T { set readTriggerTask(value: any) {} }", "export const f = function readTriggerTask() {};"];
-  const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
-  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation readTriggerTask`).sort());
+  const { files, places } = crossed([
+    (name) => `export async function ${name}() {}`,
+    (name) => `export const f = function ${name}() {};`,
+    (name) => `export type T = { ${name}: () => void };`,
+    (name) => `export interface T { ${name}(): void }`,
+    (name) => `export class T { ${name}() {} }`,
+    (name) => `export class T { ${name} = () => null; }`,
+    (name) => `export class T { #${name}() {} }`,
+    (name) => `export class T { set ${name}(value: any) {} }`,
+    (name) => `export class T { constructor(readonly ${name}: () => Promise<void>) {} }`,
+    (name) => `export const t = { ${name}: () => null };`,
+    (name) => `export const t = { ${name}() {} };`,
+    (name) => `export const t = { ["${name}"]: () => null };`,
+    (name) => `export const t = { get ${name}() { return null; } };`,
+    (name) => `export const t = (${name}: any) => ({ ${name} });`,
+  ]);
+  expect(places).toHaveLength(9 * 14);
+  expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
 it("25 each place that takes an operation out of an object counts; another name or a text does not", () => {
-  const forms = ["export const a = (s: any) => s.createWorkItem({});", "export const a = (s: any) => s?.createWorkItem;", "export const a = (s: any) => s[\"createWorkItem\"]({});", "export const a = (s: any) => { const { createWorkItem: make } = s; return make; };", "export const a = ({ createWorkItem }: any) => createWorkItem;", "export const a = (s: any) => { const { [\"createWorkItem\"]: make } = s; return make; };"];
+  const { files, places } = crossed([
+    (name) => `export const a = (s: any) => s.${name}({});`,
+    (name) => `export const a = (s: any) => s?.${name};`,
+    (name) => `export const a = (s: any) => s["${name}"]({});`,
+    (name) => `export const a = (s: any) => { const { ${name}: make } = s; return make; };`,
+    (name) => `export const a = ({ ${name} }: any) => ${name};`,
+    (name) => `export const a = (s: any) => { const { ["${name}"]: make } = s; return make; };`,
+  ]);
+  expect(places).toHaveLength(9 * 6);
   // A binding of any other kind is no operation: the failure lists each form that is wrongly read.
   const right = [
     `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];`,
@@ -664,8 +693,7 @@ it("25 each place that takes an operation out of an object counts; another name 
   ];
   const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
   expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
-  const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
-  expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation createWorkItem`));
+  expect(found(files).sort()).toEqual(places);
 }, 120_000);
 
 it("26 such a place can only be recorded, with its issue, and a record whose place is gone fails", () => {
