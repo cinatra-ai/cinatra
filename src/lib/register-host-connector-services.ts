@@ -117,6 +117,7 @@ import {
 // classification. Read here so the env-override env-var NAMES come SOLELY from
 // a connector's own manifest, never hardcoded in core.
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
 import {
   getGoogleOAuthStatus,
@@ -976,6 +977,62 @@ function writeConnectorConfigForConnector(connectorId: string, value: unknown): 
   writeConnectorConfigToDatabase(connectorId, value);
 }
 
+/**
+ * The answer of a change, copied as plain data: text, true or false, finite numbers, null, plain lists and plain objects.
+ * A field that is undefined counts as missing. Everything else is refused, but only after all fields and lists were
+ * looked at: each promise in them gets a handler, so one that fails later does not end the server.
+ */
+function settingsAnswer(answer: unknown): Record<string, unknown> {
+  let plain = true;
+  const open = new Set<object>();
+  const copy = (value: unknown): unknown => {
+    if (value === null || typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)) return value;
+    if (value instanceof Promise) value.catch(() => undefined);
+    if (typeof value !== "object" || open.has(value)) {
+      plain = false;
+      return undefined;
+    }
+    const isList = Array.isArray(value);
+    const prototype: unknown = Object.getPrototypeOf(value);
+    const names = Reflect.ownKeys(value);
+    const parts = Object.entries(value);
+    plain &&= isList
+      ? prototype === Array.prototype && names.length === value.length + 1 && parts.every(([name], at) => name === String(at))
+      : (prototype === Object.prototype || prototype === null) && names.length === parts.length;
+    open.add(value);
+    const copied = parts
+      .filter(([, part]) => isList || part !== undefined)
+      .map(([name, part]): [string, unknown] => [name, copy(part)]);
+    // The same object may stand in two places. Once the answer is refused, each object is looked at only once.
+    if (plain) open.delete(value);
+    return isList ? copied.map(([, part]) => part) : Object.fromEntries(copied);
+  };
+  const settings = copy(answer);
+  if (!plain || typeof settings !== "object" || settings === null || Array.isArray(settings)) {
+    throw new Error("The change of the connector settings has to answer the new settings as plain data. Nothing was saved.");
+  }
+  return settings as Record<string, unknown>;
+}
+
+/**
+ * Applies `change` to the settings of a row as they are stored now. `change` may run more than once, so it only computes
+ * the new settings. The instance's own MCP client is not shown to it and stays as it is stored.
+ */
+function updateConnectorConfigForConnector(
+  connectorId: string,
+  change: (stored: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  assertConnectorConfigId(connectorId);
+  updateConnectorConfigInDatabase(connectorId, (stored) => {
+    const { selfClient, ...shown } = stored;
+    const isMcpServer = connectorId === MCP_SERVER_SETTINGS_KEY;
+    const next = settingsAnswer(change(isMcpServer ? shown : stored));
+    if (!isMcpServer) return next;
+    delete next.selfClient;
+    return selfClient === undefined ? next : { ...next, selfClient };
+  });
+}
+
 function deleteConnectorConfigForConnector(connectorId: string): void {
   assertConnectorConfigId(connectorId);
   deleteConnectorConfig(connectorId);
@@ -1001,6 +1058,8 @@ export function registerHostConnectorServices(): void {
   register(svc.connectorConfig, {
     read: readConnectorConfigForConnector,
     write: writeConnectorConfigForConnector,
+    // ADDITIVE member: a connector finds it structurally, as `resolveEnvOverrides` below.
+    update: updateConnectorConfigForConnector,
     // PHYSICAL row delete — the nango legacy-key purge (security-reviewed:
     // the dead, untrusted key must be REMOVED, never blanked) binds this
     // member through its injected config store.
