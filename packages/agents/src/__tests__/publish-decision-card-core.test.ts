@@ -382,8 +382,8 @@ describe("the artifacts row (C1b)", () => {
   });
 
   it("names the row's items only after they are proven for this reader, before and after the answer", async () => {
-    const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts: [] };
-    pinned.readPinnedTargetHeaders.mockResolvedValue({ headers: [header], complete: true });
+    const headers = ["Draft", "Second draft"].map((title, i) => ({ title, typeLabel: "Page", objectType: "page", revisionId: `rev-${i + 1}`, facts: [] }));
+    pinned.readPinnedTargetHeaders.mockResolvedValue({ headers, complete: true });
     for (const [status, decided] of [["parked", false], ["released", true]] as const) {
       proven.readProvenPublishDecisionSubject.mockResolvedValue({ targets: TARGETS, decided });
       decisions.readLatestDecisionForRun.mockResolvedValue(
@@ -391,8 +391,9 @@ describe("the artifacts row (C1b)", () => {
       );
       const state = await read();
       if (state.state === "none") throw new Error("expected a card");
-      // red-first-expect: the header of the proven item
-      expect((state.rows[0] as { headers?: unknown }).headers, "the header of the proven item").toEqual([header]);
+      // red-first-expect: the headers of the proven items
+      expect((state.rows[0] as { headers?: unknown }).headers, "the headers of the proven items").toEqual(headers);
+      expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(expect.objectContaining({ runId: "run-1", decisionId: "d1", input: "page" }));
       expect(pinned.readPinnedTargetHeaders).toHaveBeenLastCalledWith(TARGETS, expect.objectContaining({ orgId: "org-1" }), decided);
     }
     proven.readProvenPublishDecisionSubject.mockResolvedValue(null);
@@ -401,6 +402,21 @@ describe("the artifacts row (C1b)", () => {
     if (refused.state === "none") throw new Error("expected a card");
     expect((refused.rows[0] as { headers?: unknown }).headers).toBeNull();
     expect(pinned.readPinnedTargetHeaders).not.toHaveBeenCalled();
+  });
+
+  it("each items row names its own items", async () => {
+    const targetsOf = (input: string) => [{ artifactId: `art-${input}`, representationRevisionId: `rev-${input}` }];
+    const declaredRows = ["page", "mail"].map((input) => ({ kind: "artifacts", label: `Proposed ${input}`, input }));
+    proven.readProvenPublishDecisionSubject.mockImplementation(async ({ input }: { input: string }) => ({ targets: targetsOf(input), decided: false }));
+    pinned.readPinnedTargetHeaders.mockImplementation(async ([target]: { artifactId: string; representationRevisionId: string }[]) => ({
+      headers: [{ title: target!.artifactId, typeLabel: "Item", objectType: "item", revisionId: target!.representationRevisionId, facts: [] }], complete: true,
+    }));
+    decisions.readLatestDecisionForRun.mockResolvedValue(decision({ declaredRows, surfacedValues: { page: targetsOf("page"), mail: targetsOf("mail") } }));
+    const state = await read();
+    if (state.state === "none") throw new Error("expected a card");
+    // red-first-expect: each row with its own item
+    expect(state.rows.map((row) => [row.label, (row as { headers?: { title: string }[] }).headers?.map((header) => header.title)]), "each row with its own item")
+      .toEqual([["Proposed page", ["art-page"]], ["Proposed mail", ["art-mail"]]]);
   });
 
   it("a row whose input the stop did not surface is dropped, as every kind is", async () => {

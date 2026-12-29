@@ -194,8 +194,9 @@ describe("a widget publish card's artifacts row, through the real broker route",
   it("draws the review card's header above the item, under the row's own label", async () => {
     await mountWidgetCard();
     // red-first-expect: the header of a declared item
-    expect(itemsRow()?.querySelector("[data-conformance-id=\"review-target-header\"]"), "the header of a declared item").not.toBeNull();
-    expect(itemsRow()?.textContent).toContain("Spring launch");
+    const headers = Array.from(itemsRow()?.querySelectorAll('[data-conformance-id="review-target-header"]') ?? []);
+    expect(headers.map((header) => header.querySelector("span")?.textContent), "the header of a declared item").toEqual(["Spring launch"]);
+    expect(headers[0]!.compareDocumentPosition(frame()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(itemsRow()?.querySelector("dt")?.textContent).toBe("Proposed page");
   });
 

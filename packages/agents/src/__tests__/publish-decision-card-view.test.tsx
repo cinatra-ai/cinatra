@@ -927,7 +927,7 @@ describe("the artifacts row (C1b)", () => {
     // red-first-expect: one panel holds both headers
     expect(panel.className, "one panel holds both headers").toContain("border");
     const names = panel.querySelectorAll('[data-conformance-id="review-target-header"]');
-    expect(names).toHaveLength(2);
+    expect(Array.from(names, (name) => name.querySelector("span")?.textContent)).toEqual(["First item", "Second item"]);
     expect(names[0]!.className).toContain("border-b");
     expect(root.querySelectorAll("iframe")).toHaveLength(1);
     expect(panel.querySelector("iframe")).not.toBeNull();

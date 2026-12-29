@@ -74,14 +74,16 @@ describe("parsePublishDecisionCardState", () => {
 it("keeps the renderer's name and every fact of an item's header, and refuses a header that is not one", () => {
   const facts = Array.from({ length: 10 }, (_, i) => `Fact ${i}`);
   const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts, drawnBy: "page-view" };
-  const row = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: [header] };
+  const plain = { title: "First", typeLabel: "Page", objectType: "page", revisionId: "rev-0", facts: [] };
+  // The second header carries the further facts and the name, so each is seen to stay with its own header.
+  const row = { kind: "artifacts", label: "Pages", ref: "Abc_123-xyz", islandSrc: null, headers: [plain, header] };
   const state = { state: "pending", ...COMMON, rows: [row], decisionId: "d1", mayDecide: true };
   expect(parsePublishDecisionCardState(JSON.parse(JSON.stringify(state)))).toEqual(state);
   // red-first-expect: a header as it came
   for (const bad of [null, "Draft", { ...header, facts: "none" }, { ...header, extra: "x" },
     { ...header, drawnBy: 7 }, { ...header, drawnBy: null }, { ...header, facts: Array.from({ length: 200 }, () => "f") },
     { ...header, facts: [...facts.slice(0, 9), 7] }]) {
-    expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [bad] }] }), "a header as it came").toBeNull();
+    expect(parsePublishDecisionCardState({ ...state, rows: [{ ...row, headers: [plain, bad] }] }), "a header as it came").toBeNull();
   }
 });
 
