@@ -71,6 +71,25 @@ describe("a held tool call ends the chat turn with the AG-UI interrupt outcome",
     expect(store.asked).toEqual([{ pendingCallId: HELD_ID, toolName: TOOL, toolCallId: "call-1" }]);
   });
 
+  it("ends on the interrupt for the hold of a step that is not shown, and draws no step", async () => {
+    const published: AgUiEvent[] = [];
+    const store = storeWith({ id: HELD_ID, toolName: TOOL });
+    const adapter = createAgUiSinkAdapter({
+      runId: "run-1",
+      threadId: "thread-1",
+      publish: async (event) => {
+        published.push(event);
+      },
+      verifyHeldToolCall: store.verify,
+    });
+    adapter.send("held_tool_call", { id: "call-1", name: TOOL, serverLabel: "cinatra", result: HELD_TEXT });
+    adapter.send("done", {});
+    adapter.ensureTerminal();
+    await adapter.drain();
+    expect(readRunFinishedInterrupts(published.at(-1)!)).toEqual([{ id: HELD_ID, reason: "confirmation", toolCallId: "call-1" }]);
+    expect(published.filter((event) => String(event.type).startsWith("TOOL_CALL"))).toEqual([]);
+  });
+
   it("ends an ordinary turn as completed", async () => {
     const finished = (await turn("cinatra", '{"ok":true}', { verifyHeldToolCall: storeWith(null).verify })).at(-1)!;
     expect(finished).toMatchObject({ type: "RUN_FINISHED", status: "completed" });

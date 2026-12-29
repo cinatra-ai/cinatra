@@ -168,6 +168,9 @@ const parkedRegistrations: Map<string, WeakRef<object>> = ((
   globalThis as unknown as { [PARKED_REGISTRATIONS_KEY]?: Map<string, WeakRef<object>> }
 )[PARKED_REGISTRATIONS_KEY] ??= new Map<string, WeakRef<object>>());
 
+/** The most entries remembered; the oldest goes first, as after a restart. */
+export const PARKED_REGISTRATIONS_MAX = 1000;
+
 /** True when this process parked the call against another registry entry than
  * the one that would run it now. */
 export function parkedRegistrationReplaced(pendingCallId: string, owner: PendingToolCallOwner): boolean {
@@ -677,6 +680,7 @@ async function auditFlips(
   flipped: readonly FlippedRow[],
 ): Promise<void> {
   for (const row of flipped) {
+    parkedRegistrations.delete(row.id);
     const interrupted = row.status === "failed" && row.failure_code === "execution_interrupted";
     await auditSystemTransition(audit, {
       operation: interrupted ? "pending_call_execution_interrupted" : "pending_call_expired",
@@ -850,6 +854,10 @@ export async function parkPendingToolCall(
   // The first park of a record decides: a later call that reuses it does not.
   if (parked.outcome === "parked" && registration && installId === undefined && !parkedRegistrations.has(parked.id)) {
     parkedRegistrations.set(parked.id, new WeakRef(registration));
+    for (const oldest of parkedRegistrations.keys()) {
+      if (parkedRegistrations.size <= PARKED_REGISTRATIONS_MAX) break;
+      parkedRegistrations.delete(oldest);
+    }
   }
   return parked;
 }
@@ -1270,6 +1278,7 @@ export async function denyPendingCall(
     [id, input.decidedBy, input.as, input.runId ?? null],
   );
   const row = rows[0];
+  if (row) parkedRegistrations.delete(id);
   return row ? rowToPendingCallRecord(row) : null;
 }
 
@@ -1313,6 +1322,7 @@ export async function recordOutcome(
     [id, input.status, input.failureCode ?? null, summaryJson],
   );
   if (primary[0]) {
+    parkedRegistrations.delete(id);
     return { record: rowToPendingCallRecord(primary[0]), lateUpgrade: false };
   }
 
@@ -1333,6 +1343,7 @@ export async function recordOutcome(
     [id, input.status, input.failureCode ?? null, summaryJson],
   );
   if (late[0]) {
+    parkedRegistrations.delete(id);
     const record = rowToPendingCallRecord(late[0]);
     await auditSystemTransition(audit, {
       operation: "pending_call_outcome_late",

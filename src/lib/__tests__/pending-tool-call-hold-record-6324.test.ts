@@ -36,6 +36,10 @@ import {
   computeOutwardTargetFingerprint,
   computeOutwardToolFingerprint,
   parkPendingToolCall,
+  denyPendingCall,
+  recordOutcome,
+  parkedRegistrationReplaced,
+  PARKED_REGISTRATIONS_MAX,
   pendingToolCallOwner,
   readPendingCall,
   runWithOutwardHoldRelease,
@@ -148,6 +152,52 @@ describe("parkPendingToolCall", () => {
       .toBe("tool");
     expect((await readPendingCall("cipc_1", { query: reader(base), audit: vi.fn() }))?.callKind)
       .toBe("connector_instance");
+  });
+});
+
+// A load with no verified install: the registry entry is remembered only while the call can still run.
+describe("the remembered registry entry of an unverified load", () => {
+  const other = { ...OWNER, registration: {} };
+  const row = { id: "cipc_1", connector_key: "k", instance_id: "i", server_id: "s", tool_name: "t", args: null,
+    args_hash: "h", args_bytes: 2, args_preview: "{}", tool_fingerprint: "a", target_fingerprint: "b",
+    derived_class: "outward", surface: "chat", user_id: "u1", org_id: "org1", primitive_name: null, intent: null,
+    causation: null, context: null, status: "denied", failure_code: null, result_summary: null, decided_by: null,
+    decided_at: null, consumed_at: null, executing_deadline: null, executed_at: null,
+    expires_at: "2026-12-18T12:15:00.000Z", created_at: "2026-12-18T12:00:00.000Z", updated_at: "2026-12-18T12:00:00.000Z" };
+
+  async function park(): Promise<string> {
+    const query = (async (text: string, values?: readonly unknown[]) => {
+      if (text.includes("count(*)")) return [{ n: 0 }];
+      if (text.trimStart().startsWith("INSERT")) return [{ id: values?.[0], expires_at: "2026-12-18T12:15:00.000Z" }];
+      return [];
+    }) as unknown as PendingCallStoreQuery;
+    const parked = await parkPendingToolCall(
+      { toolName: "mail_send", args: ARGS, owner: { ...OWNER, registration: {} }, declaredOutward: OUTWARD, surface: "chat", userId: "u1", orgId: "org1" },
+      { query, audit: vi.fn() },
+    );
+    if (parked.outcome !== "parked") throw new Error(parked.outcome);
+    return parked.id;
+  }
+
+  const answers = (rows: unknown[]) => ({ query: (async () => rows) as unknown as PendingCallStoreQuery, audit: vi.fn() });
+
+  it.each([
+    ["recorded", (id: string) => recordOutcome(id, { status: "executed" }, answers([{ ...row, id, status: "executed" }]))],
+    ["refused", (id: string) => denyPendingCall(id, { decidedBy: "u1", as: "denied" }, answers([{ ...row, id }]))],
+    ["run out", (id: string) => readPendingCall(id, answers([{ ...row, id, status: "expired" }]))],
+  ])("is forgotten when the call is %s", async (_how, end) => {
+    const id = await park();
+    expect(parkedRegistrationReplaced(id, other)).toBe(true);
+    await end(id);
+    expect(parkedRegistrationReplaced(id, other)).toBe(false);
+  });
+
+  it("is bounded for calls that nothing ends", async () => {
+    const first = await park();
+    let last = first;
+    for (let i = 0; i < PARKED_REGISTRATIONS_MAX; i++) last = await park();
+    expect(parkedRegistrationReplaced(first, other)).toBe(false);
+    expect(parkedRegistrationReplaced(last, other)).toBe(true);
   });
 });
 
@@ -365,12 +415,19 @@ describe("decidePendingCall on a parked tool call", () => {
     }
   });
 
-  it("keeps the words of a thrown error for the next turn", async () => {
-    const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw new Error("smtp down"); }) });
+  it("keeps the words of a thrown error in the server log and out of the record", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const thrown = new Error("connect refused at db.internal:5432");
+    const { deps } = makeDeps({ invokeTool: vi.fn(async () => { throw thrown; }) });
     await decide("confirm", deps);
     expect(deps.recordOutcome).toHaveBeenCalledWith(
-      "cipc_t1", expect.objectContaining({ failureCode: "error", resultSummary: { ok: false, refusal: "smtp down" } }), undefined,
+      "cipc_t1",
+      expect.objectContaining({ failureCode: "error", resultSummary: { ok: false, refusal: "The tool stopped with an error and gave no answer." } }),
+      undefined,
     );
+    expect(JSON.stringify(vi.mocked(deps.recordOutcome!).mock.calls)).not.toContain("db.internal");
+    expect(log).toHaveBeenCalledWith(expect.any(String), "cipc_t1", thrown);
+    log.mockRestore();
   });
 
   it("records a refusal that arrives after the deadline as that refusal", async () => {

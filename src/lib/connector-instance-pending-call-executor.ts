@@ -260,6 +260,9 @@ type ToolCallOutcome = {
 const asObject = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
+/** What the record says of a run that threw: the error's own words reach no model. */
+const THREW_TEXT = "The tool stopped with an error and gave no answer.";
+
 const wordsOf = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value : null);
 
 /** True when an answer's error field reports something: an empty object or list
@@ -798,12 +801,10 @@ async function executeConfirmedToolCall(
         // The boundary refused the run: the registration changed after the check
         // above (nothing ran).
         if (wasOutwardHoldReleaseRefused(release)) return { status: "failed", failureCode: "tool_changed", toctou: true };
-        const text = err instanceof Error ? wordsOf(err.message) : null;
-        return {
-          status: "failed",
-          failureCode: "error",
-          ...(text ? { resultSummary: { ok: false, refusal: boundedRefusal(text) } } : {}),
-        };
+        // Anything else that was thrown may hold internals: it stays in the
+        // server log, and the record says one fixed sentence.
+        console.error("[pending-call-executor] the confirmed tool call threw", row.id, err);
+        return { status: "failed", failureCode: "error", resultSummary: { ok: false, refusal: THREW_TEXT } };
       },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;

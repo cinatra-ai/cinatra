@@ -383,6 +383,28 @@ export function createAgUiSinkAdapter(params: {
     }
   }
 
+  /** Checks a result that names a held call against its stored park record. */
+  function noteHeldCall(id: string, d: Record<string, unknown>): void {
+    // cinatra#6324: a call the cinatra server HELD for the person's
+    // confirmation becomes a confirmation interrupt of this turn. The
+    // result text only names a CANDIDATE pending call (bound to the cinatra
+    // server label, so another server's result names none); the hold is
+    // recognised only when its stored park record confirms it, so ordinary
+    // tool output that imitates the text mints nothing.
+    const heldCallId = recognizeHeldToolCall(d.serverLabel, d.result);
+    const heldToolName = typeof d.name === "string" ? d.name : "";
+    if (heldCallId && heldToolName && verifyHeldToolCall) {
+      heldChecks.push(
+        Promise.resolve()
+          .then(() => verifyHeldToolCall({ pendingCallId: heldCallId, toolName: heldToolName, toolCallId: id }))
+          .then(
+            (confirmed) => (confirmed === true ? buildConfirmationInterrupt({ id: heldCallId, toolCallId: id }) : null),
+            () => null,
+          ),
+      );
+    }
+  }
+
   function send(event: string, data: unknown): void {
     if (terminal) return; // terminal exactly-once: later sink events are ignored
     const d = (data ?? {}) as Record<string, unknown>;
@@ -446,24 +468,7 @@ export function createAgUiSinkAdapter(params: {
           ...(d.result !== undefined ? { result: d.result } : {}),
         });
         emit({ type: "TOOL_CALL_END", toolCallId: id, timestamp: Date.now() });
-        // cinatra#6324: a call the cinatra server HELD for the person's
-        // confirmation becomes a confirmation interrupt of this turn. The
-        // result text only names a CANDIDATE pending call (bound to the cinatra
-        // server label, so another server's result names none); the hold is
-        // recognised only when its stored park record confirms it, so ordinary
-        // tool output that imitates the text mints nothing.
-        const heldCallId = recognizeHeldToolCall(d.serverLabel, d.result);
-        const heldToolName = typeof d.name === "string" ? d.name : "";
-        if (heldCallId && heldToolName && verifyHeldToolCall) {
-          heldChecks.push(
-            Promise.resolve()
-              .then(() => verifyHeldToolCall({ pendingCallId: heldCallId, toolName: heldToolName, toolCallId: id }))
-              .then(
-                (confirmed) => (confirmed === true ? buildConfirmationInterrupt({ id: heldCallId, toolCallId: id }) : null),
-                () => null,
-              ),
-          );
-        }
+        noteHeldCall(id, d);
         // agent_run results carry the spawned run's id — pinned client-side on
         // the tool_call part via DATA_PART (the reducer contract's only
         // sanctioned source for the inline-run-card runId).
@@ -581,6 +586,11 @@ export function createAgUiSinkAdapter(params: {
         const message = typeof d.message === "string" ? d.message : "Chat request failed.";
         const code = typeof d.code === "string" ? d.code : undefined;
         emitTerminal("error", message, code);
+        return;
+      }
+      case "held_tool_call": {
+        // The hold of a step that is not shown: the interrupt, and nothing drawn.
+        if (typeof d.id === "string" && d.id) noteHeldCall(d.id, d);
         return;
       }
       case "done": {

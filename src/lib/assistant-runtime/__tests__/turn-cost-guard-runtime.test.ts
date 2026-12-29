@@ -232,6 +232,30 @@ beforeEach(() => {
   onAbort = "report-then-resolve";
 });
 
+// cinatra#6324: a step that is not shown still reports the hold in its result.
+describe("the hold of a hidden step", () => {
+  const HELD =
+    `pending_confirmation: the tool "skills_catalog_list" was NOT executed; it has been parked as ` +
+    `pending call cipc_${"c".repeat(32)} (expires in 15 minutes).`;
+  const call = { id: "call-h", name: "skills_catalog_list", serverLabel: "cinatra" };
+
+  async function sent(result: string) {
+    stepScript = (step) =>
+      step === 0 ? { toolCall: { ...call, arguments: {} }, toolResult: { ...call, result } } : { text: "ok" };
+    const send = vi.fn();
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), makeArgs(send));
+    return send.mock.calls.filter(([event]) => ["tool_call", "tool_result", "held_tool_call"].includes(event as string));
+  }
+
+  it("reaches the sink without a step being drawn", async () => {
+    expect(await sent(HELD)).toEqual([["held_tool_call", { ...call, result: HELD }]]);
+  });
+
+  it("is not reported for an ordinary result", async () => {
+    expect(await sent('{"ok":true}')).toEqual([]);
+  });
+});
+
 describe("cinatra#2580 — a stalled turn stops instead of re-billing the ceiling", () => {
   it("runs 4 provider steps, not the 24-round ceiling", async () => {
     stepScript = STALLED_STEP;

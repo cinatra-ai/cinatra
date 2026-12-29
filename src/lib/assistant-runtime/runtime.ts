@@ -99,6 +99,7 @@ import {
 // module, on THIS module's own record of what it actually dispatched — never by
 // the provider, which holds no provenance.
 import { LIFECYCLE_PRODUCER_SERVER_LABEL } from "./lifecycle-view-envelope";
+import { recognizeHeldToolCall } from "./ag-ui-sink-adapter";
 import {
   observeSurfaceExecutionDispatches,
   resolveSurfaceExecutionBinding,
@@ -1823,7 +1824,14 @@ export async function runAssistantTurn(
         // can carry several parallel calls, and the streak advances per STEP
         // (the billed unit), never per result.
         turnCostGuard.observeToolResult(result);
-        if (isHiddenTool(result.name, chatSteps, result.serverLabel)) return;
+        if (isHiddenTool(result.name, chatSteps, result.serverLabel)) {
+          // cinatra#6324: a hidden step draws nothing, but a hold in its result
+          // still ends the turn on its confirmation interrupt.
+          if (recognizeHeldToolCall(result.serverLabel, result.result)) {
+            send("held_tool_call", { id: result.id, name: result.name, serverLabel: result.serverLabel, result: result.result });
+          }
+          return;
+        }
         send("tool_result", {
           id: result.id,
           name: result.name,
