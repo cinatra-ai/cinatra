@@ -2,7 +2,7 @@
 // reads it in a package folder: the copy of an agent package, the reader of the picture, the publication and the image seed.
 //
 // red-first-expect: the path library was given
-// red-first-pin: gives the answer it always gave for
+// red-first-pin: each place gives the answer it always gave
 // red-first-pin: the reader of the picture finds a picture whose name starts as a drive of Windows
 // red-first-pin: the publication finds a picture whose name starts as a drive of Windows
 
@@ -28,6 +28,18 @@ vi.mock("node:path", async (importOriginal) => {
   return { ...real, ...noted, posix, default: { ...real, ...noted, posix } };
 });
 
+/** What the shared function was asked for, and the answer it gives instead of its own. */
+const asked = vi.hoisted(() => [] as { folder: string; path: string }[]);
+const instead = vi.hoisted(() => ({ answer: null as { inside: boolean; rel: string } | null }));
+vi.mock("../../../extensions/check/src/package-files.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../extensions/check/src/package-files.mjs")>();
+  const placeInFolder: typeof real.placeInFolder = (...args) => {
+    asked.push({ folder: args[0], path: args[1] });
+    return instead.answer ?? real.placeInFolder(...args);
+  };
+  return { ...real, placeInFolder };
+});
+
 import { buildRequiredOasSeed } from "../../../../scripts/extensions/build-required-oas-seed.mjs";
 import { resolveDeclaredLogoInPackage } from "../../../../scripts/extensions/lib/declared-logo.mjs";
 import { materializeAgentPackageToDisk } from "../materialize-agent-package";
@@ -46,7 +58,10 @@ beforeEach(() => {
   writeFileSync(path.join(folder, LOGO), SVG);
   writeFileSync(path.join(folder, "cinatra", "oas.json"), JSON.stringify({ component_type: "Flow", id: "made-up", name: "Made up" }));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  instead.answer = null;
+  rmSync(root, { recursive: true, force: true });
+});
 
 function declare(logo: string) {
   writeFileSync(
@@ -88,9 +103,27 @@ describe("the path in cinatra.logo", () => {
     const written = "./assets/./icons/../logo.svg";
     declare(written);
     given.length = 0;
+    asked.length = 0;
     expect(await PLACES[name](written)).toBe(true);
     expect(given.length).toBeGreaterThan(0);
     expect(given.filter((part) => String(part).includes(written)), "the path library was given the path as written").toEqual([]);
+    // The copy asks for the picture in the package and for its place in the copy. Each other place asks once.
+    const copies = name === "the copy of an agent package";
+    expect(asked.map((one) => one.path), "the shared function was not asked for the declared path").toEqual(copies ? [written, written] : [written]);
+    expect(asked[0].folder).toBe(folder);
+    if (copies) expect(asked[1].folder).not.toBe(folder);
+  });
+
+  it.each(NAMES)("%s goes by the answer of the shared function", async (name) => {
+    const other = "assets/other.svg";
+    declare(`./${LOGO}`);
+    instead.answer = { inside: false, rel: LOGO };
+    expect(await PLACES[name](`./${LOGO}`), "a path outside the folder").toBe(false);
+    for (const made of ["mount", "seed"]) rmSync(path.join(root, made), { recursive: true, force: true });
+    rmSync(path.join(folder, LOGO));
+    writeFileSync(path.join(folder, other), SVG);
+    instead.answer = { inside: true, rel: other };
+    expect(await PLACES[name](`./${LOGO}`, other), "another file").toBe(true);
   });
 
   // Windows has no file of such a name, so there is nothing to find there.
@@ -105,7 +138,7 @@ describe("the path in cinatra.logo", () => {
   });
 
   // "{folder}" stands for the full path of the package folder.
-  it.each([
+  const ANSWERS: [string, string[]][] = [
     ["./assets/logo.svg", NAMES],
     ["assets//logo.svg", NAMES],
     ["icons/../assets/./logo.svg", NAMES],
@@ -120,11 +153,15 @@ describe("the path in cinatra.logo", () => {
     // Both name the file through the folder the package lies in, so the copy, which lies in another one, does not hold it.
     ["../made-up-agent/assets/logo.svg", NAMES.slice(1)],
     ["{folder}/assets/logo.svg", NAMES.slice(1)],
-  ])("gives the answer it always gave for %j", async (written, expected) => {
-    const logo = written.replace("{folder}", folder);
-    declare(logo);
-    const found: string[] = [];
-    for (const name of NAMES) if (await PLACES[name](logo)) found.push(name);
-    expect(found).toEqual(expected);
+  ];
+  it("each place gives the answer it always gave", async () => {
+    for (const [written, expected] of ANSWERS) {
+      const logo = written.replace("{folder}", folder);
+      declare(logo);
+      const found: string[] = [];
+      for (const name of NAMES) if (await PLACES[name](logo)) found.push(name);
+      expect(found, JSON.stringify(written)).toEqual(expected);
+      for (const made of ["mount", "seed"]) rmSync(path.join(root, made), { recursive: true, force: true });
+    }
   });
 });
