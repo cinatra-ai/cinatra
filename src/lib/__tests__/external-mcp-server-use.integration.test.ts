@@ -9,6 +9,7 @@ import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-s
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
 import {
+  buildRegisteredExternalMcpServerTools,
   buildSingleExternalMcpTool,
   deleteExternalMcpServer,
   externalMcpKeylessConnectionId,
@@ -191,6 +192,14 @@ async function records(serverId: string, recordId?: string) {
     [serverId, recordId ?? ""],
   );
   return rows as Array<{ decision: string; reason: string | null }>;
+}
+
+/** Every record of a use of a connection by one person, allowed or refused. */
+async function usesBy(person: string) {
+  const { rows } = await db.query(
+    `SELECT decision, run_id FROM "${SCHEMA}".audit_events
+      WHERE operation = 'use' AND resource_type = 'connection' AND actor_principal_id = $1 ORDER BY created_at`, [person]);
+  return rows.map((row) => [row.decision, row.run_id]);
 }
 
 /** The refusals of one person: the reason and the registration of each. */
@@ -600,7 +609,7 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     const person = randomUUID();
     signIn(person);
     expect(await nameServer(`${label} 2`)).toBeNull();
-    expect(await refusalsOf(person)).toEqual([]);
+    expect(await usesBy(person)).toEqual([]);
   });
 
   it.each(["deleted", "switched off", "moved", "replaced by a private one", "given a list of catalog tools"])(
@@ -623,6 +632,24 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
         expect(tool).toMatchObject({ serverUrl: `https://app.example.test/api/external-mcp/proxy/${server.id}`, headers: undefined });
       } else expect(tool).toBeNull();
     });
+
+  it.each(["refused by its connection", "refused before its connection is read"])("records the refusal of each run: %s", async (kind) => {
+    const { server } = await register(true, "owner", { ...DIRECT, enabled: kind === "refused by its connection" });
+    onTestFinished(() => deleteExternalMcpServer(server.id));
+    const person = randomUUID();
+    await db.query('INSERT INTO public."user"(id, name, email, "emailVerified") VALUES ($1, $1, $2, false)', [person, `${person}@example.test`]);
+    await db.query(
+      `INSERT INTO public."member"(id, "organizationId", "userId", "createdAt", role) VALUES ($1, $2, $3, now(), 'member')`,
+      [randomUUID(), OWN, person],
+    );
+    signIn(person);
+    const [first, second] = [randomUUID(), randomUUID()];
+    for (const runId of [first, first, second, undefined]) {
+      expect(await nameServer(server.id, { userId: person, organizationId: OWN, runId })).toBeNull();
+    }
+    // The same refusal of one run is recorded once within a minute.
+    expect(await usesBy(person)).toEqual([["denied", first], ["denied", second], ["denied", null]]);
+  });
 
   it("does not offer a renamed registration, with another address and connection, for its old label", async () => {
     const [label, renamed] = [`Old ${randomUUID()}`, `New ${randomUUID()}`];
@@ -655,6 +682,21 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
     expect(await records(server.id, recordId)).toEqual([{ decision: "allowed", reason: null }]);
     signIn(OUTSIDER);
     expect(await nameServer(server.id)).toBeNull();
+  });
+
+  it.each(["named by an agent", "in the list for a model"])("the saved key stays with the proxy route: %s", async (kind) => {
+    const id = randomUUID();
+    const serverUrl = `https://app.example.test/api/external-mcp/proxy/${id}`;
+    await register(true, "organization", { id, serverUrl });
+    onTestFinished(() => deleteExternalMcpServer(id));
+    const read = vi.spyOn(h.keys, "get");
+    onTestFinished(() => read.mockRestore());
+    signIn(MEMBER);
+    const tool = kind === "named by an agent"
+      ? await nameServer(id)
+      : (await buildRegisteredExternalMcpServerTools()).find((offered) => offered.serverLabel === `external-${id}`);
+    expect(tool).toMatchObject({ serverUrl, headers: undefined });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("does not offer the server that an agent names when its connection was disconnected before its key arrived", async () => {

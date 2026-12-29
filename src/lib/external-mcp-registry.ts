@@ -811,6 +811,9 @@ export async function retireExternalMcpKeylessConnectionIdentityRow(
   }
 }
 
+/** Whether a provider reaches this server through the proxy route only. Its saved key stays with the proxy then. */
+const usesProxyRoute = (row: ExternalMcpServerRecord): boolean => row.allowedCatalogTools !== null;
+
 /**
  * Decide the URL to inject into the LLM provider's tool definition for an
  * external MCP server. Rows with a non-null `allowedCatalogTools` (Layer B
@@ -828,7 +831,7 @@ export function resolveInjectedMcpServerUrl(
   row: ExternalMcpServerRecord,
   publicBaseUrl: string | null,
 ): string | null {
-  if (row.allowedCatalogTools === null) {
+  if (!usesProxyRoute(row)) {
     return row.serverUrl;
   }
   if (!publicBaseUrl) return null;
@@ -1145,13 +1148,12 @@ export async function buildRegisteredExternalMcpServerTools(): Promise<LlmMcpSer
         continue;
       }
 
-      const isProxyMode = injectedUrl !== row.serverUrl;
       let headers: Record<string, string> | undefined;
       // In proxy mode the bearer is resolved + attached server-side by the
       // proxy route; the LLM-facing tool definition stays unauthenticated.
       // Only attach the bearer to the LLM-facing tool when the LLM hits the
       // upstream URL directly (no Layer B catalog allowlist).
-      if (!isProxyMode) {
+      if (!usesProxyRoute(row)) {
         const bearer = await resolveExternalMcpServerBearer(row);
         if (bearer) headers = { Authorization: `Bearer ${bearer}` };
       }
@@ -1243,8 +1245,7 @@ export async function buildSingleExternalMcpTool(
     }
 
     // The proxy route decides each call again and adds the key itself.
-    const isProxyMode = injectedUrl !== server.serverUrl;
-    const key = isProxyMode ? null : await readKey();
+    const key = usesProxyRoute(server) ? null : await readKey();
 
     return {
       type: "mcp",
