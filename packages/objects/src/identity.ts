@@ -11,7 +11,8 @@ import { objectTypeRegistry } from "./registry";
  *    three: the same id in another source, or in another workspace of the same
  *    source, is another record. The three are opaque and compared exactly as
  *    given, because an id may differ from another one only by its case.
- * 2. identityKey function on the type definition (canonical field extraction)
+ * 2. identityKey function on the type definition (canonical field extraction),
+ *    compared exactly when the definition says so (`identityKeyIsExact`)
  * 3. Returns null if neither is available (caller falls through to insert-new)
  *
  * The resulting hash is used as an attribute filter against Graphiti
@@ -45,6 +46,9 @@ export function resolveIdentity(type: string, data: unknown): string | null {
     return null;
   }
   if (raw == null || raw.trim() === "") return null;
+  if (def.identityKeyIsExact) {
+    return createHash("sha256").update(JSON.stringify([type, raw])).digest("base64url");
+  }
   return hashIdentity(type, raw);
 }
 
