@@ -1108,6 +1108,7 @@ async function mintRealChatBearerAt(instant: string): Promise<string> {
       userId: "u-wire-gate",
       orgId: "org-wire-gate",
       platformRole: "member",
+      assistant: "cinatra",
     })}`;
   } finally {
     vi.useRealTimers();
@@ -1147,6 +1148,11 @@ describe("prefix stability (GATED — cinatra#2771 lever 2)", () => {
     expect(captured.length, "no provider request reached the wire").toBeGreaterThan(0);
     return cacheablePrefixProjection(captured[0].body);
   }
+
+  it("the bearer of the prefix names the assistant that answers (cinatra#7915)", async () => {
+    const [, claims] = (await mintRealChatBearerAt(MINT_T0)).split(".");
+    expect(JSON.parse(Buffer.from(claims, "base64url").toString("utf8")).asst).toBe("cinatra");
+  });
 
   it("the cacheable projection is BYTE-IDENTICAL across two turns 90 s apart", async () => {
     const first = await projectionForTurnMintedAt(MINT_T0);

@@ -101,7 +101,7 @@ vi.mock(permissionsStorePath, () => ({
 
 import { uninstallSkillPackage } from "./skills-store";
 
-const NATIVE_PKG = "@cinatra-ai/list-curation-skill";
+const NATIVE_PKG = "@example/list-keeping-skill";
 const SUCCESSOR_PKG = "@cinatra-ai/company-research-skill";
 
 beforeEach(() => {
@@ -147,7 +147,7 @@ describe("uninstallSkillPackage — assignment teardown ordering (cinatra#2350)"
     scanned.push({
       pkgDir: "/x",
       pkgName: NATIVE_PKG,
-      pkgDirName: "list-curation-skill",
+      pkgDirName: "list-keeping-skill",
       kind: "skill",
       dependencies: [],
       capabilities: {},
@@ -158,7 +158,7 @@ describe("uninstallSkillPackage — assignment teardown ordering (cinatra#2350)"
         id: `verdaccio:${NATIVE_PKG}`,
         packageId: `verdaccio:${NATIVE_PKG}`,
         name: "List Curation",
-        slug: "list-curation-skill",
+        slug: "list-keeping-skill",
         description: "",
         isCustom: true,
       },
@@ -178,7 +178,7 @@ describe("uninstallSkillPackage — assignment teardown ordering (cinatra#2350)"
     scanned.push({
       pkgDir: "/x",
       pkgName: NATIVE_PKG,
-      pkgDirName: "list-curation-skill",
+      pkgDirName: "list-keeping-skill",
       kind: "skill",
       dependencies: [],
       capabilities: {},
@@ -232,7 +232,7 @@ describe("REINSTALL-NO-RESURRECTION — skill side (cinatra#2350 scope item 3)",
     const descriptor = {
       pkgDir: "/x",
       pkgName: NATIVE_PKG,
-      pkgDirName: "list-curation-skill",
+      pkgDirName: "list-keeping-skill",
       kind: "skill",
       dependencies: [],
       capabilities: {},
