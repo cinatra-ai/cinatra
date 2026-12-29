@@ -274,6 +274,10 @@
           "value": "UTC"
         },
         {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
           "action": "fill",
           "selector": "[data-field=\"schedule-run-at\"]",
           "value": "${WALK_RUN_AT}"
@@ -318,6 +322,10 @@
           "action": "fill",
           "selector": "[data-field=\"schedule-timezone\"]",
           "value": "UTC"
+        },
+        {
+          "action": "press",
+          "key": "Enter"
         },
         {
           "action": "fill",

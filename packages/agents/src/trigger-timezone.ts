@@ -12,11 +12,15 @@
  * The invariant belongs in ONE place, not re-argued at each call site:
  *
  *   THE VALUE HANDED TO THE CONTROL IS ALWAYS A MEMBER OF THE OPTION LIST
- *   RENDERED BENEATH IT.
+ *   RENDERED BENEATH IT, UNLESS IT IS NO TIME ZONE AT ALL.
+ *
+ * A bound value the platform does not take is still shown in the closed field,
+ * so a person sees what the schedule says, but it is not offered as a choice
+ * (cinatra#6981).
  *
  * This module states it. The value is the first non-blank of the bound value,
  * the browser's zone and the last-resort zone; the option list is the platform's
- * set with that value guaranteed present. A list that could not be read is
+ * set with that value, when it is a zone, guaranteed present. A list that could not be read is
  * carried out as `degraded` so the render can SAY so — the old fallback was
  * silent, and the only visible symptom was a blank control.
  *
@@ -40,14 +44,17 @@ export const COMBOBOX_OPTION_THRESHOLD = 8;
 /** What a trigger falls back to drawing when it holds nothing yet. */
 export const TIMEZONE_PLACEHOLDER = "Select a time zone";
 
-/** What the render says instead of degrading in silence. */
+/**
+ * What the render says instead of degrading in silence. When the current zone is no zone
+ * either, the list below it is empty: nothing that can be picked is left.
+ */
 export const TIMEZONE_DEGRADED_NOTE =
   "This browser did not offer its time-zone list. Only the current zone is available.";
 
 export interface TimezoneFieldResolution {
-  /** The value bound to the control. Never blank, always in `options`. */
+  /** The value bound to the control. Never blank; in `options` when it is a zone. */
   value: string;
-  /** The options rendered beneath it. Sorted, de-duplicated, contains `value`. */
+  /** The options rendered beneath it. Sorted, de-duplicated, zones only. */
   options: string[];
   /** True when the platform's zone list could not be read. */
   degraded: boolean;
@@ -79,8 +86,11 @@ export function resolveTimezoneField(input: {
   const degraded = input.supported === null || offered.length === 0;
 
   // The value joins the list rather than the list being trusted to hold it:
-  // that is the invariant, stated as construction rather than as a check.
-  const options = [...new Set([...offered, value])].sort();
+  // that is the invariant, stated as construction rather than as a check. A
+  // word that is no zone does not join: nobody may pick it.
+  const options = [
+    ...new Set(isTakenByPlatform(value) ? [...offered, value] : offered),
+  ].sort();
 
   return {
     value,
@@ -91,9 +101,46 @@ export function resolveTimezoneField(input: {
 }
 
 /**
- * The platform's zone list, or `null` when it could not be read. `null` — not a
- * one-entry list — so the caller can tell "the browser offers only UTC" from
- * "the browser told us nothing", and say so.
+ * Names a platform takes but may leave out of its own list (cinatra#6981): UTC,
+ * and today's name of a zone the platform lists under its old one, so a person
+ * finds Asia/Kolkata as well as Asia/Calcutta.
+ */
+const NAMES_A_PLATFORM_LEAVES_OUT = [
+  TIMEZONE_FALLBACK,
+  "Africa/Asmara",
+  "America/Argentina/Buenos_Aires",
+  "America/Argentina/Catamarca",
+  "America/Argentina/Cordoba",
+  "America/Argentina/Jujuy",
+  "America/Argentina/Mendoza",
+  "America/Atikokan",
+  "America/Indiana/Indianapolis",
+  "America/Kentucky/Louisville",
+  "America/Nuuk",
+  "Asia/Ho_Chi_Minh",
+  "Asia/Kathmandu",
+  "Asia/Kolkata",
+  "Asia/Yangon",
+  "Atlantic/Faroe",
+  "Europe/Kyiv",
+  "Pacific/Chuuk",
+  "Pacific/Kanton",
+  "Pacific/Pohnpei",
+];
+
+function isTakenByPlatform(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The platform's zone list with the names above, or `null` when it could not be
+ * read. `null` — not a one-entry list — so the caller can tell "the browser
+ * offers only UTC" from "the browser told us nothing", and say so.
  */
 export function readSupportedTimezones(): string[] | null {
   try {
@@ -103,7 +150,7 @@ export function readSupportedTimezones(): string[] | null {
     if (typeof supportedValuesOf !== "function") return null;
     const zones = supportedValuesOf.call(Intl, "timeZone");
     if (!Array.isArray(zones) || zones.length === 0) return null;
-    return zones;
+    return [...new Set([...zones, ...NAMES_A_PLATFORM_LEAVES_OUT.filter(isTakenByPlatform)])];
   } catch {
     return null;
   }

@@ -11,7 +11,8 @@
  * render the product ships rather than a copy of it.
  *
  * What it draws is decided by `resolveTimezoneField` (see `./trigger-timezone`),
- * which hands over a value that is always a member of its own option list:
+ * which hands over a value that is a member of its own option list whenever it
+ * is a time zone; one that is not is shown in the closed field and not offered:
  *
  *  - past the drawing's "~8" size rule for the select family, the type-to-filter
  *    Combobox, where "the current value carries an indigo check";
@@ -31,6 +32,8 @@ import {
   ComboboxItem,
   ComboboxList,
 } from "@/components/ui/combobox";
+import { type FocusEvent, type KeyboardEvent, useState } from "react";
+
 import { BoundedSelectContent } from "@/components/bounded-overlays";
 import {
   Select,
@@ -50,6 +53,9 @@ export function TimezoneField({
   field,
   onValueChange,
   className = "w-56",
+  disabled = false,
+  dataField,
+  label,
 }: {
   /** The control's id, which its Label points at. */
   id: string;
@@ -57,21 +63,64 @@ export function TimezoneField({
   field: TimezoneFieldResolution;
   onValueChange: (value: string) => void;
   className?: string;
+  /** The reader may see the zone but not change it. */
+  disabled?: boolean;
+  /** The `data-field` the control is found by, on the schedule card. */
+  dataField?: string;
+  /** The control's name, where no Label points at its id. */
+  label?: string;
 }) {
+  const named = { id, "data-field": dataField, "aria-label": label };
+
+  // The search text, which follows the zone whenever that changes.
+  const [text, setText] = useState(field.value);
+  const [textZone, setTextZone] = useState(field.value);
+  if (textZone !== field.value) {
+    setTextZone(field.value);
+    setText(field.value);
+  }
+
+  // The text may not differ from the zone that is held when it is sent: a name
+  // of the list typed in full is taken, any other text goes back.
+  const settleText = () => {
+    if (text === field.value) return;
+    const typed = text.trim();
+    const zone =
+      field.options.find((tz) => tz === typed) ??
+      field.options.find((tz) => tz.toLowerCase() === typed.toLowerCase());
+    setText(zone ?? field.value);
+    if (zone !== undefined && zone !== field.value) onValueChange(zone);
+  };
+  const onBlur = (event: FocusEvent) => {
+    if (!event.relatedTarget?.closest('[data-slot="combobox-content"]')) settleText();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    // Enter would send the form around the field. A marked entry of the list is still picked: the list does that after this.
+    if (event.key !== "Enter" || text === field.value) return;
+    event.preventDefault();
+    settleText();
+  };
+
   return (
     <>
       {field.control === "combobox" ? (
         <Combobox
           items={field.options}
           autoHighlight
+          disabled={disabled}
           value={field.value === "" ? null : field.value}
+          inputValue={text}
+          onInputValueChange={setText}
           onValueChange={(next) => {
             // The field never goes empty: a cleared search keeps the zone.
             if (typeof next === "string" && next !== "") onValueChange(next);
           }}
         >
           <ComboboxInput
-            id={id}
+            {...named}
+            disabled={disabled}
+            onBlur={onBlur}
+            onKeyDown={onKeyDown}
             placeholder={TIMEZONE_PLACEHOLDER}
             className={className}
           />
@@ -87,9 +136,10 @@ export function TimezoneField({
           </ComboboxContent>
         </Combobox>
       ) : (
-        <Select value={field.value} onValueChange={onValueChange}>
-          <SelectTrigger id={id} className={className}>
-            <SelectValue placeholder={TIMEZONE_PLACEHOLDER} />
+        <Select disabled={disabled} value={field.value} onValueChange={onValueChange}>
+          <SelectTrigger {...named} className={className}>
+            {/* Its own text, so a value that is not offered is still shown. */}
+            <SelectValue placeholder={TIMEZONE_PLACEHOLDER}>{field.value}</SelectValue>
           </SelectTrigger>
           <BoundedSelectContent>
             {field.options.map((tz) => (

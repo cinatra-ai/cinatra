@@ -11,7 +11,7 @@
 // exactly ONE card root is rendered per kind × host.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import type { LifecycleCardState } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import type {
@@ -414,9 +414,12 @@ describe("§VI the schedule proposal card", () => {
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(true);
     const resolvesBefore = resolves;
 
-    fireEvent.change(container.querySelector('[data-field="recurring-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="recurring-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(false);
     fireEvent.click(container.querySelector('[data-action="save-schedule-changes"]')!);
 
@@ -881,9 +884,12 @@ describe("the rows are editable as they stand — no Adjust step", () => {
     // rather than the hour select because the shipped Select is a Radix listbox
     // that jsdom cannot open; the ADJUST-then-CONFIRM order this test exists to
     // pin is the same whichever field changed.)
-    fireEvent.change(container.querySelector('[data-field="recurring-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="recurring-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     fireEvent.click(container.querySelector('[data-action="confirm-schedule -> scheduled"]')!);
 
     await waitFor(() => expect(decisions).toHaveLength(2));
@@ -1544,9 +1550,12 @@ describe("a settled card's Save changes answers only to its own edits", () => {
     await waitFor(() =>
       expect(container.querySelector('[data-field="schedule-timezone"]')).not.toBeNull(),
     );
-    fireEvent.change(container.querySelector('[data-field="schedule-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="schedule-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(false);
 
     const before = resolveCount();
@@ -1569,9 +1578,12 @@ describe("a settled card's Save changes answers only to its own edits", () => {
     await waitFor(() =>
       expect(container.querySelector('[data-field="schedule-timezone"]')).not.toBeNull(),
     );
-    fireEvent.change(container.querySelector('[data-field="schedule-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="schedule-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     fireEvent.click(container.querySelector('[data-action="save-schedule-changes"]')!);
 
     // The save lands, so the control goes quiet — what was saved is what is
@@ -1602,9 +1614,12 @@ describe("a settled card's Save changes answers only to its own edits", () => {
       expect(container.querySelector('[data-action="save-schedule-changes"]')).not.toBeNull(),
     );
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(true);
-    fireEvent.change(container.querySelector('[data-field="recurring-timezone"]')!, {
+    fireEvent.input(container.querySelector('[data-field="recurring-timezone"]')!, {
+      inputType: "insertText",
       target: { value: "Europe/Lisbon" },
     });
+    // red-first-expect: Unable to find role="option"
+    fireEvent.click(await screen.findByRole("option", { name: "Europe/Lisbon" }));
     expect(isDisabled(container.querySelector('[data-action="save-schedule-changes"]'))).toBe(false);
   });
 });
