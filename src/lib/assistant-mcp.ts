@@ -10,13 +10,12 @@ import {
   getAssistantThread,
   listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
-  updateAssistantTurn,
   listAssistantTurns,
   touchAssistantThread,
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { claimAnswer, CONVERSATION_SLOT } from "@/lib/assistant-answer-store";
+import { claimAnswer, CONVERSATION_SLOT, endAnswer } from "@/lib/assistant-answer-store";
 import { closeAnswer, fromLog, keepAnswer } from "@/lib/assistant-runtime/answer-run";
 import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
 import {
@@ -914,11 +913,9 @@ async function handleThreadGet(input: unknown) {
     if (t.status === "running") {
       const repaired = terminal.kind === "final" ? ("completed" as const) : ("error" as const);
       reconciledStatus.set(t.id, repaired);
-      try {
-        updateAssistantTurn(t.id, { status: repaired });
-      } catch (err) {
-        sanitize(`reconcile(${t.id})`, err, "");
-      }
+      // Only while the answer still runs, which its row knows (cinatra#7964).
+      void endAnswer({ runId: t.runId as string, reason: terminal.kind === "final" ? "done" : "error", content: null })
+        .catch((err) => sanitize(`reconcile(${t.id})`, err, ""));
     }
   }
 

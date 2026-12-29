@@ -186,7 +186,7 @@ beforeEach(() => {
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
   checkAnswer.mockResolvedValue("go-on");
-  endAnswer.mockResolvedValue(true);
+  endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   appendAssistantTurn.mockReturnValue({ id: "turn-1" });
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
@@ -620,7 +620,7 @@ describe("POST /api/assistants/chat: the answer belongs to the server (cinatra#7
 
   it("closes the response only when the end is stored, so that a page that saw it finds it", async () => {
     let store = (): void => {};
-    endAnswer.mockReturnValue(new Promise((resolve) => { store = () => resolve(true); }));
+    endAnswer.mockReturnValue(new Promise((resolve) => { store = () => resolve("done"); }));
     let closed = false;
     const body = readSse(await POST(chatReq({ ...question, answer }))).then((text) => { closed = true; return text; });
     await vi.waitFor(() => expect(endAnswer).toHaveBeenCalled());

@@ -354,6 +354,25 @@ describe.skipIf(!RUN)("the chat endpoint, with an answer that the server owns", 
     expect(await turns(threadId)).toMatchObject([{ status: "error", end_reason: "lost", text: null }]);
   });
 
+  it("does not say that an answer is complete that was stopped while its end was written again", async () => {
+    const { requestAnswerStop } = await import("@/lib/assistant-answer-store");
+    const threadId = await conversation();
+    // The database refuses the first try to write the end, and "Stop" comes before the next one.
+    await db.query(`CREATE FUNCTION "${SCHEMA}".refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''not now''; END'`);
+    await db.query(`CREATE TRIGGER refuse BEFORE UPDATE ON ${TURNS} FOR EACH ROW WHEN (NEW.status <> OLD.status) EXECUTE FUNCTION "${SCHEMA}".refuse()`);
+    const told = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answer = held("All of it");
+    answer.release();
+    const page = (await ask(threadId, answer.producer, "m-1")).text();
+    await vi.waitFor(() => expect(told).toHaveBeenCalledWith(expect.stringMatching(/was not written/), "not now"), { timeout: 5_000 });
+    expect(await requestAnswerStop({ threadId, runId: (await turns(threadId))[0].run_id })).toBe(true);
+    await db.query(`DROP TRIGGER refuse ON ${TURNS}`);
+    told.mockRestore();
+    const seen = await page;
+    expect([seen.includes("RUN_ERROR"), seen.includes("RUN_FINISHED")]).toEqual([true, false]);
+    expect(await turns(threadId)).toMatchObject([{ status: "completed", end_reason: "stopped", text: "All of it" }]);
+  });
+
   it("tells a second reader that the answer was closed when its log has no end", async () => {
     const threadId = await conversation();
     // Another server gives this answer, and then it is gone.

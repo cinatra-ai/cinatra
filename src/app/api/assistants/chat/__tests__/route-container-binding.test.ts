@@ -185,7 +185,7 @@ beforeEach(() => {
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound" });
   claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-1" });
-  endAnswer.mockResolvedValue(true);
+  endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   appendAssistantTurn.mockReturnValue({ id: "turn-1" });
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);

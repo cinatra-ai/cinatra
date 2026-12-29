@@ -79,7 +79,7 @@ describe("the run of an answer", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
-    store.endAnswer.mockResolvedValue(true);
+    store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
     store.hasEnded.mockResolvedValue(false);
     store.stopReading.mockResolvedValue(undefined);
     log.xaddRunEvent.mockResolvedValue("1-0");
@@ -123,7 +123,7 @@ describe("the run of an answer", () => {
 
   it("says a good end only when it is stored", async () => {
     let stored = (): void => {};
-    store.endAnswer.mockReturnValue(new Promise((resolve) => { stored = () => resolve(true); }));
+    store.endAnswer.mockReturnValue(new Promise((resolve) => { stored = () => resolve("done"); }));
     const answer = await run(async (send) => {
       send("text", { content: "All of it" });
       send("done", {});
@@ -138,7 +138,7 @@ describe("the run of an answer", () => {
 
   it("ends with an error when somebody closed the answer before its assistant came to the end", async () => {
     // The process stood still, and no renewal has seen it yet.
-    store.endAnswer.mockResolvedValue(false);
+    store.endAnswer.mockResolvedValue(null);
     const answer = await run(async (send) => {
       send("text", { content: "All of it" });
       send("done", {});
@@ -304,7 +304,7 @@ describe("the run of an answer", () => {
 
   it("ends at once when its answer was closed, whatever its assistant does or says", async () => {
     store.checkAnswer.mockResolvedValue("ended");
-    store.endAnswer.mockResolvedValue(false);
+    store.endAnswer.mockResolvedValue(null);
     let signal: AbortSignal | undefined;
     const answers: Produce[] = [
       hangs,
@@ -408,9 +408,9 @@ describe("the run of an answer", () => {
   it.each([["the connection is refused", "ECONNREFUSED"], ["it starts again", "57P03"], ["it has no free place", "53300"]])(
     "stores the whole text when the database refuses for a while and then comes back: %s", async (_why, code) => {
       const back = Date.now() + 15_000;
-      store.endAnswer.mockImplementation(async () => {
+      store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => {
         if (Date.now() < back) throw Object.assign(new Error("not now"), { code });
-        return true;
+        return reason;
       });
       const answer = await run(all);
       const ended = settles(answer.ended);
@@ -448,7 +448,7 @@ describe("the run of an answer", () => {
     // As the store does it: the first try writes, and every later one finds no running answer.
     let stored: string | null = null;
     store.endAnswer.mockImplementation(({ reason }: { reason: string }) => {
-      if (stored !== null) return Promise.resolve(false);
+      if (stored !== null) return Promise.resolve(null);
       stored = reason;
       return noReply();
     });
@@ -464,8 +464,22 @@ describe("the run of an answer", () => {
     expect(store.hasEnded).toHaveBeenCalledExactlyOnceWith("r-1", "done");
   });
 
+  it.each<[string, boolean]>([
+    ["the first try did not write it", false],
+    ["only the reply to the first try was lost", true],
+  ])("says no good end when it was stopped while its end was written again: %s", async (_how, stored) => {
+    // Every try finds the "Stop" in the row, and only one of them writes.
+    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue(stored ? null : "stopped");
+    store.hasEnded.mockImplementation(async (_run: string, reason: string) => stored && reason === "stopped");
+    const answer = await run(all);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await expect(answer.ended).resolves.toEqual({ logComplete: true });
+    expect(texts()).toEqual([["done", "All of it"], ["done", "All of it"]]);
+    expect(types().filter((type) => type.startsWith("RUN_"))).toEqual(["RUN_STARTED", "RUN_ERROR"]);
+  });
+
   it("does not take the end of somebody else for its own when a reply was lost", async () => {
-    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue(false);
+    store.endAnswer.mockRejectedValueOnce(new Error("database away")).mockResolvedValue(null);
     const answer = await run(all);
     await vi.advanceTimersByTimeAsync(1_100);
     await answer.ended;

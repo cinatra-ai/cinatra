@@ -190,8 +190,8 @@ const refusesContent = (err: unknown): boolean =>
  *  again until {@link CLOSE_MS} are over. Only an answer that cannot be stored ends without
  *  its text: one that stays open is worse. Never rejects: what cannot be written ends with
  *  its lease. FALSE: the answer did not end as given, so nobody may hear that it is
- *  complete. A try without a reply can have written it all the same, so the next one asks
- *  for that end. */
+ *  complete: somebody closed or stopped it before. A try without a reply can have written
+ *  it all the same, so the next one asks for that end. */
 export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promise<boolean> {
   const { runId, reason } = input;
   const until = Date.now() + CLOSE_MS;
@@ -200,8 +200,8 @@ export async function closeAnswer(input: Parameters<typeof endAnswer>[0]): Promi
   let unknown = false;
   for (;;) {
     try {
-      const closed = await inTime(endAnswer(end));
-      if (closed) return end.reason === reason;
+      const ended = await inTime(endAnswer(end));
+      if (ended !== null) return ended === reason;
       if (unknown && await inTime(hasEnded(runId, reason))) return true;
       console.warn(`[answer-run] run ${runId} was already closed; its end (${reason}) is not written`);
       return false;

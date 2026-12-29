@@ -51,7 +51,6 @@ const mocks = vi.hoisted(() => {
     claimAnswer: vi.fn(),
     checkAnswer: vi.fn(),
     endAnswer: vi.fn(),
-    updateAssistantTurn: vi.fn(),
     listAssistantTurns: vi.fn(),
     touchAssistantThread: vi.fn(),
     runAssistantTurn: vi.fn(),
@@ -75,7 +74,6 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: mocks.getAssistantThread,
   listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
-  updateAssistantTurn: mocks.updateAssistantTurn,
   listAssistantTurns: mocks.listAssistantTurns,
   touchAssistantThread: mocks.touchAssistantThread,
 }));
@@ -211,7 +209,7 @@ beforeEach(() => {
   mocks.listAssistantTurns.mockReturnValue([]);
   mocks.claimAnswer.mockResolvedValue({ kind: "started", runId: "run-1", turnId: "turn-2" });
   mocks.checkAnswer.mockResolvedValue("go-on");
-  mocks.endAnswer.mockResolvedValue(true);
+  mocks.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   mocks.createAssistantThread.mockImplementation((input: Record<string, unknown>) =>
     thread({ id: "thread-new", ...input }),
   );
@@ -649,7 +647,12 @@ describe("assistant_send", () => {
   });
 
   it.each([
-    ["somebody closed it", async () => false],
+    ["somebody closed it", async () => null],
+    ["somebody stopped it before its end", async () => "stopped"],
+    ["somebody stopped it while its end was written again", async () => {
+      if (mocks.endAnswer.mock.calls.length === 1) throw new Error("database away");
+      return "stopped";
+    }],
     ["the database does not take it", async () => {
       // The time for all of its tries is over.
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
@@ -912,8 +915,8 @@ describe("assistant_thread_get", () => {
     // even though the row missed its status update (codex round-1 #2)...
     expect(turns[0].status).toBe("completed");
     expect(turns[0].text).toBe("late but done");
-    // ...and the row is best-effort repaired.
-    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("t2", { status: "completed" });
+    // ...and the row is best-effort repaired, while it still runs.
+    expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "done", content: null });
   });
 
   it("leaves a genuinely running turn as 'running' (no terminal frame yet)", async () => {
@@ -928,7 +931,7 @@ describe("assistant_thread_get", () => {
     const turns = out.turns as Array<Record<string, unknown>>;
     expect(turns[0].status).toBe("running");
     expect(turns[0].text).toBeUndefined();
-    expect(mocks.updateAssistantTurn).not.toHaveBeenCalled();
+    expect(mocks.endAnswer).not.toHaveBeenCalled();
   });
 
   it("404-hides a missing thread and a denied thread identically", async () => {

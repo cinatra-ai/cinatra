@@ -415,27 +415,34 @@ const storable = (_key: string, value: unknown) => {
   }));
 };
 
+/** How a run ends its answer. `lost` is not here: a claim writes it. */
+export type EndReason = "done" | "stopped" | "error";
+/** Somebody pressed "Stop" before the end. Only the row knows it for sure: the run looks
+ *  once a second, and an end that has to be written again is a moment for "Stop" too. */
+const STOPPED_BEFORE = "$3::text = 'done' AND stop_requested_at IS NOT NULL";
+
 /**
- * Close the answer of a run, with the text it has. False: somebody closed it
- * before, and nothing was written. Without `content` the stored text stays.
+ * Close the answer of a run, with the text it has. Gives the end that it has now: an
+ * answer that was told to stop is never `done`, but `stopped`, and it keeps its text. Null:
+ * somebody closed it before, and nothing was written. Without `content` the stored text stays.
  */
 export async function endAnswer(input: {
   runId: string;
-  /** `lost` is not here: a claim writes it. */
-  reason: "done" | "stopped" | "error";
+  reason: EndReason;
   /** The page that started it went away before the end. When nobody else reads it, the row
    *  keeps `left`; the state still says how it ended. It is still the answer of its message. */
   left?: boolean;
   content: Record<string, unknown> | null;
-}): Promise<boolean> {
+}): Promise<EndReason | null> {
   const [closed] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
         text: `UPDATE ${TURNS}
-                  SET status = $2, end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' ELSE $3 END,
-                      content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now()
-                WHERE run_id = $1 AND status = 'running'`,
+                  SET status = $2, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now(),
+                      end_reason = CASE WHEN $5 AND NOT ${IS_READ} THEN 'left' WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END
+                WHERE run_id = $1 AND status = 'running'
+            RETURNING CASE WHEN ${STOPPED_BEFORE} THEN 'stopped' ELSE $3 END AS ended`,
         values: [
           input.runId,
           input.reason === "error" ? "error" : "completed",
@@ -446,15 +453,15 @@ export async function endAnswer(input: {
       },
     ],
   });
-  return closed?.rowCount === 1;
+  return (closed?.rows[0]?.ended as EndReason | undefined) ?? null;
 }
 
 /** The stored end of this answer is the one that its run wrote, for a run that got no reply. */
-export async function hasEnded(runId: string, reason: "done" | "stopped" | "error"): Promise<boolean> {
+export async function hasEnded(runId: string, reason: EndReason): Promise<boolean> {
   const [found] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [{
-      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left')`,
+      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left') AND NOT (${STOPPED_BEFORE})`,
       values: [runId, reason === "error" ? "error" : "completed", reason],
     }],
   });

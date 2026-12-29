@@ -84,7 +84,7 @@ describe("an answer of the real runtime whose page goes away", () => {
     vi.clearAllMocks();
     store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
     store.checkAnswer.mockResolvedValue("go-on");
-    store.endAnswer.mockResolvedValue(true);
+    store.endAnswer.mockImplementation(async ({ reason }: { reason: string }) => reason);
   });
 
   it.each(["that listens to the signal", "that does not listen"])("is given to its end by a provider %s, with its agent", async (kind) => {
