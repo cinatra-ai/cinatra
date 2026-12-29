@@ -2267,8 +2267,10 @@ export function connectorSkillFindings(pkg, files) {
 //   - a string that is as a whole one of MODEL_SERVICES.
 // What is gone when the code runs is no use and passes: a comment, a type, an
 // import or an export of types only, a name marked `type` in a mixed list, and
-// what is only declared (`declare`). So does the plain quoted value of an
-// attribute of a page element (a link).
+// what is only declared: with `declare`, an abstract member, a function, method
+// or constructor without a body (an overload), and the name of a class field
+// without a value. So does the plain quoted value of an attribute of a page
+// element (a link).
 // NEXT STAGE: a library or host that no pinned provider names, so also a
 // provider whose host stands only inside its library; libraries and hosts in an
 // extension's own repository and at the installation; `import()`, `require()`,
@@ -2317,14 +2319,16 @@ function modelUses(rel, text) {
     const names = ts.isImportDeclaration(node) ? clause.namedBindings : clause.exportClause;
     return !clause.name && names !== undefined && (ts.isNamedImports(names) || ts.isNamedExports(names)) && names.elements.length > 0 && names.elements.every((e) => e.isTypeOnly);
   };
-  // What is gone when the code runs: a type, an import or an export of types only, one such name in a mixed list, and what is only declared (`declare`).
+  // What is gone when the code runs: a type, an import or an export of types only, one such name in a mixed list, and what is only declared.
   const isErased = (node) =>
     ts.isInterfaceDeclaration(node) ||
     ts.isTypeAliasDeclaration(node) ||
     (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) ||
     ts.isTypeOnlyImportOrExportDeclaration(node) ||
     ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && typesOnly(node)) ||
-    (ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword));
+    (ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword || (m.kind === ts.SyntaxKind.AbstractKeyword && ts.isClassElement(node)))) ||
+    ((ts.isFunctionDeclaration(node) || (ts.isClassElement(node) && ts.isFunctionLike(node))) && !node.body) ||
+    (ts.isStringLiteral(node) && ts.isPropertyDeclaration(node.parent) && node.parent.name === node && !node.parent.initializer);
   const visit = (node) => {
     if (isErased(node)) return;
     if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) return;

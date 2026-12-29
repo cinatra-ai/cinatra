@@ -238,8 +238,32 @@ describe("a connector that uses what a declared model provider names", () => {
     ["the module of a type import with require", (text) => `import type names = require("${text}");\nexport type Own = names.Id;\n`],
     ["a module that is only declared", (text) => `declare module "${text}" {\n  export const x: string;\n}\nexport const own = 1;\n`],
     ["an enum that is only declared", (text) => `declare enum Id { Own = "${text}" }\nexport type Own = Id;\n`],
+    ["the name of an interface's member", (text) => `export interface Row { "${text}": string }\n`],
+    ["the name of a type's member", (text) => `export type Row = { "${text}"(): void };\n`],
+    ["the name of an abstract method", (text) => `export abstract class Own { abstract "${text}"(): void }\n`],
+    ["the name of an abstract field", (text) => `export abstract class Own { abstract "${text}": string }\n`],
+    ["the name of an abstract getter", (text) => `export abstract class Own { abstract get "${text}"(): string }\n`],
+    ["the name of a field that is only declared", (text) => `export class Own { declare "${text}": string }\n`],
+    ["the name of a field without a value", (text) => `export class Own { "${text}"?: string }\n`],
+    ["the name of an optional method", (text) => `export class Own { "${text}"?(): void }\n`],
+    ["a class that is only declared", (text) => `declare class Own { "${text}"(): void }\nexport type Row = Own;\n`],
+    ["an overload of a method", (text) => `export class Own {\n  read(row: { "${text}": string }): void;\n  read(row: object) { return row; }\n}\n`],
+    ["an overload of a constructor", (text) => `export class Own {\n  constructor({ "${text}": id }: Row);\n  constructor(row: object) { void row; }\n}\ntype Row = Record<string, string>;\n`],
+    ["an overload of a function", (text) => `export function read({ "${text}": id }: Row): void;\nexport function read(row: object) { return row; }\ntype Row = Record<string, string>;\n`],
   ])("passes with a service or an address in %s", (_what, code) => {
     for (const text of ["llm-provider-adapter", "https://api.spark.example"]) expect(beside(connector(code(text))), text).toEqual([]);
+  });
+
+  it.each([
+    ["a method", 'export class Own { "llm-provider-adapter"() {} }\n'],
+    ["a method with an overload", 'export class Own {\n  "llm-provider-adapter"(id: string): void;\n  "llm-provider-adapter"(id: unknown) { return id; }\n}\n'],
+    ["a field with a value", 'export class Own { "llm-provider-adapter" = 1 }\n'],
+    ["the value of a field", 'export class Own { id = "llm-provider-adapter" }\n'],
+    ["a decorator of a field without a value", 'export class Own { @use("llm-provider-adapter") adapter?: object }\n'],
+    ["a method of an abstract class", 'export abstract class Own { read() { return "llm-provider-adapter"; } }\n'],
+    ["a default value beside an overload", 'export function read(id: string): void;\nexport function read(id = "llm-provider-adapter") { return id; }\n'],
+  ])("is refused with a service in what is kept: %s", (_what, code) => {
+    expect(beside(connector(code))).toEqual([["src/index.ts", "service llm-provider-adapter"]]);
   });
 
   it("is refused with a service whose name also stands as a type in the same file", () => {
@@ -319,6 +343,13 @@ describe.each([
   });
 });
 
+/** The files below `dir`, with `/` between the names on every system. Installed packages are not entered: they are most of the disk. */
+const filesBelow = (dir, prefix = "") =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return ["node_modules", ".git"].includes(entry.name) ? [] : filesBelow(join(dir, entry.name), `${prefix}${entry.name}/`);
+    return entry.isFile() ? [`${prefix}${entry.name}`] : [];
+  });
+
 /**
  * Every pinned extension, read from its folder. One that is not on disk fails the test, but in the run with only the
  * required extensions: there the ones on disk are read.
@@ -329,10 +360,7 @@ function pinnedExtensions() {
   if (!requiredOnlyTree()) expect(missing, "Missing pinned extensions").toEqual([]);
   return names.filter((name) => !missing.includes(name)).map((name) => {
     const dir = join(root, "extensions", name.slice(1));
-    const files = readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1))
-      .filter((rel) => !/(?:^|\/)(?:node_modules|\.git)\//.test(rel));
+    const files = filesBelow(dir);
     return { pkg: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")), files, readText: (rel) => readFileSync(join(dir, rel), "utf8") };
   });
 }
