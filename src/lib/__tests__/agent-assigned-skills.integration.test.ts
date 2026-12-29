@@ -298,7 +298,7 @@ describe.skipIf(!RUN)("agent_assigned_skills — fresh install vs operator upgra
 });
 
 describe.skipIf(!RUN)("the atomic per-scope cap against a real Postgres", () => {
-  const AGENT = "@cinatra-ai/web-scrape-agent";
+  const AGENT = "@example/page-scrape-agent";
 
   async function reset() {
     await pool.query(`TRUNCATE TABLE "${FRESH_SCHEMA}"."${AGENT_ASSIGNED_SKILLS_TABLE}"`);
@@ -531,7 +531,7 @@ describe.skipIf(!RUN)("the atomic per-scope cap against a real Postgres", () => 
       );
     }
     const other = await insertAssignedSkill(
-      { agentPackageName: "@cinatra-ai/other-agent", skillId: "@p/s:1", createdBy: "admin_1" },
+      { agentPackageName: "@example/other-agent", skillId: "@p/s:1", createdBy: "admin_1" },
       deps,
     );
     expect(other.outcome).toBe("assigned");
@@ -557,7 +557,7 @@ describe.skipIf(!RUN)("the atomic per-scope cap against a real Postgres", () => 
 });
 
 describe.skipIf(!RUN)("removal down to zero, against real SQL", () => {
-  const AGENT = "@cinatra-ai/removal-agent";
+  const AGENT = "@example/removal-agent";
 
   it("removes each row and then reports nothing left", async () => {
     const deps = depsFor(FRESH_SCHEMA);
@@ -625,8 +625,8 @@ describe.skipIf(!RUN)("removal down to zero, against real SQL", () => {
 // ---------------------------------------------------------------------------
 
 describe.skipIf(!RUN)("teardown — real Postgres", () => {
-  const A1 = "@cinatra-ai/web-scrape-agent";
-  const A2 = "@cinatra-ai/blog-pipeline-agent";
+  const A1 = "@example/page-scrape-agent";
+  const A2 = "@example/story-pipeline-agent";
   const OWNED = ["@cinatra-ai/chat:company-research", "@cinatra-ai/chat:extra"];
   const FOREIGN = "@other/pkg:untouched";
 
