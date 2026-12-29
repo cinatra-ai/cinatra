@@ -21,7 +21,8 @@ type Row = {
   dependencies: unknown[];
 };
 
-const { store, pipeline, journal } = vi.hoisted(() => ({
+const { store, pipeline, journal, agent } = vi.hoisted(() => ({
+  agent: { runs: 0 },
   journal: { readInstallOp: vi.fn(), advanceInstallOpPhase: vi.fn() },
   store: { rows: [] as Row[] },
   pipeline: vi.fn(),
@@ -72,7 +73,9 @@ vi.mock("@/lib/extension-install-pipeline", () => ({
 vi.mock("@/lib/extension-install-ops", async (original) => ({ ...(await original<object>()), ...journal }));
 vi.mock("@cinatra-ai/agents", () => ({
   withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
-  readAgentTemplateByPackageName: async () => null,
+  readAgentTemplateByPackageName: async () => (agent.runs > 0 ? { id: "template" } : null),
+  readAgentTemplatesDependingOn: async () => [],
+  countRunsForTemplate: async () => agent.runs,
   removeReferencingRunRows: vi.fn(),
 }));
 vi.mock("../../../packages/extensions/src/sign-in-use", () => ({ assertNobodyOnlySignsInThrough: async () => undefined }));
@@ -82,7 +85,19 @@ vi.mock("../../../packages/extensions/src/audit-log", () => ({
   writeExtensionLifecycleTransitionAudit: vi.fn(),
 }));
 
+// What the reinstall action needs around the dispatcher: a session, the latest
+// version, and no real handlers.
+vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({ user: { id: "u1" }, session: {} }) }));
+vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
+vi.mock("../../../packages/extensions/src/handler-bootstrap", () => ({}));
+vi.mock("../../../packages/extensions/src/utils", async (original) => ({
+  ...(await original<object>()),
+  resolveExtensionPackageForLifecycle: async () => ({ resolvedVersion: "3.0.0", typeId: store.rows[0]!.kind }),
+}));
+
 import { extensionRegistry, setExtensionActivateHook, type Actor } from "@cinatra-ai/extensions";
+import { reinstallLatestExtensionPackage } from "@cinatra-ai/extensions/actions";
+import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
 import { resolveInstallPlace } from "@cinatra-ai/extensions/lifecycle-target-resolver";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
@@ -109,7 +124,8 @@ const ref = (version: string) => ({ registryUrl: "http://localhost:4873", packag
 const defaults = () => store.rows.filter((r) => r.isDefault);
 const copyNow = () => store.rows.find((r) => r.id === "copy");
 
-const handler = { install: vi.fn(), update: vi.fn() };
+const handler = { install: vi.fn(), update: vi.fn(), uninstall: vi.fn(), archive: vi.fn() };
+const teardown = vi.fn();
 function registerKind(kind: string) {
   extensionRegistry._resetForTesting();
   extensionRegistry.register({
@@ -117,8 +133,8 @@ function registerKind(kind: string) {
     displayName: kind,
     install: handler.install,
     update: handler.update,
-    uninstall: vi.fn(),
-    archive: vi.fn(),
+    uninstall: handler.uninstall,
+    archive: handler.archive,
     restore: vi.fn(),
   } as never);
 }
@@ -129,6 +145,8 @@ const run = (op: "install" | "update", kind: string, version: string, options?: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  agent.runs = 0;
+  setExtensionCapabilityTeardownHook(teardown);
   handler.install.mockResolvedValue(undefined);
   handler.update.mockResolvedValue(undefined);
   setExtensionActivateHook(runHostExtensionInstallAndActivate as never);
@@ -229,6 +247,47 @@ describe("an install and an update work on the default row only (cinatra#8353)",
     expect(defaults().filter((r) => r.packageName === PACKAGE)).toMatchObject([
       { status: "active", source: { version: "3.0.0" }, ...ORGANIZATION },
     ]);
+  });
+
+  // A reinstall is an uninstall and then an install. Where the first step archives,
+  // it must not begin when the second would be refused.
+  const platformAdmin: Actor = { ...actor, platformRole: "platform_admin" };
+  it.each([
+    ...COPIES.map((copy) => ({ who: "a platform administrator, a used agent", by: platformAdmin, kind: "agent", runs: 1, copy, place: ORGANIZATION })),
+    { who: "a platform administrator, a used agent for the whole workspace", by: platformAdmin, kind: "agent", runs: 1, copy: "live" as const, place: WORKSPACE },
+    ...["connector", "agent", "skill", "artifact"].map((kind) => ({ who: `an organization administrator, a ${kind}`, by: actor, kind, runs: 0, copy: "live" as const, place: ORGANIZATION })),
+  ])("reinstall by $who, only a $copy copy: refused before anything is archived", async ({ by, kind, runs, copy, place }) => {
+    store.rows = [row("copy", "0.9.0", kind, copy, place)];
+    registerKind(kind);
+    agent.runs = runs;
+    expect(await reinstallLatestExtensionPackage(PACKAGE, by)).toEqual({ success: false, error: refusal("install", 1) });
+    expect(store.rows).toEqual([row("copy", "0.9.0", kind, copy, place)]);
+    for (const step of [handler.archive, handler.uninstall, handler.install, teardown, pipeline]) expect(step).not.toHaveBeenCalled();
+  });
+
+  it("reinstall of an agent nobody used, only a copy: the uninstall removes the copy, and the install goes through", async () => {
+    given("agent", "missing", "live");
+    expect(await reinstallLatestExtensionPackage(PACKAGE, platformAdmin)).toEqual({ success: true });
+    expect(store.rows).toMatchObject([{ isDefault: true, status: "active", source: { version: "3.0.0" }, ...ORGANIZATION }]);
+  });
+
+  it.each([
+    { who: "a platform administrator", by: platformAdmin, runs: 1 },
+    { who: "an organization administrator", by: actor, runs: 0 },
+  ])("reinstall of a default by $who: it is archived and comes back at the new version", async ({ by, runs }) => {
+    store.rows = [row("default", "1.0.0", "agent", "live")];
+    registerKind("agent");
+    agent.runs = runs;
+    expect(await reinstallLatestExtensionPackage(PACKAGE, by)).toEqual({ success: true });
+    expect(handler.archive).toHaveBeenCalledTimes(1);
+    expect(store.rows).toMatchObject([{ id: "default", status: "active", source: { version: "3.0.0" } }]);
+  });
+
+  it("an uninstall without an install behind it still archives a copy", async () => {
+    given("agent", "missing", "live");
+    agent.runs = 1;
+    await extensionRegistry.uninstall("agent", ref("0.9.0"), platformAdmin);
+    expect(store.rows).toMatchObject([{ id: "copy", status: "archived" }]);
   });
 
   it("a copy of that version at another place does not stand in the way", async () => {

@@ -876,6 +876,52 @@ async function readRowsAndAnchorForUpdate(
   }
 }
 
+/** The rows at THIS install's ROW IDENTITY only: the pipeline and the dispatcher
+ *  must mean the same row, and another organization's row is unrelated.
+ *
+ *  cinatra#2698 (S4, change 1): without an organization the identity is the
+ *  ANCHOR, not the organization alone. A workspace row and a bundled platform row
+ *  can stand there for one package, and an organization-only filter matched both.
+ *  An organization has exactly one tier. A row that carries no tier (a partial
+ *  projection) matches, so that no row becomes invisible and is installed twice. */
+function rowsAtInstallPlace(all: InstalledExtension[], rowAnchor: InstallRowOwnership): InstalledExtension[] {
+  const orgId = rowAnchor.organizationId ?? null;
+  return all.filter(
+    (r) =>
+      (r.organizationId ?? null) === orgId &&
+      (orgId !== null || (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel),
+  );
+}
+
+/** Throws, and writes nothing, when only copies are left at the place (cinatra#8353). */
+function assertDefaultRowAtPlace(packageName: string, atPlace: InstalledExtension[], op: "install" | "update"): void {
+  if (atPlace.length === 0 || defaultInstallRows(atPlace).length > 0) return;
+  const kept = atPlace.length === 1 ? "a version that was" : "versions that were";
+  throw new Error(
+    `"${packageName}" is here only in ${kept} kept beside the main one, and the main version ` +
+      `is gone — refusing to ${op} it. Force-delete the extension, then ` +
+      `install it again; that removes it everywhere in Cinatra.`,
+  );
+}
+
+/** The second step of a reinstall is an install. Where the first step only archives,
+ *  this asks beforehand whether that install would be refused for want of a default
+ *  row: otherwise a working copy is archived for nothing (cinatra#8353). */
+async function assertInstallCanFollow(
+  packageName: string,
+  actor: Actor,
+  thenInstall: { rowOwnership?: InstallRowOwnership } | undefined,
+): Promise<void> {
+  if (!thenInstall) return;
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const rowAnchor = resolveInstallRowAnchor(actor.orgId ?? null, thenInstall.rowOwnership);
+  assertDefaultRowAtPlace(
+    packageName,
+    rowsAtInstallPlace(await readInstalledExtensionsByPackageName(packageName), rowAnchor),
+    "install",
+  );
+}
+
 // Ensure EXACTLY ONE canonical row (at the install's RESOLVED ROW ANCHOR) before
 // the native handler + the real pipeline run (the host installer owns this
 // ordering). The anchor is the actor's org scope UNLESS the caller threaded a
@@ -910,7 +956,6 @@ async function syncCanonicalManifestInstall(
   // pipeline (`fireExtensionActivate`) resolves the same (package, org) row, so
   // the two must agree. For every caller that threads no tuple this is exactly
   // `actor.orgId ?? null`, unchanged.
-  const orgId = rowAnchor.organizationId ?? null;
   // Carve-out: a HANDLER-OWNED install (a ref declaring no provenance whose name
   // does not look registry-backed — the GitHub/local skill ref this carve-out was
   // written for) is NOT pipeline-driven; the handler resolves + persists it. Do
@@ -971,41 +1016,11 @@ async function syncCanonicalManifestInstall(
     assertNoWorkspaceSupersession(packageName, all, rowAnchor);
   }
 
-  // Operate on the rows at THIS install's ROW IDENTITY only — the pipeline +
-  // the workflow saga both resolve the single row at that identity, so the
-  // dispatcher must ensure/retry/roll back the row at the SAME identity (a
-  // different org's row is unrelated to this install).
-  //
-  // cinatra#2698 (S4, change 1): at the ORG-NULL scope the identity is the
-  // ANCHOR, not the org alone. A product-installed WORKSPACE row and a
-  // bundled PLATFORM anchor can coexist there for one package — the DB's
-  // org-NULL identity index keys on `owner_level`, so it permits exactly
-  // that — and an org-only filter matched BOTH: the archived-row
-  // re-activation below would flip a stranger's row, and
-  // `existing.find(live)` would hand the update pipeline whichever row came
-  // first.
-  const atPlace = all.filter((r) => {
-    if ((r.organizationId ?? null) !== orgId) return false;
-    // An ORGANIZATION scope carries exactly one tier (the org identity index
-    // keys on the organization), so the org filter alone IS the identity
-    // there — left untouched, byte-identical. The tier only discriminates at
-    // the org-NULL scope. A row that carries no tier at all (a partial
-    // projection) falls back to matching, so this can never make an existing
-    // row invisible and cause a duplicate install.
-    if (orgId !== null) return true;
-    return (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel;
-  });
   // Only the default row is worked on (cinatra#8353). Where only copies are left,
   // the run is refused. Outside the try/catch for the reason given above.
+  const atPlace = rowsAtInstallPlace(all, rowAnchor);
+  assertDefaultRowAtPlace(packageName, atPlace, op);
   const existing = defaultInstallRows(atPlace);
-  if (existing.length === 0 && atPlace.length > 0) {
-    const kept = atPlace.length === 1 ? "a version that was" : "versions that were";
-    throw new Error(
-      `"${packageName}" is here only in ${kept} kept beside the main one, and the main version ` +
-        `is gone — refusing to ${op} it. Force-delete the extension, then ` +
-        `install it again; that removes it everywhere in Cinatra.`,
-    );
-  }
 
   try {
     const { installExtensionManifest, transitionExtensionLifecycle } = await import(
@@ -2207,7 +2222,11 @@ class ExtensionRegistryImpl {
     typeId: string,
     ref: PackageRef,
     actor: Actor,
-    options?: { rowSelector?: LifecycleRowSelector | null },
+    options?: {
+      rowSelector?: LifecycleRowSelector | null;
+      /** A reinstall: the install that follows, and where it goes. */
+      thenInstall?: { rowOwnership?: InstallRowOwnership };
+    },
   ): Promise<void> {
     // cinatra#1837 R4a: hold the install-lifecycle lock over the WHOLE
     // uninstall (soft-archive + hard-delete branches) so a concurrent
@@ -2223,7 +2242,11 @@ class ExtensionRegistryImpl {
     typeId: string,
     ref: PackageRef,
     actor: Actor,
-    options?: { rowSelector?: LifecycleRowSelector | null },
+    options?: {
+      rowSelector?: LifecycleRowSelector | null;
+      /** A reinstall: the install that follows, and where it goes. */
+      thenInstall?: { rowOwnership?: InstallRowOwnership };
+    },
   ): Promise<void> {
     // Locked-row protection is enforced at the dispatcher layer.
     await assertNoLockedCanonicalRow(ref.packageName, "uninstall");
@@ -2254,6 +2277,7 @@ class ExtensionRegistryImpl {
     // package by NAME) + fireExtensionDataTeardown are package-global, so an org
     // admin never reaches them — their uninstall archives their org's row.
     if (!isPlatformAdminActor(actor)) {
+      await assertInstallCanFollow(ref.packageName, actor, options?.thenInstall);
       await handler.archive(ref, actor);
       // cinatra#1454: FAIL-CLOSED artifact claim archival BEFORE the durable row
       // transition — an archive that cannot retire the extension's type claims /
@@ -2297,6 +2321,7 @@ class ExtensionRegistryImpl {
     const cascade = await checkDependents(ref); // throws ActiveDependentError if active dep
     const used = await extensionHasBeenUsed(ref);
     if (used || cascade.archivedDependentExists) {
+      await assertInstallCanFollow(ref.packageName, actor, options?.thenInstall);
       await handler.archive(ref, actor);
       // cinatra#1454: FAIL-CLOSED artifact claim archival before the durable row
       // transition (see the org-admin branch above). A no-op for non-artifact kinds.
