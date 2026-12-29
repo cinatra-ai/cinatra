@@ -168,6 +168,8 @@ export async function createServerHandler(input: unknown): Promise<{ banner: "sa
     reconcileKeylessConnectionIdentityAfterSave,
     keylessIdentityCollisionAtCreate,
     keylessIdentityCollisionMessage,
+    changedAddressNeedsKey,
+    changedAddressNeedsKeyMessage,
   } = await import("@/lib/external-mcp-keyless-identity");
 
   // A global write is a platform-wide trust mutation → PLATFORM ADMIN required.
@@ -194,8 +196,9 @@ export async function createServerHandler(input: unknown): Promise<{ banner: "sa
   // as a conflict → mapped to a fail-closed denial below.
   let preservedUserId: string | null | undefined;
   // Preserve an EXISTING row's stored connection on an edit that supplies no new
-  // key, so a label/URL-only update never silently drops a previously-stored API
-  // key (cinatra#1407 defect 1). Captured for an existing row of ANY scope.
+  // key, so a label-only update never silently drops a previously-stored API
+  // key (cinatra#1407 defect 1). Captured for an existing row of ANY scope. A
+  // changed address asks for the key again (cinatra#8258).
   let preservedNangoConnectionId: string | null | undefined;
   let guard:
     | { scope: ExternalMcpServerScope; userId: string | null; nangoConnectionId?: string | null }
@@ -229,6 +232,9 @@ export async function createServerHandler(input: unknown): Promise<{ banner: "sa
           );
         }
       }
+      if (!apiKey && changedAddressNeedsKey(existing, serverUrl)) {
+        throw new WriteActionError(changedAddressNeedsKeyMessage(existing));
+      }
       // The compare-and-write guard is the WITNESSED existing scope+owner AND its
       // current connection (cinatra#1407): a concurrent re-key/keyless-edit that
       // moved the connection between this fresh read and the write fails closed
@@ -255,7 +261,7 @@ export async function createServerHandler(input: unknown): Promise<{ banner: "sa
   // A UNIQUE connection id per write means a rejected write never overwrites or
   // cross-wires a credential another row still references. When NO key is supplied
   // on an edit, PRESERVE the existing connection (never drop a stored key on a
-  // label/URL-only edit); a new keyless row stays null. Fail-closed: a key that
+  // label-only edit); a new keyless row stays null. Fail-closed: a key that
   // cannot be fully persisted rolls back and THROWS (the row write never runs), so
   // no row ever advertises a key it cannot mint. The key is never logged/echoed —
   // the helpers own the taint-not-access boundary (vault + readback failures throw
