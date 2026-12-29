@@ -18,7 +18,10 @@ const readRow = (key: string) => {
 };
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/generated/connector-secret-settings", () => ({ GENERATED_SECRET_SETTINGS: {} }));
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  GENERATED_SECRET_SETTINGS: {},
+}));
 vi.mock("@/lib/objects-dual-write", () => ({}));
 vi.mock("@/lib/drizzle-store", () => ({}));
 vi.mock("@/lib/postgres-schema-init", () => ({}));

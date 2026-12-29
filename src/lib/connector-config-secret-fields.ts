@@ -6,7 +6,7 @@
 // save of its row encrypts it. The row id and the path are the authenticated data
 // of each seal.
 
-import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/connector-secret-settings";
+import { GENERATED_SECRET_SETTINGS } from "@/lib/generated/agent-bindings";
 import { encryptSecret, decryptSecret } from "@/lib/instance-secrets";
 
 declare global {

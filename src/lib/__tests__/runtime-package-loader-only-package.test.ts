@@ -73,7 +73,8 @@ vi.mock("@/lib/extension-migration-host", () => ({
 
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 
-vi.mock("@/lib/generated/connector-secret-settings", () => ({
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   GENERATED_SECRET_SETTINGS: { quill: ["ink"] },
 }));
 

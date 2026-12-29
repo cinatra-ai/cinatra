@@ -503,7 +503,7 @@ describe("cinatra.secretSettingsFields", () => {
   // This passes only after the two connector pins move and the image is regenerated.
   // red-first-expect: pinned connector secret settings
   it("includes both pinned connector secrets in the committed map", () => {
-    const file = path.join(REPO_ROOT, "src/lib/generated/connector-secret-settings.ts");
+    const file = path.join(REPO_ROOT, "src/lib/generated/agent-bindings.ts");
     const source = existsSync(file) ? readFileSync(file, "utf8") : "";
     expect(source, "pinned connector secret settings").toMatch(/\["nango"\].*"secretKey"/);
     expect(source).toMatch(/\["google_oauth"\].*"clientSecret"/);

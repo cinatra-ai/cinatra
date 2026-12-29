@@ -15,10 +15,10 @@ import {
 import { decryptSecret } from "@/lib/instance-secrets";
 
 // Read by a name held in a constant, so this file also loads on a tree without the module.
-const GENERATED_MODULE = "@/lib/generated/connector-secret-settings";
-type Generated = typeof import("@/lib/generated/connector-secret-settings");
+const GENERATED_MODULE = "@/lib/generated/agent-bindings";
+type Generated = typeof import("@/lib/generated/agent-bindings");
 
-vi.mock("@/lib/generated/connector-secret-settings", () => ({
+vi.mock("@/lib/generated/agent-bindings", () => ({
   GENERATED_SECRET_SETTINGS: {
     nango: ["secretKey"],
     palette: ["colors[].tint"],
