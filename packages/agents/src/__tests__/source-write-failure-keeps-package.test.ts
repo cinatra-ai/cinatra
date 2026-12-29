@@ -7,33 +7,34 @@ import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 
-const { mockReadInstanceIdentity, replacing, copyModes } = vi.hoisted(() => ({
-  /** The file mode of each new text beside its target, read as soon as it is written. */
-  copyModes: [] as number[],
+const { mockReadInstanceIdentity, disk } = vi.hoisted(() => ({
   mockReadInstanceIdentity: vi.fn(() => null as unknown),
-  /** The replacement of a file that fails, counted from 1; 0 for none. */
-  replacing: { failsAt: 0, calls: 0 },
+  /** The texts, counted from 1, of which only a part fits, and the folder that no longer fits. */
+  disk: { fullAt: [] as number[], writes: 0, fullFolder: "" },
 }));
-
-vi.mock("../exdev-safe-move", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../exdev-safe-move")>();
-  return {
-    ...original,
-    replaceFileInSameDir: async (from: string, to: string) => {
-      replacing.calls += 1;
-      if (replacing.calls === replacing.failsAt) throw new Error("ENOSPC: no space left on device");
-      await original.replaceFileInSameDir(from, to);
-    },
-  };
-});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
+  const full = () => new Error("ENOSPC: no space left on device");
   return {
     ...original,
-    writeFile: async (...args: Parameters<typeof original.writeFile>) => {
-      await original.writeFile(...args);
-      if (String(args[0]).endsWith(".tmp")) copyModes.push((await original.stat(String(args[0]))).mode & 0o777);
+    open: async (...args: Parameters<typeof original.open>) => {
+      const file = await original.open(...args);
+      const write = file.writeFile.bind(file);
+      file.writeFile = async (text) => {
+        disk.writes += 1;
+        if (!disk.fullAt.includes(disk.writes)) return write(text);
+        await write("a part");
+        throw full();
+      };
+      return file;
+    },
+    // Like the real one, it makes the folders above before it fails.
+    mkdir: async (...args: Parameters<typeof original.mkdir>) => {
+      const folder = String(args[0]);
+      if (!disk.fullFolder || !folder.endsWith(disk.fullFolder)) return original.mkdir(...args);
+      await original.mkdir(folder.slice(0, folder.lastIndexOf("/")), { recursive: true });
+      throw full();
     },
   };
 });
@@ -125,8 +126,7 @@ let tmpRoot: string;
 let originalCwd: string;
 
 beforeEach(async () => {
-  Object.assign(replacing, { failsAt: 0, calls: 0 });
-  copyModes.length = 0;
+  Object.assign(disk, { fullAt: [], writes: 0, fullFolder: "" });
   tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "art-skill-source-"));
   originalCwd = process.cwd();
   process.chdir(tmpRoot);
@@ -209,20 +209,20 @@ describe("a source tool that fails while it writes", () => {
     expect(await filesOf(root)).toEqual(before);
   });
 
-  // The last file of each tool is the one that fails, so the files before it are already in place.
+  // The last file of each tool is the one that fails, so the files before it have their new text.
   const LAST: Array<[string, Record<string, unknown>, number]> = [
     ["skill_source_write", SKILL, 2],
     ["artifact_source_write", ARTIFACT, 2],
     ["agent_source_write_files", AGENT, 1],
   ];
 
-  // Catches: replacing one file after the other without putting the first one back.
+  // Catches: writing one file after the other without putting the first one back, and a half text that stays.
   it.each(LAST)("%s puts the earlier text back when its last file fails", async (tool, input, failsAt) => {
     await existingPackage(root);
     await fs.mkdir(path.join(root, "skills", SLUG), { recursive: true });
     await fs.writeFile(path.join(root, "skills", SLUG, "SKILL.md"), "The earlier skill.");
     const [files, folders] = [await filesOf(root), await foldersOf(root)];
-    replacing.failsAt = failsAt;
+    disk.fullAt = [failsAt];
     expect((await call(tool, input)).error).toBe("Failed to write files: ENOSPC: no space left on device");
     expect(await filesOf(root)).toEqual(files);
     expect(await foldersOf(root)).toEqual(folders);
@@ -230,22 +230,40 @@ describe("a source tool that fails while it writes", () => {
 
   // Catches: leaving the folders or the first file of a package that did not exist.
   it.each(LAST)("%s leaves nothing of a new package when its last file fails", async (tool, input, failsAt) => {
-    replacing.failsAt = failsAt;
+    disk.fullAt = [failsAt];
     expect((await call(tool, input)).error).toBe("Failed to write files: ENOSPC: no space left on device");
     expect(await fs.readdir(tmpRoot)).toEqual([]);
   });
 
-  // Catches: replacing a file that is protected against writing. An administrator of the system may write it.
-  it.skipIf(process.getuid?.() === 0)("a file that is read-only stays, and the call is refused", async () => {
+  // Catches: folders that were made before the one that fails, and stay.
+  it("a folder that cannot be made leaves no folder of the call", async () => {
+    disk.fullFolder = `/skills/${SLUG}`;
+    expect((await call("skill_source_write", SKILL)).error).toBe("Failed to write files: ENOSPC: no space left on device");
+    expect(await fs.readdir(tmpRoot)).toEqual([]);
     await existingPackage(root);
-    const skill = path.join(root, "skills", SLUG, "SKILL.md");
-    await fs.mkdir(path.dirname(skill), { recursive: true });
-    await fs.writeFile(skill, "The earlier skill.");
-    await fs.chmod(skill, 0o444);
+    const [files, folders] = [await filesOf(root), await foldersOf(root)];
+    expect((await call("skill_source_write", SKILL)).error).toBe("Failed to write files: ENOSPC: no space left on device");
+    expect(await filesOf(root)).toEqual(files);
+    expect(await foldersOf(root)).toEqual(folders);
+  });
+
+  // Catches: an answer that does not say which earlier text is gone, and a stop at the first such file.
+  it.each([
+    ["one file", [2, 4], ["package.json"]],
+    ["both files", [2, 3, 4], [`skills/${SLUG}/SKILL.md`, "package.json"]],
+  ])("the answer names %s that did not get the earlier text back", async (_what, fullAt, named) => {
+    await existingPackage(root);
+    await fs.mkdir(path.join(root, "skills", SLUG), { recursive: true });
+    await fs.writeFile(path.join(root, "skills", SLUG, "SKILL.md"), "The earlier skill.");
     const before = await filesOf(root);
-    expect((await call("skill_source_write", SKILL)).error ?? "no error").toMatch(/^Failed to write files: EACCES/);
-    expect(await filesOf(root)).toEqual(before);
-    expect((await fs.stat(skill)).mode & 0o777).toBe(0o444);
+    disk.fullAt = fullAt;
+    const list = named.map((name) => path.join(root, name)).join(", ");
+    expect((await call("skill_source_write", SKILL)).error).toBe(
+      `Failed to write files: ENOSPC: no space left on device; the earlier text could not be put back in: ${list}`,
+    );
+    const after = await filesOf(root);
+    expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort());
+    expect(Object.keys(before).filter((name) => after[name] !== before[name]).sort()).toEqual([...named].sort());
   });
 
   // Catches: replacing the link instead of the file behind it, or losing a link that points to nothing.
@@ -255,8 +273,9 @@ describe("a source tool that fails while it writes", () => {
     const shared = path.join(tmpRoot, "shared.json");
     await fs.rm(link);
     await fs.symlink(shared, link);
-    expect((await call("skill_source_write", SKILL)).error ?? "no error").toMatch(/^Failed to write files: ENOENT/);
+    expect((await call("skill_source_write", SKILL)).error ?? "no error").toMatch(/^Failed to write files: EEXIST/);
     expect(await fs.readlink(link)).toBe(shared);
+    expect(await fs.readdir(tmpRoot)).not.toContain("shared.json");
     await fs.writeFile(shared, OLD_PACKAGE);
     expect((await call("skill_source_write", SKILL)).written).toBe(true);
     expect(await fs.readlink(link)).toBe(shared);
@@ -268,7 +287,7 @@ describe("a source tool that fails while it writes", () => {
     const beside = path.join(tmpRoot, "cinatra-ai", "made-up-neighbour");
     await existingPackage(beside);
     const before = await filesOf(tmpRoot);
-    replacing.failsAt = 2;
+    disk.fullAt = [2];
     expect((await call("skill_source_write", SKILL)).error ?? "no error").toMatch(/^Failed to write files: /);
     expect(await filesOf(tmpRoot)).toEqual(before);
     expect(await fs.readdir(path.dirname(root))).toEqual(["made-up-neighbour"]);
@@ -276,33 +295,18 @@ describe("a source tool that fails while it writes", () => {
 });
 
 describe("a source tool that writes over an existing package", () => {
-  // Catches: copies or temporary files that stay, and a lost file mode.
-  // red-first-pin: it replaces its own files, keeps the others and leaves no copy
-  it("it replaces its own files, keeps the others and leaves no copy", async () => {
+  // Catches: another file in the place of the earlier one, and files that the tool leaves beside its own.
+  // red-first-pin: it writes into its own files, keeps the others and leaves nothing beside them
+  it("it writes into its own files, keeps the others and leaves nothing beside them", async () => {
     const root = path.join(tmpRoot, "cinatra-ai", SLUG);
     await existingPackage(root);
-    await fs.chmod(path.join(root, "package.json"), 0o600);
+    const { ino } = await fs.stat(path.join(root, "package.json"));
     expect((await call("skill_source_write", SKILL)).written).toBe(true);
     const after = await filesOf(root);
     expect(Object.keys(after).sort()).toEqual(["README.md", "package.json", "references/terms.md", `skills/${SLUG}/SKILL.md`]);
     expect(after[`skills/${SLUG}/SKILL.md`]).toBe(VALID_SKILL_MD);
     expect(JSON.parse(after["package.json"]).version).toBe("0.2.0");
     expect(after["README.md"]).toBe("The text of the owner.");
-    expect((await fs.stat(path.join(root, "package.json"))).mode & 0o777).toBe(0o600);
-  });
-
-  // Catches: a new text that others can read until it takes the place of a private file.
-  it("the new text of a private file is private from the start", async () => {
-    const root = path.join(tmpRoot, "cinatra-ai", SLUG);
-    await existingPackage(root);
-    await fs.chmod(path.join(root, "package.json"), 0o600);
-    const umask = process.umask(0o022);
-    try {
-      expect((await call("skill_source_write", SKILL)).written).toBe(true);
-    } finally {
-      process.umask(umask);
-    }
-    // package.json, which was there before, and the skill file, which is new.
-    expect(copyModes).toEqual([0o600, 0o644]);
+    expect((await fs.stat(path.join(root, "package.json"))).ino).toBe(ino);
   });
 });
