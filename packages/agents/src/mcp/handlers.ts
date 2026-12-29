@@ -24,12 +24,10 @@ import {
   readAgentRunMessages,
   appendAgentRunMessage,
   type AgentRunStatus,
-  updateAgentTemplate,
   resolveDefaultOrgId,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  setAgentTemplatePackageName,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -67,6 +65,7 @@ import {
   originScopeOfPublishedAgent,
   resolveInstanceVendorSegment,
   safeVendorSegmentsForRead,
+  resolveAgentOasPathForPackage,
   resolveAgentOasPathForRead,
   resolveAgentRootDirForRead,
   resolveAgentOasPathForWrite,
@@ -1500,30 +1499,18 @@ async function handleAgentBuilderUpdate(
   if (executionProvider !== undefined) patch.executionProvider = executionProvider;
   if (agentDependencies !== undefined) patch.agentDependencies = agentDependencies;
 
-  // packageName is handled separately — setAgentTemplatePackageName guards immutability.
+  // packageName is no field to change; a caller who may change the agent is told so.
   const hasPackageName = packageName !== undefined && typeof packageName === "string" && packageName.length > 0;
 
   if (Object.keys(patch).length === 0 && !hasPackageName) return { error: "No fields to update provided." };
 
   try {
-    // set packageName only when null; reject if already set.
-    if (hasPackageName) {
-      const current = await readAgentTemplateById(templateId);
-      if (!current) return { error: `Template not found: ${templateId}` };
-      if (current.packageName) {
-        return {
-          error: `packageName is immutable once assigned. Current value: '${current.packageName}'. Create a new template if you need a different package identity.`,
-        };
-      }
-      await setAgentTemplatePackageName(templateId, packageName!);
-    }
-
-    if (Object.keys(patch).length === 0) {
-      return { templateId, updated: true };
-    }
-
-    const updated = await updateAgentTemplate(templateId, patch as Parameters<typeof updateAgentTemplate>[1]);
-    if (!updated) return { error: `Template not found: ${templateId}` };
+    // The decision, the change and its version are one transaction.
+    const { updateAgentAsCaller } = await import("../agent-change");
+    const result = await updateAgentAsCaller(
+      request.actor as PrimitiveActorContext, templateId, patch, hasPackageName ? packageName : undefined);
+    if ("error" in result) return result;
+    const { updated } = result;
 
     // Mirror the create path — re-save the updated
     // template through the Objects Layer so Graphiti reflects the latest state.
@@ -1554,12 +1541,6 @@ async function handleAgentBuilderUpdate(
       // eslint-disable-next-line no-console
       console.warn("[agents] objectsClient.save failed in handleAgentBuilderUpdate:", err);
     }
-
-    await createAgentTemplateVersionIfChanged(updated, {
-      createdBy: request.actor?.userId ?? null,
-      // No changelogLine — autoChangelog will derive one based on bumpType
-      // No bumpTypeOverride — determineBumpType will classify the change
-    });
 
     void logAuditEvent({
       actorPrincipalId: request.actor?.userId,
@@ -2272,8 +2253,10 @@ async function handleAgentBuilderExport(
   if (!templateId || typeof templateId !== "string") return { error: "templateId is required." };
 
   try {
-    const template = await readAgentTemplateById(templateId);
-    if (!template) return { error: `Template not found: ${templateId}` };
+    const { readAgentAsCaller } = await import("../agent-version-access");
+    const read = await readAgentAsCaller(request.actor as PrimitiveActorContext, templateId);
+    if ("error" in read) return read;
+    const template = read.done;
 
     // Exports read the canonical on-disk OAS Flow document. The DB row is a
     // derived cache (inputSchema / approvalPolicy / taskSpec are compiler
@@ -2292,8 +2275,7 @@ async function handleAgentBuilderExport(
       };
     }
 
-    const exportSlug = template.packageName.split("/").pop() ?? "";
-    const resolved = exportSlug ? resolveAgentOasPathForRead(exportSlug) : null;
+    const resolved = resolveAgentOasPathForPackage(template.packageName);
     if (resolved && "error" in resolved) return { error: `Export unavailable: ${resolved.error}` };
     if (!resolved) {
       return {

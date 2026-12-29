@@ -222,6 +222,13 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
+// Who may export is decided elsewhere; here every agent may be read.
+vi.mock("../agent-version-access", () => ({
+  readAgentAsCaller: async (_actor: unknown, id: string) => {
+    const agent = state.templatesById.get(id);
+    return agent ? { done: agent } : { error: `Template not found: ${id}` };
+  },
+}));
 vi.mock("../auth-policy", () => ({
   enforceRunAccess: vi.fn(async () => undefined),
 }));
@@ -240,7 +247,7 @@ import { __resetRegistryCacheForTests } from "../oas-compiler";
 // Fixtures
 // ---------------------------------------------------------------------------
 
-const PACKAGE_NAME = "@cinatra-test/roundtrip-agent";
+const PACKAGE_NAME = "@cinatra-ai/roundtrip-agent";
 const PACKAGE_SLUG = "roundtrip-agent";
 const SYSTEM_PROMPT = "You are the round-trip test agent.";
 
@@ -481,7 +488,7 @@ describe("agent_export -> agent_import round trip", () => {
 // every connection), or the round trip is dead for any such agent.
 // ---------------------------------------------------------------------------
 
-const WAYFLOW_PACKAGE_NAME = "@cinatra-test/wayflow-drafter-agent";
+const WAYFLOW_PACKAGE_NAME = "@cinatra-ai/wayflow-drafter-agent";
 const WAYFLOW_PACKAGE_SLUG = "wayflow-drafter-agent";
 
 /**

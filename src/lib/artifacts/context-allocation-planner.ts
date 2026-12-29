@@ -32,7 +32,9 @@ import { compareContextRefs, type ContextCandidate } from "./context-route-suppo
 //      never pays for the same artifact twice — UNLESS dropping it would take
 //      that slot below its declared `minItems`, in which case the declaration
 //      wins and the ref is kept in both. A slot the author declared as
-//      REQUIRED must not be emptied by an optimization.
+//      REQUIRED must not be emptied by an optimization. The dedupe never drops
+//      a ref from a slot it was ASSIGNED to: that slot keeps it, and another
+//      slot that merely discovered it leaves it alone, also an earlier one.
 //   4. maxItems APPLIES AFTER THE MERGE, ASSIGNED-FIRST. The cap trims the
 //      TAIL of the merged, deduped list, and because assigned refs lead that
 //      list the cap can only ever drop ambient ones first.
@@ -50,7 +52,7 @@ import { compareContextRefs, type ContextCandidate } from "./context-route-suppo
 
 /** The planner's own version. It rides INSIDE the token material, so a change
  *  to any rule above invalidates every outstanding token by construction. */
-export const CONTEXT_ALLOCATION_PLANNER_VERSION = "context-allocation-planner-v1";
+export const CONTEXT_ALLOCATION_PLANNER_VERSION = "context-allocation-planner-v2";
 
 /** The token's versioned prefix. A token is `<version>.<base64url sha256>`. */
 export const CONTEXT_ALLOCATION_TOKEN_VERSION = "ContextAllocationTokenV1";
@@ -133,44 +135,61 @@ export function computeContextManifestDigest(
 }
 
 /**
+ * The assigned refs a slot keeps, in the assigned layer's own order
+ * (`assignedOrder` first, then the shared comparator): one for an override
+ * slot, at most `maxItems` otherwise. They lead the slot's merged list.
+ */
+function assignedRefsKept({ slot, candidates, assignedOrder }: PlannerSlotInput): PlannerCandidate[] {
+  const rank = (c: PlannerCandidate) => assignedOrder?.get(c.artifactId) ?? Number.MAX_SAFE_INTEGER;
+  const cap = typeof slot.maxItems === "number" ? slot.maxItems : undefined;
+  return candidates
+    .filter(isAssigned)
+    .sort((a, b) => rank(a) - rank(b) || compareContextRefs(a, b))
+    .slice(0, slot.resolutionMode === "override" ? 1 : cap);
+}
+
+/**
  * ONE deterministic allocation for the whole manifest.
  *
  * `inputs` arrive in the manifest's DECLARED order, which is also the dedupe
  * precedence order: the earlier a slot is declared, the stronger its claim on a
- * ref two slots could both take. The trusted loader rejects a duplicate slot id
- * before a manifest ever reaches here, so declaration order is total.
+ * ref two slots both merely discovered. The trusted loader rejects a duplicate
+ * slot id before a manifest ever reaches here, so declaration order is total.
  */
 export function planContextAllocation(
   inputs: ReadonlyArray<PlannerSlotInput>,
 ): ContextAllocation {
   const manifestDigest = computeContextManifestDigest(inputs.map((i) => i.slot));
+  const assignedKept = inputs.map(assignedRefsKept);
+  /** What some slot keeps because a person assigned it there. */
+  const reserved = new Set(assignedKept.flat().map(tripleKey));
   const claimed = new Set<string>();
   const slots: ContextSlotAllocation[] = [];
 
-  for (const { slot, candidates, assignedOrder } of inputs) {
+  for (const [i, { slot, candidates }] of inputs.entries()) {
     // (1) assigned above ambient. The assigned layer follows its own
-    // precedence (`assignedOrder`) first; each layer then falls back to the
-    // SHARED narrow-to-broad order. The order is applied here rather than merely inherited from the
-    // caller, and `compareContextRefs` is TOTAL, so an override slot's single
-    // ref is a function of the data and never of the order two rows happened
-    // to arrive in. It is the same comparator the resolver sorts with, so
-    // enforcing it changes nothing about a resolver-fed list.
+    // precedence; the ambient one the SHARED narrow-to-broad order, with a ref
+    // that is assigned to another slot at its end. The order is applied here
+    // rather than merely inherited from the caller, and `compareContextRefs` is
+    // TOTAL, so an override slot's single ref is a function of the data and
+    // never of the order two rows happened to arrive in. It is the same
+    // comparator the resolver sorts with, so enforcing it changes nothing about
+    // a resolver-fed list.
+    const ambient = candidates.filter((c) => !isAssigned(c)).sort(compareContextRefs);
     const merged = [
-      ...candidates
-        .filter((c) => isAssigned(c))
-        .sort((a, b) => {
-          const ra = assignedOrder?.get(a.artifactId) ?? Number.MAX_SAFE_INTEGER;
-          const rb = assignedOrder?.get(b.artifactId) ?? Number.MAX_SAFE_INTEGER;
-          return ra !== rb ? ra - rb : compareContextRefs(a, b);
-        }),
-      ...candidates.filter((c) => !isAssigned(c)).sort(compareContextRefs),
+      ...assignedKept[i],
+      ...ambient.filter((c) => !reserved.has(tripleKey(c))),
+      ...ambient.filter((c) => reserved.has(tripleKey(c))),
     ];
     // (2) override collapses to the FIRST of that merged chain.
     const scoped = slot.resolutionMode === "override" ? merged.slice(0, 1) : merged;
 
-    // (3) cross-slot dedupe, then re-admit only as far as minItems demands.
+    // (3) cross-slot dedupe of the ambient refs, then re-admit only as far as
+    // minItems demands.
     const minItems = typeof slot.minItems === "number" ? slot.minItems : 0;
-    const fresh = scoped.filter((c) => !claimed.has(tripleKey(c)));
+    const fresh = scoped.filter(
+      (c) => isAssigned(c) || !(claimed.has(tripleKey(c)) || reserved.has(tripleKey(c))),
+    );
     const kept = [...fresh];
     if (kept.length < minItems) {
       for (const c of scoped) {
