@@ -147,11 +147,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/gate-suggestion-snapshot-store.ts",
-      "readSuggestionSnapshotsForGates"
-    ],
-    [
-      "exports",
       "packages/agents/src/hitl-actions.ts",
       "rejectReviewTask"
     ],
@@ -184,11 +179,6 @@
       "exports",
       "packages/agents/src/lifecycle-repair-producer-registry.ts",
       "BLOG_POST_LIFECYCLE"
-    ],
-    [
-      "exports",
-      "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
-      "produceSuggestionsForNewGate"
     ],
     [
       "exports",

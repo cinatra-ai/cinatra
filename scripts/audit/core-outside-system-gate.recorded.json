@@ -84,11 +84,6 @@
       "issue": "cinatra#5117"
     },
     {
-      "file": "packages/metric-cost-api/src/litellm-sync.ts",
-      "name": "LITELLM_PRICES_URL",
-      "issue": "cinatra#5066"
-    },
-    {
       "file": "src/app/configuration/mcp/llm-access/test/route.ts",
       "name": "endpoint",
       "issue": "cinatra#5114"

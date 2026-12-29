@@ -3025,8 +3025,11 @@ export function ReviewTargetHeader({
  */
 export function ReviewTargetHeaders({
   headers,
+  inPanel = false,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
+  /** The headers stand inside one panel over one island (the publish card's items row). */
+  inPanel?: boolean;
 }): ReactElement | null {
   if (!headers || headers.length === 0) return null;
   // Keyed by POSITION as well as by target (cinatra#4129): two pins of
@@ -3039,6 +3042,7 @@ export function ReviewTargetHeaders({
         <ReviewTargetHeader
           key={reviewTargetHeaderKey(index, header)}
           header={header}
+          inPanel={inPanel}
         />
       ))}
     </>
@@ -3100,6 +3104,7 @@ export function ReviewTargetFrame({
   refused = false,
   awaiting = false,
   paired = false,
+  onePanel = false,
   onSettledEmpty,
   onLoadState,
 }: {
@@ -3124,7 +3129,11 @@ export function ReviewTargetFrame({
   /** This panel is one pair of a gate drawn as pairs. The marker names no
    *  target: the pair's header names it. */
   paired?: boolean;
+  /** Several headers and their island stand in ONE panel (the publish card's
+   *  items row, Lifecycle cards XV.1). */
+  onePanel?: boolean;
 }): ReactElement {
+  const boxed = Boolean(headers && (headers.length === 1 || (onePanel && headers.length > 1)));
   const only = headers && headers.length === 1 ? headers[0] : null;
   // NO CONFORMANCE ID OF ITS OWN: the review surfaces render only the drawing's
   // closed anchor set (`review-surface-conformance`), and the drawing's
@@ -3140,7 +3149,7 @@ export function ReviewTargetFrame({
       data-review-target-frame={only ? "" : undefined}
       data-review-target-pair={paired ? "" : undefined}
       className={
-        only
+        boxed
           ? "overflow-hidden rounded-control border border-line bg-surface-strong"
           : "contents"
       }
@@ -3148,7 +3157,7 @@ export function ReviewTargetFrame({
       {only ? (
         <ReviewTargetHeader header={only} inPanel />
       ) : (
-        <ReviewTargetHeaders headers={headers} />
+        <ReviewTargetHeaders headers={headers} inPanel={boxed} />
       )}
       <ReviewTargetIsland
         headers={headers}
@@ -3157,7 +3166,7 @@ export function ReviewTargetFrame({
         refused={refused}
         awaiting={awaiting}
         onRetryResolve={onRetryResolve}
-        inPanel={Boolean(only)}
+        inPanel={boxed}
         onSettledEmpty={onSettledEmpty}
         onLoadState={onLoadState}
       />

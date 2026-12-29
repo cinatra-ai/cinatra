@@ -69,6 +69,7 @@ vi.mock("../../../packages/extensions/src/quarantine", () => ({
 vi.mock("../../../packages/extensions/src/canonical-store", async (original) => ({
   ...(await original<typeof import("../../../packages/extensions/src/canonical-store")>()),
   readInstalledExtensionsByPackageName: async () => [],
+  readStoredConnectionDeclarations: async () => new Map(),
 }));
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByPackageName: async () => null,
