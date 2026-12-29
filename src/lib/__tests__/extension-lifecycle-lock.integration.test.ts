@@ -224,6 +224,50 @@ if (job) {
     await expect(withLock(async () => true, 4000)).resolves.toBe(true);
   });
 
+  it.skipIf(!hasDb)("starts nothing when the lock's connection breaks silently while the second one is tried", async () => {
+    const withLock = await lock();
+    const target = new URL(connectionString!);
+    const clients: Socket[] = [];
+    let connections = 0;
+    const relay = createTcpServer((client) => {
+      connections += 1;
+      client.on("error", () => {});
+      clients.push(client);
+      const backend = connectSocket(Number(target.port || 5432), target.hostname);
+      backend.on("error", () => {});
+      client.pipe(backend);
+      if (connections === 1) {
+        // The database loses this connection and gives the lock back; its client hears nothing.
+        backend.on("data", (chunk) => client.write(chunk));
+        first = backend;
+      } else {
+        backend.pipe(client);
+        first?.destroy();
+      }
+    });
+    let first: Socket | undefined;
+    relay.listen(0, "localhost");
+    await once(relay, "listening");
+    const url = new URL(target);
+    url.hostname = "localhost";
+    url.port = String((relay.address() as AddressInfo).port);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const change = vi.fn(async () => {});
+    try {
+      process.env.SUPABASE_DB_URL = url.href;
+      const error = await withLock(change, 60_000).catch((reason: unknown) => reason);
+      expect(change).not.toHaveBeenCalled();
+      expect(error).toMatchObject({ code: "EXTENSION_CHANGE_CONNECTION_LOST" });
+      expect(connections).toBe(2);
+    } finally {
+      process.env.SUPABASE_DB_URL = connectionString;
+      log.mockRestore();
+      clients.forEach((client) => client.destroy());
+      relay.close();
+    }
+    await expect(withLock(async () => true, 4000)).resolves.toBe(true);
+  });
+
   describe.skipIf(!hasDb)("artifact lifecycle across servers", () => {
     const db = new Client({ connectionString });
     let registry: typeof import("@/lib/extensions").extensionRegistry;

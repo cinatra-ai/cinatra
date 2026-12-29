@@ -17,7 +17,8 @@ export async function beforeDeadline<T>(work: Promise<T>, deadline: number, erro
   }
 }
 
-const SECOND_CONNECTION_WAIT_MS = 10_000;
+const START_CHECK_WAIT_MS = 10_000;
+const lockKey = () => "cinatra:extension-lifecycle:" + postgresSchema;
 
 /**
  * The lock keeps one connection, and the operation needs another. Behind a pooler with
@@ -40,7 +41,7 @@ async function requireSecondConnection() {
   client.on("error", () => {});
   const late = new Error("No answer within 10 seconds");
   try {
-    await beforeDeadline(client.connect().then(() => client.query("SELECT 1")), Date.now() + SECOND_CONNECTION_WAIT_MS, late);
+    await beforeDeadline(client.connect().then(() => client.query("SELECT 1")), Date.now() + START_CHECK_WAIT_MS, late);
   } catch (error) {
     // 53300: the database has no connection left for this server.
     if (error === late || (error as { code?: unknown } | null)?.code === "53300") throw refused(error);
@@ -48,6 +49,19 @@ async function requireSecondConnection() {
   } finally {
     await beforeDeadline(client.end(), Date.now() + 1000, late).catch(() => undefined);
   }
+}
+
+/**
+ * A connection can break without a word: the database gives the lock to another server,
+ * and nothing here says so. Only an answer on the lock's own connection shows that its
+ * transaction still has the lock.
+ */
+async function requireLock(client: Client) {
+  const answer: Promise<{ rows: { granted: boolean }[] }> = client.query(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted
+      AND objsubid = 1 AND (classid::bigint << 32 | objid::bigint) = hashtextextended($1, 0)) AS granted`, [lockKey()]);
+  const late = new Error("The connection of the lock gave no answer within 10 seconds");
+  const result = await beforeDeadline(answer, Date.now() + START_CHECK_WAIT_MS, late);
+  if (result.rows[0]?.granted !== true) throw new Error("The transaction of the lock has ended");
 }
 
 /**
@@ -84,9 +98,7 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
         await client.query(`SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3;
           SET LOCAL tcp_keepalives_count = 3`);
         // A pooler can hand a session lock to another connection. Use a transaction lock.
-        const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted", [
-          "cinatra:extension-lifecycle:" + postgresSchema,
-        ]);
+        const result = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted", [lockKey()]);
         const granted = result.rows[0].granted;
         if (typeof granted !== "boolean") throw new Error("Missing database lock result");
         return granted;
@@ -95,6 +107,8 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
         held = true;
         // When the database goes away, both connections fail. The lost lock is the cause to name.
         if (!loss) await requireSecondConnection().catch((error: unknown) => { if (!loss) throw error; });
+        // Last, because the check above takes its time.
+        if (!loss) await requireLock(client).catch(lost);
         if (loss) {
           throw Object.assign(new Error("The change could not start: the connection to the database was lost. Try again.", loss), {
             code: "EXTENSION_CHANGE_CONNECTION_LOST",

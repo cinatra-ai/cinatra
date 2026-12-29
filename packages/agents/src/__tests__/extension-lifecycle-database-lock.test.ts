@@ -35,6 +35,7 @@ it("pins one transaction and uses only local settings before acquisition", async
     "SET LOCAL tcp_keepalives_idle = 10; SET LOCAL tcp_keepalives_interval = 3; SET LOCAL tcp_keepalives_count = 3",
     "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS granted",
     "connect", "SELECT 1", "end",
+    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted AND objsubid = 1 AND (classid::bigint << 32 | objid::bigint) = hashtextextended($1, 0)) AS granted",
     "work", "end",
   ]);
 });
@@ -132,6 +133,54 @@ it.each(["error", "end"])("starts nothing when the lock is lost before its answe
     message: "The change could not start: the connection to the database was lost. Try again.",
   });
   expect((error as Error).cause).toBe(event === "error" ? failure : undefined);
+});
+
+it.each([
+  { state: "gives no answer any more", answer: () => new Promise(() => {}) },
+  { state: "answers with an error", answer: async () => { throw new Error("terminating connection"); } },
+  { state: "has no lock any more", answer: async () => ({ rows: [{ granted: false }] }) },
+])("starts nothing when the lock's own connection $state after the second one was tried", async ({ answer }) => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const query = Client.prototype.query as unknown as (sql: string) => Promise<unknown>;
+  vi.spyOn(Client.prototype, "query").mockImplementation((async (sql: string) =>
+    sql.includes("pg_locks") ? answer() : query(sql)) as never);
+  const run = vi.fn(async () => {});
+  const result = withDatabaseLock(Date.now() + 60_000, new Error("deadline"), run).catch((reason: unknown) => reason);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(run).not.toHaveBeenCalled();
+  expect(await result).toMatchObject({
+    code: "EXTENSION_CHANGE_CONNECTION_LOST",
+    message: "The change could not start: the connection to the database was lost. Try again.",
+  });
+  expect(log).toHaveBeenCalledOnce();
+  expect(db.calls.filter((call) => call === "end")).toHaveLength(2);
+});
+
+it("counts the wait in this process and the wait for the database as one", async () => {
+  const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
+  vi.useFakeTimers();
+  let release = () => {};
+  const running = withGlobalExtensionLifecycleLock(() => new Promise<void>((resolve) => { release = resolve; }));
+  await vi.advanceTimersByTimeAsync(0);
+  let error: Error | undefined;
+  const run = vi.fn(async () => {});
+  const waiting = withGlobalExtensionLifecycleLock(run, 2000).catch((reason: Error) => { error = reason; });
+  await vi.advanceTimersByTimeAsync(1500);
+  // From here on another server has the turn.
+  db.granted = false;
+  release();
+  await running;
+  await vi.advanceTimersByTimeAsync(499);
+  expect(error).toBeUndefined();
+  // The holder's own attempt, and one of the request that waits.
+  expect(db.calls.filter((call) => call.includes("pg_try_advisory_xact_lock"))).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(error).toMatchObject({ code: "EXTENSION_CHANGE_IN_PROGRESS" });
+  await waiting;
+  expect(run).not.toHaveBeenCalled();
 });
 
 it("names the lost lock when the second connection fails for the same reason", async () => {
