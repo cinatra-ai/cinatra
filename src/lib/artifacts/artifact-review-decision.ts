@@ -261,8 +261,11 @@ function normalizeTickedRows(
   if (typeof representationRevisionId !== "string" || representationRevisionId === "") {
     return { ok: false, error: "`tickedRows` must name the reviewed version." };
   }
-  if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_TICKED_ROWS) {
+  if (!Array.isArray(rows) || rows.length === 0) {
     return { ok: false, error: "Tick at least one row to continue." };
+  }
+  if (rows.length > MAX_TICKED_ROWS) {
+    return { ok: false, error: "`tickedRows` names more rows than one decision keeps." };
   }
   if (!rows.every((row) => typeof row === "string" && row !== "" && row.length <= MAX_TICKED_ROW_KEY_CHARS)) {
     return { ok: false, error: "`tickedRows` holds something that is no row key." };

@@ -176,11 +176,21 @@ describe("the ticked rows of a Continue", () => {
     expect(p.commit).not.toHaveBeenCalled();
   });
 
+  it("are taken up to the limits: 2,000 rows, and a key of 200 characters", async () => {
+    const keys = ["k".repeat(200), ...Array.from({ length: 1_999 }, (_, i) => `r${i}`)];
+    p.text.mockResolvedValue({ text: JSON.stringify({ rows: keys.map((key) => ({ key })) }), truncated: false });
+    // red-first-expect: expected 400 to be
+    expect(await decide({ disposition: "continue", ...ticks(keys) })).toBe("decided");
+    expect(p.commit.mock.calls[0][0].auditRows[0].tickedRows).toHaveLength(2_000);
+  });
+
   // True before the change too: before it the field was unknown to the validator.
   // red-first-pin: carry keys only: a value beside them, an empty choice, an over-long key and too many keys are a 400
   it("carry keys only: a value beside them, an empty choice, an over-long key and too many keys are a 400", async () => {
-    for (const body of [ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), ticks(Array.from({ length: 2_001 }, (_, i) => `r${i}`)), { tickedRows: { rows: ["a"], reader } }, { tickedRows: { representationRevisionId: "rev-2", rows: ["a"] } }]) {
+    const withValues = { tickedRows: { ...ticks(["a"]).tickedRows, values: { a: "x" } } };
+    for (const body of [withValues, ticks([{ key: "a", name: "x" }]), ticks([]), ticks(["a".repeat(201)]), ticks(Array.from({ length: 2_001 }, (_, i) => `r${i}`)), { tickedRows: { rows: ["a"], reader } }, { tickedRows: { representationRevisionId: "rev-2", rows: ["a"] } }]) {
       expect(await decide({ disposition: "continue", ...body })).toBe(400);
     }
+    expect(p.commit).not.toHaveBeenCalled();
   });
 });

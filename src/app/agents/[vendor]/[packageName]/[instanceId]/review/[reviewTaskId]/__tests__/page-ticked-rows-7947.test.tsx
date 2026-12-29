@@ -146,4 +146,13 @@ describe("the review page's own action", () => {
     });
     expect(p.commit).not.toHaveBeenCalled();
   });
+
+  // True before the change too: before it the field was unknown to the validator.
+  // red-first-pin: refuses a Continue with every row taken out, and stores nothing
+  it("refuses a Continue with every row taken out, and stores nothing", async () => {
+    const submit = await actionOfThePage();
+    const tickedRows = { representationRevisionId: "rev-2", rows: [], reader: await readerOf("u1") };
+    expect((await submit({ disposition: "continue", comment: null, tickedRows })).kind).toBe("not-permitted");
+    expect(p.commit).not.toHaveBeenCalled();
+  });
 });

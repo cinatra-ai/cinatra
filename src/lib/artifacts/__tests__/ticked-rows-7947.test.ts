@@ -95,7 +95,9 @@ describe("Continue keeps the ticked rows", () => {
     if (!first.ok) throw new Error("the first decision was refused");
     expect(await sent(["row-2", "row-1"], first.fingerprint)).toMatchObject({ ok: true, idempotent: true });
     // red-first-expect: to deeply equal
-    expect(await sent(["row-1"], first.fingerprint)).toEqual({ ok: false, error: { kind: "gate-conflict" } });
+    for (const other of [["row-1"], ["row-1", "row-3"]]) {
+      expect(await sent(other, first.fingerprint)).toEqual({ ok: false, error: { kind: "gate-conflict" } });
+    }
   });
 
   // True before the change too: an item without ticks is decided as ever.
@@ -163,13 +165,26 @@ describe("ticks that do not fit the reviewed version are refused and nothing is 
     expect(error).toEqual({ kind: "commit-failed", message: "row 4 repeats a key" });
   });
 
-  it("no row at all, no version, something that is no key, and ticks on a Comment or a Reject", async () => {
+  it("no row at all, no version, something that is no key, more than the limits, and ticks on a Comment", async () => {
+    const long = "k".repeat(201);
+    const many = Array.from({ length: 2_001 }, (_, i) => `row-${i + 1}`);
+    // The item has these rows, so only the limits can refuse them.
+    const inItem = { readItemRowKeys: async () => [...many, long] };
     // red-first-expect: to not be called at all
-    expect((await refused({ tickedRows: ticks([]) })).error).toMatchObject({ kind: "invalid-decision" });
+    expect((await refused({ tickedRows: ticks([]) })).error).toEqual({
+      kind: "invalid-decision",
+      message: "Tick at least one row to continue.",
+    });
     expect((await refused({ tickedRows: ticks(["row-1"], "") })).error).toMatchObject({ kind: "invalid-decision" });
     expect((await refused({ tickedRows: ticks([1 as unknown as string]) })).error).toMatchObject({ kind: "invalid-decision" });
-    for (const disposition of ["comment", "reject"] as const) {
-      expect((await refused({ disposition, tickedRows: ticks(["row-1"]) })).error).toMatchObject({ kind: "invalid-decision" });
-    }
+    expect((await refused({ tickedRows: ticks([long]) }, inItem)).error).toMatchObject({ kind: "invalid-decision" });
+    expect((await refused({ tickedRows: ticks(many) }, inItem)).error).toEqual({
+      kind: "invalid-decision",
+      message: "`tickedRows` names more rows than one decision keeps.",
+    });
+    expect((await refused({ disposition: "comment", comment: "again", tickedRows: ticks(["row-1"]) })).error).toEqual({
+      kind: "invalid-decision",
+      message: "Ticked rows are kept with Continue only.",
+    });
   });
 });
