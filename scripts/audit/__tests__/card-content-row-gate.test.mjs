@@ -234,6 +234,14 @@ describe("a content read in another form", () => {
   }, 120_000);
 });
 
+it("reads a long chain of filters on lines of their own, with a choice behind it, at once", async () => {
+  const root = makeRoot({ oas: notice({ template: `{"answer": {{ answer | tojson${"\n        | trim".repeat(9)} if artifactId else artifactId }}}` }) });
+  await check(root); // loads the product's readers
+  const start = Date.now();
+  expect((await check(root)).otherForms).toEqual([ITEM]);
+  expect(Date.now() - start).toBeLessThan(10_000);
+}, 600_000);
+
 describe("the list and the packs", () => {
   const listed = [{ item: ITEM, issue: "cinatra#1" }];
 

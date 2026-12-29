@@ -19,8 +19,8 @@
  *   - THE ADDRESS: the input `name` of that read comes from an output of an extract step.
  *     The text of the extract step is a template that writes a JSON object, and in it the
  *     review's answer as its own field `answer`: `{{ name | tojson }}`, with or without a
- *     chain of filters behind it, and nothing else. A field whose name holds a placeholder
- *     is taken for another field. The query of the output is one of the whole queries in
+ *     chain of filters behind it, and nothing else. A field whose name holds a placeholder,
+ *     a block or a comment is taken for another field. The query of the output is one of the whole queries in
  *     `scripts/audit/card-content-row-gate.queries.json`, character for character. They are
  *     the queries of the pinned agents that read one approved item; no query is parsed.
  *   - THE DATA EDGES, as the product reads them (`readStepDataEdges`): a flow without a
@@ -33,8 +33,9 @@
  * from another step or a start value; the answer handed to the extract step in another way
  * than by such a template; an `artifactId` that is more than one placeholder or is written
  * out; a batch (`references`); `data` that is written as text. Not seen at all: a step that
- * is written into the list `nodes` itself, where the product's own walk does not go; a text that passes another step on its way to the row; a text the agent files as an
- * item in the same run (`artifact_materialize`, `contentFrom`); the record of an item
+ * is written into the list `nodes` itself, where the product's own walk does not go; a text
+ * that passes another step on its way to the row; a text the agent files as an item in the
+ * same run (`artifact_materialize`, `contentFrom`); the record of an item
  * (`artifacts_get`); rows of kind artifacts, and agents without a review of their own.
  *
  * AN ABSENT PACK. A pack pinned only for development that is not checked out is named on
@@ -139,7 +140,7 @@ function answerInput({ template }) {
     before = code;
     code = code.replace(/\([^()[\]{}]*\)|\[[^()[\]{}]*\]|\{[^()[\]{}]*\}/g, (pair) => (pair[0] === "(" ? "@" : "#"));
   }
-  return /^-?\s*(\w+)\s*\|\s*tojson\s*@?\s*(?:\|\s*[A-Za-z_]\w*\s*@?\s*)*-?$/.exec(code)?.[1];
+  return /^-?\s*(\w+)\s*\|\s*tojson\s*(?:@\s*)?(?:\|\s*[A-Za-z_]\w*\s*(?:@\s*)?)*-?$/.exec(code)?.[1];
 }
 
 /** Whether a step reads the content of items, in any form of its `data`. */
