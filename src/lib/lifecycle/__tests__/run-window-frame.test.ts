@@ -31,7 +31,7 @@ const RUN = {
   title: "Weekly blog draft",
   inputParams: {},
 } as never;
-const TEMPLATE = { id: "t-1", name: "Blog Draft Writer Agent", packageName: "@cinatra-ai/blog-draft-writer-agent" } as never;
+const TEMPLATE = { id: "t-1", name: "Blog Draft Writer Agent", packageName: "@example/draft-writer-agent" } as never;
 
 const HITL = {
   xRenderer: "campaign-setup",
@@ -141,7 +141,7 @@ describe("the frame names the run the window sits under", () => {
     const frame = await buildRunWindowFrame({ run: RUN, template: TEMPLATE, surface: "run-page", viewer: VIEWER, ports: p });
     expect(frame.runId).toBe("run-7");
     expect(frame.status).toBe("pending_approval");
-    expect(frame.agent).toContain("blog-draft-writer-agent");
+    expect(frame.agent).toContain("draft-writer-agent");
     const text = renderRunWindowFrame(frame);
     expect(text).toContain("run-7");
     expect(text).toContain("pending_approval");

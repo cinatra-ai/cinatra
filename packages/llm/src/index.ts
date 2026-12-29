@@ -297,7 +297,6 @@ export {
   hasLlmMcpAccess,
   getLlmMcpAccessStatus,
   getPublicMcpServerUrl,
-  buildA2aBearerToken,
   buildLlmMcpServerTool,
   buildLlmMcpServerToolForChat,
   buildLlmMcpServerToolForAgentRun,
@@ -984,6 +983,7 @@ function applyExecutionInjection(params: {
   streaming: boolean;
   requestedMaxSteps: number | undefined;
   outputSchema: unknown;
+  stepToolPolicy: StepToolOfferPolicy | undefined;
 }): {
   injected: boolean;
   tools: LlmTool[] | undefined;
@@ -993,7 +993,8 @@ function applyExecutionInjection(params: {
   const result = injectExecutionCapability({
     tools: params.tools,
     session: params.session,
-    availability: params.availability,
+    // cinatra#6457: a step whose tool list leaves the sandbox out is not told that it has one.
+    availability: stepOffersBuiltinTool(params.stepToolPolicy, "sandbox_execution") ? params.availability : "disabled",
     executor: params.executor,
     ...(params.environment ? { environment: params.environment } : {}),
     task: {
@@ -1065,6 +1066,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1295,6 +1297,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   const offeredTools = exec.tools ?? allTools;
   const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
@@ -1535,6 +1538,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     streaming: false,
     requestedMaxSteps: adapterInput.maxSteps,
     outputSchema: adapterInput.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1626,6 +1630,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     streaming: true,
     requestedMaxSteps: undefined,
     outputSchema: undefined,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Strip the resolver inputs so they never reach the adapter; ALSO
   // runtime-strip `resolvedAttachments` (the public type already Omits it, but

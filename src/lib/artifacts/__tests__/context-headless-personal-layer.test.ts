@@ -39,10 +39,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [{ id: "team-1" }],
   readProjectGrantsForUser: async () => [{ projectId: "proj-1" }],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   // The real builder's shape, as this seam consumes it.
   buildActorContextFromPrimitive: (
@@ -63,7 +59,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 
 const { deriveContextRouteContext } = await import("../context-route-io");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function request(): Request {
   // Run identity rides the dispatch-minted run token only (#1193).
@@ -84,7 +80,7 @@ function run(over: Record<string, unknown> = {}) {
     runBy: "owner-1",
     templateId: "tmpl-1",
     projectId: null,
-    oboCeiling: null,
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     ...over,
   };
 }

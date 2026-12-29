@@ -6,28 +6,58 @@
   "workspaces": {
     ".": {
       "entry": [
-        "src/instrumentation.node.ts",
-        "src/proxy.ts",
-        "src/app/plugins-registry.tsx",
-        "src/app/plugins-routes.tsx",
-        "src/app/field-renderer-init.tsx",
-        "src/lib/generated/**/*.{ts,tsx}",
-        "scripts/**/*.{ts,mjs,mts,js}"
+        "src/instrumentation.node.ts!",
+        "src/proxy.ts!",
+        "src/app/plugins-registry.tsx!",
+        "src/app/plugins-routes.tsx!",
+        "src/app/field-renderer-init.tsx!",
+        "src/lib/generated/**/*.{ts,tsx}!",
+        "src/lib/__tests__/support/connector-behaviour/assistants.ts",
+        "src/lib/__tests__/support/connector-behaviour/cache.ts",
+        "src/lib/__tests__/support/connector-behaviour/child.ts",
+        "src/lib/__tests__/support/connector-behaviour/headers.ts",
+        "scripts/**/*.{ts,mjs,mts,js}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ],
       "project": [
-        "src/**/*.{ts,tsx}",
-        "scripts/**/*.{ts,mjs,mts,js}"
+        "src/**/*.{ts,tsx}!",
+        "scripts/**/*.{ts,mjs,mts,js}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/*": {
-      "entry": [
-        "src/index.{ts,tsx,mjs,mts}"
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/extensions/check": {
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/agents": {
       "vitest": false,
       "entry": [
-        "src/index.{ts,tsx,mjs,mts}",
         "vitest.config.ts",
         "src/**/__tests__/**/*.test.{ts,tsx}",
         "src/**/*.integration.test.ts",
@@ -40,31 +70,79 @@
         "src/__tests__/__mocks__/server-only.ts",
         "src/__tests__/__mocks__/toast.ts",
         "src/__tests__/__mocks__/verdaccio-config.ts"
+      ],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/agent-ui-protocol": {
-      "entry": [
-        "src/index.{ts,tsx,mjs,mts}",
-        "src/conformance-entry.ts"
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/execution-plane": {
       "entry": [
-        "src/index.{ts,tsx,mjs,mts}",
         "src/__tests__/e2e/support/kill-broker-harness.ts",
-        "src/service/__tests__/audit-spool-kill-child.ts"
+        "src/service/__tests__/audit-spool-kill-child.ts",
+        "src/service/broker-entry.ts!",
+        "src/service/worker-entry.ts!",
+        "runtime/egress-gateway.cjs!"
+      ],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/cli": {
       "entry": [
-        "src/index.{ts,tsx,mjs,mts}",
-        "bin/cinatra.mjs"
+        "bin/cinatra.mjs!"
+      ],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     },
     "packages/google-oauth-connection": {
+      "entry": [],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
+      ]
+    },
+    "packages/design": {
       "entry": [
-        "src/index.{ts,tsx,mjs,mts}",
-        "src/disconnect.ts"
+        "scripts/generate-brand-colors.mjs!"
+      ],
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!**/__tests__/**!",
+        "!**/*.{test,spec}.*!",
+        "!**/tests/**!",
+        "!**/test-support/**!",
+        "!**/vitest*{config,setup}.*!"
       ]
     }
   },
@@ -92,7 +170,6 @@
     "tw-animate-css",
     "@queuedash/ui",
     "node-pg-migrate",
-    "bpmn-moddle",
     "moddle-xml",
     "katex",
     "@axe-core/playwright",

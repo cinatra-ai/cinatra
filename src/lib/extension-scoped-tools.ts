@@ -711,6 +711,7 @@ async function runObjectsRead(
   const read = (await port.read({ objectId: raw.objectId })) as {
     objectId: string;
     type: string;
+    version: number;
     data: unknown;
   };
   if (expected !== undefined && read.type !== expected) {
@@ -718,7 +719,7 @@ async function runObjectsRead(
       `objects_read: ${read.objectId} is not an object of the type ${expected}`,
     );
   }
-  return { objectId: read.objectId, type: read.type, data: read.data };
+  return { objectId: read.objectId, type: read.type, version: read.version, data: read.data };
 }
 
 /**

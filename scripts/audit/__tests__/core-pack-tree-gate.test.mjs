@@ -24,7 +24,7 @@ import {
 } from "../core-pack-tree-gate.mjs";
 import { REPO_ROOT, ScannerError } from "../core-pack-pin-gate.mjs";
 import { GENERATED_HEADER } from "../../extensions/generated-readings.mjs";
-import { fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
+import { dropContentAtBase, fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -309,6 +309,14 @@ describe("the list: shrink-only, compared with the base branch (CORE_PACK_TREE_B
     // A base that holds the check but no list, and a base that does not resolve, fail closed.
     expect(runGate({ root: repo({ ...check, [TEST]: src("demo-agent") }, { [BASELINE_REL]: held }), env }).ok).toBe(false);
     expect(runGate({ root, env: { CORE_PACK_TREE_BASE: "origin/nope" } }).ok).toBe(false);
+  });
+
+  it("fails closed when the base holds the list and cannot read it, also without the check", () => {
+    const root = repo({ [TEST]: src("demo-agent"), [BASELINE_REL]: list({}) }, { ...check, [BASELINE_REL]: held });
+    dropContentAtBase(root, BASELINE_REL);
+    const r = runGate({ root, env });
+    expect(r.ok).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${BASELINE_REL} cannot be read on the base`);
   });
 
   it("the writer lowers the list, never raises it, and seeds nothing without a base", () => {

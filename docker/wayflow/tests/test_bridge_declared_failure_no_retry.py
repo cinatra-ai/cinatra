@@ -216,6 +216,61 @@ def _run_step(
         return asyncio.run(step._invoke_step_async({}, None))
 
 
+WRITTEN_PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+FILLED_PASSTHROUGH = APP_BASE_URL + "/api/agents/passthrough"
+
+STEP_CODE = "passthrough_step_arguments_invalid"
+STEP_ERROR = "The tool does not accept the arguments of this call."
+STEP_REFUSAL = json.dumps({"error": STEP_ERROR, "code": STEP_CODE})
+OTHER_PASSTHROUGH = "https://other.test/api/agents/passthrough"
+
+
+@pytest.mark.parametrize(
+    "body, method, status, written, token, expected_url",
+    [
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, WRITTEN_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_CODE, "unknown"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_ERROR, "The run's tool call was refused."), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL[:-1] + ',"extra":true}', "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        ("{broken}", "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(",", ",\n"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "GET", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 404, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, OTHER_PASSTHROUGH, BRIDGE_TOKEN, OTHER_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, FILLED_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, None, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, "{{CINATRA_BASE_URL}}/api/llm-bridge", BRIDGE_TOKEN, APP_BASE_URL + "/api/llm-bridge"),
+    ],
+)
+def test_only_internal_passthrough_refusal_names_the_written_url(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge,
+    body: str, method: str, status: int, written: str, token: Optional[str], expected_url: str,
+) -> None:
+    import agent_loader
+
+    bridge.status = status
+    bridge.body = body.encode()
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, token)
+    step = step_class(
+        url=written.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL),
+        method=method, allow_insecure_http=True,
+    )
+    agent_loader._record_written_url(step, written)
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(step._invoke_step_async({}, None))
+    assert str(raised.value) == f"error executing {method} request to {expected_url}: {status}, {body}"
+
+
+def test_passthrough_step_can_take_its_own_403(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    bridge.status = 403
+    bridge.body = STEP_REFUSAL.encode()
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+    _run_step(step_class, path="/api/agents/passthrough", ignore_bad_http_requests=True)
+    assert bridge.requests
+
+
 def test_declared_failure_is_requested_once_and_ends_with_the_bridge_sentence(
     monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
 ) -> None:
@@ -1481,19 +1536,43 @@ def _model_step_chain_flow(cut_edge: bool = False) -> Dict[str, Any]:
     }
 
 
-def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+def _end_data(result: Dict[str, Any]) -> Dict[str, Any]:
     """The end-node outputs the runtime handed the host with a finished task: the one data
     part of the task's history under the sentinel key."""
     import agent_loader
 
     found = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        part["data"]
         for message in result.get("history", [])
         for part in message.get("parts", [])
         if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
     ]
     assert len(found) == 1, result
     return found[0]
+
+
+def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+    import agent_loader
+
+    data = _end_data(result)
+    outputs = data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == sorted(outputs)
+    return outputs
+
+
+def test_finished_task_omits_unknown_output_names(
+    bridge: _CountingBridge, mounted: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_loader
+
+    bridge.script = [(200, ROUTE_RESPONSE), (200, {"reply": SECOND_ANSWER})]
+    run = mounted(_model_step_chain_flow())
+    monkeypatch.setattr(agent_loader, "_endnode_output_names", lambda *_: None)
+    assert run.send("start") == "completed"
+
+    data = _end_data(run.result)
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL] == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+    assert agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES not in data
 
 
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(

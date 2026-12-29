@@ -44,7 +44,7 @@ const FACTS = {
   sharedResourceId: "res-1",
   form: "file" as const,
   createdBy: "user-1",
-  toType: "@cinatra-ai/screenshot-artifact:screenshot",
+  toType: "@example/page-capture-artifact:screenshot",
   mime: "image/png",
   baseRevisionId: "rep_base",
 };

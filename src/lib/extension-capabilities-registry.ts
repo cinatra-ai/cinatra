@@ -320,6 +320,10 @@ async function jsonBody(request: unknown): Promise<Record<string, unknown>> {
 }
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
+/** The connection a saved record names: a text that is not empty. Anything else names none. */
+export const savedConnectionId = (record: unknown): string | undefined =>
+  text((record as { connectionId?: unknown } | null | undefined)?.connectionId);
+
 const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
   await decide({ providerConfigKey: text(args[0]), connectionIds: [text(args[1])] });
   return proceed();
@@ -1009,4 +1013,35 @@ function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
     }
   }
   for (const version of versions) retireLoadedExtensionIdentity(packageName, version);
+}
+
+// ---------------------------------------------------------------------------
+// Registration commits (cinatra#4893).
+// ---------------------------------------------------------------------------
+
+/** Whether one load attempt's `register(ctx)` succeeded. It starts as no. */
+export type RegistrationCommit = { isCommitted(): boolean };
+
+/**
+ * The commits of one activation pass (cinatra#4893). Both loaders use it: `begin`
+ * where the ctx of a record is made, `settle` in the driver's per-record settle
+ * hook. An attempt that fails, or never settles, stays uncommitted.
+ */
+export function createRegistrationCommits(): {
+  begin(record: object): RegistrationCommit;
+  settle(record: object, registered: boolean): void;
+} {
+  const attempts = new WeakMap<object, { committed: boolean }>();
+  return {
+    begin(record) {
+      const attempt = { committed: false };
+      attempts.set(record, attempt);
+      return { isCommitted: () => attempt.committed };
+    },
+    settle(record, registered) {
+      const attempt = attempts.get(record);
+      if (attempt) attempt.committed = registered;
+      attempts.delete(record);
+    },
+  };
 }
