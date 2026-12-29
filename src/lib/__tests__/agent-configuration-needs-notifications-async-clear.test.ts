@@ -55,7 +55,7 @@ function gated(pkg: string, display: string): GatedAgent {
     connectors: [
       {
         displayName: "Apollo",
-        packageName: "@cinatra-ai/apollo-connector",
+        packageName: "@cinatra-ai/contact-source-connector",
         settingsHref: "/connectors/cinatra-ai/apollo/setup",
       },
     ],

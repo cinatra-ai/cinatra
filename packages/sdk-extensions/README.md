@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.22.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.24.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -179,7 +179,18 @@ The ABI is semantic-versioned independently of the npm package version (see
   sentence and a stable `code` (`HostStoredFileRefusalCode`); the tool names the
   exact media types and the size it takes, and the host hands over at most
   25 MiB (cinatra#4893).
-- **`2.22.0`** — added the optional `coreRecord` on an `objectTypes` claim of an
+- **`2.22.0`** — added the optional connector manifest field
+  `cinatra.signInMethods`, a non-empty list of unique sign-in method ids for
+  which the connector supplies the OAuth client. The host checks the ids at
+  install and stores them on the installation row. Core does not read them yet
+  (cinatra#4526).
+- **`2.23.0`** — the optional `toolAnswerInput` on an LLM adapter states which
+  media types each model takes in the answer of a tool or in a following
+  message, and the largest file (`maxBytes`). `validateLlmToolAnswerInput` checks
+  it. `llmToolAnswerText` gives the text of a plain tool answer, and
+  `prepareLlmToolAnswer` sorts the text, image and file parts that core hands
+  over (cinatra#7742).
+- **`2.24.0`** — added the optional `coreRecord` on an `objectTypes` claim of an
   artifact manifest: the kind of core record the rows of the type stand for
   (`dashboard` is the only kind today). Only the package that owns the type may
   declare it. A kind the host does not know is refused at install, and older

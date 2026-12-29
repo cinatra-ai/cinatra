@@ -2732,6 +2732,9 @@ importers:
 
   packages/projects:
     dependencies:
+      '@cinatra-ai/agents':
+        specifier: workspace:*
+        version: link:../agents
       '@cinatra-ai/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client

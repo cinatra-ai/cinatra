@@ -20,7 +20,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { computeConnectorConfigEnvOverrides } from "@/lib/connector-config-env-overrides";
 import { envNamespacePrefixForPackage } from "@cinatra-ai/sdk-extensions";
 
-const NANGO_PKG = "@cinatra-ai/nango-connector";
+const NANGO_PKG = "@example/vault-connector";
 
 // Nango's manifest `cinatra.envOverrides` (kept in sync with the connector).
 const NANGO_ENV_OVERRIDES = {

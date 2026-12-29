@@ -34,9 +34,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, Check, TriangleAlert } from "lucide-react";
+import { ArrowRight, Check, OctagonXIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -142,13 +143,13 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
         <div>
           <p className="text-base font-semibold text-foreground">Choose your LLM provider</p>
         </div>
-        <Alert data-testid="setup-ai-in-progress">
+        <StatusAlert data-testid="setup-ai-in-progress">
           <AlertTitle>LLM provider setup in progress</AlertTitle>
           <AlertDescription>
             An administrator is completing this step right now. This page is read-only
             until that run finishes.
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       </div>
     );
   }
@@ -330,7 +331,7 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
           field it is about than after it. */}
       {keyReopened ? (
         <Alert variant="destructive" data-testid="setup-credential-reopened">
-          <TriangleAlert className="size-4" aria-hidden />
+          <OctagonXIcon className="size-4" aria-hidden />
           {aiState.credentialFingerprintNeverCaptured ? (
             <>
               <AlertTitle>This setup predates credential verification</AlertTitle>
@@ -360,7 +361,7 @@ export default async function SetupAiPage({ searchParams }: SetupAiPageProps) {
           record (the flash channel carries codes only, never this text). */}
       {readinessFailure ? (
         <Alert variant="destructive" data-testid="setup-readiness-failure">
-          <TriangleAlert className="size-4" aria-hidden />
+          <OctagonXIcon className="size-4" aria-hidden />
           <AlertTitle>The provider could not be committed ({readinessFailure.step})</AlertTitle>
           <AlertDescription>
             <span className="block">{readinessFailure.message}</span>
