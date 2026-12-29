@@ -162,3 +162,15 @@ export function applyInstallRowPrecedence<T extends InstallRowForPrecedence>(
   // it did before.
   return overrides;
 }
+
+/**
+ * The live rows of ONE package at ONE scope level that count when an update is planned
+ * and when a dependency is bound: the bundled copy that an installation overrides is left
+ * out. Versions installed side by side stay, and so do several defaults without a clear
+ * winner: the caller's own rule decides there.
+ */
+export function rowsInUse<T extends InstallRowForPrecedence>(liveRows: readonly T[]): T[] {
+  const ranked = applyInstallRowPrecedence(liveRows.filter((row) => row.isDefault !== false));
+  if (ranked.length !== 1) return [...liveRows];
+  return liveRows.filter((row) => row.isDefault === false || row === ranked[0]);
+}

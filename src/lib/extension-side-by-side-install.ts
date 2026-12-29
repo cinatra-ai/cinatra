@@ -55,6 +55,7 @@ import "server-only";
 // Option-B contract; #1296 untouched).
 
 import { randomUUID } from "node:crypto";
+import { rowsInUse } from "@cinatra-ai/extensions/static-bundle-anchor";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
 // TYPES from the ledger module (already in the install route graph); the runtime
 // capsule module is reached ONLY via dynamic import (route-graph-ratchet).
@@ -692,10 +693,10 @@ async function runLocked(input: {
     "@cinatra-ai/extensions/canonical-store"
   );
   const rows = await readInstalledExtensionsByPackageName(packageName);
-  const scopeRows = rows.filter(
+  const scopeRows = rowsInUse(rows.filter(
     (r) =>
       (r.status === "active" || r.status === "locked") && (r.organizationId ?? null) === orgId,
-  );
+  ));
   const defaults = scopeRows.filter((r) => r.isDefault !== false);
   if (defaults.length !== 1) {
     throw new SideBySideInstallError(

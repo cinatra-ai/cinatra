@@ -2196,9 +2196,10 @@ export function agentDependencyRefusalOf(err: unknown): { error: string; code: s
  * (`recordInstanceLocalPublish` in `@/lib/extension-trust-config`). With no integrity nothing is recorded and
  * the pipeline refuses the unsigned package, as it refuses any other.
  *
- * A package that already has a live install row is installed as an UPDATE
- * (the edit-and-republish case): a plain install over a live row is "already
- * installed" to the dispatcher and would keep the old version.
+ * A package that the publisher already has installed is installed as an UPDATE
+ * (the edit-and-republish case): a plain install over that row is "already
+ * installed" to the dispatcher and would keep the old version. A bundled row, or
+ * one of another organization, is not the publisher's to update.
  *
  * cinatra#6407: it installs nothing but this package's own agent. An agent it
  * depends on must already be installed at the planned version; otherwise the
@@ -2217,9 +2218,16 @@ export async function installPublishedAgentThroughPipeline(input: {
     const { recordInstanceLocalPublish } = await import("@/lib/extension-trust-config");
     await recordInstanceLocalPublish({ packageName, version: packageVersion, integrity });
   }
+  const actor = {
+    actorType: "human" as const,
+    source: "ui" as const,
+    ...(publisherUserId ? { userId: publisherUserId } : {}),
+    orgId: publisherOrgId ?? null,
+  };
   const { readInstalledExtensionsByPackageName } = await import("@cinatra-ai/extensions/canonical-store");
-  const live = (await readInstalledExtensionsByPackageName(packageName)).some(
-    (row) => row.status === "active" || row.status === "locked",
+  const { addressableLifecycleRows } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+  const live = addressableLifecycleRows(await readInstalledExtensionsByPackageName(packageName), actor).all.some(
+    (row) => (row.status === "active" || row.status === "locked") && row.source?.type !== "bundled",
   );
   await import("@cinatra-ai/extensions/handler-bootstrap");
   const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
@@ -2227,12 +2235,7 @@ export async function installPublishedAgentThroughPipeline(input: {
     packageName,
     version: packageVersion,
     ...(live ? { rootAction: "update" as const } : {}),
-    actor: {
-      actorType: "human",
-      source: "ui",
-      ...(publisherUserId ? { userId: publisherUserId } : {}),
-      orgId: publisherOrgId ?? null,
-    },
+    actor,
     ...(publisherOrgId
       ? { rowOwnership: { ownerLevel: "organization" as const, ownerId: publisherOrgId, organizationId: publisherOrgId } }
       : {}),
