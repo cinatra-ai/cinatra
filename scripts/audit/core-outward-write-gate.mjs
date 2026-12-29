@@ -72,7 +72,6 @@ export const CONTRACTS = Object.freeze({
   HostLinkedInConnectionService: `${SDK}/host-connector-services-contract.ts`,
   LinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   resolveLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
-  requireLinkedInConnectionClient: "src/lib/connector-client-providers.ts",
   SocialMediaSystemProvider: `${SDK}/host-connector-services-contract.ts`,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY: `${SDK}/host-connector-services-contract.ts`,
   resolveSocialMediaSystem: "src/lib/social-media-system-provider.ts",
