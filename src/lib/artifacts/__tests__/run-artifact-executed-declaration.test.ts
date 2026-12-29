@@ -109,7 +109,7 @@ import {
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
 
-const PKG = "@cinatra-ai/blog-idea-generator-agent";
+const PKG = "@example/topic-finder-agent";
 const PKG_VERSION = "1.4.0";
 const EXT = "@example/topic-idea-artifact";
 const OBJECT_TYPE_ID = "@example/topic-idea-artifact:blog-idea";

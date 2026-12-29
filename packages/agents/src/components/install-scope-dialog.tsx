@@ -27,7 +27,8 @@
 import { useState } from "react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Label } from "@/components/ui/label";
 import { AccessCombobox, resolveFlatAccessOption } from "@/components/access-combobox";
 import { toast } from "@/lib/cinatra-toast";
@@ -232,11 +233,11 @@ export function InstallScopeDialog({
 
         {noInstallableScope ? (
           <div className="flex flex-col gap-3">
-            <Alert variant="destructive">
+            <StatusAlert tone="destructive">
               <AlertDescription>
                 You need org admin, team admin, or project ownership to install registry packages.
               </AlertDescription>
-            </Alert>
+            </StatusAlert>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -256,9 +257,9 @@ export function InstallScopeDialog({
               installMode
             />
             {errorMessage ? (
-              <Alert variant="destructive">
+              <StatusAlert tone="destructive">
                 <AlertDescription>{errorMessage}</AlertDescription>
-              </Alert>
+              </StatusAlert>
             ) : null}
           </div>
         )}

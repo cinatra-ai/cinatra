@@ -59,7 +59,7 @@ function completeBinding(
  * caller then skips gating entirely (pre-#967 ungated behavior, unchanged).
  *
  * Seeds with the `"workspace"` grant (org-shared BY CONSTRUCTION), mirroring
- * `core__0015`'s Phase A legacy-`scope:"app"` seed and the external-MCP
+ * the external-MCP
  * instance-global seed: these wordpress/drupal/(org-)linkedin connections are
  * INSTALL-level, single-tenant-org credentials — not personal per-user
  * connections — so the connecting admin's org can genuinely use them, not
@@ -114,8 +114,8 @@ export async function resolveOrSeedInstanceIdentity(input: {
  *     row regardless of whether a trusted binding/session actually named
  *     that owner — a tautology, not authorization (codex round-0 finding).
  *     The org-bound worker is instead authorized by the REAL workspace grant
- *     `resolveOrSeedInstanceIdentity` seeds (or the pre-existing
- *     `core__0015` legacy grant for rows seeded before #967).
+ *     `resolveOrSeedInstanceIdentity` seeds (or a grant
+ *     the row already has).
  */
 export function buildInstanceActor(input: {
   identity: NangoConnectionIdentity;

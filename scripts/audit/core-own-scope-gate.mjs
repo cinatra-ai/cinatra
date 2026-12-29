@@ -5,6 +5,9 @@
  * code does not write core's own package scope on its own, and no open name in
  * it. It reads what is written, not what is done with it.
  *
+ * The recorded list only shrinks: it is compared with its copy on the base
+ * branch (lib/floor-base-guard.mjs).
+ *
  * What the check reads, its limits and its list: core-own-scope-gate.md.
  *
  * WHERE IT RUNS. In the root vitest suite (`pnpm test:root`) through its test
@@ -18,10 +21,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { appDirWalk, appEntryReading } from "./lib/app-entry-file.mjs";
-import { raisedCounts } from "./lib/floor-base-guard.mjs";
+import { compareFloorWithBase, raisedCounts } from "./lib/floor-base-guard.mjs";
 
 export const GATE = "core-own-scope";
 export const LIST_REL = "scripts/audit/core-own-scope-gate.recorded.json";
+/** The revision the list is compared with, when a run names one; else the pull request's base branch. */
+export const BASE_VAR = "CORE_OWN_SCOPE_BASE";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** The one test. A fixed text that is core's own package scope, or that ends in it with an open name behind it. */
@@ -181,8 +186,8 @@ export function parseList(text) {
   return found;
 }
 
-/** The check. Returns the exit code: 0 clean, 1 findings, 2 a list that cannot be read. */
-export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out = console } = {}) {
+/** The check. Returns the exit code: 0 clean, 1 findings, 2 a list that cannot be read, here or on the base. */
+export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out = console, env = process.env } = {}) {
   const found = scanTree(repoRoot);
   if (argv.includes("--census")) {
     for (const key of Object.keys(found).sort()) out.log(`${found[key]}  ${key}`);
@@ -195,7 +200,10 @@ export function main(argv = process.argv.slice(2), { repoRoot = REPO_ROOT, out =
     out.error(`[${GATE}] FAIL: ${LIST_REL} cannot be read: ${err?.message ?? err}`);
     return 2;
   }
-  let ok = true;
+  const guard = compareFloorWithBase({ gate: GATE, envVar: BASE_VAR, floorPath: LIST_REL, headFloor: list, parse: parseList, grown: raisedCounts, repoRoot, env });
+  for (const line of guard.lines) (guard.ok ? out.log : out.error)(line);
+  if (guard.status === "unreadable") return 2;
+  let ok = guard.ok;
   const fresh = raisedCounts(list, found);
   const gone = raisedCounts(found, list);
   if (fresh.length > 0) {

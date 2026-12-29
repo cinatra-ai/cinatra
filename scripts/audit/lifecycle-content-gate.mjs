@@ -6,7 +6,9 @@
  * it is long, and that view is the same in the review, on the publish card and
  * on the item's page. The lifecycle (review, publish card, chat views, run
  * page) carries the item and its revision and asks the view to draw it. An
- * agent passes the item on; it does not pass rows to a card.
+ * agent passes the item on; it does not pass rows to a card. One item gets one
+ * review and one publish card, so a flow does not come back to such a step with
+ * the next part of it, and does not hand the parts to two steps in one run.
  *
  * WHAT IT READS, exactly: the files of CODE_PATTERNS below (tests excluded) and
  * the flow files of every pinned pack, read at the pinned commit by the same
@@ -156,12 +158,125 @@ function listRows(doc) {
   return count;
 }
 
-/** The pinned packs' flow files that declare list rows: `{ pack, file, count }`; and the packs not read. */
+/** The node kinds that run their flow once for each part of a list. */
+const MAP_KINDS = new Set(["MapNode", "ParallelMapNode"]);
+/** What a step does with an item: "review", "publish", both or nothing. */
+function kindsOf(node) {
+  const own = node.metadata?.cinatra;
+  const targets = own?.artifactReview?.targetsInput;
+  return [...(typeof targets === "string" && targets.length > 0 ? ["review"] : []), ...(own?.publishes === true ? ["publish"] : [])];
+}
+
+/** The id of a plain reference, `{ "$component_ref": id }` and nothing else; undefined for every other form. */
+const refOf = (v) => (isPlainObject(v) && Object.keys(v).length === 1 && typeof v.$component_ref === "string" ? v.$component_ref : undefined);
+
+/**
+ * `returns`: the review and publish steps of a parsed flow that one run can reach
+ * more than once. The step, or a node whose flow holds it, stands on a loop of
+ * control edges, or a map node runs its flow. Each step is named by the node ids
+ * that lead to it.
+ *
+ * `pairs`: two steps of one kind (`first`, `second`) that one run can pass both. The
+ * second, or the node whose flow holds it, can be reached from the first; or one node
+ * holds both, in two of its flows or as a step of its own.
+ *
+ * A place written in another form than a plain reference is passed over and is no
+ * finding, whether the runtime loads it or not; lifecycle-content-gate.md lists both.
+ */
+export function readSteps(doc) {
+  const returns = new Set();
+  const pairs = new Map();
+  const pair = (before, after) => {
+    for (const a of before) for (const b of after) if (a.kind === b.kind) pairs.set(`${a.step}, then ${b.step}`, { first: a.step, second: b.step });
+  };
+  /** Reads one flow; answers its review and publish steps, those of the flows it holds included. */
+  const visit = (flow, prefix, again) => {
+    const listOf = (value) => (Array.isArray(value) ? value : []);
+    /** The id of a plain reference; undefined also where the holder brings names of its own. */
+    const idIn = (holder, value) => (holder.$referenced_components == null ? refOf(value) : undefined);
+    /** The component of this id in this flow's own names; undefined when it is not there or is a reference itself. */
+    const own = (id) => {
+      const names = flow.$referenced_components;
+      const found = id !== undefined && isPlainObject(names) && Object.hasOwn(names, id) ? names[id] : undefined;
+      return isPlainObject(found) && !Object.hasOwn(found, "$component_ref") ? found : undefined;
+    };
+
+    const next = new Map();
+    for (const edge of listOf(flow.control_flow_connections).filter(isPlainObject)) {
+      if (Object.hasOwn(edge, "$component_ref")) continue;
+      const [from, to] = [idIn(edge, edge.from_node), idIn(edge, edge.to_node)];
+      if (from !== undefined && to !== undefined) next.set(from, [...(next.get(from) ?? []), to]);
+    }
+    /** The nodes a run can come to after this one. */
+    const after = (id) => {
+      const seen = new Set();
+      const stack = [...(next.get(id) ?? [])];
+      while (stack.length) {
+        const at = stack.pop();
+        if (seen.has(at)) continue;
+        seen.add(at);
+        stack.push(...(next.get(at) ?? []));
+      }
+      return seen;
+    };
+    const read = [];
+
+    for (const id of listOf(flow.nodes).map(refOf)) {
+      const node = own(id);
+      if (!node) continue;
+      const later = after(id);
+      const repeated = again || later.has(id);
+      const steps = kindsOf(node).map((kind) => ({ kind, step: `${prefix}${id}` }));
+      if (repeated && steps.length) returns.add(steps[0].step);
+      const flows = [[node.subflow, id], [node.flow, id], ...listOf(node.subflows).map((f, i) => [f, `${id}[${i}]`])];
+      for (const [value, name] of flows) {
+        const held = own(idIn(node, value));
+        if (held?.component_type !== "Flow") continue;
+        const inside = visit(held, `${prefix}${name}/`, repeated || MAP_KINDS.has(node.component_type));
+        pair(steps, inside);
+        steps.push(...inside);
+      }
+      for (const other of read) {
+        const [on, back] = [other.later.has(id), later.has(other.id)];
+        // Two nodes on one loop are named by their ids, so the order of `nodes` does not matter.
+        if (on && !(back && id < other.id)) pair(other.steps, steps);
+        else if (back) pair(steps, other.steps);
+      }
+      read.push({ id, later, steps });
+    }
+    return read.flatMap((r) => r.steps);
+  };
+  visit(doc, "", false);
+  return { returns: [...returns].sort(), pairs: [...pairs.keys()].sort().map((key) => pairs.get(key)) };
+}
+
+/**
+ * The publish steps of a parsed flow with no publish row of kind "artifacts", the one
+ * kind whose value is an item with its revision. Only the flow's own components are
+ * read: core's compile accepts a publish step nowhere else.
+ */
+export function stepsWithoutItem(doc) {
+  const names = isPlainObject(doc.$referenced_components) ? doc.$referenced_components : {};
+  return Object.keys(names).filter((id) => {
+    const own = names[id]?.metadata?.cinatra;
+    return own?.publishes === true && !(Array.isArray(own.publishRows) && own.publishRows.some((row) => row?.kind === "artifacts"));
+  });
+}
+
+/**
+ * The pinned packs' flow files that declare list rows, `{ pack, file, count }`; the
+ * review and publish steps a flow comes back to, `{ pack, file, step }`; two such
+ * steps of one kind in one run, `{ pack, file, first, second }`; the publish
+ * steps that show no item, `{ pack, file, step }`; and the packs not read.
+ */
 export function scanFlows(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
   const lock = JSON.parse(readFileSync(join(root, REQUIRED_LOCK), "utf8"));
   const required = new Set((lock?.packages ?? []).map((p) => p?.packageName));
   const items = [];
+  const returns = [];
+  const pairs = [];
+  const withoutItem = [];
   const notRead = [];
   const packs = pinnedPacks(root);
   const counts = { pinned: packs.length, packsRead: 0, flowsRead: 0 };
@@ -179,26 +294,37 @@ export function scanFlows(root) {
       counts.flowsRead += 1;
       const count = listRows(parsed);
       if (count) items.push({ pack: name, file: e.rel, count });
+      const steps = readSteps(parsed);
+      for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
+      for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
+      for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
     }
   }
-  return { items, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, withoutItem, notRead: notRead.sort(), counts };
 }
 
 const codeKey = (e) => `${e.file} :: ${e.what}`;
 const flowKey = (e) => `${e.pack} :: ${e.file}`;
 const SECTIONS = [["code", codeKey], ["flows", flowKey]];
+const returnKey = (e) => `${e.pack} :: ${e.file} :: ${e.step}`;
+const pairKey = (e) => `${e.pack} :: ${e.file} :: ${e.first}, then ${e.second}`;
+/** The parts whose entries carry a reason instead of a count. */
+const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey]];
 
 /** What is wrong with the shape of the recorded list (one line each). */
 export function dataProblems(recorded) {
   if (!isPlainObject(recorded)) return ["the list is not an object"];
-  const out = SECTIONS.filter(([s]) => !Array.isArray(recorded[s])).map(([s]) => `${s} is not an array`);
+  const sections = [...SECTIONS, ...REASONED];
+  const out = sections.filter(([s]) => !Array.isArray(recorded[s])).map(([s]) => `${s} is not an array`);
   if (out.length) return out;
-  for (const [s, keyOf] of SECTIONS) {
+  for (const [s, keyOf] of sections) {
     const seen = new Set();
     recorded[s].forEach((e, i) => {
-      const names = s === "code" ? ["file", "what"] : ["pack", "file"];
+      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"], withoutItem: ["pack", "file", "step"] }[s];
       if (!isPlainObject(e) || names.some((k) => typeof e[k] !== "string")) return out.push(`${s}[${i}] needs ${names.join(" and ")} (strings)`);
-      if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
+      if (REASONED.some(([r]) => r === s)) {
+        if (typeof e.reason !== "string" || !e.reason.trim()) out.push(`${s}[${i}] needs a reason`);
+      } else if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
       if (typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`${s}[${i}] names no issue (cinatra#<n>)`);
       if (seen.has(keyOf(e))) out.push(`${s}[${i}] records ${keyOf(e)} a second time`);
       seen.add(keyOf(e));
@@ -207,7 +333,10 @@ export function dataProblems(recorded) {
   return out;
 }
 
-/** The growth of the recorded list against the base's copy: a new entry or a higher count. */
+/**
+ * The growth of the recorded list against the base's copy: a new entry or a higher
+ * count. `returns`, `pairs` and `withoutItem` are not compared: a new entry there needs a reason instead.
+ */
 export function recordedGrowth(base, head) {
   const out = [];
   for (const [s, keyOf] of SECTIONS) {
@@ -283,8 +412,35 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
       if (f < l) fewer.push(`${key} (${f} found, ${l} listed)`);
     }
   }
+  /** The found steps or pairs that are not listed; a listed one that is gone goes to `fewer`. */
+  const unlisted = ([s, keyOf], why) => {
+    const found = new Set(flows[s].map(keyOf));
+    const listed = new Set(recorded[s].filter((e) => !absent.has(e.pack)).map(keyOf));
+    for (const key of listed) if (!found.has(key)) fewer.push(`${key} (0 found, 1 listed)`);
+    return [...found].filter((key) => !listed.has(key)).map((key) => `${key} (${why})`).sort();
+  };
+  const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
+  const noItem = unlisted(REASONED[2], "shows no item");
+  fail(
+    "a flow can reach one review or publish step more than once. One item gets one review and one publish card, in one whole revision. " +
+      `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${RECORDED_REL}`,
+    returned,
+    "+",
+  );
+  fail(
+    "one run can pass two review steps, or two publish steps. One item gets one review and one publish card, in one whole revision, never one for each part. " +
+      `When the two steps are not two parts of one item, record the pair with its reason under "pairs" in ${RECORDED_REL}: say what each of them carries`,
+    paired,
+    "+",
+  );
+  fail(
+    'a publish step shows no item. One release names one whole item revision, and the publish card shows it: file the item and give the step a publish row of kind "artifacts" with it. ' +
+      `When the step releases no item, record it with its reason under "withoutItem" in ${RECORDED_REL}`,
+    noItem,
+    "+",
+  );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
-  fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL}; the list only shrinks)`, fewer.sort(), "-");
+  fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
   if (flows.notRead.length && requiredOnly) lines.push(`${TAG} not read (the tree holds only the required extensions; pinned only for development): ${flows.notRead.join(", ")}.`);
   else fail("a pinned pack is not checked out, so its flows are not read (run `node scripts/ci/sync-dev-extensions.mjs --pinned --shallow`)", flows.notRead, "!");
 
@@ -296,10 +452,9 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
 
 /** What is found, as list entries (`--census`). */
 export function census(repoRoot = REPO_ROOT) {
-  return {
-    code: scanCode(repoRoot).items.map((e) => ({ ...e, issue: ISSUE })),
-    flows: scanFlows(repoRoot).items.map((e) => ({ ...e, issue: ISSUE })),
-  };
+  const { items, returns, pairs, withoutItem } = scanFlows(repoRoot);
+  const withIssue = (e) => ({ ...e, issue: ISSUE });
+  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

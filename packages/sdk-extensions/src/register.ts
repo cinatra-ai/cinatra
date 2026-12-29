@@ -88,8 +88,19 @@ import type { ExtensionHostContext } from "./host-context";
  *   id of the workspace the connection reaches. `CrmPointerWritePayload` has
  *   two new mandatory fields, `providerId` and `workspaceId`. Anyone building
  *   the payload must send both, using `null` for `workspaceId` when the CRM
- *   names no workspace (cinatra#7129). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.19.0" as const;
+ *   names no workspace (cinatra#7129).
+ * 2.20.0: the `provider` field of `cinatra.llmProvider` accepts any id that
+ *   matches `LLM_PROVIDER_ID_PATTERN`. On activation the host records a new
+ *   provider's declaration and models. It does not yet offer or call that
+ *   provider (cinatra#5115, cinatra#5116). Older hosts do not record it.
+ * 2.21.0: added optional `mcp.readStoredFile` — the bytes of a stored binary
+ *   file, given to a connector's tool by reference during an agent run
+ *   (cinatra#4893).
+ * 2.22.0: added the optional connector manifest field `cinatra.signInMethods`
+ *   — the ids of the sign-in methods whose OAuth client the connector supplies.
+ *   The host checks and stores them at install. Core does not read them yet
+ *   (cinatra#4526). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.22.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
