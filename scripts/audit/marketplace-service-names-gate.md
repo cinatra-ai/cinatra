@@ -47,7 +47,7 @@ It also reads where core uses a function in `leaving`:
 
 4. Every `.ts`, `.tsx`, `.mts`, `.cts`, `.mjs`, `.cjs`, `.js` and `.jsx` file under
    `src/` and `packages/` that the core border check takes as product code: no tests,
-   fixtures, stories or generated files. The client package itself is left out. A use is the name of
+   test helpers, fixtures, stories, declarations or generated files. The client package itself is left out. A use is the name of
    the function anywhere in the code, as a name or as a whole text in quotes:
    `client.x(…)`, `client["x"](…)`, `const { x } = client`, `Pick<Client, "x">`, a
    declaration of that name. A comment, a longer name and a longer text are none.
@@ -65,7 +65,7 @@ And it reads which files import from a file with such a use:
    file, or a name that names the file: under `exports` of a workspace package (each target
    but the one for `types`), its `main` or a path in it when it has no `exports`, or under
    `paths` of `tsconfig.json`. An import of types only (`import type`, or each name with
-   `type`) is none.
+   `type`) is none. A name that leads to several files counts for each of them.
 
 `importers` lists them: each file, the issue that removes it, and the files it imports from.
 Only the fact of the import counts, not which name is imported or what is done with it. An
@@ -120,7 +120,8 @@ for themselves.
 - **A recorded use is gone.** Lower its number under `uses`, or remove its entry.
 - **A new import from a file with a use.** Take it out when it is for the function that has
   to leave. When the file needs something else from there, move that into a file without such
-  a use, and import it from there. For types write `import type`. It is never recorded.
+  a use, and import it from there. For types write `import type`. It is never recorded,
+  also when the importing file only gets another name.
 - **A recorded import is gone.** Remove it under `importers`.
 - **A name cannot be read.** Write it out as the message says.
 

@@ -556,6 +556,11 @@ describe("which files import from a file with such a use", () => {
     expect(r).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${file}`] });
     const inside = "src/app/market/actions/view/page.tsx";
     expect(await run({ files: { [file]: code, [inside]: 'import { approveAction } from "..";\n' }, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ findings: [`+ ${inside} imports from ${file}`] });
+    // So it is with a slash at the end, and for a package without a main file.
+    for (const spec of ["../actions/", "@/app/market/actions/"]) expect(await run({ files: { [file]: code, [PAGE]: `import { approveAction } from "${spec}";\n` }, record: { ...RECORD, uses: [{ ...uses[0], file }] } }), spec).toMatchObject({ findings: [`+ ${PAGE} imports from ${file}`] });
+    const root = "packages/made-up/index.js";
+    const bare = { [root]: code, "packages/made-up/package.json": '{ "name": "@cinatra-ai/made-up" }', [PAGE]: 'import { approveAction } from "@cinatra-ai/made-up";\n' };
+    expect(await run({ files: bare, record: { ...RECORD, uses: [{ ...uses[0], file: root }] } })).toMatchObject({ findings: [`+ ${PAGE} imports from ${root}`] });
     // A file of that name comes before the folder.
     const both = { [file]: code, [ACTIONS]: "export const approveAction = 1;\n", [PAGE]: 'import { approveAction } from "../actions";\n' };
     expect(await run({ files: both, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ ok: true, findings: [] });
@@ -580,8 +585,14 @@ describe("which files import from a file with such a use", () => {
     ["a target in a condition", "@cinatra-ai/made-up/worker", { exports: { "./worker": { node: { import: "./src/worker.ts" }, default: INDEX } } }],
     ["its main file", "@cinatra-ai/made-up", { main: "./src/worker.ts" }],
     ["its main file without a leading dot", "@cinatra-ai/made-up", { main: "src/worker.ts" }],
+    ["its main file without an ending", "@cinatra-ai/made-up", { main: "./src/worker" }],
+    ["its main file with the ending of the built file", "@cinatra-ai/made-up", { main: "./src/worker.js" }],
+    ["a target in its exports with the ending of the built file", "@cinatra-ai/made-up/worker", { exports: { "./worker": "./src/worker.js" } }],
     ["a path in it, when it has no exports", "@cinatra-ai/made-up/src/worker", { main: INDEX }],
     ["a name in the paths of tsconfig.json", "@cinatra-ai/made-up/work", { exports: { ".": INDEX } }, PATHS],
+    ["its exports, when the paths name another file for it", "@cinatra-ai/made-up/work", { exports: { "./work": "./src/worker.ts" } }, { "tsconfig.json": PATHS["tsconfig.json"].replace("worker.ts", "index.ts") }],
+    ["the paths, when its exports name another file for it", "@cinatra-ai/made-up/work", { exports: { "./work": INDEX } }, PATHS],
+    ["the paths, when its main file is another one", "@cinatra-ai/made-up", { main: INDEX }, { "tsconfig.json": PATHS["tsconfig.json"].replace('made-up/work"', 'made-up"') }],
   ])("a use in a workspace package is found by %s", async (_, spec, manifest, more) => {
     expect(await overPackage(spec, manifest, more)).toMatchObject({ ok: false, findings: [`+ ${PAGE} imports from ${WORKER}`] });
   });
@@ -597,6 +608,17 @@ describe("which files import from a file with such a use", () => {
 
   it("a package.json or tsconfig.json that cannot be parsed is never a pass", async () => {
     for (const rel of ["packages/made-up/package.json", "tsconfig.json"]) expect((await overPackage("x", {}, { [rel]: "{ no" })).text, rel).toContain("a file cannot be read");
+  });
+
+  it.each(["fixtures.ts", "conformance-fixtures.ts", "testing.ts", "test-host-context.mjs", "actions.d.mts"])("a fixture, a test helper and a declaration are not judged: %s", async (name) => {
+    expect(await over('import { approveAction } from "../actions";\nexport const use = (c) => c.approve({ id: "1" });\n', { file: `src/app/market/view/${name}` })).toMatchObject({ ok: true, findings: [] });
+  });
+
+  it("a path without an ending names the .ts file before the .tsx file", async () => {
+    const line = 'import { approveAction } from "../actions";\n';
+    expect(await over(line, { more: { "src/app/market/actions.tsx": "export const approveAction = 1;\n" } })).toMatchObject(FOUND);
+    const file = "src/app/market/actions.tsx";
+    expect(await run({ files: { [file]: code, [ACTIONS]: "export const approveAction = 1;\n", [PAGE]: line }, record: { ...RECORD, uses: [{ ...uses[0], file }] } })).toMatchObject({ ok: true, findings: [] });
   });
 
   it("a test, and the file itself, are not judged", async () => {
