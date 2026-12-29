@@ -1190,9 +1190,15 @@ export function isAgentPack(kind, entries) {
 export function isRolePack(kind, entries) {
   return ROLE_KINDS.includes(kind) || isAgentPack(kind, entries);
 }
-/** True when the BASE NAME of `rel` is `*.test.<ext>` or `*.spec.<ext>`; a folder never decides (a `test/` folder holds helpers and runtime code too). */
+/**
+ * Is `rel` a test file? Every rule that leaves test files out, or refuses them, asks here.
+ * True when its BASE NAME is `*.test.*` or `*.spec.*`, with any number of parts after it
+ * (`a.test.ts`, `a.test.browser.ts`); a folder never decides (a `test/` folder holds helpers and runtime code too).
+ */
 export function isTestFile(rel) {
-  return /\.(?:test|spec)\.[^./]+$/.test(rel.slice(rel.lastIndexOf("/") + 1));
+  // Two plain questions, so the time stays linear in the length of the name.
+  const name = rel.slice(rel.lastIndexOf("/") + 1);
+  return !name.endsWith(".") && /\.(?:test|spec)\.[^]/.test(name);
 }
 
 /**
@@ -1509,14 +1515,18 @@ export function uiImportFindings(pkg, files, readText) {
 }
 
 /**
+ * A connector starts no agent and calls no chat route (cinatra#7330).
+ *
  * Read "@cinatra-ai/host:content-editor-dispatch" anywhere as a whole string.
- * With a static import of @cinatra-ai/sdk-extensions or a subpath (including
- * type imports), also read contentEditorDispatch as any identifier or whole string.
+ * Read contentEditorDispatch as any identifier or whole string, whatever the file
+ * imports. The cost: a connector's own thing of exactly this name is refused too.
  * Read /api/chat or /api/assistants/chat only as the first argument of
  * fetch, x.fetch or x["fetch"]. Strings include templates without substitutions.
+ * Parentheses, type assertions, satisfies and ! around the route, the callee or
+ * the key "fetch" are looked through: they are gone when the code runs.
  *
- * Ignore comments and escaped spellings. Do not follow constants, wrapped,
- * built or longer routes, or SDK imports via import(), require or another module.
+ * Ignore comments and escaped spellings. Do not follow constants, built or
+ * longer routes.
  */
 export const CONNECTOR_WORK_RULES = Object.freeze({
   startsAgent: "connector.starts-agent",
@@ -1531,25 +1541,24 @@ function connectorWorkInFile(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const literal = (node) => ts.isStringLiteralLike(node) ? node.getText(sf).slice(1, -1) : undefined;
-  const sdk = "@cinatra-ai/sdk-extensions";
-  const importsSdk = sf.statements.some((statement) => {
-    if (!ts.isImportDeclaration(statement)) return false;
-    const source = literal(statement.moduleSpecifier);
-    return source === sdk || source?.startsWith(sdk + "/");
-  });
+  const unwrap = (node) => {
+    let n = node;
+    while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n)) n = n.expression;
+    return n;
+  };
   const isFetch = (callee) =>
     (ts.isIdentifier(callee) && callee.getText(sf) === "fetch") ||
     (ts.isPropertyAccessExpression(callee) && callee.name.getText(sf) === "fetch") ||
-    (ts.isElementAccessExpression(callee) && literal(callee.argumentExpression) === "fetch");
+    (ts.isElementAccessExpression(callee) && literal(unwrap(callee.argumentExpression)) === "fetch");
 
   const found = new Set();
   const visit = (node) => {
     const value = literal(node);
-    if (value === DISPATCH_ID || (importsSdk && (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY)) {
+    if (value === DISPATCH_ID || (ts.isIdentifier(node) ? node.getText(sf) : value) === DISPATCH_KEY) {
       found.add(CONNECTOR_WORK_RULES.startsAgent);
     }
     if (ts.isCallExpression(node) && node.arguments.length &&
-      CHAT_ROUTES.includes(literal(node.arguments[0])) && isFetch(node.expression)) {
+      CHAT_ROUTES.includes(literal(unwrap(node.arguments[0]))) && isFetch(unwrap(node.expression))) {
       found.add(CONNECTOR_WORK_RULES.callsChatRoute);
     }
     ts.forEachChild(node, visit);
@@ -1570,7 +1579,7 @@ export function connectorWorkFindings(pkg, files, readText) {
       const detail = rule === CONNECTOR_WORK_RULES.startsAgent
         ? "This file references content editor dispatch. Leave agent starts to the platform."
         : "This file calls a chat route with fetch. Leave chat calls to an agent or the platform.";
-      found.push({ ...finding(rule, rel, detail), severity: "advisory" });
+      found.push(finding(rule, rel, detail));
     }
   }
   return found;
@@ -5239,7 +5248,7 @@ const FORBIDDEN_PACK_PATTERNS = [
   { re: /(^|\/)\.git(\/|$)/, label: "a .git path" },
   { re: /(^|\/)node_modules(\/|$)/, label: "a vendored node_modules path" },
   { re: /(^|\/)coverage(\/|$)/, label: "a coverage report" },
-  { re: /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/, label: "a test file" },
+  { re: { test: (path) => isTestFile(path) && CODE_FILE_RE.test(path) }, label: "a test file" },
   { re: /(^|\/)__tests__(\/|$)/, label: "a __tests__ directory" },
   { re: /(^|\/)\.DS_Store$/, label: "a .DS_Store artifact" },
   { re: /\.log$/, label: "a log file" },
