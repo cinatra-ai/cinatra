@@ -20,6 +20,13 @@
 //   once as PENDING, with the sentence that asks for a re-run, and judges
 //   nothing. The wait described below is the queue's (`merge_group`).
 //
+//   The queue's wait ends early when an expected check has failed
+//   (cinatra#8321): its check run, from the latest run of its workflow,
+//   concluded `failure` or `timed_out` (see failedContexts). The job then ends
+//   red, names that check, and names every other check that is not green yet as
+//   not judged. A check that is missing, skipped, cancelled or not in the
+//   inventory does not end the wait early.
+//
 //   There the changed paths are both names of every listed file (cinatra#6863):
 //   `filename`, and `previous_filename` where present. A context that applies
 //   only through an old name is expected only when its workflow has a run at
@@ -976,13 +983,42 @@ export function exitCodeFor(result) {
  */
 export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
   const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
+  const byName = currentChecks(checks);
+  return applicable.every((e) => byName.get(e.context)?.status === "completed");
+}
+
+/** The check run that decides for each name: the latest one, those of superseded workflow runs left out. */
+function currentChecks(checks) {
   const byName = new Map();
   for (const c of checks ?? []) {
     if (c?.superseded === true) continue;
     const seen = byName.get(c.name);
     byName.set(c.name, seen === undefined ? c : latestRun([seen, c]));
   }
-  return applicable.every((e) => byName.get(e.context)?.status === "completed");
+  return byName;
+}
+
+/** The conclusions that end the queue's wait. A cancelled run is not among them: another run can replace it. */
+const ENDS_THE_WAIT = ["failure", "timed_out"];
+
+/**
+ * The applicable contexts that have failed for good: what the evaluation would
+ * call failed whatever the other checks still report. The check run has to come
+ * from the app and, once resolveLatestRuns has named it, from the latest run of
+ * the workflow that the inventory records. A job killed with its run can end as
+ * `failure`, so a check of a cancelled run does not count.
+ * Before that resolution the answer is only a reason to read the workflow runs.
+ */
+function failedContexts({ inventory, checks, changedPaths, runs }) {
+  const byName = currentChecks(checks);
+  return applicableTo({ inventory, changedPaths, runs })
+    .filter((e) => {
+      const c = byName.get(e.context);
+      return c?.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion) && c.app === e.app
+        && (c.workflowResolved === undefined || (c.workflowResolved && c.workflow === e.workflow))
+        && c.latestRun?.conclusion !== "cancelled";
+    })
+    .map((e) => e.context);
 }
 
 /**
@@ -997,6 +1033,20 @@ export function withoutVerdict(result) {
     verdict: "PENDING",
     failures: [],
     pending: [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
+  };
+}
+
+/**
+ * An evaluation the queue's wait ended for on `contexts` (failedContexts): it
+ * stays red on them and on the queue's authority. What it says of another check
+ * is not judged, because that check may still have reported.
+ */
+function judgedOnlyOn(result, contexts) {
+  const stands = (f) => f.startsWith("queue-authority: ") || contexts.some((context) => f.includes(`'${context}'`));
+  return {
+    ...result,
+    failures: result.failures.filter(stands),
+    pending: [...result.pending, ...result.failures.filter((f) => !stands(f)).map((f) => `not judged yet: ${f}`)],
   };
 }
 
@@ -1228,8 +1278,11 @@ async function main() {
   const intervalMs = Number(process.env.MERGE_READINESS_POLL_MS ?? 30_000);
   // On a pull request the first read is the last one (cinatra#6863).
   const readOnce = eventName === "pull_request";
+  // In the queue a failed check ends the wait: nothing that is still to come changes the answer.
+  const failedIn = (args) => (eventName === "merge_group" ? failedContexts({ inventory, changedPaths, ...args }) : []);
   let checks = [];
   let runs = [];
+  let endedOn = [];
   for (;;) {
     const listed = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
@@ -1240,10 +1293,19 @@ async function main() {
     // never its workflow: each is resolved to its workflow run, and the wait
     // follows the latest run of each workflow (cinatra#3673).
     const completed = listed.filter((c) => c.status === "completed");
-    if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
-      runs = await listWorkflowRuns(token, repo, lookupSha);
-      checks = resolveLatestRuns(listed, runs);
-      if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
+    const canEnd = expired || isSettled({ inventory, checks: completed, changedPaths, baseRef });
+    if (canEnd || failedIn({ checks: listed }).length > 0) {
+      const reading = listWorkflowRuns(token, repo, lookupSha);
+      // While other runs are still being registered, a listing that cannot be
+      // read yet is no refusal: the wait goes on.
+      const read = canEnd ? await reading : await reading.catch(() => null);
+      if (read !== null) {
+        runs = read;
+        checks = resolveLatestRuns(listed, runs);
+        if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
+        endedOn = failedIn({ checks, runs });
+        if (endedOn.length > 0) break;
+      }
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
@@ -1253,7 +1315,7 @@ async function main() {
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
   const evaluated = evaluateReadiness({ inventory, checks, changedPaths, previousPaths, runs, eventName, queue, waitedMinutes, baseRef });
   const unfinished = readOnce && !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef });
-  const result = unfinished ? withoutVerdict(evaluated) : evaluated;
+  const result = unfinished ? withoutVerdict(evaluated) : endedOn.length > 0 ? judgedOnlyOn(evaluated, endedOn) : evaluated;
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);
   // The log names the run each context was read from (cinatra#3673).

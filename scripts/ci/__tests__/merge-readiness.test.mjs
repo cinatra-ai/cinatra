@@ -1541,6 +1541,109 @@ esac
     expect(status).toBe(0);
   });
 
+  describe("on the queue event, a failed check ends the wait", () => {
+    const onGroup = (p) => ({ ...p, runs: listing(p.runs.workflow_runs.map((r) => ({ ...r, head_sha: GROUP }))) });
+    const inQueue = (...polls) => runEvaluator(polls.map(onGroup), "merge_group");
+    const readsOf = (gets, name) => gets.filter((g) => g.endsWith(name)).length;
+    const build = (status, conclusion) => checkRun(1001, 1000, 100, "build", status, conclusion);
+    const queuedRelease = () => checkRun(1002, 1000, 100, "Create GitHub Release", "queued");
+
+    it.each([["failure", "failed"], ["timed_out", "timed out"]])("ends red at once on '%s', and judges no other check", (conclusion, label) => {
+      const [leak] = otherChecks();
+      const { status, stdout, stderr, sleeps, gets } = inQueue(
+        buildRunning(), poll([build("completed", conclusion), queuedRelease(), leak], "in_progress"), allGreen(),
+      );
+      expect(sleeps).toEqual([30_000]);
+      expect(status).toBe(1);
+      expect(stdout).toContain("merge-readiness: FAIL");
+      expect(stderr.match(/^::error::.*$/gm)).toEqual([`::error::merge-readiness: ${label}: 'build'`]);
+      expect(stderr).toContain("pending: 'Create GitHub Release' is still 'queued'");
+      expect(stderr).toContain("not judged yet: missing: no check run named 'design-visual-verify'");
+      // One read of the check runs in each poll, and one of the workflow runs in all.
+      expect([readsOf(gets, "/check-runs"), readsOf(gets, "/actions/runs")]).toEqual([2, 1]);
+    });
+
+    it("ends red although a newer run of another workflow has not reported yet", () => {
+      const [leak, design] = otherChecks();
+      const { status, stderr, sleeps } = inQueue({
+        checkRuns: [build("completed", "failure"), release(), leak, design],
+        runs: listing([
+          workflowRun(100, 1000, GATES, "completed", "failure"), workflowRun(300, 3000, LEAK),
+          workflowRun(400, 4000, DESIGN, "completed", "cancelled"), workflowRun(500, 5000, DESIGN, "in_progress"),
+        ]),
+      });
+      expect(sleeps).toEqual([]);
+      expect(stderr).toContain("::error::merge-readiness: failed: 'build'");
+      expect(status).toBe(1);
+    });
+
+    it("names a failed check that a second workflow reports too", () => {
+      const failed = poll([build("completed", "failure"), checkRun(901, 7000, 700, "build"), queuedRelease(), ...otherChecks()], "in_progress");
+      failed.runs = listing([...failed.runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]);
+      const { status, stderr } = inQueue(failed);
+      expect(stderr).toContain("::error::merge-readiness: duplicate-source: 'build'");
+      expect(status).toBe(1);
+    });
+
+    it("reads no workflow runs while no expected check has failed", () => {
+      const { status, gets } = inQueue(buildRunning(), buildRunning(), buildRunning(), allGreen());
+      expect([readsOf(gets, "/check-runs"), readsOf(gets, "/actions/runs")]).toEqual([4, 1]);
+      expect(status).toBe(0);
+    });
+
+    const other = (id, name, conclusion) => checkRun(id, 7000, 700, name, "completed", conclusion);
+    it.each([
+      ["a check that is not registered yet", [release()]],
+      ["a check outside the list that failed", [build("in_progress"), release(), other(7001, "Somebody else's check", "failure")]],
+      ["a skipped check", [build("in_progress"), checkRun(1002, 1000, 100, "Create GitHub Release", "completed", "skipped")]],
+      ["a cancelled check", [build("completed", "cancelled"), queuedRelease()]],
+      ["an older attempt that failed, beside its re-run", [
+        checkRun(1003, 1000, 100, "build", "in_progress"), build("completed", "failure"), release(),
+      ]],
+      ["a check of that name from another workflow", [build("in_progress"), queuedRelease(), { ...other(7001, "build", "failure"), id: 9001 }]],
+      ["a check of that name from another app", [{ ...build("completed", "failure"), app: { slug: "someone" } }, queuedRelease()]],
+    ])("goes on waiting for %s", (_name, checkRuns) => {
+      const waiting = poll([...checkRuns, ...otherChecks()], "in_progress");
+      waiting.runs = listing([...waiting.runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]);
+      const { status, stdout, sleeps } = inQueue(waiting, waiting, allGreen());
+      expect(sleeps).toEqual([30_000, 30_000]);
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    });
+
+    it("goes on waiting when a newer run replaces the one that failed", () => {
+      const replaced = (newer, ...checkRuns) => ({
+        checkRuns: [...checkRuns, releaseCancelled(), killedBuild(), ...otherChecks()],
+        runs: listing([cancelledFirstRun(), newer, ...otherRuns()]),
+      });
+      const { status, stdout, sleeps } = inQueue(
+        replaced(workflowRun(200, 2000, GATES, "in_progress")),
+        replaced(workflowRun(200, 2000, GATES), checkRun(2001, 2000, 200, "build"), checkRun(2002, 2000, 200, "Create GitHub Release")),
+      );
+      expect(sleeps).toEqual([30_000]);
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    });
+
+    it("goes on waiting while the run of the failed check is a cancelled one that no newer run has replaced yet", () => {
+      const { status, sleeps } = inQueue(
+        poll([build("completed", "failure"), queuedRelease(), ...otherChecks()], "completed", "cancelled"), allGreen(),
+      );
+      expect(sleeps).toEqual([30_000]);
+      expect(status).toBe(0);
+    });
+
+    it("goes on waiting when the workflow runs cannot be read beside a failed check", () => {
+      const failed = () => poll([build("completed", "failure"), queuedRelease(), ...otherChecks()], "in_progress");
+      const incomplete = onGroup(failed());
+      incomplete.runs.total_count += 1;
+      const { status, stderr, sleeps } = runEvaluator([incomplete, onGroup(failed())], "merge_group");
+      expect(sleeps).toEqual([30_000]);
+      expect(stderr).toContain("::error::merge-readiness: failed: 'build'");
+      expect(status).toBe(1);
+    });
+  });
+
   it("passes a draft pull request made ready seconds later on the re-run after the newer run is green", () => {
     const [first, second] = [
       // The first read: the first run of gates.yml was cancelled, its build killed;
