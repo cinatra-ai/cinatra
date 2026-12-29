@@ -65,11 +65,13 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
       keepAlive: true,
     });
     let held = false;
-    // The operation goes on without the lock; stopping it is not part of this lock.
+    // The connection can end after the database gave the lock and before the answer is read here.
+    let loss: { cause?: unknown } | undefined;
+    // Once it runs, the operation goes on without the lock; stopping it is not part of this lock.
     const lost = (error?: unknown) => {
-      if (!held) return;
-      held = false;
-      console.error("[extension-lifecycle] The database connection of the lock was lost.", error ?? "");
+      if (loss) return;
+      loss = { cause: error };
+      if (held) console.error("[extension-lifecycle] The database connection of the lock was lost.", error ?? "");
     };
     client.on("error", lost);
     client.on("end", () => lost());
@@ -91,9 +93,9 @@ export async function withDatabaseLock<T>(deadline: number, timeout: Error, fn: 
       };
       if (await beforeDeadline(acquire(), deadline, timeout)) {
         held = true;
-        await requireSecondConnection();
-        if (!held) {
-          throw Object.assign(new Error("The change could not start: the connection to the database was lost. Try again."), {
+        if (!loss) await requireSecondConnection();
+        if (loss) {
+          throw Object.assign(new Error("The change could not start: the connection to the database was lost. Try again.", loss), {
             code: "EXTENSION_CHANGE_CONNECTION_LOST",
           });
         }

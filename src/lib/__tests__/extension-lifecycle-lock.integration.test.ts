@@ -348,7 +348,20 @@ if (job) {
      * result. `start` reads no installation before its turn, and it takes one turn only.
      */
     async function afterRefusal<T>(start: () => Promise<T>, release: () => Promise<void>) {
+      const query = Client.prototype.query as (...args: unknown[]) => unknown;
       const spy = vi.spyOn(Client.prototype, "query");
+      // How many statements were sent when the database answered that the turn is ours.
+      let sentBeforeTurn = -1;
+      spy.mockImplementation(function (this: Client, ...args: unknown[]) {
+        const answer = query.apply(this, args);
+        if (String(args[0]).includes("pg_try_advisory_xact_lock")) {
+          void (answer as Promise<{ rows: Array<{ granted: boolean }> }>).then(
+            ({ rows: [row] }) => { if (row?.granted) sentBeforeTurn = spy.mock.calls.length; },
+            () => {},
+          );
+        }
+        return answer;
+      } as never);
       const result = start();
       const attempts = () => spy.mock.calls.flatMap(([sql], i) => String(sql).includes("pg_try_advisory_xact_lock") ? [i] : []);
       try {
@@ -366,9 +379,9 @@ if (job) {
         const granted = await Promise.all(attempts().map(async (i) => (await spy.mock.results[i]!.value).rows[0].granted));
         expect(granted.filter(Boolean)).toHaveLength(1);
         // Every statement stands in its order, those between two attempts too.
-        const turn = attempts()[granted.indexOf(true)]!;
+        expect(sentBeforeTurn).toBeGreaterThan(attempts()[granted.indexOf(true)]!);
         const reads = spy.mock.calls.flatMap(([sql], i) => JSON.stringify(sql).includes("installed_extension") ? [i] : []);
-        expect(reads.filter((i) => i < turn)).toEqual([]);
+        expect(reads.filter((i) => i < sentBeforeTurn)).toEqual([]);
         expect(reads.length).toBeGreaterThan(0);
         return value;
       } finally {

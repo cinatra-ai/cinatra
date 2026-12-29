@@ -109,6 +109,31 @@ it("starts nothing when the lock is lost before the start", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
+it.each(["error", "end"])("starts nothing when the lock is lost before its answer is read (%s)", async (event) => {
+  const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
+  const { Client } = await import("pg");
+  const failure = new Error("Connection terminated unexpectedly");
+  const listeners: Array<(error?: Error) => void> = [];
+  vi.spyOn(Client.prototype, "on").mockImplementation(function (this: unknown, name: string, listener: (error?: Error) => void) {
+    if (name === event) listeners.push(listener);
+    return this as never;
+  } as never);
+  const query = Client.prototype.query as unknown as (sql: string) => Promise<unknown>;
+  vi.spyOn(Client.prototype, "query").mockImplementation((async (sql: string) => {
+    // The database has given the lock, and the connection ends before the caller goes on.
+    if (sql.includes("pg_try_advisory_xact_lock")) listeners[0]!(event === "error" ? failure : undefined);
+    return query(sql);
+  }) as never);
+  const run = vi.fn(async () => {});
+  const error = await withDatabaseLock(Date.now() + 5000, new Error("deadline"), run).catch((reason: unknown) => reason);
+  expect(run).not.toHaveBeenCalled();
+  expect(error).toMatchObject({
+    code: "EXTENSION_CHANGE_CONNECTION_LOST",
+    message: "The change could not start: the connection to the database was lost. Try again.",
+  });
+  expect((error as Error).cause).toBe(event === "error" ? failure : undefined);
+});
+
 it("does not turn a database error into a refused attempt", async () => {
   const { withDatabaseLock } = await import("../extension-lifecycle-database-lock");
   const { Client } = await import("pg");
