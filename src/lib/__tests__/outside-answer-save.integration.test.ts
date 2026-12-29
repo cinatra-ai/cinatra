@@ -227,9 +227,9 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
   });
 
   it("puts the answer after a reply with a card that only the server has stored", async () => {
-    await save(chat("late", [question("pending")]));
+    await save(chat("late", [{ ...question("pending"), createdAt: "2026-01-01T00:00:00.000Z" }]));
     await admin.query(
-      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content) VALUES ('turn-2', 'late', 'run-2', 'assistant', 'completed', $1::jsonb)`,
+      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, content, created_at) VALUES ('turn-2', 'late', 'run-2', 'assistant', 'completed', $1::jsonb, '2026-01-01T00:00:01.000Z')`,
       [JSON.stringify({ format: "assistant-turn-v1", role: "assistant", content: "reply", parts: [], dataParts: [{ viewType: "artifact_review_gate", schemaVersion: 1, ref: "gate-ref-2" }] })],
     );
     expect(await answerNow("late", "one")).toBe(true);
