@@ -1297,7 +1297,8 @@ function localBindings(ts) {
       const scope = scopeOf(node);
       const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
       const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+        // A loop's `const` has no value of its own; it still hides an outer name.
+        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? (node.initializer ?? null) : null);
         else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
       };
       bind(node.name);
@@ -2180,10 +2181,12 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // Everything else passes, so an assistant can be a mail or CRM connector too.
 //   - `cinatra.requestedHostPorts` is the whole truth about ports: the host
 //     throws on a port that is not requested.
-//   - A capability id is read in ONE FORM: the text written whole as the first
-//     argument of a call of `registerProvider` on an object,
-//     `x.registerProvider("...", ...)`, also with `?.`. Any other form passes, so
-//     it is never a wrong finding.
+//   - A capability id is read as the first argument of a call of
+//     `registerProvider` on an object, `x.registerProvider(...)`, also with `?.`:
+//     the text written whole, or a name for it. A name is a `const` that holds
+//     the text or such a name (also with a type beside it or in parentheses), or
+//     the SDK's constant imported by its name from `@cinatra-ai/sdk-extensions`.
+//     Any other form passes, so it is never a wrong finding.
 // WHICH FILES: every code file of the package, whoever loads it, but declaration
 // files, `node_modules`, and what its name or folder marks as a test:
 // `*.test.<ending>`, `*.spec.<ending>` and what lies under `__tests__/`, `tests/`
@@ -2193,9 +2196,10 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading) {
 // passes, whatever its provider does; the id of a `registerAction` is not
 // judged by its meaning; a package without one of the three marks is not an
 // assistant here.
-// Not read yet: an id behind a name (a `const`, the SDK's constant, a member),
-// put together from texts, in parentheses or with a type beside it;
-// `registerProvider` in brackets or under another name; a test the package
+// Not read yet: a member of an object or of a namespace, a name taken out of an
+// object, a `let` or a `var`, a name that another file of the package brings, an
+// id put together from texts; an argument in parentheses or with a type beside
+// it; `registerProvider` in brackets or under another name; a test the package
 // publishes; reading the capability instead of registering it.
 // ---------------------------------------------------------------------------
 
@@ -2218,6 +2222,10 @@ export const ASSISTANT_REFUSED_PROVIDERS = Object.freeze({
   "chat-user-context": "it carries text into every conversation",
 });
 
+/** The SDK's constants for those ids, by the name they are imported under. */
+const SDK_PROVIDER_CONSTANTS = Object.freeze({ CHAT_USER_CONTEXT_CAPABILITY_ID: "chat-user-context" });
+const SDK_SPECIFIER_RE = /^@cinatra-ai\/sdk-extensions(?:\/|$)/;
+
 const VIEWS_REASON = "it draws a card into the chat";
 const RENDERER_REASON = "it draws a step of a run";
 const CHAT_IS_CORES = "What is the same for every assistant (waiting messages, stop, failure messages, cards of a run) is built once in core's chat; an extension brings none of its own.";
@@ -2236,16 +2244,55 @@ function assistantMarkOf(pkg, files, readText) {
   }
 }
 
+/** The text that a name stands for in the file `sf`, or undefined when it is not read. */
+function namedTexts(ts, sf) {
+  const bindings = localBindings(ts);
+  const collect = (node) => {
+    bindings.collect(node);
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  const imported = new Map();
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || !SDK_SPECIFIER_RE.test(statement.moduleSpecifier.text)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    for (const { name, propertyName } of named.elements) {
+      const exported = (propertyName ?? name).text;
+      if (hasOwn(SDK_PROVIDER_CONSTANTS, exported)) imported.set(name.text, SDK_PROVIDER_CONSTANTS[exported]);
+    }
+  }
+  const textOf = (identifier, seen = new Set()) => {
+    let value = bindings.lookup(identifier);
+    // No declaration of the file: an import, if anything.
+    if (value === undefined) return imported.get(identifier.text);
+    // Null is a name that is no `const`; a value seen before is a circle of names.
+    if (value === null || seen.has(value)) return undefined;
+    seen.add(value);
+    while (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+    if (ts.isStringLiteralLike(value)) return value.text;
+    return ts.isIdentifier(value) ? textOf(value, seen) : undefined;
+  };
+  return textOf;
+}
+
 /** The registrations of a refused capability id in the code file `rel`, in the order of their lines: `{ id, line }` each. */
 function refusedRegistrations(rel, text) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const found = [];
+  // The names of the file are collected for the first registration that uses one.
+  let textOf;
+  const idOf = (argument) => {
+    if (!argument) return undefined;
+    if (ts.isStringLiteralLike(argument)) return argument.text;
+    return ts.isIdentifier(argument) ? (textOf ??= namedTexts(ts, sf))(argument) : undefined;
+  };
   const visit = (node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
-      const [id] = node.arguments;
-      if (id && ts.isStringLiteralLike(id) && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id.text)) {
-        found.push({ id: id.text, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+      const id = idOf(node.arguments[0]);
+      if (id !== undefined && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
       }
     }
     ts.forEachChild(node, visit);
@@ -2255,7 +2302,7 @@ function refusedRegistrations(rel, text) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the one form. */
+/** RULE: an assistant declares and requests nothing of the lists above, and registers no refused id in the forms read. */
 export function assistantChatFindings(pkg, files, readText) {
   const mark = assistantMarkOf(pkg, files, readText);
   if (mark === null) return [];
