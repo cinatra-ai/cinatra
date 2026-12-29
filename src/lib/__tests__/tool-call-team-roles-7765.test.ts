@@ -34,7 +34,7 @@ const PROJECTS = [
   { id: "p-studio", level: "organization", owner: "studio" },
 ];
 
-const { getSession, db } = vi.hoisted(() => ({ getSession: vi.fn(), db: { failing: "" } }));
+const { getSession, db } = vi.hoisted(() => ({ getSession: vi.fn(), db: { failing: "", projectReads: 0 } }));
 vi.mock("@/lib/auth", () => ({
   auth: { api: { getSession } },
   ensureAssistantBootstrap: async () => {},
@@ -56,6 +56,9 @@ function answer(sql: string, values: string[]): Array<Record<string, unknown>> {
   if (text.includes("project_access") || text.includes("project_co_owners")) return [];
   if (text.includes("projects")) {
     named("projects");
+    db.projectReads += 1;
+    // The project tools read a second time, for the organization of the call alone.
+    if (db.projectReads === 2) named("projects of the organization");
     return PROJECTS.filter((p) => has(p.owner)).map((p) => ({ projectId: p.id, ownerLevel: p.level, ownerId: p.owner }));
   }
   if (text.includes("teammember") && text.includes("join")) {
@@ -95,6 +98,7 @@ beforeEach(() => {
   vi.stubEnv("SUPABASE_DB_URL", "postgres://made-up.invalid/none");
   vi.doMock("@cinatra-ai/mcp-server", () => import("@cinatra-ai/mcp-server/request-context"));
   db.failing = "";
+  db.projectReads = 0;
   getSession.mockReset().mockResolvedValue(null);
 });
 afterEach(() => {
@@ -264,8 +268,13 @@ describe("a read that fails", () => {
     await expect(throughTool("eve", { frame: { orgRole: "org_admin" } })).rejects.toThrow();
   });
 
-  it.each(["organization role", "teams", "projects"])("leaves the project tools without any role: %s", async (failing) => {
+  it.each(["organization role", "teams", "projects", "projects of the organization"])("leaves the project tools without any role: %s", async (failing) => {
     db.failing = failing;
+    if (failing === "projects of the organization") {
+      // The first of the two reads answers.
+      await expect(throughTool("eve")).resolves.toMatchObject({ orgRole: "org_admin" });
+      db.projectReads = 0;
+    }
     const rights = await throughProjectTool("eve", { orgRole: "org_admin" });
     for (const key of ["orgRole", "teamRoles", "teamIds", "projectGrants"]) expect(rights).not.toHaveProperty(key);
   });

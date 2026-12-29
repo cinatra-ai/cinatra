@@ -120,7 +120,7 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
-type Rights = Pick<ActorContext, "platformRole" | "teamIds" | "projectIds" | "projectGrants"> & {
+type Rights = Pick<ActorContext, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectIds" | "projectGrants"> & {
   roles?: string[];
 };
 const grants: ProjectGrant[] = [
@@ -130,19 +130,21 @@ const grants: ProjectGrant[] = [
 ];
 const roleOnly = { platformRole: "member" } satisfies Rights;
 const projects = { projectIds: ["a", "b", "c"], projectGrants: grants };
-const teams = { teamIds: ["art"] };
+const organization = { orgRole: "org_owner" } as const;
+const teams: Pick<Rights, "teamIds" | "teamRoles"> = { teamIds: ["art"], teamRoles: { art: "member" } };
 const names = { roles: ["developer"] };
-const member = { ...roleOnly, ...teams, ...projects, ...names };
+const member = { ...roleOnly, ...organization, ...teams, ...projects, ...names };
 const admin = { ...member, platformRole: "platform_admin", roles: ["platform_admin", "developer"] } satisfies Rights;
-const noGrants = { ...roleOnly, ...teams, projectGrants: [], ...names };
+const noGrants = { ...roleOnly, ...organization, ...teams, projectGrants: [], ...names };
 
-async function checkRights(expected: Rights, frame: McpRequestContext = caller) {
+/** The request carries an administrator role, which a person's own call never takes over. */
+async function checkRights(expected: Rights, frame: McpRequestContext = { ...caller, orgRole: "org_admin" }) {
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
   await expect(mcpRequestContextStorage.run(frame, () => tools.projects_create!({
     name: "Sample", ownerLevel: "user", ownerId: caller.userId,
   }))).rejects.toBe(stopped);
   const actor = access.mock.calls[0]![1];
-  const keys = ["platformRole", "teamIds", "projectIds", "projectGrants", "roles"];
+  const keys = ["platformRole", "orgRole", "teamIds", "teamRoles", "projectIds", "projectGrants", "roles"];
   const rights = Object.fromEntries(Object.entries(actor).filter(([key]) => keys.includes(key)));
   expect(rights, "caller rights").toStrictEqual(expected);
   if (failure) expect(seen, "caller rights").toContain(failure);
@@ -188,10 +190,11 @@ it.each([
 // red-first-expect: caller rights
 it.each([
   ["some", undefined, member],
-  ["none", undefined, { ...roleOnly, ...projects, ...names }],
+  ["none", undefined, { ...roleOnly, ...organization, ...projects, ...names }],
   ["rejects", "teams", roleOnly],
   ["throws", "teams", roleOnly],
-  ["probe fails", "probe", member],
+  // Without the role column the teams are read, and no role in them is known.
+  ["probe fails", "probe", { ...roleOnly, ...organization, teamIds: teams.teamIds, ...projects, ...names }],
 ] as const)("teams %s", async (name, query, expected) => {
   if (name === "none") rows.teams = rows.userTeams = [];
   failure = query;
@@ -221,7 +224,7 @@ it.each([
 // red-first-expect: caller rights
 it.each([
   ["some", member],
-  ["none", { ...roleOnly, ...teams, ...projects }],
+  ["none", { ...roleOnly, ...organization, ...teams, ...projects }],
   ["rejects", roleOnly],
   ["throws", roleOnly],
 ] as const)("role names %s", async (name, expected) => {
