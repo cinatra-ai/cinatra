@@ -48,7 +48,8 @@
 //   neither a failure nor a pass: it is ignored, and its context is pending
 //   until the latest run reports it. A runs listing the job cannot read
 //   completely is a refusal, never a fall back to reading every check run at
-//   the head as current. The log names the run each context was read from.
+//   the head as current; the queue's wait reads it again until its deadline.
+//   The log names the run each context was read from.
 //
 //   It fails on missing, failed, cancelled, duplicate-source or timed-out
 //   checks. The single exception is a `skipped` conclusion on a context the
@@ -983,19 +984,13 @@ export function exitCodeFor(result) {
  */
 export function isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef = null }) {
   const applicable = applicableTo({ inventory, changedPaths, previousPaths, runs, baseRef });
-  const byName = currentChecks(checks);
-  return applicable.every((e) => byName.get(e.context)?.status === "completed");
-}
-
-/** The check run that decides for each name: the latest one, those of superseded workflow runs left out. */
-function currentChecks(checks) {
   const byName = new Map();
   for (const c of checks ?? []) {
     if (c?.superseded === true) continue;
     const seen = byName.get(c.name);
     byName.set(c.name, seen === undefined ? c : latestRun([seen, c]));
   }
-  return byName;
+  return applicable.every((e) => byName.get(e.context)?.status === "completed");
 }
 
 /** The conclusions that end the queue's wait. A cancelled run is not among them: another run can replace it. */
@@ -1005,18 +1000,27 @@ const ENDS_THE_WAIT = ["failure", "timed_out"];
  * The applicable contexts that have failed for good: what the evaluation would
  * call failed whatever the other checks still report. The check run has to come
  * from the app and, once resolveLatestRuns has named it, from the latest run of
- * the workflow that the inventory records. A job killed with its run can end as
- * `failure`, so a check of a cancelled run does not count.
- * Before that resolution the answer is only a reason to read the workflow runs.
+ * the workflow that the inventory records; the latest attempt is chosen only
+ * among those, so a check run of the same name from elsewhere hides nothing. A
+ * job killed with its run can end as `failure`, so a check of a cancelled run
+ * does not count.
+ * Before that resolution the attempts of each check suite are read apart, and
+ * the answer is only a reason to read the workflow runs.
  */
 function failedContexts({ inventory, checks, changedPaths, runs }) {
-  const byName = currentChecks(checks);
+  const isFailed = (c) =>
+    c.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion) && c.latestRun?.conclusion !== "cancelled";
   return applicableTo({ inventory, changedPaths, runs })
     .filter((e) => {
-      const c = byName.get(e.context);
-      return c?.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion) && c.app === e.app
-        && (c.workflowResolved === undefined || (c.workflowResolved && c.workflow === e.workflow))
-        && c.latestRun?.conclusion !== "cancelled";
+      const latestBySuite = new Map();
+      for (const c of checks) {
+        const fromSource = c.name === e.context && c.app === e.app && c.superseded !== true
+          && (c.workflowResolved === undefined || (c.workflowResolved && c.workflow === e.workflow));
+        if (!fromSource) continue;
+        const seen = latestBySuite.get(c.checkSuiteId);
+        latestBySuite.set(c.checkSuiteId, seen === undefined ? c : latestRun([seen, c]));
+      }
+      return [...latestBySuite.values()].some(isFailed);
     })
     .map((e) => e.context);
 }
@@ -1173,15 +1177,21 @@ const api = async (token, urlPath) => {
   }
 };
 
-/** List the candidate's check runs (filter=latest is the API default). */
+/**
+ * List the candidate's check runs (filter=latest is the API default), with the
+ * number the API counts. The two differ when check runs register between two
+ * pages, and the one left out can be the newest of its name.
+ */
 async function listChecks(token, repo, sha) {
   const out = [];
+  let total = null;
   for (let page = 1; page <= 10; page++) {
     const body = await api(token, `/repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`);
     for (const c of body.check_runs ?? []) out.push(checkRunFromApi(c));
+    total = body.total_count;
     if ((body.check_runs ?? []).length < 100) break;
   }
-  return out;
+  return { listed: out, held: new Set(out.map((c) => c.id)).size, total };
 }
 
 /**
@@ -1284,8 +1294,16 @@ async function main() {
   let runs = [];
   let endedOn = [];
   for (;;) {
-    const listed = await listChecks(token, repo, lookupSha);
+    const { listed, held, total } = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
+    // In the queue only a complete listing ends the wait; one that is still
+    // incomplete at the deadline is a refusal.
+    const complete = readOnce || held === total;
+    if (!complete && expired) {
+      throw new Error(
+        `merge-readiness: the listing of the check runs of ${lookupSha} holds ${held} of ${total} — refusing to judge an incomplete listing (failing closed)`,
+      );
+    }
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
     // head's workflow runs, after its check runs so that the run of every
@@ -1294,11 +1312,11 @@ async function main() {
     // follows the latest run of each workflow (cinatra#3673).
     const completed = listed.filter((c) => c.status === "completed");
     const canEnd = expired || isSettled({ inventory, checks: completed, changedPaths, baseRef });
-    if (canEnd || failedIn({ checks: listed }).length > 0) {
+    if (complete && (canEnd || failedIn({ checks: listed }).length > 0)) {
       const reading = listWorkflowRuns(token, repo, lookupSha);
-      // While other runs are still being registered, a listing that cannot be
-      // read yet is no refusal: the wait goes on.
-      const read = canEnd ? await reading : await reading.catch(() => null);
+      // Before the deadline a listing that cannot be read is no refusal: only
+      // it can tell whether a newer run is still going, so the wait goes on.
+      const read = expired ? await reading : await reading.catch(() => null);
       if (read !== null) {
         runs = read;
         checks = resolveLatestRuns(listed, runs);

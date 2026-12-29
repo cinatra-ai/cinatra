@@ -1348,6 +1348,8 @@ let sleeps = 0;
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms) => {
   fs.appendFileSync(process.env.READINESS_SLEEPS, ms + "\\n");
+  // The wait after a poll marked so lasts past every deadline.
+  if (current().lastBeforeDeadline) { const now = Date.now; Date.now = () => now() + 24 * 3_600_000; }
   if (++sleeps > 20) process.exit(99);
   return realSetTimeout(fn, 0);
 };
@@ -1371,7 +1373,7 @@ globalThis.fetch = async (url) => {
   }
   if (pathname.endsWith("/check-runs")) {
     if (searchParams.get("page") === "1") poll += 1;
-    return reply(200, { total_count: current().checkRuns.length, check_runs: current().checkRuns });
+    return reply(200, { total_count: current().checkRuns.length + (current().unlisted ?? 0), check_runs: current().checkRuns });
   }
   if (pathname.endsWith("/actions/runs")) return current().runsStatus ? reply(current().runsStatus, { message: "refused" }) : reply(200, current().runs);
   if (pathname.endsWith("/files")) {
@@ -1577,12 +1579,93 @@ esac
       expect(status).toBe(1);
     });
 
-    it("names a failed check that a second workflow reports too", () => {
-      const failed = poll([build("completed", "failure"), checkRun(901, 7000, 700, "build"), queuedRelease(), ...otherChecks()], "in_progress");
-      failed.runs = listing([...failed.runs.workflow_runs, workflowRun(700, 7000, ".github/workflows/other.yml")]);
-      const { status, stderr } = inQueue(failed);
+    // A name can come from two workflows, and either can have the higher id.
+    const OTHER = ".github/workflows/other.yml";
+    const besideOther = (id, checkRuns, status, conclusion) => {
+      const p = poll([...checkRuns, checkRun(id, 7000, 700, "build", status, conclusion), queuedRelease(), ...otherChecks()], "in_progress");
+      return { ...p, runs: listing([...p.runs.workflow_runs, workflowRun(700, 7000, OTHER, "in_progress")]) };
+    };
+
+    it.each([
+      [901, "completed"], [9001, "completed"], [901, "in_progress"], [9001, "in_progress"],
+    ])("ends red on a failed check although another workflow reports the name too (id %i, %s)", (id, status) => {
+      const { status: exit, stderr, sleeps } = inQueue(besideOther(id, [build("completed", "failure")], status));
+      expect(sleeps).toEqual([]);
       expect(stderr).toContain("::error::merge-readiness: duplicate-source: 'build'");
+      expect(exit).toBe(1);
+    });
+
+    it.each([901, 9001])("goes on waiting when only the other workflow's check of that name failed (id %i)", (id) => {
+      const waiting = besideOther(id, [build("in_progress")], "completed", "failure");
+      const { status, stdout, sleeps } = inQueue(waiting, waiting, allGreen());
+      expect(sleeps).toEqual([30_000, 30_000]);
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    });
+
+    // Every name has a finished check run here, but the newer one of `build` still runs.
+    const rerun = () => [build("completed", "failure"), checkRun(1003, 1000, 100, "build", "in_progress")];
+    const newerRun = () => [killedBuild(), checkRun(2001, 2000, 200, "build", "in_progress")];
+    const unreadable = {
+      "that is refused": (p) => ({ ...p, runsStatus: 403 }),
+      "that is incomplete": (p) => ({ ...p, runs: { ...p.runs, total_count: p.runs.total_count + 1 } }),
+    };
+    it.each(Object.keys(unreadable).flatMap((how) => [
+      [how, "a newer attempt", rerun(), []], [how, "a newer attempt, listed first", rerun().reverse(), []],
+      [how, "a newer run", newerRun(), [workflowRun(200, 2000, GATES, "in_progress")]],
+      [how, "a newer run, listed first", newerRun().reverse(), [workflowRun(200, 2000, GATES, "in_progress")]],
+      [how, "nothing", [build("completed")], []],
+    ]))("goes on waiting on a list of runs %s, beside %s", (how, _name, builds, newer) => {
+      const p = onGroup(poll([...builds, release(), ...otherChecks()], "in_progress"));
+      const listed = { ...p, runs: listing([...p.runs.workflow_runs, ...newer.map((r) => ({ ...r, head_sha: GROUP }))]) };
+      const { status, stdout, stderr, sleeps } = runEvaluator([unreadable[how](listed), onGroup(allGreen())], "merge_group");
+      expect(sleeps).toEqual([30_000]);
+      expect(stderr).not.toContain("::error::");
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    });
+
+    it("refuses at the deadline, with the reason, on a list of runs it still cannot read", () => {
+      const refused = { ...onGroup(allGreen()), runsStatus: 403 };
+      const { status, stderr, sleeps } = runEvaluator([{ ...refused, lastBeforeDeadline: true }, refused], "merge_group");
+      expect(sleeps).toEqual([30_000]);
+      expect(stderr).toContain(`cannot read the workflow runs of ${GROUP} (`);
       expect(status).toBe(1);
+    });
+
+    // The list of check runs can come back short while new ones register; the one left out can be the newer attempt.
+    it.each([
+      ["failed", [build("completed", "failure"), queuedRelease()]],
+      ["passed", [build("completed"), release()]],
+    ])("goes on waiting on an incomplete list of check runs in which a check has %s", (_name, checkRuns) => {
+      const short = { ...poll([...checkRuns, ...otherChecks()], "in_progress"), unlisted: 1 };
+      const { status, stdout, stderr, sleeps } = inQueue(short, allGreen());
+      expect(sleeps).toEqual([30_000]);
+      expect(stderr).not.toContain("::error::");
+      expect(stdout).toContain("merge-readiness: PASS");
+      expect(status).toBe(0);
+    });
+
+    it("goes on waiting on a list of check runs that names one twice in place of another", () => {
+      const twice = poll([build("completed", "failure"), build("completed", "failure"), queuedRelease(), ...otherChecks()], "in_progress");
+      const { status, sleeps } = inQueue(twice, allGreen());
+      expect(sleeps).toEqual([30_000]);
+      expect(status).toBe(0);
+    });
+
+    it("refuses at the deadline, with the reason, on a list of check runs that is still incomplete", () => {
+      const short = { ...allGreen(), unlisted: 1 };
+      const { status, stderr, sleeps } = inQueue({ ...short, lastBeforeDeadline: true }, short);
+      expect(sleeps).toEqual([30_000]);
+      expect(stderr).toContain(`the listing of the check runs of ${GROUP} holds `);
+      expect(status).toBe(1);
+    });
+
+    it("reads no workflow runs while an older attempt has failed and its re-run is still going", () => {
+      const waiting = poll([...rerun(), queuedRelease(), ...otherChecks()], "in_progress");
+      const { status, gets } = inQueue(waiting, waiting, allGreen());
+      expect([readsOf(gets, "/check-runs"), readsOf(gets, "/actions/runs")]).toEqual([3, 1]);
+      expect(status).toBe(0);
     });
 
     it("reads no workflow runs while no expected check has failed", () => {
@@ -1600,7 +1683,6 @@ esac
       ["an older attempt that failed, beside its re-run", [
         checkRun(1003, 1000, 100, "build", "in_progress"), build("completed", "failure"), release(),
       ]],
-      ["a check of that name from another workflow", [build("in_progress"), queuedRelease(), { ...other(7001, "build", "failure"), id: 9001 }]],
       ["a check of that name from another app", [{ ...build("completed", "failure"), app: { slug: "someone" } }, queuedRelease()]],
     ])("goes on waiting for %s", (_name, checkRuns) => {
       const waiting = poll([...checkRuns, ...otherChecks()], "in_progress");
