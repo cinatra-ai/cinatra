@@ -79,14 +79,17 @@ page with the form of a server action:
      (`export { x } from "…"`);
    - a member of a whole module (`m.x`, `m["x"]`), and a name that is taken out of one
      (`const { x } = m`, `({ x } = m)`). A whole module is `import * as m`, `import("…")`,
-     `require("…")`, what `.then(…)` gives on of such an import, an entry of
+     `require("…")`, the parameter of the function in `.then(…)` of such an import, an entry of
      `Promise.all([import("…"), …])`, and a constant, a variable or a function of the file that
      holds or returns one;
-   - each read of a name that came in by one of these: a call, a tag, a value.
+   - each read of a name that came in by an import or was taken out in a declaration: a call,
+     a tag, a value. After `({ x } = m)` only the name in that pattern counts.
 
    No other place counts: not a name that the file gives itself (a function, a constant, a
    parameter, a prop, a new name in an import), not a field of another object (`props.x`,
-   `useActions().x`), not a text, and not a type.
+   `useActions().x`), not a text, and not a type. A whole module that a function gets as an
+   argument, that a list holds or that the function in `.then(…)` returns is not followed,
+   and neither is a file that imports itself.
 
 `through` lists these places in the same form and under the same rules as `uses`. The
 name is compared, not the file it is imported from.
