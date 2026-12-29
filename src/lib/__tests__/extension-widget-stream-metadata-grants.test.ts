@@ -388,7 +388,6 @@ describe("validateWidgetStreamMetadataCanon — dangerous-value refusals", () =>
     ["requireUserToken false", { auth: { ...makeCanon().auth, requireUserToken: false as unknown as true } }, /requireUserToken/],
     ["skillCapability outside widget-chat.<slug>", { skillCapability: "widget-chat.other-agent" }, /widget-chat/],
     ["cross-scope relay package", { relayAgentPackage: "@evil/agent" }, /own scope/],
-    ["host-reserved relay package", { relayAgentPackage: "@cinatra-ai/mcp-server" }, /host\/core/],
     ["self as relay package", { relayAgentPackage: PKG }, /companion agent/],
     ["foreign instances namespace", { auth: { ...makeCanon().auth, instancesConfigKey: "drupal" } }, /OWN instances namespace/],
     ["secret-shaped context key", { contextFields: [{ key: "apiToken", maxLength: 32 }] }, /credential\/secret/],
@@ -402,6 +401,19 @@ describe("validateWidgetStreamMetadataCanon — dangerous-value refusals", () =>
   ] as const)("refuses %s", (_name, overrides, re) => {
     const errors = validateWidgetStreamMetadataCanon(makeCanon(overrides as Partial<WidgetStreamMetadataCanonV2>));
     expect(errors.join("\n")).toMatch(re);
+  });
+
+  it("refuses host-reserved relay package", () => {
+    // The declaring package shares the relay's scope, so the reserved rule is
+    // the only one that can refuse this canon.
+    const errors = validateWidgetStreamMetadataCanon(
+      makeCanon({
+        packageName: "@cinatra-ai/example-cms-connector",
+        relayAgentPackage: "@cinatra-ai/mcp-server",
+        auth: { ...makeCanon().auth, instancesConfigKey: "example_cms", tokenConfigKey: "example_cms_widget_auth" },
+      }),
+    );
+    expect(errors).toEqual(["relayAgentPackage: host/core packages may not be named as a relay target"]);
   });
 
   it("bounds contextFields (count and per-field maxLength)", () => {
@@ -499,6 +511,12 @@ describe("readWidgetStreamMetadataClaimsFromStore", () => {
       ...overrides,
     };
   }
+
+  const refusedEntries = (reason: string) => [
+    [`[widget-stream-metadata-grants] ${PKG}: refusing ALL widgetStream entries (fail closed): ${reason}`],
+  ];
+  const unresolvedExport =
+    'moduleExportKey: "./widget-chat-tool" must resolve in package.json exports to a single string target';
 
   async function writeStore(manifest: unknown): Promise<string> {
     const dir = await mkdtemp(path.join(tmpdir(), "wsm-grant-test-"));
@@ -630,40 +648,48 @@ describe("readWidgetStreamMetadataClaimsFromStore", () => {
   });
 
   it.each([
-    ["requireUserToken:false (flat prohibition)", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), requireUserToken: false } })],
-    ["missing factory", (d: Record<string, unknown>) => { const rest = { ...d }; delete rest.factory; return rest; }],
-    ["secret-shaped context key", (d: Record<string, unknown>) => ({ ...d, contextFields: [{ key: "accessToken", maxLength: 32 }] })],
-    ["skillCapability outside own namespace", (d: Record<string, unknown>) => ({ ...d, skillCapability: "widget-chat.someone-else" })],
-    ["foreign instancesConfigKey", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), instancesConfigKey: "drupal" } })],
-    ["cross-scope relayAgentPackage", (d: Record<string, unknown>) => ({ ...d, relayAgentPackage: "@evil/agent" })],
-    ["unknown declaration key (strict schema)", (d: Record<string, unknown>) => ({ ...d, extraField: true })],
-    ["unknown auth key (strict schema)", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), debugBypass: true } })],
-    ["token key not anchored to the instances namespace", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), tokenConfigKey: "wordpress_other" } })],
-  ])("refuses the WHOLE connector on %s (fail closed, never partial)", async (_name, mutate) => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    ["requireUserToken:false (flat prohibition)", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), requireUserToken: false } }), "auth.requireUserToken: false is prohibited for runtime widget declarations"],
+    ["missing factory", (d: Record<string, unknown>) => { const rest = { ...d }; delete rest.factory; return rest; }, "factory: runtime declarations must name the widget-chat-tool factory export"],
+    ["secret-shaped context key", (d: Record<string, unknown>) => ({ ...d, contextFields: [{ key: "accessToken", maxLength: 32 }] }), "contextFields[0].key: must not name credential/secret material"],
+    ["skillCapability outside own namespace", (d: Record<string, unknown>) => ({ ...d, skillCapability: "widget-chat.someone-else" }), "skillCapability: must be the package's own `widget-chat.<agentSlug>` namespace"],
+    ["foreign instancesConfigKey", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), instancesConfigKey: "drupal", tokenConfigKey: "drupal_widget_auth" } }), `auth.instancesConfigKey: must be the package's OWN instances namespace ("wordpress"), never another package's`],
+    ["cross-scope relayAgentPackage", (d: Record<string, unknown>) => ({ ...d, relayAgentPackage: "@evil/agent" }), "relayAgentPackage: must be in the declaring package's own scope (no cross-vendor relay delegation)"],
+    ["unknown declaration key (strict schema)", (d: Record<string, unknown>) => ({ ...d, extraField: true }), "unknown declaration key \"extraField\""],
+    ["unknown auth key (strict schema)", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), debugBypass: true } }), "auth: unknown key \"debugBypass\""],
+    ["token key not anchored to the instances namespace", (d: Record<string, unknown>) => ({ ...d, auth: { ...(d.auth as object), tokenConfigKey: "wordpress_other" } }), "auth.tokenConfigKey: must be `<instancesConfigKey>_widget_auth` — the instances namespace is anchored to the admin-approved credential-store ownership of that token store"],
+  ])("refuses the WHOLE connector on %s (fail closed, never partial)", async (_name, mutate, reason) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = await writeStore(manifest([mutate(declaration())]));
     expect(await readWidgetStreamMetadataClaimsFromStore(dir)).toEqual([]);
+    expect(warn.mock.calls).toEqual(refusedEntries(reason));
   });
 
   it("one malformed entry of two refuses BOTH (never a partial declaration)", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const bad = declaration({ agentSlug: "second-widget", skillCapability: "widget-chat.wrong" });
     const dir = await writeStore(manifest([declaration(), bad]));
     expect(await readWidgetStreamMetadataClaimsFromStore(dir)).toEqual([]);
+    expect(warn.mock.calls).toEqual(
+      refusedEntries("skillCapability: must be the package's own `widget-chat.<agentSlug>` namespace"),
+    );
   });
 
   it("refuses a duplicate agentSlug across entries", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = await writeStore(manifest([declaration(), declaration()]));
     expect(await readWidgetStreamMetadataClaimsFromStore(dir)).toEqual([]);
+    expect(warn.mock.calls).toEqual([
+      [`[widget-stream-metadata-grants] ${PKG}: duplicate agentSlug "${SLUG}" — refusing ALL entries`],
+    ]);
   });
 
   it("refuses a manifest carrying a duplicate JSON key (differential-parsing defense)", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = await writeStore(
       `{"name": "${PKG}", "exports": {"./widget-chat-tool": "./dist/w.js"}, "cinatra": {"widgetStream": {"agentSlug": "${SLUG}", "agentSlug": "${SLUG}"}}}`,
     );
     expect(await readWidgetStreamMetadataClaimsFromStore(dir)).toEqual([]);
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(/refusing manifest in .*duplicate object key/)]]);
   });
 
   it.each([
@@ -675,12 +701,13 @@ describe("readWidgetStreamMetadataClaimsFromStore", () => {
     ["pattern exports target", { exports: { "./widget-chat-tool": "./dist/*.js" } }],
     ["no exports field at all", { exports: undefined }],
   ])("refuses when moduleExportKey cannot resolve to a single string target (%s)", async (_name, extra) => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const m = manifest([declaration()]);
     if ((extra as Record<string, unknown>).exports === undefined) delete m.exports;
     else m.exports = (extra as Record<string, unknown>).exports;
     const dir = await writeStore(m);
     expect(await readWidgetStreamMetadataClaimsFromStore(dir)).toEqual([]);
+    expect(warn.mock.calls).toEqual(refusedEntries(unresolvedExport));
   });
 
   it("returns [] for an absent manifest / absent declaration (nothing to record)", async () => {
@@ -742,7 +769,10 @@ describe("recordRequestedWidgetStreamMetadataGrant", () => {
       makeGuards(),
       depsFor(db),
     );
-    expect(result.outcome).toBe("refused");
+    expect(result).toEqual({
+      outcome: "refused",
+      reason: `claim package "${PKG}" does not match the installing package "${OTHER}"`,
+    });
     expect(db.rows.size).toBe(0);
   });
 
