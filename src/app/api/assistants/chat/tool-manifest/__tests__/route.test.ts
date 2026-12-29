@@ -738,7 +738,10 @@ describe("one snapshot", () => {
     expect(reads.areInstalledSkillsRegistered).toHaveBeenCalledTimes(1);
     expect(reads.resolveBoundDefaultAdapter).toHaveBeenCalledTimes(1);
     expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledTimes(1);
-    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledWith("openai", { surface: "chat" });
+    // red-first-expect: to be called with arguments
+    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledWith(
+      "openai", { surface: "chat" }, { userId: "u1", organizationId: "o1", authSource: "ui" },
+    );
     expect(reads.deliver).toHaveBeenCalledTimes(1);
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(1);
   });
@@ -780,11 +783,15 @@ describe("one snapshot", () => {
     expect(body.composer.manifestHash).not.toBe(body.window.manifestHash);
   });
 
-  it("a different organization on the window road reads the catalog state once per distinct subject", async () => {
+  it("a different organization on the window road reads the catalog state and the external tools once per distinct subject", async () => {
     state.windowContextOrgId = "o2";
     state.windowUser = { userId: "u1", orgId: "o2", platformRole: "member" };
     await get();
     expect(reads.readChatMcpCatalogState).toHaveBeenCalledTimes(2);
-    expect(reads.resolveChatExternalMcpTools).toHaveBeenCalledTimes(1);
+    const askedFor = reads.resolveChatExternalMcpTools.mock.calls.map((call: unknown[]) => {
+      const { userId, organizationId } = call[2] as { userId: string; organizationId: string };
+      return `${userId} in ${organizationId}`;
+    });
+    expect(askedFor.sort()).toEqual(["u1 in o1", "u1 in o2"]);
   });
 });

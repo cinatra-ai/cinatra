@@ -346,8 +346,9 @@ changes with it in the same change.
 **One snapshot.** Within one request the route does each read once for each
 distinct input value, and both roads use that one result: the provider adapter
 (resolved as `runAssistantTurn` resolves it), the skill registration state, the
-external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" })`
-in `packages/llm/src/registry.ts`), the self-MCP catalog state (one read for
+external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" },
+call)` in `packages/llm/src/registry.ts`; one read for each distinct subject user
+and organization, who decide which registered servers are open), the self-MCP catalog state (one read for
 each distinct subject user, organization and platform role), the injected skill
 set (one read for each distinct `sessionId` value, absent included), and the
 skill delivery (one call for each distinct list of catalog skill ids). A state
@@ -401,9 +402,9 @@ today:
   migration of the delegated-chat admission snapshot;
 - the external MCP registry list: its once-per-process managed-endpoint sweep
   and the notification of that sweep;
-- an external MCP server reached directly (no catalog allowlist): the
-  connection-use audit and the credential resolution through the connection
-  service;
+- each registered external MCP server of the list: the connection-use audit;
+  for one reached directly (no catalog allowlist) also the credential
+  resolution through the connection service;
 - the skill delivery: the migration of a legacy skill row that has content but
   no source path;
 - the extension toolbox builders that `resolveChatExternalMcpTools` runs: what

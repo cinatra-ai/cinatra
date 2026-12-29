@@ -306,7 +306,10 @@ describe("a tool-capable provider", () => {
     expect(call[1]).toEqual(CHAT_ACTOR);
     expect(call[3]).toEqual({ catalogState, lentActionGrant: "grant-7" });
     expect(vi.mocked(buildLlmMcpServerToolForWidget)).not.toHaveBeenCalled();
-    expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", { surface: "chat" });
+    // red-first-expect: to be called with arguments
+    expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", { surface: "chat" }, {
+      userId: CHAT_ACTOR.userId, organizationId: CHAT_ACTOR.orgId, authSource: "ui",
+    });
     expect(JSON.stringify(out.tools[0])).toContain("minted-chat-token");
   });
 
@@ -318,7 +321,7 @@ describe("a tool-capable provider", () => {
     expect(call[3]).toEqual({ lentActionGrant: null });
     expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", {
       surface: "public_site_widget",
-    });
+    }, { userId: WIDGET_ACTOR.userId, organizationId: WIDGET_ACTOR.orgId, authSource: "ui" });
     expect(JSON.stringify(out.tools[0])).toContain("minted-widget-token");
   });
 
