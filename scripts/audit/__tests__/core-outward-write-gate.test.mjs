@@ -604,6 +604,9 @@ it("22 each written form of such a type and table is read", () => {
     "type D = { \"title\": string; due_date: string };": ["task fields D"],
     "type E = { name: string; parts: { title: string; dependsOn: string[] }[] };": ["task fields parts"],
     [columns(`{ label: text("title"), due: text("due_date") }`)]: ["task fields project_tasks"],
+    [columns(`{ label: text("title").notNull(), due: text("due_date").default("a").notNull() }`)]: ["task fields project_tasks"],
+    [columns(`(c) => { return { title: c.text(), dueAt: c.text() }; }`)]: ["task fields project_tasks"],
+    "export const k = (input: any) => (input as { title: string; dueDate: string }).title;": ["task fields k"],
     [columns(`(c) => ({ title: c.text(), assigneeId: c.text() })`)]: ["task fields project_tasks"],
     [`import { pgTable, text } from "drizzle-orm/pg-core";\nexport const t = pgTable("tasks", { name: text("name"), startDate: text() });`]: ["task fields tasks"],
   };
@@ -634,18 +637,39 @@ const OPERATIONS = ["createWorkItem", "updateWorkItem", "closeWorkItem", "getWor
 it("24 each operation on tasks that core declares itself counts, in each written form", () => {
   const each = found(Object.fromEntries(OPERATIONS.map((name) => [`src/lib/${name}.ts`, `export async function ${name}() {}\n`])));
   expect(each).toEqual(OPERATIONS.map((name) => `src/lib/${name}.ts operation ${name}`).sort());
-  const forms = ["export const readTriggerTask = async () => null;", "export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };", "export class T { constructor(readonly readTriggerTask: () => Promise<void>) {} }", "export class T { #readTriggerTask() {} }", "export const t = { [\"readTriggerTask\"]: () => null };", "export const t = { get readTriggerTask() { return null; } };", "export class T { set readTriggerTask(value: any) {} }"];
+  const forms = ["export const readTriggerTask = async () => null;", "export type T = { readTriggerTask: () => void };", "export interface T { readTriggerTask(): void }", "export class T { readTriggerTask() {} }", "export class T { readTriggerTask = () => null; }", "export const t = { readTriggerTask: () => null };", "export const t = { readTriggerTask() {} };", "export class T { constructor(readonly readTriggerTask: () => Promise<void>) {} }", "export class T { #readTriggerTask() {} }", "export const t = { [\"readTriggerTask\"]: () => null };", "export const t = { get readTriggerTask() { return null; } };", "export class T { set readTriggerTask(value: any) {} }", "export const readTriggerTask = function () {};", "export const readTriggerTask = (async () => null) as any;", "export const readTriggerTask = (() => null) satisfies () => null;", "import { load } from \"./load\";\nexport const readTriggerTask: () => Promise<void> = load;", "import { cache } from \"react\";\nexport const readTriggerTask = cache(async () => null);", "import * as React from \"react\";\nexport const useT = () => { const readTriggerTask = React.useCallback(() => null, []); return readTriggerTask; };", "export declare const readTriggerTask: () => void;"];
   const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
   expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation readTriggerTask`).sort());
 }, 120_000);
 
 it("25 each place that takes an operation out of an object counts; another name or a text does not", () => {
   const forms = ["export const a = (s: any) => s.createWorkItem({});", "export const a = (s: any) => s?.createWorkItem;", "export const a = (s: any) => s[\"createWorkItem\"]({});", "export const a = (s: any) => { const { createWorkItem: make } = s; return make; };", "export const a = ({ createWorkItem }: any) => createWorkItem;", "export const a = (s: any) => { const { [\"createWorkItem\"]: make } = s; return make; };"];
-  const right = `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];
-export const at = (rows: string[], createWorkItem: number) => rows[createWorkItem];
-export const of = (rows: any, createWorkItem: string) => { const { [createWorkItem]: row } = rows; return { [createWorkItem]: row }; };
-export class T { constructor(createWorkItem: number) { void createWorkItem; } }\n`;
-  const all = found({ [FILE]: right, ...Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])) });
+  // A binding of any other kind is no operation: the failure lists each form that is wrongly read.
+  const right = [
+    `// createWorkItem\nexport const createWorkItems = (s: any) => [s.createItem, "createWorkItem"];`,
+    "export const f = (rows: string[], createWorkItem: number) => rows[createWorkItem];",
+    "export const f = (rows: string[]) => { const createWorkItem = 0; return rows[createWorkItem]; };",
+    "export const f = (rows: any[]) => { const createWorkItem = rows.find((r) => r.id); return createWorkItem; };",
+    "export const f = async (load: any) => { const createWorkItem = await load(() => 1); return createWorkItem; };",
+    "export const f = () => { let createWorkItem: string | undefined; return createWorkItem; };",
+    "export const f = (input: any) => { const { id, ...createWorkItem } = input; return [id, createWorkItem]; };",
+    "export const f = ({ id, ...createWorkItem }: any) => [id, createWorkItem];",
+    "export const f = (input: any) => { let id, createWorkItem; ({ id, ...createWorkItem } = input); return [id, createWorkItem]; };",
+    "export const f = (input: any) => { const { id: createWorkItem = 1 } = input; return createWorkItem; };",
+    "export const f = (input: any) => { const { a: { id: createWorkItem } } = input; return createWorkItem; };",
+    "export const f = (input: any) => { let createWorkItem; ({ id: createWorkItem } = input); return createWorkItem; };",
+    "export const f = (input: any) => { const [createWorkItem, ...getWorkItem] = input; return [createWorkItem, getWorkItem]; };",
+    "export const f = (createWorkItem = 1, ...getWorkItem: any[]) => [createWorkItem, getWorkItem];",
+    "export const f = () => { try { return 1; } catch (createWorkItem) { return createWorkItem; } };",
+    "export const f = (rows: any) => { for (const createWorkItem of rows) void createWorkItem; for (const getWorkItem in rows) void getWorkItem; for (let i = 0, listWorkItems = 1; i < listWorkItems; i++) void i; };",
+    "export const f = (rows: any, createWorkItem: string) => { const { [createWorkItem]: row } = rows; return { [createWorkItem]: row }; };",
+    "export class T { constructor(createWorkItem: number) { void createWorkItem; } }",
+    `import createWorkItem, { getWorkItem, b as listWorkItems } from "./names";\nexport const all = [createWorkItem, getWorkItem, listWorkItems];`,
+    `import * as createWorkItem from "./names";\nexport const all = [createWorkItem];`,
+  ];
+  const names = "const a = 1;\nexport const b = 2;\nexport default a;\n";
+  expect(right.filter((source) => found({ "src/lib/names.ts": names, "src/lib/right.ts": `${source}\n` }).length)).toEqual([]);
+  const all = found(Object.fromEntries(forms.map((source, i) => [`src/lib/form-${i}.ts`, source])));
   expect(all).toEqual(forms.map((_, i) => `src/lib/form-${i}.ts operation createWorkItem`));
 }, 120_000);
 
@@ -683,7 +707,7 @@ it.each([
     const names = [name, `${name} #2`].slice(0, times);
     const record = (imports) => ({ recorded: imports.length ? [{ file: FILE, imports, issue: "cinatra#1" }] : [] });
     // The base's list names every place of the change: only the base's source says what is new.
-    const f = makeFloorRepo({ base: { ...coreFiles({ [FILE]: before }, record(names)), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record(names)) });
+    const f = makeFloorRepo({ base: { ...coreFiles(before === null ? {} : { [FILE]: before }, record(names)), [gate.GATE_REL]: "// the check\n" }, head: coreFiles({ [FILE]: after }, record(names)) });
     roots.push(f.root);
     return gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
   };
@@ -691,7 +715,7 @@ it.each([
     const held = run(before, after, times);
     expect(held.ok, text(held)).toBe(true);
   }
-  for (const [before, after, times, grown] of [[none, once, 1, name], [once, again, 2, `${name} #2`]]) {
+  for (const [before, after, times, grown] of [[null, once, 1, name], [none, once, 1, name], [once, again, 2, `${name} #2`]]) {
     const added = run(before, after, times);
     expect(added.ok, text(added)).toBe(false);
     expect(text(added)).toContain("GREW");

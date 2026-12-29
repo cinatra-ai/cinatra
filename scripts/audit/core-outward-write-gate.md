@@ -58,7 +58,9 @@ workspace packages.
   `deleteTriggerTask`, the operations of the SDK's contracts for project tools. Each place counts that
   declares a function, a method or a member with this exact name, and each that takes it out of an
   object (`a.b`, `a["b"]`, `const { b } = a`), whatever the type of the object. A variable in brackets
-  (`rows[b]`) names no member. The list holds it as
+  (`rows[b]`) names no member. A variable counts when it holds a function: one written there, one that
+  `useCallback` or `cache` makes from one, or one by its written function type. A variable with any other
+  value, a parameter, a rest element, a loop or `catch` variable and an import are no operation. The list holds it as
   `operation <name>`.
 
 Both stand only under `recorded`, and a further place of the same name in a file is `#2`.
@@ -133,7 +135,7 @@ Each row is one test with the same number.
 | 22 | each written form of such a type or table | fails |
 | 23 | a type with a name and no planning field; a type with a planning field and no title or name; a value | passes |
 | 24 | core declares an operation on tasks, each of the nine and in each written form | fails |
-| 25 | core takes such an operation out of an object / another name, a comment, a text | fails / passes |
+| 25 | core takes such an operation out of an object / another name, a comment, a text, a binding of any other kind | fails / passes |
 | 26 | such places under `recorded` / without an issue, under `allowed`, a record whose place is gone | passes / fails |
 | 27 | against the base branch, for a type, a table and an operation: as many places as the base's source holds, or fewer / one more | passes / fails |
 
@@ -147,6 +149,9 @@ Each row is one test with the same number.
   `createProjectTask`, when it uses no contract of the SDK and no such type.
 - `externalTaskId` is no mark of a project tool: in `packages/agents/src/a2a-actions.ts` it is the id of an
   agent-to-agent task.
+- A variable that gets its function from another call, from another name or in a later assignment, a member
+  of an enum, and an export that gives a function the name of an operation (`export { a as createWorkItem }`), are not read as an operation.
+- The columns of a table that stand in the declaration with `as const` or `satisfies` behind them are not read.
 - A type put together from other types (`A & B`, `extends`, `Pick`), a schema of a validation library
   (`z.object({ ... })`), columns that a table takes from another object, and the migration files are not
   read for these fields. A table whose name is not written out in the declaration is not seen.

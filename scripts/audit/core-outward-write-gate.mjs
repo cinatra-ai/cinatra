@@ -147,7 +147,7 @@ const membersOf = (n) => n.members.flatMap((m) => [m, ...(ts.isConstructorDeclar
 const forTasks = (names) => TASK_NAMES.some((n) => names.includes(n)) && TASK_FIELDS.some((n) => names.includes(n));
 /** The name of the closest declaration around a type. */
 function nameAround(n) {
-  for (let up = n; up; up = up.parent) if (nameText(up.name)) return nameText(up.name);
+  for (let up = n; up; up = up.parent) if (!ts.isPropertyAccessExpression(up) && nameText(up.name)) return nameText(up.name);
   return "without a name";
 }
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
@@ -162,12 +162,22 @@ function columnNames(columns) {
     return [nameText(p.name), call && ts.isCallExpression(call) ? stringText(call.arguments[0]) : undefined].filter(Boolean).map(camel);
   });
 }
-const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isVariableDeclaration, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
+const DECLARES = [ts.isFunctionDeclaration, ts.isFunctionExpression, ts.isMethodDeclaration, ts.isMethodSignature, ts.isPropertyDeclaration, ts.isPropertySignature, ts.isPropertyAssignment, ts.isShorthandPropertyAssignment, ts.isGetAccessorDeclaration, ts.isSetAccessorDeclaration, ts.isPropertyAccessExpression];
+/** `(x)`, `x as T`, `x satisfies T` and `x!` without what stands around x. */
+const bare = (n) => (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isParenthesizedTypeNode(n)) ? bare(n.expression ?? n.type) : n);
+const isFunction = (n) => Boolean(n) && (ts.isArrowFunction(n) || ts.isFunctionExpression(n));
+/** A variable that holds a function: one written there, one that React's `useCallback` or `cache` makes, or a function by its written type. */
+function holdsFunction(n) {
+  if (!ts.isVariableDeclaration(n)) return false;
+  const value = bare(n.initializer);
+  if (isFunction(value) || (n.type && ts.isFunctionTypeNode(bare(n.type)))) return true;
+  return Boolean(value) && ts.isCallExpression(value) && /^(React\.)?(useCallback|cache)$/.test(value.expression.getText()) && isFunction(bare(value.arguments[0]));
+}
 /** The operation a node declares or takes out of an object. */
 function operationAt(n) {
-  const name = DECLARES.some((is) => is(n)) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
+  const name = DECLARES.some((is) => is(n)) || holdsFunction(n) || ts.isParameterPropertyDeclaration(n, n.parent) ? nameText(n.name)
     : ts.isElementAccessExpression(n) ? stringText(n.argumentExpression)
-    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) ? nameText(n.propertyName ?? n.name) : undefined;
+    : ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken ? nameText(n.propertyName ?? n.name) : undefined;
   return TASK_OPERATIONS.includes(name) ? name : undefined;
 }
 /** What a file has of its own for the tasks of a project tool: `task fields <name>`, `operation <name>` (cinatra#8001). */
