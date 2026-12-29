@@ -387,7 +387,8 @@ export function SchemaConfigConnectorForm({
       // ...and the SERVER half with them, so the Sharing tab reflects a
       // connection this form just saved without a manual reload.
       router.refresh();
-      // The name says how it went; the tone says only how the message looks.
+      // The name "error" is a failure in every tone, and so is a message that
+      // the person reads as an error.
       return name !== "error" && (!v || TONE_TO_TOAST[v.tone] !== "error");
     },
     [bannerVariants, router],
@@ -945,7 +946,7 @@ function DisconnectButton({
     if (onActionResult(r)) onDisconnected();
   }, [installId, field.actionId, onDisconnected, onActionResult]);
   return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
+    <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       {/* asChild trigger (not a bare Button) so Radix owns the trigger ref and
           restores focus to it on Cancel/close — a plain controlled Button leaves
           focus on <body>. */}

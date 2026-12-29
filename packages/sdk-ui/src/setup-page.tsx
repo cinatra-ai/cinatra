@@ -102,6 +102,9 @@ type Press = {
   check: boolean;
 };
 
+/** A confirmed Disconnect, and its button on the page. */
+type Leaving = Press & { button: HTMLButtonElement | null };
+
 /** An action that runs now, with what the page said at the press. */
 type Run = Press & { pageKey: string };
 
@@ -298,8 +301,8 @@ type Draw = {
   cardFor: ReturnType<typeof readPage>["cardFor"];
   actionsOf: ReturnType<typeof readPage>["actionsOf"];
   disconnectable: ReturnType<typeof readPage>["disconnectable"];
-  /** The confirmed Disconnect, until the Connect of its card has taken its place. */
-  leavingRef: RefObject<Press | null>;
+  /** The confirmed Disconnect, until the Connect of its card has taken its place or the person went on. */
+  leavingRef: RefObject<Leaving | null>;
   shownTabOf: (node: SetupPageTabsNode) => string;
   showTab: (node: SetupPageTabsNode, id: string) => void;
   isConfirming: (node: SetupPageActionButtonNode) => boolean;
@@ -421,11 +424,21 @@ function ConnectButton({ node, draw, card }: RoleButtonProps) {
   // The focus was on Disconnect or in its dialog and is lost when they go, so
   // Connect takes it as soon as it can be pressed. Focus that stands elsewhere stays.
   const ofCard = card ? draw.actionsOf(card) : undefined;
+  const savedRef = useRef(false);
   useEffect(() => {
-    if (saves || held || !ofCard || !leavingRef.current || !mayBeCardOf(leavingRef.current, ofCard)) return;
+    if (saves) savedRef.current = true;
+    if (saves || held) return;
+    const saved = savedRef.current;
+    savedRef.current = false;
+    const leaving = leavingRef.current;
+    if (!leaving || !ofCard || !mayBeCardOf(leaving, ofCard)) return;
+    // Cards can share an action id, also the disconnect action. Where another
+    // card may be meant, only the Connect that was the Save takes the focus.
+    const shared = leaving.cards.length > 1 || leaving.others.includes(actionId);
+    if (shared && !(saved && idsOf(leaving).includes(actionId))) return;
     leavingRef.current = null;
     if (!document.activeElement || document.activeElement === document.body) button.current?.focus();
-  }, [saves, held, ofCard, leavingRef]);
+  }, [saves, held, ofCard, actionId, leavingRef]);
   return (
     <Button ref={button} type="button" disabled={held} onClick={() => void draw.run(press)}>
       {saves ? <SaveIcon /> : <PlugConnected />}
@@ -438,6 +451,7 @@ function ConnectButton({ node, draw, card }: RoleButtonProps) {
 function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const { leavingRef } = draw;
+  const button = useRef<HTMLButtonElement>(null);
   const press = draw.press(actionId, card);
   const pending = useRuns(() => isPending(draw.pageKey, actionId));
   const held = useRuns(() => isHeld(draw.pageKey, press));
@@ -449,7 +463,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   return (
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={held}>
+        <Button ref={button} type="button" variant="destructive" disabled={held}>
           <Unplug />
           {label}
         </Button>
@@ -469,7 +483,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
             disabled={held}
             onClick={(event) => {
               event.preventDefault();
-              leavingRef.current = press;
+              leavingRef.current = { ...press, button: button.current };
               void run();
             }}
           >
@@ -682,7 +696,7 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   if (kept.page !== page) setKept(keptFor(page, layout, kept));
   // Holds every field of the page, also those of the tabs that are not shown.
   const controls = useRef<HTMLFieldSetElement>(null);
-  const leavingRef = useRef<Press | null>(null);
+  const leavingRef = useRef<Leaving | null>(null);
 
   /** Changes the record of the page drawn here; a late call of an earlier page changes nothing. */
   const keep = (change: (current: Kept) => Partial<Kept>) =>
@@ -742,7 +756,14 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
       // A tab row directly under the header owns the section rule.
       divider={page.children[0]?.component !== "tabs"}
     >
-      <FieldSet ref={controls}>
+      <FieldSet
+        ref={controls}
+        onFocus={(event) => {
+          const target: Element = event.target;
+          // The person went on to another control of the page: no later page moves the focus.
+          if (event.currentTarget.contains(target) && target !== leavingRef.current?.button) leavingRef.current = null;
+        }}
+      >
         <NodeList nodes={page.children} draw={draw} check={onRunAction} />
       </FieldSet>
     </ConnectorSetupPage>

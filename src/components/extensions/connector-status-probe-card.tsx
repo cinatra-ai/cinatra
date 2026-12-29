@@ -69,6 +69,15 @@ export type ConnectorStatusProbeCardProps = {
   recheck?: () => Promise<ConnectorReadinessReading>;
 };
 
+/** What the card shows, and the host reading it began with. */
+type Reading = {
+  host: boolean;
+  status: ConnectionStatus;
+  label?: string;
+  /** The check that runs now. */
+  check?: symbol;
+};
+
 async function invokeProbe(installId: string, actionId: string): Promise<boolean> {
   try {
     const res = await fetch(
@@ -92,13 +101,19 @@ export function ConnectorStatusProbeCard({
   connectedLabel,
   recheck,
 }: ConnectorStatusProbeCardProps) {
-  const [status, setStatus] = useState<ConnectionStatus>(
-    initialConnected ? "connected" : "disconnected",
-  );
   // The connected badge's richer label (e.g. a count) follows the reading: a
   // host re-check that returns a new count must not leave the seeded one behind.
-  const [label, setLabel] = useState<string | undefined>(connectedLabel);
-  const [pending, setPending] = useState(false);
+  const seed: Reading = {
+    host: initialConnected,
+    status: initialConnected ? "connected" : "disconnected",
+    label: connectedLabel,
+  };
+  const [reading, setReading] = useState(seed);
+  // A new host reading (after Connect or Disconnect) replaces the one shown,
+  // and the answer of a check that began before it no longer counts.
+  if (reading.host !== initialConnected) setReading(seed);
+  const { status, label } = reading;
+  const pending = reading.check !== undefined;
 
   // No road at all -> the control renders in the drawing's disabled treatment.
   // This state IS reachable from the product: the setup page threads `recheck`
@@ -110,24 +125,25 @@ export function ConnectorStatusProbeCard({
 
   const check = useCallback(async () => {
     if (!checkable) return;
-    setPending(true);
-    setStatus("checking");
+    const check = Symbol("check");
+    setReading((now) => ({ ...now, status: "checking", check }));
+    const show = (connected: boolean, answer: { label?: string } = {}) =>
+      setReading((now) =>
+        now.check === check
+          ? { ...now, ...answer, status: connected ? "connected" : "disconnected", check: undefined }
+          : now,
+      );
     if (actionId) {
-      const ok = await invokeProbe(installId, actionId);
-      setPending(false);
-      setStatus(ok ? "connected" : "disconnected");
+      show(await invokeProbe(installId, actionId));
       return;
     }
     // Host readiness road. Fail-soft, exactly like the seed:
     // a throwing/absent readiness read resolves "not connected", never an error.
     try {
-      const reading = await recheck!();
-      setStatus(reading.connected ? "connected" : "disconnected");
-      setLabel(reading.connectedLabel);
+      const { connected, connectedLabel: checkedLabel } = await recheck!();
+      show(connected, { label: checkedLabel });
     } catch {
-      setStatus("disconnected");
-    } finally {
-      setPending(false);
+      show(false);
     }
   }, [checkable, installId, actionId, recheck]);
 

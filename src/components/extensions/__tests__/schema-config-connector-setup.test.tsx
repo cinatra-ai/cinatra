@@ -212,6 +212,26 @@ describe("SchemaConfigConnectorSetup — the drawn shape for EVERY connector (#3
     expect(buttons.every((b) => b.querySelector("svg") && !b.disabled)).toBe(true);
   });
 
+  // Catches: a new reading that takes the focus from Check, and an older check that undoes it.
+  it("keeps the focus on Check over a new reading, and drops the answer of an older check", async () => {
+    let answer!: (reading: { connected: boolean }) => void;
+    const surface = surfaceOf(PROBE_LESS_SURFACE);
+    const recheck = () => new Promise<{ connected: boolean }>((resolve) => (answer = resolve));
+    await renderSetup({ surface, connected: false, recheck });
+    checkButton()!.focus();
+    await act(async () => checkButton()!.click());
+    expect(badge()!.getAttribute("data-status")).toBe("checking");
+    checkButton()!.focus();
+    await renderSetup({ surface, connected: true, recheck });
+    expect(badge()!.getAttribute("data-status")).toBe("connected");
+    await act(async () => answer({ connected: false }));
+    expect(badge()!.getAttribute("data-status")).toBe("connected");
+    checkButton()!.focus();
+    await renderSetup({ surface, connected: false, recheck });
+    expect(badge()!.getAttribute("data-status")).toBe("disconnected");
+    expect(document.activeElement).toBe(checkButton());
+  });
+
   // Catches: a status box or buttons that stay as they were when the host reads anew.
   it.each([true, false])("shows a new reading of the host in the status box and the buttons (connected: %s)", async (connected) => {
     const surface = surfaceOf(PROBE_LESS_SURFACE);

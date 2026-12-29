@@ -155,9 +155,6 @@ export function SchemaConfigConnectorSetup({
           initialConnected={connected}
           aside={
             <ConnectorStatusProbeCard
-              // The card holds its reading in client state: a new host reading
-              // (after Connect or Disconnect) mounts it afresh.
-              key={connected ? "connected" : "disconnected"}
               installId={installId}
               actionId={statusProbeActionId}
               initialConnected={connected}

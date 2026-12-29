@@ -687,6 +687,34 @@ describe("SchemaConfigConnectorForm — canonical Connect/Disconnect pair (#1101
     expect(document.activeElement).toBe(field);
   });
 
+  // Catches: a dialog that closes while its action runs, and a focus that is lost after it.
+  it("keeps the dialog open while the disconnect runs, then moves the focus to Connect", async () => {
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await mount(true);
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    const dialog = () => document.body.querySelector('[role="alertdialog"]');
+    await act(async () => {
+      dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(dialog()).not.toBeNull();
+    await act(async () => answer(new Response(JSON.stringify({ result: { banner: "cleared" } }), { status: 200 })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="connector-connect"]'));
+  });
+
+  // Catches: buttons that change beside a message that the person reads as an error.
+  it("an answer whose message is marked as an error leaves the buttons, whatever its name", async () => {
+    const banner = { ...CONN_SURFACE.fields[3], variants: [{ name: "refused", tone: "destructive", message: "Refused." }] };
+    answerWith({ result: { banner: "refused" } });
+    await mount(true, { fields: [...CONN_SURFACE.fields.slice(0, 3), banner] });
+    await press("connector-disconnect");
+    await press("connector-disconnect-confirm");
+    expect(drawn()).toEqual(CONNECTED);
+  });
+
   // Catches: "Save" where the button adds one more connection.
   it("a connector without a disconnect action keeps its Connect", async () => {
     await mount(true, { fields: [CONN_SURFACE.fields[0], CONN_SURFACE.fields[1]] });
