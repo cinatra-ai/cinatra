@@ -1594,9 +1594,9 @@ describeDb("an update stays on the installation it updates (cinatra#7108)", () =
       const [root, dep] = [nameOf("agent"), nameOf("agent")];
       await publish("agent", dep, "1.0.0");
       await publish("agent", dep, "0.9.0");
-      // An update of Cinatra left the template behind: no organization has installed or owns it.
+      // An update of Cinatra left the template behind: no organization uses or owns it.
       await install("agent", dep, ORG_B, undefined, "0.9.0");
-      await db.query(`DELETE FROM ${T("installed_extension")} WHERE package_name = $1`, [dep]);
+      await registry.archive("agent", ref(dep, "0.9.0"), adminOf(ORG_B));
       await db.query(`UPDATE ${T("agent_templates")} SET org_id = NULL, owner_level = NULL, owner_id = NULL WHERE package_name = $1`, [dep]);
       await bundledRow("agent", dep, []);
       await publish("agent", root, "1.0.0", { dependencies: [needs(dep, "required", "~1.0.0", "agent")] });
