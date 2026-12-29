@@ -131,7 +131,9 @@ describe("cinatra#6986: the license name of a package published from a stored te
     await mkdir(old, { recursive: true });
     await writeFile(path.join(old, "agent.json"), "{}");
     await publish();
-    expect((await received()).files).toEqual(PLAIN);
+    const got = await received();
+    expect([got.license, got.listed]).toEqual([undefined, undefined]);
+    expect(got.files).toEqual(PLAIN);
   });
 
   it("takes the folder of the package's own vendor, not one of the same short name", async () => {
@@ -157,6 +159,12 @@ describe("cinatra#6986: the license name of a package published from a stored te
     ["GPL-3.0-only"],
     ["MPL-2.0"],
     ["MIT AND GPL-3.0-only"],
+    ["MIT OR GPL-3.0-only"],
+    ["MIT OR (ISC AND MPL-2.0)"],
+    ["EPL-2.0"],
+    ["CDDL-1.0"],
+    ["MPL-1.1"],
+    ["MIT OR EPL-2.0"],
     ["MIT OR Acme"],
     ["MIT WITH Classpath-exception-2.0"],
     [" ".repeat(300) + "MIT"],

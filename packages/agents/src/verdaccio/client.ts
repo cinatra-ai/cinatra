@@ -443,9 +443,12 @@ export async function isVersionPublished(
 const TEMPLATE_LICENSE_REFUSAL =
   "This license cannot be published from a stored template yet. State an open-source SPDX identifier without copyleft terms, such as MIT.";
 
+/** The licenses a publish from a stored template carries: every identifier of the entry stands here. */
+const TEMPLATE_LICENSE_IDS = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "Unlicense"]);
+
 /**
  * The license name a publish from a stored template carries (cinatra#6986): the `license` entry of the package.json
- * in the package's own source folder, when it names open-source licenses without copyleft terms. No file is sent.
+ * in the package's own source folder, when it names permissive licenses only. No file is sent.
  */
 async function templateLicense(name: string | null | undefined): Promise<string | undefined> {
   const [, vendor, slug] = /^@([^/]+)\/([^/]+)$/.exec(name ?? "") ?? [];
@@ -470,9 +473,12 @@ async function templateLicense(name: string | null | undefined): Promise<string 
   if (manifest?.name !== name) throw new Error(`The source folder of ${name} has no package.json with this package name.`);
   const license = manifest?.license;
   if (license === undefined || license === null || license === "") return undefined;
-  // Identifiers of the open-source list and the words that join them; every other entry is refused.
+  // A well-formed expression of listed identifiers joined by AND or OR; every other entry is refused.
   const verdict = typeof license === "string" && /^[A-Za-z0-9.+() -]{1,255}$/.test(license) ? judgeLicenseEntry(license) : null;
-  if (!verdict?.ok || verdict.class !== "open-source" || verdict.copyleft) throw new Error(TEMPLATE_LICENSE_REFUSAL);
+  const ids = (String(license).match(/[^ ()]+/g) ?? []).filter((word) => word !== "AND" && word !== "OR");
+  if (!verdict?.ok || verdict.class !== "open-source" || !ids.every((id) => TEMPLATE_LICENSE_IDS.has(id))) {
+    throw new Error(TEMPLATE_LICENSE_REFUSAL);
+  }
   return license as string;
 }
 
