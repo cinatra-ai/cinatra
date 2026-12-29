@@ -224,11 +224,21 @@ export type RunChatTurnArgs = {
    */
   runFrame?: string;
   /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. */
+   *  promptly instead of running to completion with nobody listening. It is only
+   *  handed to the adapter, and not every adapter passes it on while it streams. */
   signal?: AbortSignal;
   /** Asked before each tool that core runs itself. It rejects when this answer has
    *  to end, and the tool does not start (cinatra#7964). */
   beforeTool?: () => Promise<void>;
+  /** Aborted by a person's Stop of this answer (cinatra#7836, see
+   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  provider: no further model step and no further tool that core runs. A tool
+   *  that already runs is finished first. */
+  stopSignal?: AbortSignal;
+  /** Called after the model was asked, once no further step and no further tool
+   *  can start, before the record of the turn is stored. An `error` frame does not
+   *  say that: an adapter may read on after it. */
+  onAnswerEnded?: () => void;
   /**
    * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
    * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
@@ -903,7 +913,7 @@ export async function runAssistantTurn(
   runtimeConfig: AssistantRuntimeConfig,
   args: RunChatTurnArgs,
 ): Promise<void> {
-  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal } = args;
+  const { messages, actorContext, userId, platformRole, sessionOrgId, send, signal, stopSignal } = args;
   // S5 (cinatra#1221) — the public-site (WordPress/Drupal) widget path. When
   // present, the caller is the `/api/assistants/chat` broker-auth branch, which
   // has already run the full dual-token fail-closed sequence and built this
@@ -1604,8 +1614,9 @@ export async function runAssistantTurn(
   //
   // On a trip it aborts through the EXISTING `signal` seam rather than a new
   // adapter contract — `AbortSignal.any` already composes the caller's signal
-  // with the 120s ceiling, so the guard is a third source on that same wire and
-  // every shipped adapter already honours it.
+  // with the 120s ceiling, so the guard is a third source on that same wire.
+  // Not every adapter passes it on while it streams, so a person's Stop is also
+  // obeyed in the callbacks below (`stopSignal?.throwIfAborted()`).
   const turnCostGuard = createTurnCostGuard();
   const noProgressAbort = new AbortController();
   // A private sentinel carried as the abort REASON, so this runtime's own
@@ -1778,13 +1789,17 @@ export async function runAssistantTurn(
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
       // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR the no-progress guard (cinatra#2580) so a torn-down or stalled
-      // stream stops LLM/MCP work promptly. The guard's controller never
+      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
+      // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
       // the previous two-source one on every path that used to complete.
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(120_000), noProgressAbort.signal])
-        : AbortSignal.any([AbortSignal.timeout(120_000), noProgressAbort.signal]),
+      signal: AbortSignal.any([
+        ...(signal ? [signal] : []),
+        ...(stopSignal ? [stopSignal] : []),
+        AbortSignal.timeout(120_000),
+        noProgressAbort.signal,
+      ]),
       logLabel: "chat",
       // Only the toolbox identity this turn issued establishes platform loss.
       // Other tools may remain, so this is not a conversation-only transition.
@@ -1799,8 +1814,11 @@ export async function runAssistantTurn(
       } : {}),
       onTextDelta: (delta) => {
         // cinatra#2240 — provider engagement: this can only fire once the
-        // request carrying these skills actually reached the provider.
+        // request carrying these skills actually reached the provider. Noted
+        // before the stop is obeyed: a stopped turn has delivered them too.
         providerResponded = true;
+        // Leaving the callback ends the adapter's read of the stream.
+        stopSignal?.throwIfAborted();
         // Accumulated for the end-of-turn execution-provenance verdict
         // (cinatra#2175); the sink emission itself is unchanged.
         assistantTurnText += delta;
@@ -1814,6 +1832,9 @@ export async function runAssistantTurn(
         // cinatra#2240 — provider engagement: this can only fire once the
         // request carrying these skills actually reached the provider.
         providerResponded = true;
+        // A call with a server label already ran at the provider and is only
+        // reported here. Any other starts after this callback.
+        if (!call.serverLabel) stopSignal?.throwIfAborted();
         // cinatra#2580 — the guard joins arguments to results by call id, so it
         // must see EVERY call, including the hidden ones the sink suppresses (a
         // hidden tool spinning on a dead surface costs exactly as much as a
@@ -1847,6 +1868,7 @@ export async function runAssistantTurn(
         });
       },
       onStepStart: (step) => {
+        stopSignal?.throwIfAborted();
         // cinatra#2240 — a provider step is BEGINNING. Necessary but NOT
         // sufficient on its own; see the dispatch-boundary note above the try.
         providerStepStarted = true;
@@ -1946,6 +1968,7 @@ export async function runAssistantTurn(
     const classified = classifyAssistantRuntimeError(error);
     send("error", { message: classified.message, code: classified.code });
   } finally {
+    args.onAnswerEnded?.();
     // Commit ONLY when a provider request demonstrably carried these skills: a
     // step began AND the provider PRODUCED something. Anything that failed
     // before egress — adapter resolution, MCP/execution injection, attachment
