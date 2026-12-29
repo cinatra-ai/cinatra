@@ -104,16 +104,17 @@ describe("core/extension border — a table that gives an extension a picture", 
     ["a property in brackets", "const marks = { 'a site': <svg /> };", 'marks["a site"]', true],
     ["a property of the same constant that holds text", "const marks = { site: <svg />, name: 'Desk' };", "marks.name", false],
     ["a property that the constant does not hold", "const marks = { site: <svg /> };", "marks.other", false],
-    ["a property under a name of the program", "const marks = { site: <svg /> };", "marks[kind]", false],
+    ["a property under a name of the program", "const marks = { site: <svg /> };\nconst kind = 'site';", "marks[kind]", false],
     ["a property of a property", "const marks = { sites: { desk: <svg /> } };", "marks.sites.desk", true],
     ["a shorthand property", "const site = <svg />;\nconst marks = { site };", "marks.site", true],
     ["a property that names a component", "function Site() { return <svg />; }\nconst marks = { site: Site };", "marks.site", true],
     ["a property that is a method", "const marks = { site() { return <svg />; } };", "marks.site", true],
     ["two properties of one constant, the second a picture", "const marks = { name: 'Desk', site: <svg /> };", "[marks.name, marks.site]", true],
     ["a property that leads back to itself", "const marks = { site: marks.site };", "marks.site", false],
-    ["a property of a parameter", "const f = (marks: Marks) => marks;", "marks.site", false],
     ["a property of a variable that is no constant", "let marks = { site: <svg /> };", "marks.site", false],
     ["a property of an object with a spread", "const all = { site: <svg /> };\nconst marks = { ...all };", "marks.site", false],
+    ["a name taken out of an object", "const marks = { site: <svg /> };\nconst { site } = marks;", "site", false],
+    ["a class of the file", "class QuillLogo { render() { return <svg />; } }", "QuillLogo", false],
     ["an icon of a whole icon package", 'import * as Icons from "lucide-react";', "Icons.Globe", true],
     ["the address of an imported image", 'import mark from "./quill.svg";', "mark.src", true],
     ["a component of the file", "function QuillLogo() { return <svg />; }", "QuillLogo", true],
@@ -159,6 +160,14 @@ describe("core/extension border — a table that gives an extension a picture", 
     expect(scan(`${mark}function rows() {\n  if (on) { var mark = "Quill"; }\n  return { quillpress: mark };\n}`)).toEqual([]);
     expect(scan(`${mark}const f = function mark() {\n  return { quillpress: mark };\n};`)).toEqual([]);
     expect(scan(`${mark}for (const mark of names) use({ quillpress: mark });`)).toEqual([]);
+  });
+
+  it("follows a property by the scopes of its file, and never into a parameter", () => {
+    const marks = "const marks = { site: <svg /> };\n";
+    expect(scan(`${marks}const rows = () => ({ quillpress: marks.site });`)).toEqual(["2 quillpress (object key)"]);
+    expect(scan(`${marks}const rows = (marks: Marks) => ({ quillpress: marks.site });`)).toEqual([]);
+    expect(scan("const rows = (marks = { site: <svg /> }) => ({ quillpress: marks.site });")).toEqual([]);
+    expect(scan(`${marks}function rows() {\n  const marks = { site: "Quill" };\n  return { quillpress: marks.site };\n}`)).toEqual([]);
   });
 
   it("passes a table that holds no picture, and a picture that no extension's name stands beside", () => {
