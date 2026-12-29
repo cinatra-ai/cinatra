@@ -49,13 +49,13 @@ const frame = (userId: string, over: Partial<McpRequestContext> = {}): McpReques
   ({ userId, orgId: OWN, orgRole: "member", platformRole: "member", userIsCaller: true, ...over });
 
 /** What the connector gets, for a tool call with this frame. */
-async function ask(connectionId: string, callFrame: McpRequestContext | null) {
-  const question = () => enforceConnectionUseForCurrentCall({ connectorKey: KEY, connectionId, source: "asking-connector" });
+async function ask(connectionId: string, callFrame: McpRequestContext | null, claims = {}) {
+  const question = () => enforceConnectionUseForCurrentCall({ connectorKey: KEY, connectionId, source: "asking-connector", ...claims });
   try {
     return { answer: await (callFrame ? mcpRequestContextStorage.run(callFrame, question) : question()) };
   } catch (error) {
-    const { name: _name, connectionUseDenied: refused, message, statusCode, reason, ...more } = error as Record<string, unknown> & Error;
-    expect([refused, statusCode, reason, more]).toEqual([true, 403, "forbidden", {}]);
+    const { name, cause, connectionUseDenied: refused, message, statusCode, reason, ...more } = error as Record<string, unknown> & Error;
+    expect([name, refused, statusCode, reason, cause, more]).toEqual(["AuthzError", true, 403, "forbidden", undefined, {}]);
     return { refused: isConnectionUseDeniedError(error), message };
   }
 }
@@ -176,7 +176,21 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect((await records(connection)).map((record) => record.run)).toEqual([first, second, seam]);
   });
 
-  it("takes the person and the organization of a call between agents, not those beside it", async () => {
+  it("uses the organization of the call between agents", async () => {
+    const connection = await connect("owner");
+    const call = frame(OWNER, { a2aActorContext: { userId: OWNER, orgId: OTHER } });
+    expect(await ask(connection.connectionId, call)).toEqual(REFUSED);
+    expect(await records(connection)).toMatchObject([{ decision: "denied", person: OWNER, reason: "cross_org" }]);
+  });
+
+  it("refuses a call between agents without an organization", async () => {
+    const connection = await connect("owner");
+    const call = frame(OWNER, { a2aActorContext: { userId: OWNER } });
+    expect(await ask(connection.connectionId, call)).toEqual(REFUSED);
+    expect(await records(connection)).toMatchObject([{ decision: "denied", person: OWNER, reason: "no_person_or_organization" }]);
+  });
+
+  it("uses only the person named by the call between agents", async () => {
     const connection = await connect("owner");
     const between = (userId?: string) => frame(OWNER, { a2aActorContext: { ...(userId ? { userId } : {}), orgId: OWN } });
     expect(await ask(connection.connectionId, between(MEMBER))).toEqual(REFUSED);
@@ -194,23 +208,22 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     expect(await withActorContext(actor, () => ask(connection.connectionId, null))).toEqual({ answer: undefined });
   });
 
-  it("allows nothing that cannot be recorded", async () => {
-    const connection = await connect("workspace");
-    const call = (person: string) => mcpRequestContextStorage.run(frame(person), () =>
-      enforceConnectionUseForCurrentCall({ connectorKey: KEY, connectionId: connection.connectionId, source: "asking-connector" }));
+  it("returns the same refusal when either audit write fails", async () => {
+    const connection = await connect("owner");
     await db.query(`ALTER TABLE "${SCHEMA}".audit_events RENAME TO audit_events_away`);
     try {
-      await expect(call(MEMBER)).rejects.toThrow();
+      expect(await ask(connection.connectionId, frame(OWNER))).toEqual(REFUSED);
+      expect(await ask(connection.connectionId, frame(MEMBER))).toEqual(REFUSED);
     } finally {
       await db.query(`ALTER TABLE "${SCHEMA}".audit_events_away RENAME TO audit_events`);
     }
-    await expect(call(MEMBER)).resolves.toBeUndefined();
+    expect(await ask(connection.connectionId, frame(OWNER))).toEqual({ answer: undefined });
   });
 
   it("takes nothing about the caller from the connector", async () => {
     const connection = await connect("owner");
-    const claimed = { connectorKey: KEY, connectionId: connection.connectionId, source: "asking-connector", userId: OWNER, organizationId: OWN, runId: "made-up" };
-    await expect(mcpRequestContextStorage.run(frame(MEMBER), () => enforceConnectionUseForCurrentCall(claimed))).rejects.toThrow();
+    const claimed = { userId: OWNER, organizationId: OWN, runId: "made-up" };
+    expect(await ask(connection.connectionId, frame(MEMBER), claimed)).toEqual(REFUSED);
     expect(await records(connection)).toMatchObject([{ decision: "denied", person: MEMBER, run: null }]);
   });
 });

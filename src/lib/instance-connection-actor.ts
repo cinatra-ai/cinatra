@@ -328,8 +328,8 @@ export async function enforceConnectionUseForCurrentCall(input: {
 }): Promise<void> {
   try {
     await decideForCurrentCall(input);
-  } catch (error) {
-    if (!isConnectionUseDeniedError(error)) throw error;
+  } catch {
+    // Keep decision and audit errors inside the host.
     const { ConnectionUseDeniedError } = await import("@/lib/connection-use-gate");
     throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message: CONNECTION_NOT_OPEN });
   }
