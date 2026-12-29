@@ -201,8 +201,12 @@ describe("a file that is as a whole a standard text", () => {
 
   // red-first-expect: LICENCE
   it("is refused in each file name of a license, with how to correct it", () => {
-    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING", "LICENCE", "licence.md", "Licence.txt"]) expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
-    expect(found({ license: "Apache-2.0" }, { LICENSE: MIT })[0].detail).toContain("Put the text of Apache-2.0 in the file, or name MIT in package.json");
+    for (const file of ["LICENSE", "LICENSE.md", "license.txt", "COPYING", "LICENCE", "LICENCE.md", "licence.md", "LICENCE.txt", "Licence.txt"]) {
+      expect(brief("Apache-2.0", { [file]: MIT }), file).toEqual(refused(file));
+      expect(found({ license: "Apache-2.0" }, { [file]: MIT }).map((f) => f.detail), file).toEqual([
+        "package.json names the license Apache-2.0, but this file is the text of MIT. Put the text of Apache-2.0 in the file, or name MIT in package.json.",
+      ]);
+    }
   });
 
   it("is refused with the names of both licenses", () => {
@@ -344,11 +348,18 @@ describe("more than one license file", () => {
   });
 });
 
-/** What the check reports for a package that names MIT: the text of LICENSE, or undefined for no such file, the text of `file`, and every finding. */
+/** The whole sentence of each finding, for a package that names MIT and a file with the text of Apache-2.0 or no standard text. */
+const SENTENCES = {
+  [REFUSED]: "package.json names the license MIT, but this file is the text of Apache-2.0. Put the text of MIT in the file, or name Apache-2.0 in package.json.",
+  [HINT]: "package.json names the license MIT. This file is not the standard text of MIT, so the check cannot confirm the license. It can when a file named LICENSE holds the unchanged text of MIT. This is a hint and refuses nothing.",
+};
+/** What the check reports for a package that names MIT: the text of LICENSE, or undefined for no such file, the text of `file`, and every finding, with its sentence. */
 const expectEach = (file, rows) => {
   for (const [license, text, findings] of rows) {
     const files = { ...(license === undefined ? {} : { LICENSE: license }), [file]: text };
-    expect(brief("MIT", files), JSON.stringify(Object.entries(files).map(([path, all]) => [path, all.trim().slice(0, 20)]))).toEqual(findings);
+    const which = JSON.stringify(Object.entries(files).map(([path, all]) => [path, all.trim().slice(0, 20)]));
+    expect(brief("MIT", files), which).toEqual(findings);
+    expect(found({ license: "MIT" }, files).map((f) => f.detail), which).toEqual(findings.map(([rule]) => SENTENCES[rule]));
   }
 };
 
