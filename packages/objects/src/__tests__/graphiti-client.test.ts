@@ -42,7 +42,7 @@ describe("graphiti-client (MCP)", () => {
   });
 
   it("addEpisode resolves with result object", async () => {
-    mockCallTool.mockResolvedValue(mcpText({ message: "Episode added", episode_id: "ep-123" }));
+    mockCallTool.mockResolvedValue(mcpText({ message: "Episode 'Test Entity' queued for processing in group 'cinatra-default'" }));
     const { addEpisode } = await import("../graphiti-client");
     const result = await addEpisode({
       name: "Test Entity",
@@ -290,11 +290,16 @@ describe("graphiti-client (MCP)", () => {
       expect(mockClose).toHaveBeenCalledOnce();
     });
 
-    it("deleteEpisode and clearGraph resolve void without parsing the payload", async () => {
-      mockCallTool.mockResolvedValue(mcpText({ anything: true }));
+    it("deleteEpisode and clearGraph need the acknowledgement", async () => {
+      mockCallTool.mockResolvedValue(mcpText({ message: "ok" }));
       const { deleteEpisode, clearGraph } = await import("../graphiti-client");
       await expect(deleteEpisode({ uuid: "ep-1" })).resolves.toBeUndefined();
       await expect(clearGraph({ group_ids: ["cinatra-default"] })).resolves.toBeUndefined();
+
+      // red-first-expect: promise resolved
+      mockCallTool.mockResolvedValue(mcpText({ anything: true }));
+      await expect(deleteEpisode({ uuid: "ep-1" })).rejects.toThrow("Graphiti delete_episode: not acknowledged");
+      await expect(clearGraph({ group_ids: ["cinatra-default"] })).rejects.toThrow("Graphiti clear_graph: not acknowledged");
     });
   });
 });

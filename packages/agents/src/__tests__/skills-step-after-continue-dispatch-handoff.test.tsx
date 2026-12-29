@@ -94,7 +94,7 @@ import {
 import { buildSetupRailSteps } from "../setup-run-surface-steps";
 
 const RUN_ID = "run-3184-handoff";
-const PKG = "@cinatra-ai/author-agent";
+const PKG = "@example/flow-author-agent";
 const HOLD_REF = "hold-ref-3184-handoff";
 
 /**

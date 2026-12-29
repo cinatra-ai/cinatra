@@ -26,7 +26,8 @@
 // ---------------------------------------------------------------------------
 
 import type { ReactNode } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StandaloneInstallPanelFace } from "@cinatra-ai/extensions/screens/card-face-switcher";
 import {
@@ -138,7 +139,7 @@ export function UploadConsentBlock({
 }) {
   if (!prompt || !prompt.consentApplies) return null;
   return (
-    <Alert data-testid="supplied-upload-consent">
+    <StatusAlert data-testid="supplied-upload-consent">
       <AlertTitle>{prompt.headline}</AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         <span>{prompt.advisory}</span>
@@ -162,7 +163,7 @@ export function UploadConsentBlock({
           </span>
         </label>
       </AlertDescription>
-    </Alert>
+    </StatusAlert>
   );
 }
 
