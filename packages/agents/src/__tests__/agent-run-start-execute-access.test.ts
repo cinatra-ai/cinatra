@@ -280,7 +280,7 @@ describe("agent_run start applies the agent's execute access for the actor's own
 // is created (cinatra#6834).
 describe("a later start in its starter's project needs the person's access to that project", () => {
   const PROJECT = "project-made-up";
-  const REFUSED = { error: "Missing project_access grant for project context." };
+  const REFUSED = { code: "AGENT_START_PROJECT_DENIED", error: "Missing project_access grant for project context." };
   const grant = { projectId: PROJECT, effectiveRole: "write", accessSource: "user" };
 
   async function startLater(actor: Record<string, unknown>) {
