@@ -2155,6 +2155,38 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
         }, bare(NEXT));
         expect(r.ok, r.text).toBe(false);
         expect(r.grown).toEqual([LEFT]);
+        // Test files that are no test files in the new folder.
+        const helpers = after("packages", demo(bare(OLD)), moveAll([[`${OLD}/package.json`, `${NEXT}/package.json`, PKG],
+          ...Object.entries(WORDS).map(([name, word]) => [fileOf(OLD, name), `${NEXT}/src/${name}.ts`, cases(word)])]), bare(NEXT));
+        expect(helpers.ok, helpers.text).toBe(false);
+        expect(helpers.grown).toEqual([LEFT]);
+      });
+
+      it("fails when a file of another package moves in with its entry, and passes when it brings none", async () => {
+        await load();
+        const [from, to] = ["packages/stays/src/guest.test.ts", `${NEXT}/src/guest.test.ts`];
+        const records = {
+          countsNothingAnywhere: (d, f) => { (d.countsNothingAnywhere ??= {})[f] = { none: REASON }; },
+          returnsEarlyHere: (d, f) => { (d.returnsEarlyHere ??= {})[f] = { early: ISSUE }; },
+          "a listed file with its mark in fullySkipped": (d, f) => {
+            d.packages[f.split("/").slice(0, 2).join("/")][f] = ISSUE;
+            (d.fullySkipped ??= []).push(f);
+          },
+        };
+        const change = (root) => {
+          folder()(root);
+          move(from, to, cases("guest"))(root);
+        };
+        for (const list of [listOf, bare]) {
+          for (const [name, record] of Object.entries(records)) {
+            const r = after("packages", demo(edited(list(OLD), (d) => record(d, from)), { [from]: cases("guest") }), change, edited(list(NEXT), (d) => record(d, to)));
+            expect(r.ok, name).toBe(false);
+            expect(r.grown, name).toContain(LEFT);
+            expect(r.text, name).not.toContain(`${OLD} -> ${NEXT}\n`);
+          }
+          const none = after("packages", demo(list(OLD), { [from]: cases("guest") }), change, list(NEXT));
+          expect(none.ok, none.text).toBe(true);
+        }
       });
 
       it("fails when a listed file is another one in the folder that moves", async () => {

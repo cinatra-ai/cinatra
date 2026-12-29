@@ -91,7 +91,9 @@
 //   - a package: the base has no package at the new folder, the old folder has
 //     no package.json any more, and git pairs at least half of its test files
 //     (`*.test.*`, `*.spec.*`), and each file the list names in it, with a file
-//     in the new folder. Manifests are not evidence: they are alike.
+//     in the new folder, there a test file too. No file that the list names
+//     moves in from outside the old folder: it would bring its entry with it.
+//     Manifests are not evidence: they are alike.
 //   - a script: the old name left package.json, the new one is new there, and
 //     the command is the same text.
 // When several members are renamed, the entries decide which new name fits which
@@ -893,8 +895,12 @@ function folderMoved({ root, ref, pairs, named }, from, to) {
   if (!isNotOnBase(there) || existsSync(join(root, from, "package.json"))) return false;
   const r = spawnSync("git", ["ls-tree", "-r", "--full-tree", "--name-only", "-z", ref, "--", `${from}/`], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git cannot read the files of ${from} on ${ref}: ${(r.stderr || r.error?.message || "").trim()}`);
-  const testFiles = r.stdout.split("\0").filter((f) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f));
-  const moved = new Set(pairs.filter(([, b]) => b.startsWith(`${to}/`)).map(([a]) => a));
+  const isTest = (f) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f);
+  const testFiles = r.stdout.split("\0").filter(isTest);
+  const movedIn = pairs.filter(([, b]) => b.startsWith(`${to}/`));
+  // A file of another package that the list names would bring its entry in.
+  if (movedIn.some(([a]) => named.has(a) && !a.startsWith(`${from}/`))) return false;
+  const moved = new Set(movedIn.filter(([, b]) => isTest(b)).map(([a]) => a));
   const kept = testFiles.filter((f) => moved.has(f)).length;
   return kept > 0 && kept * 2 >= testFiles.length && [...named].filter((n) => n.startsWith(`${from}/`)).every((f) => moved.has(f));
 }
@@ -976,7 +982,7 @@ function withRenames(text, { root, ref, suite }) {
 
 /** What a refusal says about a renamed member, by the kind of group. */
 const MEMBER_RULES = {
-  packages: "a renamed package folder passes only when the base has no package at the new folder, the old folder has no package.json any more, git pairs at least half of its test files, and each file the list names in it, with files in the new folder, and all its entries stand unchanged under the new name.",
+  packages: "a renamed package folder passes only when the base has no package at the new folder, the old folder has no package.json any more, git pairs at least half of its test files, and each file the list names in it, with test files in the new folder, no file the list names moves in from elsewhere, and all its entries stand unchanged under the new name.",
   scripts: "a renamed script passes only when the old name left package.json, the new one is new there, its command is the same text and all its entries stand unchanged under the new name.",
 };
 
