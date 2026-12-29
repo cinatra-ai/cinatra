@@ -3572,7 +3572,7 @@ export function checkManifest(tree, pkg, rules, options = {}) {
 
   // The context slots of a flow file (cinatra#7743): whatever the kind, because
   // the flow loader and the install gate go by the file as well.
-  appendAll(findings, checkContextSlots(tree));
+  appendAll(findings, checkContextSlots(tree, pkg));
 
   // cinatra.views chat renderable-view providers (cinatra#1626, S9): CROSS-KIND
   // (the carrier kinds are extendable), so this runs regardless of kind —
@@ -4861,10 +4861,13 @@ function llmRequirementsProblem(written, rules) {
   return undefined;
 }
 
-/** A flow file that is no JSON has findings of other rules; it has no slots to judge. */
-function checkContextSlots(tree) {
+/**
+ * Judges the flow file that ships. A draft that is not published is no part of the
+ * package, and a file that is no JSON has findings of other rules.
+ */
+function checkContextSlots(tree, pkg) {
   const file = "cinatra/oas.json";
-  if (!tree.exists(file)) return [];
+  if (!tree.exists(file) || !publishedFiles(tree, pkg).isPublished(file)) return [];
   let oas;
   try {
     oas = JSON.parse(tree.readText(file));
