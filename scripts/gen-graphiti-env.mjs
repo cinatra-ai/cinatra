@@ -27,19 +27,20 @@
 //
 // So the key no longer touches the filesystem at all. THE ROAD:
 //
-//   the script resolves the key IN MEMORY and EXECS the compose command itself,
-//   with the provider variables set in that child process's environment.
+//   the script resolves the key IN MEMORY and starts the indexer itself, with
+//   the provider variables set in the environment of the compose process.
 //
-//     node scripts/gen-graphiti-env.mjs -- docker compose … up -d graphiti
+//     node scripts/gen-graphiti-env.mjs --start development|production
 //
-// Compose passes a variable to a container when the service declares it, so
-// `docker-compose.yml` lists the provider variables under `environment:` with
-// NO value ("take it from my environment"). A value-less entry is omitted from
-// the container when the variable is unset — it is NOT set to the empty string
-// — so `docker/graphiti/config.yaml`'s keyless-safe defaults still apply to a
-// bare `docker compose up` that never ran this script. (Measured, not assumed:
-// `docker compose config` renders such an entry as `null` when unset, as the
-// value when set, and as `""` only when it is set-but-empty.)
+// `docker-compose.yml` writes out the keyless value of each provider setting.
+// The two commands this script builds (`indexerStartCommand`) end their file
+// list with `-f -`, and this script writes that file to compose's standard input
+// (`composeOverrideText`). It reads each setting from a name of our own,
+// `CINATRA_KG_<NAME>` (`composeVariableName`), holds no value, and this script
+// sets every one of the names. So nothing kept in the project's `.env` file,
+// which compose reads as well, reaches the container, and a bare
+// `docker compose up` is keyless. The script runs no command of a caller, so
+// none can print the key or start the indexer without that file.
 //
 // The `secrets:` road was considered and not taken: compose secrets are
 // delivered as FILES under /run/secrets, and this image reads its configuration
@@ -130,18 +131,14 @@
 //
 // SECRETS: the resolved key is passed to ONE child process's environment and
 // NOWHERE else. It is never written to a file, never logged, never echoed, never
-// put in an argv, and never included in an error message. Nor is it handed to a
-// child that would PRINT it: `docker compose config` renders every resolved
-// value to stdout, so that subcommand is refused through this seam
-// (`assertRunnableCommand`) — inspect the rendered configuration by running
-// compose directly, where these variables are value-less.
+// put in an argv, and never included in an error message.
 //
 // USAGE
 //   node scripts/gen-graphiti-env.mjs
 //       resolve and REPORT the state; sweep any stale file. Writes nothing.
-//   node scripts/gen-graphiti-env.mjs -- <command> [args…]
-//       the same, then run <command> with the provider variables set in its
-//       environment. Exits with the child's status.
+//   node scripts/gen-graphiti-env.mjs --start development|production
+//       the same, then start the indexer: `npm run kg:up` and `kg:up:prod`.
+//       Exits with the status of compose.
 //   node scripts/gen-graphiti-env.mjs --write-env <path>
 //       materialize the NON-SECRET wiring to <path> for inspection. Refused for
 //       any path that lands under docker/ (physically — a symlinked parent does
@@ -149,6 +146,7 @@
 //       SHAPE or a provider key variable holding anything but the named
 //       sentinels — so this can only ever produce a secret-free template, an
 //       opaque credential that matches no known prefix included.
+//   Anything else on the command line is an error.
 
 import path from "node:path";
 import process from "node:process";
@@ -173,7 +171,7 @@ const repoRoot = path.resolve(__dirname, "..");
 // The keys that carry the resolved provider KEY. It uses pydantic-settings
 // (`__` nested delimiter) for its own config AND graphiti_core reads the bare
 // OPENAI_API_KEY during internal initialization, so all three carry the same
-// value. Every other setting (database wiring, SEMAPHORE_LIMIT, CONFIG_PATH) is
+// value. Every other setting (database wiring, SEMAPHORE_LIMIT) is
 // static and stays in the compose `environment:` block: those are not
 // interpolated, share no key with this file, and so never hit the
 // empty-override trap.
@@ -382,16 +380,11 @@ export function buildGraphitiEnv(apiKey, provider = "openai") {
 
 /** Every variable name ANY arm can emit — the union across keyless, keyed-OpenAI
  *  and keyed-Anthropic. It is the set `docker-compose.yml` declares under the
- *  graphiti service's `environment:`, and the set this script SCRUBS from the
- *  child environment before setting its own.
+ *  graphiti service's `environment:`, and the set this script SCRUBS (under the
+ *  names compose reads them from) before setting its own.
  *
- *  The scrub is the point. `npm run services` does `set -a && source .env.local`
- *  before it reaches compose, so a stray `OPENAI_API_KEY` in that file is in the
- *  environment this script inherits. Merging on top of it would leave any name
- *  THIS arm does not emit — the keyless arm emits no `OPENAI_API_KEY` at all —
- *  holding an inherited value the app's own resolver already refused. So the
- *  child environment is built by DELETING every name below and then setting
- *  exactly what the arm produced: what the container gets is the resolver's
+ *  The scrub is the point: merging would leave any setting THIS arm does not
+ *  emit holding an inherited value. What the container gets is the resolver's
  *  answer, whole, and nothing else.
  *
  *  A suite asserts this list is exactly the union of the three arms, so a new
@@ -408,6 +401,45 @@ export const GRAPHITI_GENERATED_NAMES = [
   "LLM__PROVIDERS__OPENAI__API_URL",
   "OPENAI_API_KEY",
 ];
+
+/** The variable `docker-compose.yml` reads a container setting from. A name of
+ *  our own, so that no shell and no `.env` file supplies it by accident. */
+export const composeVariableName = (name) => `CINATRA_KG_${name}`;
+
+/** The compose file the generator writes to the command's standard input. It
+ *  holds references only, never a value. */
+export const composeOverrideText = () =>
+  [
+    "services:",
+    "  graphiti:",
+    "    environment:",
+    ...GRAPHITI_GENERATED_NAMES.map(
+      (name) => `      ${name}: \${${composeVariableName(name)}:?set by npm run kg:up}`,
+    ),
+    "",
+  ].join("\n");
+
+/** The compose files of each start, in the order compose reads them. */
+const INDEXER_FILES = {
+  development: ["docker-compose.yml", "docker-compose.dev.yml"],
+  production: ["docker-compose.yml"],
+};
+
+/** The only two commands this script runs. The file on standard input comes
+ *  last, as a later file wins. */
+export const indexerStartCommand = (start) => [
+  "docker",
+  "compose",
+  ...INDEXER_FILES[start].flatMap((file) => ["-f", file]),
+  "-f",
+  "-",
+  "up",
+  "-d",
+  "graphiti",
+];
+
+/** The one road to name in every message about handing over the key. */
+const USE_KG_UP = "Run `npm run kg:up` (production: `npm run kg:up:prod`).";
 
 /** The subtree no generated file may ever land in. */
 export const FORBIDDEN_WRITE_DIR = path.join(repoRoot, "docker");
@@ -642,7 +674,9 @@ export function sweepLegacyEnvFiles({
 
 /**
  * The environment the compose child runs with: this process's environment, with
- * every generated name REMOVED, then exactly what this arm produced set on top.
+ * every generated setting set anew under the names compose reads: what this arm
+ * produced, and the keyless value where it emits none. All of them are set, so
+ * the project's `.env` file supplies none.
  * Pure, and injectable, so a test can assert the whole shape without spawning.
  *
  * @param {Record<string, string>} env  what `buildGraphitiEnv` produced
@@ -651,8 +685,13 @@ export function sweepLegacyEnvFiles({
  */
 export function composeChildEnv(env, baseEnv = process.env) {
   const child = { ...baseEnv };
-  for (const name of GRAPHITI_GENERATED_NAMES) delete child[name];
-  for (const [name, value] of Object.entries(env)) child[name] = value;
+  const settings = {
+    OPENAI_API_KEY: GRAPHITI_NO_LLM_SENTINEL,
+    [GRAPHITI_ANTHROPIC_KEY_NAME]: GRAPHITI_NO_LLM_SENTINEL,
+    ...buildGraphitiEnv(null).env,
+    ...env,
+  };
+  for (const [name, value] of Object.entries(settings)) child[composeVariableName(name)] = value;
   return child;
 }
 
@@ -681,101 +720,29 @@ async function resolveKey() {
   }
 }
 
-/** Compose flags that take a VALUE, so the word after them is not the
- *  subcommand. */
-const COMPOSE_VALUE_FLAGS = new Set([
-  "-f",
-  "--file",
-  "-p",
-  "--project-name",
-  "--profile",
-  "--env-file",
-  "--project-directory",
-  "--parallel",
-  "--progress",
-  "--ansi",
-  "--compatibility",
-]);
-
-/** Compose subcommands that RENDER the resolved configuration to stdout — the
- *  provider variables this script sets included. */
-export const CONFIG_RENDERING_SUBCOMMANDS = new Set(["config", "convert"]);
-
-/**
- * The compose subcommand of `command`, or null when this is not a compose
- * invocation at all.
- *
- * @param {string[]} command
- * @returns {string | null}
- */
-export function composeSubcommand(command) {
-  if (!Array.isArray(command) || command.length === 0) return null;
-  const [bin, ...rest] = command;
-  const base = path.basename(bin);
-  let args = rest;
-  if (base === "docker") {
-    const at = rest.indexOf("compose");
-    if (at === -1) return null;
-    args = rest.slice(at + 1);
-  } else if (base !== "docker-compose") {
-    return null;
-  }
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (COMPOSE_VALUE_FLAGS.has(arg)) {
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("-")) continue;
-    return arg;
-  }
-  return null;
-}
-
-/**
- * Refuse a child that would PRINT the credential it is being handed.
- *
- * The `-- <command>` seam is deliberately general: this script stands in for
- * `docker compose` in an `&&` chain and must not become a list of blessed
- * invocations. But `docker compose config` renders every resolved service
- * environment value to stdout, so running it through here puts the provider key
- * on a terminal, into a CI log, or into a captured diagnostic — which is the one
- * thing the road that replaced the key file exists to prevent. The key is
- * handed over to be USED by a container, never to be displayed.
- *
- * @param {string[]} command
- */
-export function assertRunnableCommand(command) {
-  const subcommand = composeSubcommand(command);
-  if (subcommand === null || !CONFIG_RENDERING_SUBCOMMANDS.has(subcommand)) return;
-  throw new Error(
-    `[gen-graphiti-env] REFUSED to run \`docker compose ${subcommand}\` with the provider ` +
-      "key in its environment: that subcommand PRINTS the resolved environment, credential " +
-      "included, to stdout — a terminal, a CI log, a captured diagnostic. Run it without " +
-      "this script to inspect the rendered configuration (the provider variables are " +
-      "value-less there, which is the point), and use this script only for a command that " +
-      "USES the key, such as `docker compose up -d graphiti`.",
-  );
-}
-
 /** Default child runner. Injectable so a test drives the decision without
- *  spawning a process. `stdio: inherit` so compose's own output is the
- *  operator's output. */
-function runCommand(command, args, env) {
-  const result = spawnSync(command, args, { stdio: "inherit", env });
-  if (result.error) throw result.error;
+ *  spawning a process. Compose's own output is the operator's output; `input`
+ *  is the child's standard input. */
+function runCommand(command, args, env, input) {
+  const result = spawnSync(command, args, { stdio: ["pipe", "inherit", "inherit"], env, input });
+  // A command that did not run is said in one sentence. EPIPE is not one: a
+  // child that ends without reading its input still has its own status.
+  if (result.error && result.error.code !== "EPIPE") {
+    console.error(`[gen-graphiti-env] could not run \`${command}\` (${result.error.code}).`);
+    return 1;
+  }
   // A signalled child has a null status; report it as a failure, not a success.
   return typeof result.status === "number" ? result.status : 1;
 }
 
 /**
  * Resolve the provider key, report the state, sweep the old file, and — when a
- * command was given — run it with the provider variables in its environment.
+ * start was asked for — start the indexer with the provider variables.
  *
  * @param {{
  *   resolveKey?: () => Promise<object>,
- *   command?: string[] | null,
- *   run?: (command: string, args: string[], env: Record<string,string>) => number,
+ *   start?: "development"|"production"|null,
+ *   run?: (command: string, args: string[], env: Record<string,string>, input?: string) => number,
  *   baseEnv?: NodeJS.ProcessEnv,
  *   writeEnvPath?: string | null,
  *   sweepDir?: string,
@@ -788,7 +755,7 @@ function runCommand(command, args, env) {
  */
 export async function generateGraphitiEnv({
   resolveKey: resolve = resolveKey,
-  command = null,
+  start = null,
   run = runCommand,
   baseEnv = process.env,
   writeEnvPath = null,
@@ -871,32 +838,51 @@ export async function generateGraphitiEnv({
 
   let ran = false;
   let status = 0;
-  if (command && command.length > 0) {
+  if (start) {
     if (holdBack) {
       warn(
         "[gen-graphiti-env] NOT recreating the knowledge-graph indexer this run — " +
           `the stored provider configuration could not be read (${resolved.reason}), and ` +
           "there is no key to put in its place. Whatever the container is already running " +
           "with is left untouched: recreating it now would start it keyless and silently " +
-          "turn extraction off on a working install. Re-run `npm run kg:refresh` once the " +
-          "database is up.",
+          "turn extraction off on a working install. The indexer was not started. Once the " +
+          `database is up: ${USE_KG_UP}`,
       );
     } else {
       if (couldNotAsk) {
         warn(
           "[gen-graphiti-env] using the ENVIRONMENT fallback: the stored provider " +
             `configuration could not be read this run (${resolved.reason}). That is the ` +
-            "first-bring-up case the fallback exists for, so the indexer is being " +
-            "recreated with it. If this install was already running on a stored key, it " +
-            "has just been moved onto the environment one — re-run `npm run kg:refresh` " +
-            "once the database is up.",
+            "first-bring-up case the fallback exists for, so the start gets that key. " +
+            "An indexer that ran on a stored key and is recreated by it is now on the " +
+            `environment one. Once the database is up: ${USE_KG_UP}`,
         );
       }
-      assertRunnableCommand(command);
-      const [bin, ...args] = command;
-      status = run(bin, args, composeChildEnv(env, baseEnv));
+      const [bin, ...args] = indexerStartCommand(start);
+      status = run(bin, args, composeChildEnv(env, baseEnv), composeOverrideText());
       ran = true;
     }
+  }
+
+  const result = {
+    state: hasKey ? "configured" : "absent",
+    embedder,
+    keyCount: hasKey ? Object.keys(env).length : 0,
+    ran,
+    status,
+    wrote,
+    swept,
+    sweptKeyBearing,
+  };
+
+  // After a failed start, what the indexer holds is not known.
+  if (status !== 0) {
+    warn(
+      `[gen-graphiti-env] ${hasKey ? "a" : "no"} knowledge-graph provider key was resolved — ` +
+        `${resolved.reason}. The start of the indexer ended with status ${status}, so whether ` +
+        `the indexer holds these settings is not known. ${USE_KG_UP}`,
+    );
+    return result;
   }
 
   if (hasKey) {
@@ -906,18 +892,17 @@ export async function generateGraphitiEnv({
         `embedder: ${embedder}). ` +
         (ran
           ? "It was handed to the compose command in its process environment; no file holds it."
-          : "Nothing was written: run `npm run kg:refresh` to hand it to the indexer container."),
+          : `Nothing was handed to the indexer. ${USE_KG_UP}`),
     );
-    return {
-      state: "configured",
-      embedder,
-      keyCount: Object.keys(env).length,
-      ran,
-      status,
-      wrote,
-      swept,
-      sweptKeyBearing,
-    };
+    return result;
+  }
+  if (!ran) {
+    warn(
+      `[gen-graphiti-env] no knowledge-graph provider key to hand over — ${resolved.reason}. ` +
+        "This run did not touch the indexer container: one that runs keeps the settings it " +
+        `was created with. ${USE_KG_UP}`,
+    );
+    return result;
   }
   warn(
     `[gen-graphiti-env] knowledge-graph EXTRACTION is OFF — ${resolved.reason}. ` +
@@ -925,53 +910,39 @@ export async function generateGraphitiEnv({
       "graph write), so no entities or facts are extracted. Rows ARE still seeded as " +
       "deterministic anchor nodes and ranked on the LOCAL embedder, so recall over your own " +
       "rows keeps working — what you lose is extracted entities and relationships. " +
-      "Configure an OpenAI provider key in the app, then re-run this bring-up " +
-      "(`npm run kg:refresh`).",
+      `Configure an OpenAI provider key in the app, then: ${USE_KG_UP}`,
   );
-  return {
-    state: "absent",
-    embedder,
-    keyCount: 0,
-    ran,
-    status,
-    wrote,
-    swept,
-    sweptKeyBearing,
-  };
+  return result;
 }
 
 /**
- * Split argv into this script's own flags and the command after a bare `--`.
- * Pure, so the contract is testable without running anything.
+ * Read this script's own options; every other word is an error. Pure, so the
+ * contract is testable without running anything.
  *
  * @param {string[]} argv  arguments AFTER the script path
  */
 export function parseArgs(argv) {
-  const separator = argv.indexOf("--");
-  const own = separator === -1 ? argv : argv.slice(0, separator);
-  const command = separator === -1 ? [] : argv.slice(separator + 1);
+  const usage = "Usage: gen-graphiti-env.mjs [--write-env <path>] [--start development|production]";
   let writeEnvPath = null;
-  for (let i = 0; i < own.length; i += 1) {
-    if (own[i] === "--write-env") {
-      writeEnvPath = own[i + 1] ?? null;
-      if (!writeEnvPath) {
-        throw new Error("[gen-graphiti-env] --write-env needs a path.");
-      }
-      i += 1;
-      continue;
+  let start = null;
+  for (let i = 0; i < argv.length; i += 2) {
+    const [option, value] = [argv[i], argv[i + 1]];
+    if (option === "--write-env" && writeEnvPath === null) {
+      if (!value) throw new Error("[gen-graphiti-env] --write-env needs a path.");
+      writeEnvPath = value;
+    } else if (option === "--start" && start === null && Object.hasOwn(INDEXER_FILES, value ?? "")) {
+      start = value;
+    } else {
+      throw new Error(`[gen-graphiti-env] unknown option or value at ${option}. ${usage}`);
     }
-    throw new Error(
-      `[gen-graphiti-env] unknown option ${own[i]}. Usage: ` +
-        "gen-graphiti-env.mjs [--write-env <path>] [-- <command> [args…]]",
-    );
   }
-  return { writeEnvPath, command };
+  return { writeEnvPath, start };
 }
 
 // Only run main when invoked directly (not when imported by tests).
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { writeEnvPath, command } = parseArgs(process.argv.slice(2));
-  const result = await generateGraphitiEnv({ writeEnvPath, command });
+  const { writeEnvPath, start } = parseArgs(process.argv.slice(2));
+  const result = await generateGraphitiEnv({ writeEnvPath, start });
   // The child's status is this script's status: it stands in for `docker
   // compose` in an `&&` chain, so a failed bring-up must stop that chain.
   process.exit(result.status);
