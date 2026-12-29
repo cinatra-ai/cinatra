@@ -7,11 +7,12 @@
 // `partsOf` allows: no script, style, frame, form, comment, event attribute or script address. They must be written in the
 // strict form of `TOKEN` with every element closed where it was opened; anything a browser would repair is refused.
 // A character that no page can show refuses the whole, wherever it stands.
+import { decodeHTMLStrict } from "entities";
 import { Marked, type Token, type Tokens } from "marked";
 
 /** A tag with lower-case names and double-quoted attributes, or text without a `<`. Inside a tag only the white space of
  *  HTML parts the names: any other sign belongs to a name for a browser. */
-const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:[ \t\n\f]+[a-z]+="[^"<]*")*)[ \t\n\f]*\/?>|[^<]+/y;
+const TOKEN = /<(\/?)([a-z][a-z0-9]*)((?:[ \t\n]+[a-z]+="[^"<]*")*)[ \t\n]*\/?>|[^<]+/y;
 const ATTRIBUTE = /([a-z]+)="([^"<]*)"/g;
 const BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "br",
   "table", "thead", "tbody", "tr", "th", "td"]);
@@ -20,34 +21,45 @@ const INLINE = new Set(["a", "img", "em", "strong", "del", "code"]);
 /** The elements that have no end tag. */
 const VOID = new Set(["br", "hr", "img"]);
 const ATTRIBUTES: Record<string, string[]> = { a: ["href", "title"], img: ["alt", "src", "title"], ol: ["start"] };
-const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\p{Cs}]/u;
-/** A character that no page can show: a control character other than white space, or half of a pair. */
-const UNSHOWN = /[\u0000-\u0008\u000b\u000e-\u001f\u007f-\u009f\p{Cs}]/u;
+/** A character that no page can show: a control character other than tab and line end, or half of a pair. A form feed is
+ *  one of them: a page does not draw it as a space. */
+const UNSHOWN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cs}]/u;
 
 const escaped = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** One spelling for each character. A named reference that is not in `NAMED` stays as written. Null: not readable. */
+/** The character that HTML's own list gives the name, with its semicolon. Null: HTML has no such name. */
+function named(name: string): string | null {
+  const reference = `&${name};`;
+  const character = decodeHTMLStrict(reference);
+  return character === reference ? null : character;
+}
+
+/** One spelling for each character. Null: not readable. That is a `&` that begins no reference of HTML, because a browser
+ *  may still read one there, and a reference to a control character. */
 function oneSpelling(raw: string): string | null {
   let readable = true;
   const text = raw.replace(/&(?:#(\d{1,7}|x[0-9a-f]{1,6});|([a-z][a-z0-9]*);)?|[<>"]/gi, (all, number?: string, name?: string) => {
-    if (name !== undefined) return Object.hasOwn(NAMED, name) ? escaped(NAMED[name]!) : all;
-    if (number === undefined) {
-      if (all === "&") readable = false;
-      return escaped(all);
+    let character: string | null = all;
+    if (name !== undefined) character = named(name);
+    else if (number !== undefined) {
+      const code = /^x/i.test(number) ? parseInt(number.slice(1), 16) : Number(number);
+      character = code <= 0x10ffff ? String.fromCodePoint(code) : null;
+    } else if (all === "&") character = null;
+    if (character === null || (all.length > 1 && CONTROL.test(character))) {
+      readable = false;
+      return all;
     }
-    const code = /^x/i.test(number) ? parseInt(number.slice(1), 16) : Number(number);
-    const character = code <= 0x10ffff ? String.fromCodePoint(code) : "\u0000";
-    if (CONTROL.test(character)) readable = false;
     return escaped(character);
   });
   return readable ? text : null;
 }
 
-/** `oneSpelling` of a value that Markdown read, where an `&` may stand alone. */
+/** `oneSpelling` of a value that Markdown read, where a `&` that begins no reference is a plain sign. */
 const spelled = (value: string) =>
-  oneSpelling(value.replace(/&(?!(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]*);)/gi, "&amp;"));
+  oneSpelling(value.replace(/&(#\d{1,7};|#x[0-9a-f]{1,6};|([a-z][a-z0-9]*);)?/gi, (all, reference?: string, name?: string) =>
+    reference === undefined || (name !== undefined && named(name) === null) ? `&amp;${all.slice(1)}` : all));
 
 type Part = { text: string } | { open: string; attributes: Record<string, string> } | { close: string };
 const isText = (part: Part | undefined): part is { text: string } => part !== undefined && "text" in part;
@@ -71,7 +83,7 @@ function partsOf(html: string): Part[] | null {
     if (tag === undefined) {
       const text = oneSpelling(all);
       if (text === null) return null;
-      add(preformatted ? text : text.replace(/[ \t\n\f]+/g, " "));
+      add(preformatted ? text : text.replace(/[ \t\n]+/g, " "));
       continue;
     }
     if (!BLOCKS.has(tag) && !INLINE.has(tag)) return null;
@@ -134,10 +146,17 @@ function readAsText(approved: Part[], value: Part[]): Part[] {
 function endsTheWords(parts: Part[], end: number): boolean {
   let next = end + 1;
   const between = parts[next];
-  if (isText(between) && /^[ \t\n\f]*$/.test(between.text)) next += 1;
+  if (isText(between) && /^[ \t\n]*$/.test(between.text)) next += 1;
   const part = parts[next];
   if (part === undefined || isText(part)) return false;
   return "close" in part ? part.close === "li" : part.open !== "br" && BLOCKS.has(part.open);
+}
+
+/** Whether nothing but end tags stands between the text at `i` and the end of its `pre`. */
+function endsThePre(parts: Part[], i: number): boolean {
+  let next = i + 1;
+  while (next < parts.length && "close" in parts[next]! && tagOf(parts[next]) !== "pre") next += 1;
+  return tagOf(parts[next]) === "pre" && "close" in parts[next]!;
 }
 
 /** Drops what a page does not show: white space beside a block, and the paragraph around the words that open a list item. */
@@ -148,7 +167,11 @@ function withoutLayout(parts: Part[]): Part[] {
   parts.forEach((part, i) => {
     if (isText(part)) {
       let { text } = part;
-      if (preformatted) text = text.replace(/\n$/, "");
+      // A page hides one line end behind `<pre>` and one at its end.
+      if (preformatted) {
+        if (tagOf(parts[i - 1]) === "pre") text = text.replace(/^\n/, "");
+        if (endsThePre(parts, i)) text = text.replace(/\n$/, "");
+      }
       else {
         if (i === 0 || BLOCKS.has(tagOf(parts[i - 1]))) text = text.replace(/^ /, "");
         if (i === parts.length - 1 || BLOCKS.has(tagOf(parts[i + 1]))) text = text.replace(/ $/, "");

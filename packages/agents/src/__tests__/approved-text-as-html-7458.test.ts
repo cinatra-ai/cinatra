@@ -82,6 +82,10 @@ describe("the HTML of the approved text", () => {
     ["other line ends and white space between blocks", "one\ntwo\n\nthree", "\r\n<p>one\r\ntwo</p>\r\n\r\n  <p> three </p>\r\n"],
     ["a loose list with or without paragraphs", "- a\n\n- b", "<ul><li>a</li><li><p>b</p></li></ul>"],
     ["a tight list with paragraphs", "- a\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>"],
+    ["a sign and a word that are no reference", "We fund R&D; it pays.", "<p>We fund R&amp;D; it pays.</p>"],
+    ["a name that HTML does not have", "a &copyright; b &region; c &notit;", "<p>a &amp;copyright; b &amp;region; c &amp;notit;</p>"],
+    ["a named reference as its character", "&copy; &hellip; &frac12; &AElig;", "<p>© … ½ Æ</p>"],
+    ["a line end that opens a code block", "```\na\n```", "<pre>\n<code>a\n</code></pre>"],
     ["a paragraph in front of a list inside an item", "- a\n  - b", "<ul>\n<li><p>a</p>\n<ul><li>b</li></ul></li></ul>"],
     ["a tab and line ends inside a tag", "[a](/b)", '<p\n><a\thref="/b"\n>a</a\n></p>'],
     ["a list that starts at one", "1. a", '<ol start="1"><li>a</li></ol>'],
@@ -239,6 +243,18 @@ describe("the HTML of the approved text", () => {
     ["a list inside a paragraph", "- a\n  - b", "<ul><li><p>a<ul><li>b</li></ul></p></li></ul>"],
     ["an end tag of an element that has none", "a", "<p>a</br></p>"],
     ["end tags in the wrong order", "*a*", "<p><em>a</p></em>"],
+  ])("is refused with %s", (_name, text, html) => {
+    expect(serve(text, html)).toBe(NOT_SHOWN);
+  });
+
+  // A browser reads a name that HTML does not have as a sign and words, or takes the start of it for an old short form.
+  it.each([
+    ["a name that begins like a short form", "a &copyright; b", "<p>a &copyright; b</p>"],
+    ["another such name", "&region;", "<p>&region;</p>"],
+    ["a name HTML does not have, unescaped", "R&D;", "<p>R&D;</p>"],
+    ["a form feed between words", "a b", "<p>a\u000cb</p>"],
+    ["an empty line added at the end of a code block", "```\na\n```", "<pre><code>a\n</code>\n</pre>"],
+    ["an empty line added before the code", "```\na\n```", "<pre>\n\n<code>a\n</code></pre>"],
   ])("is refused with %s", (_name, text, html) => {
     expect(serve(text, html)).toBe(NOT_SHOWN);
   });
