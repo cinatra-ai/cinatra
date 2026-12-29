@@ -61,7 +61,7 @@ describe("evaluateSkillMatchRules - declarative rules", () => {
       ].join("\n"),
     );
     expect(evaluateSkillMatchRules(skill, { agentId: "@example/outreach-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-recipient-selection-agent" })).toBe(false);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/guest-selection-agent" })).toBe(false);
     expect(evaluateSkillMatchRules(skill, { agentId: "outreach" })).toBe(false);
   });
 
@@ -82,14 +82,14 @@ describe("evaluateSkillMatchRules - multi-rule OR semantics", () => {
         "---",
         "match_when:",
         '  - agent_id: "@example/outreach-agent"',
-        '  - agent_id: "@cinatra-ai/email-delivery-agent"',
+        '  - agent_id: "@example/letter-delivery-agent"',
         "---",
         "body",
       ].join("\n"),
     );
     expect(evaluateSkillMatchRules(skill, { agentId: "@example/outreach-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-delivery-agent" })).toBe(true);
-    expect(evaluateSkillMatchRules(skill, { agentId: "@cinatra-ai/email-recipient-selection-agent" })).toBe(false);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/letter-delivery-agent" })).toBe(true);
+    expect(evaluateSkillMatchRules(skill, { agentId: "@example/guest-selection-agent" })).toBe(false);
   });
 
   it("skill with always + agent_id rules matches every agent", () => {
