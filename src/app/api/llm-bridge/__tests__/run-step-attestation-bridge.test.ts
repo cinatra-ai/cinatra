@@ -74,8 +74,8 @@ const {
   verifyRunExecutedSourceMock,
   readCurrentRunStepToolPolicyMock,
   readTrustedStepToolDeclarationMock,
-  readTrustedOptionalStepToolLimitMock,
-  listAgentRunServedToolNamesMock,
+  readTrustedOptionalModelStepMock,
+  listAgentRunServedReadOnlyToolNamesMock,
   openModelStepAnswerMock,
   filedAnswerOutputsMock,
   rememberFiledAnswerMock,
@@ -121,8 +121,8 @@ const {
   verifyRunExecutedSourceMock: vi.fn(),
   readCurrentRunStepToolPolicyMock: vi.fn(),
   readTrustedStepToolDeclarationMock: vi.fn(),
-  readTrustedOptionalStepToolLimitMock: vi.fn(),
-  listAgentRunServedToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
+  readTrustedOptionalModelStepMock: vi.fn(),
+  listAgentRunServedReadOnlyToolNamesMock: vi.fn(async (_runId: string): Promise<string[]> => []),
   openModelStepAnswerMock: vi.fn<typeof openModelStepAnswer>(async () => "invocation-1"),
   filedAnswerOutputsMock: vi.fn((): string[] => []),
   rememberFiledAnswerMock: vi.fn(async (_input: {
@@ -146,6 +146,7 @@ vi.mock("@cinatra-ai/llm", () => ({
   buildLlmMcpServerToolForAgentRun: buildLlmMcpServerToolForAgentRunMock,
   buildLlmMcpServerTool: buildLlmMcpServerToolMock,
   createLocalSkillShellTool: vi.fn(() => null),
+  READ_ONLY_STEP_BUILTIN_TOOLS: ["web_search"],
   openAiModelSupportsShell: (modelId: string) =>
     modelId !== "gpt-5" && modelId !== "gpt-5-mini",
   PreferredProviderUnavailableError: class extends Error {},
@@ -160,7 +161,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readCurrentRunStepToolPolicy: readCurrentRunStepToolPolicyMock,
   readRunStepToolPolicy: (...args: unknown[]) => readCurrentRunStepToolPolicyMock(...args),
   readTrustedStepToolDeclaration: readTrustedStepToolDeclarationMock,
-  readTrustedOptionalStepToolLimit: readTrustedOptionalStepToolLimitMock,
+  readTrustedOptionalModelStep: readTrustedOptionalModelStepMock,
   filedAnswerOutputs: filedAnswerOutputsMock,
   rememberFiledAnswer: rememberFiledAnswerMock,
 }));
@@ -185,7 +186,7 @@ vi.mock("@/lib/agent-run-mcp-actor-token", () => ({
   issueAgentRunMcpActorToken: issueAgentRunMcpActorTokenMock,
 }));
 // cinatra#4150: the tool list the product's server serves the run (its own registration pass).
-vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedToolNames: listAgentRunServedToolNamesMock }));
+vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedReadOnlyToolNames: listAgentRunServedReadOnlyToolNamesMock }));
 vi.mock("@/lib/agent-run-actor-resolve", () => ({
   resolveAgentRunMcpActor: resolveAgentRunMcpActorMock,
 }));
@@ -393,7 +394,7 @@ beforeEach(async () => {
   verifyRunExecutedSourceMock.mockResolvedValue(VERIFIED_SOURCE);
   readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: "bound-source-under-test" });
   readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "undeclared" });
-  readTrustedOptionalStepToolLimitMock.mockReturnValue({ kind: "undeclared" });
+  readTrustedOptionalModelStepMock.mockReturnValue(false);
   const mod = await import("../route");
   POST = mod.POST;
 });
@@ -799,12 +800,12 @@ describe("a source-bound call never gets a machine bearer", () => {
   });
 });
 
-/** A bound source whose model step NODE lists no tool, inside an optional read-only step or not (cinatra#6459). */
+/** A bound source whose model step NODE lists no tool if optional and one otherwise (cinatra#6459). */
 function modelStepSource(optional: boolean): string {
   const node = (component_type: string, id: string, extra: Record<string, unknown> = {}) => ({ component_type, id, name: id, ...extra });
   const step = node("ApiNode", NODE, {
     url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, outputs: [{ title: "cues", type: "string" }],
-    metadata: { cinatra: { riskClass: "read_only", tools: [],
+    metadata: { cinatra: { riskClass: "read_only", tools: optional ? [] : ["mail_send"],
       ...(optional ? { optional: { tolerates: ["could_not_run"], defaults: { cues: "" } } } : {}) } },
   });
   const edge = (from: string, to: string) => ({ component_type: "ControlFlowEdge", name: `${from}_${to}`,
@@ -817,7 +818,7 @@ function modelStepSource(optional: boolean): string {
   });
 }
 
-describe("the model bridge offers a run-bound step its default tools whatever its flow lists (cinatra#6459)", () => {
+describe("the model bridge uses optional step membership for tool offers (cinatra#6459)", () => {
   const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
 
   /** The input of the one model call the bridge made. */
@@ -828,52 +829,58 @@ describe("the model bridge offers a run-bound step its default tools whatever it
 
   // (b17) The step's `metadata.cinatra.tools` is not read: the call keeps the default offer.
   it("a verified source-bound step whose flow lists tools keeps every tool, and its list is not read", async () => {
+    const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
+    readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
+    readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: modelStepSource(false) });
     readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledWith(RUN.id, RUN.orgId, VERIFIED_SOURCE);
     expect(readTrustedStepToolDeclarationMock).not.toHaveBeenCalled();
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
     expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
   });
 
-  // (b17b) cinatra#6459: the one list still read, by the real reader of the bound source. The optional-step
-  // check admits a model step inside an optional step as read-only on its list; an empty list offers no tool.
-  // The offer filter (`restrictStepToolOffers`, packages/llm) keeps no tool for the empty list: no
-  // function tool and no tool server, objects_save included (pinned in packages/llm's offer tests).
-  it("an optional read-only model step that lists no tool is offered no tool (objects_save included); a step that is not optional keeps every tool", async () => {
-    const { readTrustedOptionalStepToolLimit } = await import("../../../../../packages/agents/src/agent-run-serde");
-    readTrustedOptionalStepToolLimitMock.mockImplementation(readTrustedOptionalStepToolLimit);
-
+  const builtinTools = ["web_search"];
+  // red-first-expect: expected 403 to be 200
+  it("an optional model step gets the served reads once for both the policy and the server, plus the web search", async () => {
+    const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
+    readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
     readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: modelStepSource(true) });
-    let res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    expect(res.status).toBe(200);
-    expect(readTrustedOptionalStepToolLimitMock).toHaveBeenCalledWith(modelStepSource(true), NODE);
-    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools: [] });
-
-    vi.clearAllMocks();
-    readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: modelStepSource(false) });
-    res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
-    expect(res.status).toBe(200);
-    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "undeclared" });
-  });
-
-  // (b17d) cinatra#4150: an optional model step that lists a tool gets the tool server with the names it serves the run.
-  it("an optional model step that lists a tool gets the tool server with the list the server serves the run", async () => {
-    readTrustedOptionalStepToolLimitMock.mockReturnValue({ kind: "declared", tools: ["objects_get"] });
-    listAgentRunServedToolNamesMock.mockResolvedValue(["objects_get", "objects_save"]);
+    const tools = ["objects_get", "objects_list"];
+    const own = { type: "mcp", serverLabel: "cinatra", serverUrl: "https://example.test/mcp", allowedTools: tools };
+    buildLlmMcpServerToolForAgentRunMock.mockReturnValueOnce(own);
+    listAgentRunServedReadOnlyToolNamesMock.mockResolvedValueOnce(tools);
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
-    expect(await selfServerAllowList()).toEqual(["objects_get", "objects_save"]);
-    expect(listAgentRunServedToolNamesMock).toHaveBeenCalledWith(RUN.id);
+    expect(readTrustedOptionalModelStepMock).toHaveBeenCalledWith(modelStepSource(true), NODE);
+    const policy = dispatchInput().stepToolPolicy as { ownServer(server: typeof own): boolean };
+    expect(policy).toEqual({ kind: "declared", tools, builtinTools, ownServer: expect.any(Function) });
+    expect(await selfServerAllowList()).toEqual(tools);
+    expect(policy.ownServer(own)).toBe(true);
+    expect(policy.ownServer({ ...own })).toBe(false);
+    expect(listAgentRunServedReadOnlyToolNamesMock).toHaveBeenCalledExactlyOnceWith(RUN.id);
+  });
+
+  it("a failed registration listing leaves no reads on the delegated server", async () => {
+    readTrustedOptionalModelStepMock.mockReturnValue(true);
+    listAgentRunServedReadOnlyToolNamesMock.mockRejectedValueOnce(new Error("unavailable"));
+    const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
+    expect(res.status).toBe(200);
+    expect(dispatchInput().stepToolPolicy).toEqual({ kind: "declared", tools: [], builtinTools, ownServer: expect.any(Function) });
+    expect(await selfServerAllowList()).toBeNull();
+    expect(listAgentRunServedReadOnlyToolNamesMock).toHaveBeenCalledTimes(1);
   });
 
   // (b17c) A bound source that cannot be read answers the fixed 403, never the default offer.
   it("an unreadable bound source refuses the call", async () => {
-    const { readTrustedOptionalStepToolLimit } = await import("../../../../../packages/agents/src/agent-run-serde");
-    readTrustedOptionalStepToolLimitMock.mockImplementation(readTrustedOptionalStepToolLimit);
+    const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
+    readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
     readCurrentRunStepToolPolicyMock.mockResolvedValue({ source: "not a flow" });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(REFUSED);
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
     expect(runResolvedSkillAwareDeterministicLlmTaskMock).not.toHaveBeenCalled();
   });
 
@@ -905,11 +912,11 @@ describe("the model bridge offers a run-bound step its default tools whatever it
   // (b19a)
   it("a step whose flow lists tools keeps the product's tool server without a list and reads none", async () => {
     readTrustedStepToolDeclarationMock.mockReturnValue({ kind: "declared", tools: ["mail_send"] });
-    listAgentRunServedToolNamesMock.mockResolvedValue(["mail_send", "other_tool"]);
+    listAgentRunServedReadOnlyToolNamesMock.mockResolvedValue(["mail_send", "other_tool"]);
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(await selfServerAllowList()).toBeNull();
-    expect(listAgentRunServedToolNamesMock).not.toHaveBeenCalled();
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
   });
 
   // (b19c)
@@ -917,7 +924,7 @@ describe("the model bridge offers a run-bound step its default tools whatever it
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
     expect(await selfServerAllowList()).toBeNull();
-    expect(listAgentRunServedToolNamesMock).not.toHaveBeenCalled();
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
   });
 
   // (b20)
@@ -1026,15 +1033,18 @@ describe("the model bridge's media roads read the current source before each pro
 
   // (b26)
   it("a media call of a run whose source stays current reaches the provider after each read", async () => {
+    readTrustedOptionalModelStepMock.mockReturnValue(true);
     const yt = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://media.example.com/watch?v=abc" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(yt.status).toBe(200);
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
     expect(gemini.generate).toHaveBeenCalledTimes(1);
     expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(1);
     vi.clearAllMocks();
     const file = await POST(makeReq({ user: "t", cinatra_llm: MEDIA, media: { url: "https://example.com/clip.mp3" } },
       { ...RUN_BOUND, ...sourceHeaders() }));
     expect(file.status).toBe(200);
+    expect(listAgentRunServedReadOnlyToolNamesMock).not.toHaveBeenCalled();
     expect(gemini.generateFromMediaFile).toHaveBeenCalledTimes(1);
     expect(readCurrentRunStepToolPolicyMock).toHaveBeenCalledTimes(2);
   });
@@ -1111,7 +1121,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValue({ text: '{"draft":"the text"}', artifacts: [] });
   });
 
-  // red-first-expect: to be called with arguments
   it("hands over the context, the proven step, the bound source and the answer, and answers the step unchanged", async () => {
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
     expect(res.status).toBe(200);
@@ -1172,7 +1181,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(await res.json()).toEqual({ draft: "the text" });
   });
 
-  // red-first-expect: to be called with arguments
   it("records plain text under the output key the step receives", async () => {
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({ text: "plain text", artifacts: [] });
     const res = await POST(makeReq({ user: "hi" }, { ...RUN_BOUND, ...sourceHeaders() }));
@@ -1181,7 +1189,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
   });
 
-  // red-first-expect: to be called 1 times
   it.each([
     { withSkills: false, extra: {} },
     { withSkills: true, extra: { skillSelection: { droppedSkillIds: ["extra"], selectionReason: "limit" } } },
@@ -1199,7 +1206,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(fields).toEqual(rest);
   });
 
-  // red-first-expect: to be called with arguments
   it.each([
     { text: '{"draft":1e400}', draft: null },
     { text: '{"draft":{"value":1e400}}', draft: { value: null } },
@@ -1211,7 +1217,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     expect(rememberFiledAnswerMock).toHaveBeenCalledWith(expect.objectContaining({ answer }));
   });
 
-  // red-first-expect: to be called with arguments
   it("records a non-object answer with the step's output and skill selection", async () => {
     const skillSelection = { droppedSkillIds: ["extra"], selectionReason: "limit" };
     const result = { text: '"the draft"', artifacts: [], skillSelection };
@@ -1226,7 +1231,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
     type: "object", properties: { draft: { type: "object" } }, required: ["draft"], additionalProperties: false,
   };
 
-  // red-first-expect: to be called with arguments
   it("records the open output as returned after dropping undeclared fields", async () => {
     runResolvedSkillAwareDeterministicLlmTaskMock.mockResolvedValueOnce({
       text: '{"draft":{"title":"First"},"extra":1}', artifacts: [],
@@ -1247,7 +1251,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
   });
 
   // Opening clears the answer. Only the call that opened last can fill it.
-  // red-first-expect: to deeply equal
   it.each(["fails", "answers"])("an older call opens after a newer answer and then %s", async (outcome) => {
     let current = 0;
     let stored: unknown;
@@ -1291,7 +1294,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       { ...RUN_BOUND, ...sourceHeaders() }));
     const record = { source: "bound-source-under-test", contextId: CTX, executionAttemptId: ATTEMPT, stepId: NODE };
 
-    // red-first-expect: to be called with arguments
     it("records the native-URL text after the model answers", async () => {
       const res = await ask(nativeUrl);
       expect(res.status).toBe(200);
@@ -1373,7 +1375,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         return { before: asked - start, after: end - asked };
       }
 
-      // red-first-expect: expected 0 to be greater than 0
       it.each(roads)("asks the model in time on the %s road when nobody files the answer", async (road) => {
         await listen("silent");
         filedAnswerOutputsMock.mockReturnValue([]);
@@ -1381,7 +1382,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         expect(sockets.length).toBeGreaterThan(0);
       });
 
-      // red-first-expect: expected 0 to be greater than 0
       it.each(roads)("refuses a filed step in time before any provider operation on the %s road", async (road) => {
         await listen("silent");
         const start = performance.now();
@@ -1393,7 +1393,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
         for (const operation of operations) expect(operation).not.toHaveBeenCalled();
       });
 
-      // red-first-expect: to include 'EVAL'
       it.each(roads)("returns the %s answer in time when the store goes silent after opening", async (road) => {
         await listen("open");
         expect((await askAndTime(road)).after).toBeLessThanOrEqual(bound);
@@ -1401,7 +1400,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       });
     });
 
-    // red-first-expect: to be called 1 times
     it.each(roads)("opens once before checking the attempt on the %s road and fills that invocation", async (road) => {
       const res = await POST(request(road));
       expect(res.status).toBe(200);
@@ -1417,7 +1415,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).toHaveBeenCalledExactlyOnceWith({ ...record, invocation: "invocation-1", answer: await res.json() });
     });
 
-    // red-first-expect: expected 200 to be 503
     it.each(roads)("a failed opening stops the %s road before any provider operation", async (road) => {
       openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
       const res = await POST(request(road));
@@ -1427,7 +1424,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
     });
 
-    // red-first-expect: to be called with arguments
     it.each(roads)("a failed opening leaves the %s answer unchanged when nobody files it", async (road) => {
       filedAnswerOutputsMock.mockReturnValue([]);
       openModelStepAnswerMock.mockRejectedValue(new Error("store unavailable"));
@@ -1438,7 +1434,6 @@ describe("the answer of a model step is recorded for the step that files it", ()
       expect(rememberFiledAnswerMock).not.toHaveBeenCalled();
     });
 
-    // red-first-expect: expected 200 to be 403
     it.each(roads)("refuses the %s call if the attempt changes while the opening waits", async (road) => {
       openModelStepAnswerMock.mockImplementationOnce(async () => {
         await Promise.resolve();

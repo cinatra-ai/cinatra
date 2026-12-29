@@ -11,7 +11,7 @@ export type {
   CapturedMcpToolHandler,
   ReplayedExtensionRegistration,
 } from "./extension-mcp-registry";
-import { plannedServableNames, type CapabilityPlan, type PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
+import { type CapabilityPlan, type PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import {
   resolveDurableRunContext,
@@ -60,7 +60,7 @@ import { readLiveAgentPackageNames } from "@/lib/a2a-manifest-gate";
 import { auth } from "@/lib/auth";
 import { getAuthSession } from "@/lib/auth-session";
 import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
-import { resolveProviderAdapter } from "@cinatra-ai/llm";
+import { resolveProviderAdapter, withoutBuiltinToolNames } from "@cinatra-ai/llm";
 import {
   listExtensionMcpTools,
   markEffectiveExtensionMcpTools,
@@ -485,13 +485,13 @@ export async function buildDelegatedChatCapabilityPlan(input?: {
 }
 
 /**
- * cinatra#4150: the tool names this server serves an agent run's on-behalf-of
+ * The marked reads with no built-in name collision served on an agent run's
  * request, from the same pass and plan its `tools/list` comes from (the
  * `unrestricted` mode and the verified run id the transport uses for that
  * delegation). A ceiling for an offer, never a grant: every call is still
  * authorized by the server. No plan reads as no tool.
  */
-export async function listAgentRunServedToolNames(verifiedAgentRunId: string): Promise<string[]> {
+export async function listAgentRunServedReadOnlyToolNames(verifiedAgentRunId: string): Promise<string[]> {
   let captured: CapabilityPlan | undefined;
   await createMcpRuntimeServer({
     name: "cinatra-mcp-server",
@@ -502,7 +502,9 @@ export async function listAgentRunServedToolNames(verifiedAgentRunId: string): P
       captured = plan;
     },
   });
-  return captured ? plannedServableNames(captured) : [];
+  if (!captured) return [];
+  const reads = captured.servable.filter((entry) => entry.onlyReads).map((entry) => entry.registeredName);
+  return withoutBuiltinToolNames(reads).sort();
 }
 
 /** A captured MCP tool handler — the SDK callback `(args, extra) => CallToolResult`. */

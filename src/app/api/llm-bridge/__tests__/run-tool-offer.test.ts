@@ -221,10 +221,13 @@ const RECORDED = "@example/recorded-agent";
 const STEP = "write_text";
 const ATTEST_KEY = "step-attest-key-under-test";
 const HASH = "a".repeat(64);
-const FLOW = JSON.stringify({
+const flowOf = (cinatra: Record<string, unknown>) => JSON.stringify({
   component_type: "Flow",
-  $referenced_components: { [STEP]: { component_type: "ApiNode", id: STEP, metadata: { cinatra: {} } } },
+  nodes: [{ $component_ref: STEP }],
+  $referenced_components: { [STEP]: { component_type: "ApiNode", id: STEP, url: "{{CINATRA_BASE_URL}}/api/llm-bridge", metadata: { cinatra } } },
 });
+const FLOW = flowOf({});
+const OPTIONAL_FLOW = flowOf({ riskClass: "read_only", optional: { tolerates: ["could_not_run"], defaults: {} } });
 
 const CANON = {
   v: 2,
@@ -245,7 +248,9 @@ const CANON = {
 };
 
 type Entry = { agent: string; org: string | null; status: string };
-const store = vi.hoisted(() => ({ entries: [] as Entry[], readable: true }));
+const store = vi.hoisted(() => ({ entries: [] as Entry[], readable: true, flow: "" }));
+const { servedReadsMock } = vi.hoisted(() => ({ servedReadsMock: vi.fn(async (): Promise<string[]> => []) }));
+vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedReadOnlyToolNames: servedReadsMock }));
 
 vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/widget-stream-agents.server")>();
@@ -274,7 +279,7 @@ vi.mock("@/lib/widget-stream-agents.server", async (importOriginal) => {
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   verifyRunExecutedSource: async (_run: string, _org: string, proof: unknown) => proof,
-  readCurrentRunStepToolPolicy: async () => ({ source: FLOW }),
+  readCurrentRunStepToolPolicy: async () => ({ source: store.flow }),
 }));
 // The made-up agents have no package on disk to read an execution environment from.
 vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
@@ -322,7 +327,7 @@ const only = (...tools: (string | null)[]) => [
 
 beforeEach(() => {
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", ATTEST_KEY);
-  Object.assign(store, { entries: [], readable: true });
+  Object.assign(store, { entries: [], readable: true, flow: FLOW });
   declarations[MADE_UP_EDITOR_PACKAGE] = { consumes: [{ primitive: MADE_UP_EDITOR_TOOL, requirement: "required" }] };
   declarations[BUILD_AGENT] = { consumes: [{ primitive: BUILD_AGENT_TOOL, requirement: "required" }] };
 });
@@ -398,6 +403,17 @@ describe.each(PROVIDERS)("the Cinatra tools of a call of a run (%s)", (provider)
       store.readable = false;
       expect(await offeredTools(RECORDED, sourceType)).toEqual(only(MADE_UP_EDITOR_TOOL));
     });
+  });
+
+  it("are only marked reads for an optional step, within the declared ones of a content editor's agent", async () => {
+    store.flow = OPTIONAL_FLOW;
+    declarations[MADE_UP_EDITOR_PACKAGE] = { consumes: ["tool_a", "tool_b"].map((primitive) => ({ primitive, requirement: "required" })) };
+    servedReadsMock.mockResolvedValueOnce(["tool_b", "tool_c"]);
+    expect(await offeredTools(MADE_UP_EDITOR_PACKAGE)).toEqual(only("tool_b"));
+    // While the marked reads of another agent's run cannot be read, the server is built without a list, and the
+    // empty policy of the step removes it.
+    servedReadsMock.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await offeredTools(ORDINARY)).toEqual([]);
   });
 
   it("are none when none is declared", async () => {

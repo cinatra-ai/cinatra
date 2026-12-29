@@ -181,7 +181,7 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(a) inside an optional step an assigned skill reaches a model step under the list it keeps"
+              "name": "(a) inside an optional step an assigned skill reaches a model step whatever it lists"
             }
           ]
         },
@@ -190,7 +190,7 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps"
+              "name": "(c) inside an optional step a skill chosen at run start reaches a model step whatever it lists"
             }
           ]
         },
@@ -199,8 +199,8 @@
           "item": "tool-named-container-skills",
           "tests": [
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) only Cinatra keeps a shared read and the assigned skill stays available"
             }
           ]
         },
@@ -209,8 +209,8 @@
           "item": "tool-named-container-skills",
           "tests": [
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) the chosen set replaces the computed assignment and survives a connector sharing a built-in name"
             }
           ]
         },
@@ -218,19 +218,19 @@
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
-          "note": "A model step inside an optional step keeps its tool list. Whatever the list names, the step gets only the ids of the item a person picked: no tool of core's server returns the item's text."
+          "note": "An optional model step gets only Cinatra's marked reads and the web search. No tool on that server returns the text of the chosen item."
         },
         {
           "function": "code-execution",
           "item": "sandbox-not-listed",
           "tests": [
             {
-              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
-              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
+              "file": "src/app/api/llm-bridge/__tests__/execution-switched-off.test.ts",
+              "name": "an optional model step is offered no sandbox and is not told that it has one, on each road, also with execution switched on"
             },
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
+              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
             }
           ]
         },

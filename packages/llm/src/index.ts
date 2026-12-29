@@ -2236,13 +2236,18 @@ import { SANDBOX_EXECUTE_TOOL_NAME as SANDBOX_FACING_NAME } from "./execution-pl
 /** Provider built-in tool kinds; never a function tool or an MCP server. */
 export type StepBuiltinToolType = "shell" | "container_skills" | "web_search" | "sandbox_execution";
 const STEP_BUILTIN_TOOL_TYPES: readonly string[] = Object.freeze(["shell", "container_skills", "web_search", "sandbox_execution"]);
+/** The kinds a model step inside an optional step gets: only those that read (cinatra#6415). The others run code or
+ * touch files; the container of the skills brings the provider's own code execution. The skill reader passes every
+ * policy, and without the container the skills arrive as instruction text. */
+export const READ_ONLY_STEP_BUILTIN_TOOLS: readonly StepBuiltinToolType[] = Object.freeze(["web_search"] as const);
 /** Provider-neutral offer ceiling. A missing policy is never an empty allowlist. `tools` matches
  * by name; `builtinTools` admits a built-in tool by its kind only, so a function tool or an MCP
  * tool never passes it by a colliding name. */
 export type StepToolOfferPolicy =
   | { readonly kind: "undeclared" }
   | { readonly kind: "declared"; readonly tools: readonly string[];
-      readonly builtinTools?: readonly StepBuiltinToolType[] };
+      readonly builtinTools?: readonly StepBuiltinToolType[];
+      readonly ownServer?: (server: LlmMcpServerTool) => boolean };
 export function intersectStepToolNames(
   offered: readonly string[], policy: StepToolOfferPolicy,
 ): string[] {
@@ -2312,6 +2317,11 @@ export const BUILTIN_TOOL_MODEL_FACING_NAMES: Readonly<Record<StepBuiltinToolTyp
   web_search: Object.freeze(["web_search"]),
   sandbox_execution: Object.freeze(["sandbox_execution", SANDBOX_FACING_NAME, "shell"]),
 });
+/** The names that no built-in has. An offer of a built-in's name from a server would suppress the built-in too. */
+export function withoutBuiltinToolNames(names: readonly string[]): string[] {
+  const builtinNames = new Set(Object.values(BUILTIN_TOOL_MODEL_FACING_NAMES).flat());
+  return names.filter((name) => !builtinNames.has(name));
+}
 /** The names a non-MCP tool is offered to the model under: a function tool's own name; for a
  * built-in, every name of BUILTIN_TOOL_MODEL_FACING_NAMES (and the sandbox's own toolName). */
 function modelFacingToolNames(tool: LlmTool): string[] {
@@ -2358,6 +2368,7 @@ export function restrictStepToolOffers(tools: readonly LlmTool[] | undefined,
   for (const tool of tools ?? []) {
     let retained: LlmTool | null = null; let key: string;
     if (tool.type === "mcp") {
+      if (policy.ownServer && !policy.ownServer(tool)) continue;
       // No trustworthy catalog ceiling => suppress the server, never unrestricted [].
       retained = restrictMcpServerOffer(tool, tool.allowedTools ?? null, policy);
       key = `mcp:${tool.serverUrl}:${tool.serverLabel}`;

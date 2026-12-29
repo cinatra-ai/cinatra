@@ -87,7 +87,7 @@ vi.mock("@cinatra-ai/agents/store", async () => ({
     if (!isRun(run, org)) throw new Error("no such run");
     return { source: bridge.source };
   },
-  readTrustedOptionalStepToolLimit: (await vi.importActual<typeof import("../../../packages/agents/src/agent-run-serde")>("../../../packages/agents/src/agent-run-serde")).readTrustedOptionalStepToolLimit,
+  readTrustedOptionalModelStep: (await vi.importActual<typeof import("../../../packages/agents/src/agent-run-serde")>("../../../packages/agents/src/agent-run-serde")).readTrustedOptionalModelStep,
   readInstalledAgentTemplates: async () => bridge.installed.map((packageName) => ({ packageName, name: packageName, description: "" })),
   filedAnswerOutputs: () => [],
   rememberFiledAnswer: async () => undefined,
@@ -185,6 +185,7 @@ vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   resolveConfiguredLlmRuntime: async () => ({ provider: "openai" }),
   resolveProviderAdapter: async () => { throw new Error("no provider here"); },
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
+  READ_ONLY_STEP_BUILTIN_TOOLS: (await vi.importActual<typeof import("../../../packages/llm/src/index")>("../../../packages/llm/src/index")).READ_ONLY_STEP_BUILTIN_TOOLS,
 }));
 
 import { injectedSkillMembers, type ResolvedInjectedSkillSet } from "@cinatra-ai/skills/injection";

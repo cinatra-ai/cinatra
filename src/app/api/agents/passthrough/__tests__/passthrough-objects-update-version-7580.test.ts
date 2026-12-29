@@ -1,4 +1,3 @@
-// red-first-expect: expected undefined to be 7
 // red-first-pin: answers a stale version with 409 and writes nothing
 // red-first-pin: answers a change between the handler's read and its write with 409 and writes nothing
 // A flow step writes with the version its objects_read returned (cinatra#7580).
@@ -34,7 +33,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   verifyRunExecutedSource: h.verifyRunExecutedSource,
   isRunExecutedSourceCurrent: async () => true,
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,

@@ -324,7 +324,6 @@ describe("outward-effect tools on an agent run's frame", () => {
         .map((p) => p.primitiveName),
     );
 
-    // red-first-expect: states at its registration that it acts outward
     it.each(FORMER_MEMBERS)("%s states at its registration that it acts outward", async (name) => {
       const { declaresOutward } = await hostCallOf(name);
       expect(declaresOutward, `${name} states at its registration that it acts outward`).toBe(true);
@@ -349,7 +348,7 @@ describe("outward-effect tools on an agent run's frame", () => {
       expect(inventoryNames.has(name)).toBe(true);
     });
 
-    it("the optional step check refuses each tool that states it acts outward, on a model step and on a passthrough step, also when both classifications say it reads", async () => {
+    it("outward tools are refused on optional passthrough steps and excluded from optional model offers", async () => {
       await installedTools();
       const { checkOptionalSteps, readOptionalStepToolReadingsFor } = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
       const optional = { tolerates: ["could_not_run"], defaults: {} };
@@ -370,17 +369,17 @@ describe("outward-effect tools on an agent run's frame", () => {
       const modelStep = (tool: string) => flowOf({ url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
         metadata: { cinatra: { riskClass: "read_only", optional, tools: [tool] } } });
       const real = (await readOptionalStepToolReadingsFor(passthroughStep("artifact_content_read")))!;
-      const allRead = { ...real, modelToolAction: () => "read", passthroughToolAction: () => "read" };
+      const allRead = { ...real, passthroughToolAction: () => "read" };
       // The control: the same flows with a tool that states nothing pass.
       expect(checkOptionalSteps(passthroughStep("artifact_content_read"), real)).toMatchObject({ ok: true });
       expect(checkOptionalSteps(modelStep("objects_get"), real)).toMatchObject({ ok: true });
-      const outward = [...(await hostPlans()).values()].map((t) => t.planned).filter((plan) => plan.declaredOutward !== null).map((plan) => plan.name);
+      const outward = [...(await hostPlans()).values()].map((t) => t.planned).filter((plan) => plan.declaredOutward !== null);
       expect(outward.length).toBeGreaterThanOrEqual(FORMER_MEMBERS.length);
-      for (const name of outward) {
-        for (const doc of [passthroughStep(name), modelStep(name)]) {
-          expect(checkOptionalSteps(doc, real), name).toMatchObject({ ok: false });
-          expect(checkOptionalSteps(doc, allRead), name).toMatchObject({ ok: false, error: expect.stringContaining("OPTIONAL_NOT_READ_ONLY") });
-        }
+      for (const { name, onlyReads } of outward) {
+        expect(checkOptionalSteps(modelStep(name), real), name).toMatchObject({ ok: true });
+        expect(onlyReads, name).toBe(false);
+        expect(checkOptionalSteps(passthroughStep(name), real), name).toMatchObject({ ok: false });
+        expect(checkOptionalSteps(passthroughStep(name), allRead), name).toMatchObject({ ok: false, error: expect.stringContaining("OPTIONAL_NOT_READ_ONLY") });
       }
     }, 300_000);
 

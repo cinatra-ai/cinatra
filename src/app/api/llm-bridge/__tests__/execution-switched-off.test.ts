@@ -2,13 +2,14 @@
  * cinatra#6956: a person switches execution off for an agent on the agent's settings page, and the
  * page says the agent never gets a sandbox. A run of that agent is then offered none, on each road
  * the bridge takes to a model step that can be offered one: the configured provider and the
- * provider a step pins. An agent that is switched on, or that has no setting, is offered it.
+ * provider a step pins. An agent that is switched on, or that has no setting, is offered it, except
+ * in a model step inside an optional step, which only reads.
  *
  * Real: the page's save action, the agent store's write and read of the row, the bridge route, the
  * sandbox session, the model orchestration and its injection. Doubles: the database handle under
  * the agent store (it holds the rows and applies the ids a statement names), the reads of the
  * run row and its verified source, the provider adapter (it records what the call is offered) and
- * the executor. The execution plane is switched on.
+ * the executor. Core lists no reads. The execution plane is switched on.
  */
 import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,11 +22,27 @@ const ATTEMPT = "attempt-1";
 const HASH = "a".repeat(64);
 const FLOW = JSON.stringify({ component_type: "Flow", $referenced_components: { [STEP]: { component_type: "ApiNode", id: STEP, metadata: { cinatra: {} } } } });
 
+function optionalFlow() {
+  const node = (component_type: string, id: string, extra: Record<string, unknown> = {}) => ({ component_type, id, name: id, ...extra });
+  const step = node("ApiNode", STEP, {
+    url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, outputs: [{ title: "text", type: "string" }],
+    metadata: { cinatra: { tools: [], riskClass: "read_only", optional: { tolerates: ["could_not_run"], defaults: { text: "" } } } },
+  });
+  const edge = (from: string, to: string) => ({ component_type: "ControlFlowEdge", name: `${from}_${to}`,
+    from_node: { $component_ref: from }, to_node: { $component_ref: to } });
+  return JSON.stringify({
+    component_type: "Flow", id: "flow", name: "flow", start_node: { $component_ref: "start" },
+    nodes: ["start", STEP, "end"].map((id) => ({ $component_ref: id })),
+    control_flow_connections: [edge("start", STEP), edge(STEP, "end")], data_flow_connections: [],
+    $referenced_components: { start: node("StartNode", "start", { inputs: [] }), [STEP]: step, end: node("EndNode", "end", { outputs: [] }) },
+  });
+}
+
 type Row = Record<string, unknown>;
 const { rows, offers, runFor } = vi.hoisted(() => ({
   rows: [] as Row[],
-  offers: [] as { provider: string; tools: { type?: string }[] }[],
-  runFor: { templateId: "" },
+  offers: [] as { provider: string; tools: { type?: string }[]; system: string }[],
+  runFor: { templateId: "", source: "" },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -76,8 +93,9 @@ vi.mock("@cinatra-ai/agents", async (importOriginal) => {
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   verifyRunExecutedSource: async (_run: string, _org: string, proof: unknown) => proof,
-  readCurrentRunStepToolPolicy: async () => ({ source: FLOW }),
+  readCurrentRunStepToolPolicy: async () => ({ source: runFor.source }),
 }));
+vi.mock("@/lib/mcp-server", () => ({ listAgentRunServedReadOnlyToolNames: async () => [] }));
 vi.mock("@/lib/agent-run-actor-resolve", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveAssignedSkillsActorForRun: async () => undefined,
@@ -112,8 +130,8 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
     createAdapter: async () => ({
       provider: providerId,
       defaultModel: "m",
-      generate: async (input: { tools?: { type?: string }[] }) => {
-        offers.push({ provider: providerId, tools: input.tools ?? [] });
+      generate: async (input: { tools?: { type?: string }[]; system?: string }) => {
+        offers.push({ provider: providerId, tools: input.tools ?? [], system: input.system ?? "" });
         return { text: "ok", artifacts: [] };
       },
       stream: vi.fn(),
@@ -128,6 +146,7 @@ vi.mock("@/lib/llm-provider-surfaces", async (importOriginal) => ({
 vi.mock("@cinatra-ai/llm", async () => await vi.importActual<object>("../../../../../packages/llm/src/index"));
 
 import { saveAgentExecutionConfigAction } from "@/lib/execution/agent-execution-config-actions";
+import { readTrustedOptionalModelStep } from "@cinatra-ai/agents/store";
 import { _resetExecutionExecutorFactoryForTests, registerExecutionExecutorFactory } from "@/lib/execution/execution-executor-slot";
 import { POST } from "../route";
 
@@ -146,6 +165,7 @@ beforeEach(() => {
     executionEnabled: null, executionEnvironment: null, createdAt: new Date(0), updatedAt: new Date(0),
   })));
   runFor.templateId = AGENT.id;
+  runFor.source = FLOW;
 });
 afterEach(() => {
   _resetExecutionExecutorFactoryForTests();
@@ -178,7 +198,10 @@ async function modelStep(road: Record<string, unknown>): Promise<{ provider: str
   }));
   expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { output: "ok" } });
   expect(offers).toHaveLength(1);
-  return { provider: offers[0]!.provider, sandbox: offers[0]!.tools.some((t) => t.type === "sandbox_execution") };
+  const sandbox = offers[0]!.tools.some((t) => t.type === "sandbox_execution");
+  // The step is told that it has the sandbox exactly when it is offered it.
+  expect(offers[0]!.system.includes("sandbox_execute")).toBe(sandbox);
+  return { provider: offers[0]!.provider, sandbox };
 }
 
 /** Each road to a model step that can be offered the sandbox, and whether the step was offered it. */
@@ -190,6 +213,14 @@ async function offeredOnEachRoad(): Promise<Record<string, boolean>> {
 }
 
 describe("execution switched off on the agent's settings page (cinatra#6956)", () => {
+  // red-first-expect: No "readTrustedOptionalModelStep" export is defined
+  it("an optional model step is offered no sandbox and is not told that it has one, on each road, also with execution switched on", async () => {
+    runFor.source = optionalFlow();
+    expect(readTrustedOptionalModelStep(runFor.source, STEP)).toBe(true);
+    expect(await save(AGENT.packageName, "on")).toEqual({ ok: true });
+    expect(await offeredOnEachRoad()).toEqual({ "the configured provider": false, "the provider the step pins": false });
+  });
+
   it("a run of an agent that is switched off is offered no sandbox, on each road to a model step", async () => {
     expect(await save(AGENT.packageName, "off")).toEqual({ ok: true });
     expect(await offeredOnEachRoad()).toEqual({ "the configured provider": false, "the provider the step pins": false });

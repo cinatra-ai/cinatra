@@ -79,7 +79,7 @@ vi.mock("@cinatra-ai/agents/store", async () => {
   return {
     RunStepToolPolicyRefusal,
     verifyRunExecutedSource: async (_run: string, _org: string, proof: object) => proof,
-    readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+    readTrustedOptionalModelStep: () => false,
     readCurrentRunStepToolPolicy: async () => ({ source: FLOW }),
     assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
     assertPassthroughStepTool: real.assertPassthroughStepTool,
@@ -170,7 +170,6 @@ describe("cinatra#6322: the author agent's proposal is the text the person relea
 
     h.contents = [RELEASED];
     const answer = await call({ draft: RELEASED });
-    // red-first-expect: the approved item supplies the draft
     expect(answer.status, "the approved item supplies the draft").toBe(200);
     expect(h.filed.map((entry) => entry.draft)).toEqual([RELEASED]);
   });

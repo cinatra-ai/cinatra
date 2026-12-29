@@ -387,14 +387,14 @@ export async function createMcpRuntimeServer(input: {
       try {
         const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
         // cinatra#3745: a run frame's call first proves the run's verified executing
-        // source and the step's declared tools, and the handler gets the frozen copy
+        // source and checks the planned tool for optional steps. The handler gets a frozen copy
         // of its arguments. Prepared inside this frame, never one an await dropped.
         // cinatra#4860: the planned outward declaration, so a tool that declares
         // `bind` gets its arguments filled from the released decision.
         if (ctx?.runId) {
           const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
           cbArgs[0] = await mcpRequestContextStorage.run(ctx, () =>
-            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward }));
+            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward, onlyReads: planned.onlyReads }));
         }
         const decision = await enforceMcpBoundary({
           primitiveName: name,

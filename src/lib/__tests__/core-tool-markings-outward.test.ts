@@ -10,8 +10,7 @@
  * The publish and proposal tools get their markings here, so the second case pins all five
  * values of each of them.
  */
-// red-first-expect: to strictly equal
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
+// red-first-expect: expected undefined to be false
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules and the
@@ -93,15 +92,17 @@ describe("core's tools that act outward", () => {
     );
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of Object.keys(PUBLISH_AND_PROPOSAL)) {
       const config = seen.get(name);
       expect(config, name).toBeDefined();
       const { annotations: _markings, ...unmarked } = config as Config;
-      expect(planPrimitiveRegistration({ name, config: config as never, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked as never, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config: config as never, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked as never, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });
