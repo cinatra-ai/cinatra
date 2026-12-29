@@ -2895,10 +2895,37 @@ export type ThreadReadAxes = {
   teamId: string | null;
   orgId: string | null;
   isActorTeamMember: boolean;
+  /** On the thread's team itself, and that team is in the reader's `activeOrgId`. */
+  isActorOnTeamInActiveOrg: boolean;
 };
 
 /** Who reads a thread, and the rule for it. */
-export type ThreadReader = { actorUserId: string; admits: (thread: ThreadReadAxes) => boolean };
+export type ThreadReader = { actorUserId: string; activeOrgId?: string; admits: (thread: ThreadReadAxes) => boolean };
+
+/** The thread's own row and, for a reader, their memberships as of that row. */
+function threadRowQuery(schema: string, threadId: string, reader?: ThreadReader) {
+  return {
+    text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at${
+      reader
+        ? `,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
+              WHERE t.id = assistant_threads.team_id AND m."userId" = $2) AS reader_in_team_org,
+      EXISTS (SELECT 1 FROM public."team" t JOIN public."teamMember" tm ON tm."teamId" = t.id
+              WHERE t.id = assistant_threads.team_id AND tm."userId" = $2 AND t."organizationId" = $3) AS reader_on_team`
+        : ""
+    }
+    FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
+    values: reader ? [threadId, reader.actorUserId, reader.activeOrgId ?? null] : [threadId],
+  };
+}
+
+function readerIsAdmitted(reader: ThreadReader, row: Record<string, unknown>): boolean {
+  return reader.admits({
+    ...mapAssistantThreadRow(row),
+    isActorTeamMember: row.reader_in_team_org === true,
+    isActorOnTeamInActiveOrg: row.reader_on_team === true,
+  });
+}
 
 /**
  * Reconstruct the full /chat thread payload for a thread from the STRUCTURED
@@ -2914,9 +2941,10 @@ export type ThreadReader = { actorUserId: string; admits: (thread: ThreadReadAxe
  * 404 / exclude. Which run-bound turns reach the transcript, and where, is
  * `assembleThreadPayloadFromParts`'s narrow fold-in rule.
  *
- * With a `reader`, the rule is asked about the very row this snapshot holds, and a
- * thread it does not admit is absent: there is no moment between the permission and
- * the content (cinatra#7807).
+ * With a `reader`, the rule is asked first about the thread's row alone, and no
+ * content is read for a thread it does not admit. It is asked again about the very
+ * row this snapshot holds, so there is no moment between the permission and the
+ * content (cinatra#7807).
  */
 export function reconstructThreadPayload(
   threadId: string,
@@ -2925,6 +2953,14 @@ export function reconstructThreadPayload(
   ensurePostgresSchema();
   const schema = schemaIdent();
   const prefix = RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX;
+  if (reader) {
+    const [first] = runPostgresQueriesSync({
+      connectionString: getPostgresConnectionString(),
+      queries: [threadRowQuery(schema, threadId, reader)],
+    });
+    const row = first?.rows?.[0] as Record<string, unknown> | undefined;
+    if (!row || !readerIsAdmitted(reader, row)) return null;
+  }
   const [, threadRes, turnsRes, pauseRes] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     transaction: true,
@@ -2932,17 +2968,7 @@ export function reconstructThreadPayload(
       // Snapshot isolation for the multi-statement read (BEGIN was issued by the
       // runner; SET TRANSACTION must precede the first query in the tx).
       { text: `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, values: [] },
-      {
-        text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, scalars, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at${
-                 reader
-                   ? `,
-                 EXISTS (SELECT 1 FROM public."team" t JOIN public."member" m ON m."organizationId" = t."organizationId"
-                         WHERE t.id = assistant_threads.team_id AND m."userId" = $2) AS reader_in_team_org`
-                   : ""
-               }
-               FROM "${schema}"."assistant_threads" WHERE id = $1 LIMIT 1`,
-        values: reader ? [threadId, reader.actorUserId] : [threadId],
-      },
+      threadRowQuery(schema, threadId, reader),
       {
         // BOTH representations, in ONE snapshot (cinatra#2823 S9j): the
         // legacy-mirror spine AND the run-bound durable turns the stream route
@@ -3024,7 +3050,7 @@ export function reconstructThreadPayload(
   const threadRow = threadRes?.rows?.[0] as Record<string, unknown> | undefined;
   if (!threadRow) return null;
   const thread = mapAssistantThreadRow(threadRow);
-  if (reader && !reader.admits({ ...thread, isActorTeamMember: threadRow.reader_in_team_org === true })) return null;
+  if (reader && !readerIsAdmitted(reader, threadRow)) return null;
   const scalars = toContentOrNull(threadRow.scalars);
   const turns = (turnsRes?.rows ?? []).map((r) => mapAssistantTurnRow(r as Record<string, unknown>));
   const pausedParticipants = (pauseRes?.rows ?? []).map(

@@ -10,6 +10,7 @@
  *   SUPABASE_DB_URL='<your scratch-database DSN>' pnpm test:lifecycle-moment
  */
 import { randomUUID } from "node:crypto";
+import Module from "node:module";
 
 import { Client } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -19,7 +20,7 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const signedIn = vi.hoisted(() => ({ session: null as unknown }));
 /** Runs once, in front of the request's own database call with this number. */
-const between = vi.hoisted(() => ({ calls: 0, at: 0, meanwhile: null as (() => void) | null }));
+const between = vi.hoisted(() => ({ calls: 0, at: 0, meanwhile: null as (() => void) | null, sent: [] as string[] }));
 vi.mock("@/lib/postgres-sync", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/postgres-sync")>();
   return {
@@ -30,6 +31,7 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => {
         between.meanwhile = null;
         meanwhile();
       }
+      between.sent.push(...input.queries.map((query) => query.text));
       return actual.runPostgresQueriesSync(input);
     },
   };
@@ -199,8 +201,13 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const id = randomUUID();
     await write(id, "original", ownedBy(chat));
     signIn(person);
+    between.sent.length = 0;
     const answer = await take(way, id, person);
     if (allowed) return expect(answer).toContain("original");
+    // A way that reads one chat by its id reads no message of a chat it refuses.
+    if (way === "page" || way === "widget" || way === "name in the page") {
+      expect(between.sent.filter((text) => /SELECT[^;]*\bcontent\b[^;]*"assistant_turns"/i.test(text))).toEqual([]);
+    }
     expect(answer).not.toContain("original");
     await db.query(`DELETE FROM "${schema}".assistant_threads`);
     expect(answer).toBe(await take(way, id, person));
@@ -246,6 +253,66 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     } finally {
       between.meanwhile = null;
     }
+  });
+
+  it("the list action takes no person from its caller", async () => {
+    const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
+    const id = randomUUID();
+    await write(id, "original", ownedBy("personal"));
+    signIn("member");
+    const asked = await (fetchChatThreads as (userId?: string) => Promise<Array<{ id: string }>>)(idOf("owner"));
+    expect(asked.map((thread) => thread.id)).not.toContain(id);
+  });
+
+  // The classifier loads the store and its stripper with a `require` that only the
+  // bundler resolves. Here the same modules are handed to it.
+  describe("the reading for the classifier", () => {
+    const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
+    const load = loader._load;
+    const onTeam = () => db.query(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $1, now())`, [idOf("member"), team]);
+
+    beforeAll(async () => {
+      const handed: Record<string, unknown> = {
+        "@/lib/assistant-thread-store": await import("@/lib/assistant-thread-store"),
+        "@cinatra-ai/objects/classifier-signals": await import("@cinatra-ai/objects/classifier-signals"),
+      };
+      loader._load = function (this: unknown, request: string, ...rest: unknown[]) {
+        return handed[request] ?? load.call(this, request, ...rest);
+      };
+    });
+    afterAll(async () => {
+      loader._load = load;
+      await db.query(`DELETE FROM public."teamMember" WHERE id = $1`, [idOf("member")]);
+    });
+
+    async function read(id: string) {
+      const { readChatThreadForClassifier } = await vi.importActual<typeof import("@/lib/database")>("@/lib/database");
+      return readChatThreadForClassifier({ threadId: id, actorUserId: idOf("member"), activeOrgId: org });
+    }
+
+    it.each([2, 3])("gives no message when the person leaves the team in front of database call %i", async (call) => {
+      await db.query(`DELETE FROM "${schema}".assistant_threads`);
+      await db.query(`DELETE FROM public."teamMember" WHERE id = $1`, [idOf("member")]);
+      await onTeam();
+      const id = randomUUID();
+      await write(id, "original", ownedBy("team"));
+      expect((await read(id))?.messages).toEqual([{ role: "user", content: "original" }]);
+      const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");
+      between.calls = 0;
+      between.at = call;
+      between.meanwhile = () => {
+        runPostgresQueriesSync({
+          connectionString: DB_URL,
+          queries: [{ text: `DELETE FROM public."teamMember" WHERE id = $1`, values: [idOf("member")] }],
+        });
+      };
+      try {
+        expect((await read(id))?.messages ?? []).toEqual([]);
+        expect(between.meanwhile).toBeNull();
+      } finally {
+        between.meanwhile = null;
+      }
+    });
   });
 
   it("a widget reads no chat that is anchored in another organization", async () => {

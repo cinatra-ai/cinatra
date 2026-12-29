@@ -108,7 +108,7 @@ describe("readChatThreadNameForCurrentActor", () => {
     expect(await readChatThreadNameForCurrentActor(THREAD_ID)).toEqual(UNAVAILABLE);
   });
 
-  it("tells a reader who does not own the thread nothing, and reads no content", async () => {
+  it("tells a reader who does not own the thread nothing", async () => {
     mocks.storedAxes.mockReturnValue({
       ownerUserId: "someone-else",
       teamId: null,

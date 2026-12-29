@@ -168,7 +168,10 @@ describe("readChatThreadForClassifier tenant-safety", () => {
     // messages come from the structured reconstruction, NOT a chat_threads read
     expect(body).toContain("reconstructThreadPayload(input.threadId, {");
     // of the very thread that was authorized: its owner, team and org are asked again on that read (cinatra#7807)
-    expect(body).toMatch(/admits: \(t\) => t\.ownerUserId === .* && t\.teamId === .* && t\.orgId === /);
+    expect(body).toContain("activeOrgId: input.activeOrgId,");
+    expect(body).toContain(
+      "admits: (t) => t.ownerUserId === (ownerUserId ?? null) && t.teamId === (teamId ?? null) && t.orgId === (row.mirror_org_id ?? null) && (!t.teamId || t.isActorOnTeamInActiveOrg),",
+    );
     expect(body).not.toContain("FROM chat_threads");
     expect(body).not.toContain('."chat_threads"');
     // and are stripped through the classifier signal leaf
