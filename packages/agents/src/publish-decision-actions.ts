@@ -22,6 +22,7 @@ import {
   lockDecisionArtifacts,
   publishDecisionItemsShown,
   readDecisionForRunNode,
+  readDecisionOfStop,
   readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
@@ -42,6 +43,7 @@ import {
 import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
+import { HELD_CALLS_GATE_NODE_PREFIX, waitingCallIdsInTx } from "./run-held-calls";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import {
   CARD_NOT_ANSWERED,
@@ -78,6 +80,8 @@ export const PUBLISH_DECISION_TOO_LARGE = "publish_decision_too_large";
  *  equal). Read here as a literal so that no module that stubs the store reaches a missing export. */
 export const PUBLISH_SURFACED_VALUES_MAX_BYTES = 64 * 1024;
 const PUBLISH_DECISION_UNRECORDED_TEXT = "publish_decision_unrecorded: the publish decision could not be recorded";
+/** cinatra#6469: the run stopped for calls that wait, and none of them can be found. */
+export const HELD_CALLS_MISSING = "held_calls_missing";
 const PUBLISH_RESUME_FAILED = "publish_resume_failed";
 const SWEEP_PAGE = 50;
 
@@ -284,7 +288,9 @@ export async function reviewFenceBasis(input: {
  *   - every move of the run here carries the reset generation of the attempt that reached the gate (attemptGeneration):
  *     a callback of an attempt a retry's reset ended moves nothing on the next attempt's row (cinatra#4762);
  *   - a missing or unverified claim on a template that lists publishing steps, or an unverified publish-gate claim
- *     on a template that is not found or cannot be read: the run ends failed, publish_gate_unverified.
+ *     on a template that is not found or cannot be read: the run ends failed, publish_gate_unverified;
+ *   - the stop for held calls (cinatra#6469) goes to stopForHeldCalls; an unverified claim of it ends the run failed on
+ *     every template.
  * No renderer, no generic review task and no lifecycle moment is offered for a publish gate.
  */
 export async function holdRunAtPublishGate(args: {
@@ -309,15 +315,21 @@ export async function holdRunAtPublishGate(args: {
     claim,
   });
   if (verified === null) {
-    let publishes: boolean | null = null;
-    try {
+    // cinatra#6469: no template declares the stop for held calls, so its claim alone says what the pause is.
+    const heldCalls = typeof claim?.node === "string" && claim.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX);
+    let publishes: boolean | null = heldCalls ? true : null;
+    if (publishes === null) try {
       const template = await readAgentTemplateById(run.templateId);
       if (template) publishes = (template.publishingSteps?.length ?? 0) > 0;
     } catch { /* unreadable: decided below, as a template that is not found */ }
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
+    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt, ...(heldCalls ? { endParkedDecisions: true as const } : {}) }, authority);
+    return true;
+  }
+  if (verified.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) {
+    await stopForHeldCalls({ run, fromStatus, node: verified, taskId: task.id, contextId: contextId ?? null, attempt, authority });
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -426,6 +438,68 @@ export async function holdRunAtPublishGate(args: {
   }
   if (!moved) await decide(park.decision.id, { from: "parked", to: "run_ended", actor: null });
   return true;
+}
+
+/** Thrown inside the move of a stop for held calls, so that the move is rolled back. */
+class HeldCallsStopRefused extends Error {
+  constructor(readonly code: "already_recorded" | "no_waiting_call") {
+    super(code);
+    this.name = "HeldCallsStopRefused";
+  }
+}
+
+/**
+ * cinatra#6469: the run stopped after an AI step that left calls waiting. ONE transaction moves the run to
+ * pending_approval, reads the calls that wait and records the decision that names exactly those calls. The move locks the
+ * run row, and a call is only left under a share lock on a `running` run: a call of the step that still waits is in the
+ * decision, and one that comes later is refused. A report that loses the move, or that tells a stop whose decision is
+ * recorded already, records nothing here. What each call would write stands in its own record only, so the decision has no card rows. It keeps the gate's whole id: it is never
+ * read as the decision of a publishing step.
+ */
+async function stopForHeldCalls(args: {
+  run: AgentRunRecord;
+  fromStatus: AgentRunStatus;
+  node: string;
+  taskId: string;
+  contextId: string | null;
+  attempt: { attemptGeneration: number; sendFence?: SendFence };
+  authority: OrgWriteAuthority;
+}): Promise<void> {
+  const { run, fromStatus, node, taskId, contextId, attempt, authority } = args;
+  let error = PUBLISH_DECISION_UNRECORDED_TEXT;
+  try {
+    await transitionRunStatus(run.id, fromStatus, "pending_approval", {
+      ...attempt,
+      pauseTaskId: taskId,
+      inTransaction: async (tx) => {
+        if (await readDecisionOfStop(run.id, node, taskId, tx)) throw new HeldCallsStopRefused("already_recorded");
+        const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId: node.slice(HELD_CALLS_GATE_NODE_PREFIX.length) });
+        if (heldCallIds.length === 0) throw new HeldCallsStopRefused("no_waiting_call");
+        await insertParkedDecision({
+          orgId: run.orgId, runId: run.id, nodeId: node, gateTaskId: taskId, a2aContextId: contextId,
+          surfacedValues: { heldCallIds }, declaredRows: null, attemptGeneration: attempt.attemptGeneration,
+        }, tx);
+      },
+    }, authority);
+    return;
+  } catch (err) {
+    if (isStale(err) || (err instanceof HeldCallsStopRefused && err.code === "already_recorded")) return;
+    if (err instanceof HeldCallsStopRefused) error = `${HELD_CALLS_MISSING}: the calls this step left for a person could not be found`;
+    else console.warn(`[publish-decision] a stop for held calls could not be recorded: ${nameOf(err)}`);
+  }
+  await moveRun(run.id, fromStatus, "failed", { error, completedAt: new Date(), ...attempt, endParkedDecisions: true }, authority);
+}
+
+/** cinatra#6469: does this pause tell a stop for held calls again whose decision is recorded, answered or not? Then the
+ *  whole report is old: the run waits at that stop, went on from it, or has ended. */
+export async function heldCallsStopIsRecorded(
+  run: Pick<AgentRunRecord, "id" | "a2aContextId">,
+  task: GateTask,
+  claim: { node: string; attestation: string } | null,
+): Promise<boolean> {
+  if (!claim?.node.startsWith(HELD_CALLS_GATE_NODE_PREFIX)) return false;
+  const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: task.contextId ?? run.a2aContextId, taskId: task.id, claim });
+  return node !== null && (await readDecisionOfStop(run.id, node, task.id)) !== null;
 }
 
 export type PublishDecisionAnswer =

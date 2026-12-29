@@ -358,6 +358,14 @@ describe("a run that reaches a publish gate (A4 without the moment)", () => {
     expect(onInterruptSpy).not.toHaveBeenCalled();
   });
 
+  it.each([{}, { attestation: "" }, { attestation: 7 }])("a stop for held calls with no signature (%o) fails the run of a template that publishes nothing", async (signature) => {
+    bindTemplate(makeTemplate([]));
+    await pause({ node: "cinatra_held_calls_gate__write", ...signature });
+    expect(transitions()).toEqual([{ from: "running", to: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) }]);
+    expect(gateStore.rememberWayflowGateNodeClaim).not.toHaveBeenCalled();
+    expect(onInterruptSpy).not.toHaveBeenCalled();
+  });
+
   it("a gate that reaches an already waiting run records the decision and moves nothing", async () => {
     await pause(sign(GATE), "pending_approval");
     expect(decisions.insertParkedDecision).toHaveBeenCalledTimes(1);

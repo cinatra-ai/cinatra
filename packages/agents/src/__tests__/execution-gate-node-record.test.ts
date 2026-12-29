@@ -334,6 +334,11 @@ describe("execution.ts — the recorded pause step", () => {
     ] as Array<HistoryMessage[] | undefined>) {
       expect(helpers.extractCinatraGateNodeClaim(history)).toBeNull();
     }
+    // cinatra#6469: a claim of the stop for held calls is kept without its signature, so the stop can be refused.
+    const node = "cinatra_held_calls_gate__write";
+    for (const claim of [{ node }, { node, attestation: "" }, { node, attestation: 5 }]) {
+      expect(helpers.extractCinatraGateNodeClaim([agentMessage({ cinatra_gate_node: claim })])).toEqual({ node, attestation: "" });
+    }
   });
 
   // Stored step history keeps its messages and drops only the claim.

@@ -634,7 +634,8 @@ import {
   refusedAnswerReason,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, heldCallsStopIsRecorded, holdRunAtPublishGate } from "./publish-decision-actions";
+import { HELD_CALLS_GATE_NODE_PREFIX } from "./run-held-calls";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -835,7 +836,8 @@ type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 /**
  * Read the pause claim from the LAST agent message of `history`. Answers
  * `{ node, attestation }` (both non-empty strings) or null for any other
- * shape, including a claim on an earlier message.
+ * shape, including a claim on an earlier message. Only a claim of the stop for
+ * held calls is answered without its signature, as `attestation: ""`.
  */
 export function extractCinatraGateNodeClaim(
   history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
@@ -851,7 +853,10 @@ export function extractCinatraGateNodeClaim(
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (typeof node !== "string" || node.length === 0) return null;
-  if (typeof attestation !== "string" || attestation.length === 0) return null;
+  if (typeof attestation !== "string" || attestation.length === 0) {
+    // cinatra#6469: kept with no signature, so that holdRunAtPublishGate refuses the stop instead of never seeing it.
+    return node.startsWith(HELD_CALLS_GATE_NODE_PREFIX) ? { node, attestation: "" } : null;
+  }
   return { node, attestation };
 }
 
@@ -2476,6 +2481,15 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
 
+  // cinatra#6469: a stop for held calls told again, after its decision was recorded, is old as a whole. It is recognised
+  // before any write below: the run may wait at a later stop by now, and its row and the latest-task key name that one.
+  if (taskState === "input-required" && (await heldCallsStopIsRecorded(run, task, extractCinatraGateNodeClaim(
+    (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history)))) {
+    console.log(`[wayflow] run=${runId} task=${task.id}: this stop is recorded already; nothing is written`);
+    args.onAnswerNotApplied?.();
+    return;
+  }
+
   // cinatra#3745: the run's a2a_task_id is the gate identity a resume claim binds
   // to, so the answer's task id is written BEFORE anything below can park the
   // run at that answer. From `running` (the worker's dispatch, the human and the
@@ -2664,7 +2678,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const gateNodeClaim = extractCinatraGateNodeClaim(
       (task as { history?: ReadonlyArray<GateNodeHistoryMessage> }).history,
     );
-    if (gateNodeClaim) {
+    if (gateNodeClaim?.attestation) {
       try {
         await rememberWayflowGateNodeClaim(runId, task.id, gateNodeClaim);
       } catch (err) {
