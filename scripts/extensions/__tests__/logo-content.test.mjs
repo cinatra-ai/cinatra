@@ -50,7 +50,7 @@ const NOT_SHOWN = [
   ["holds a script", svg("<script>made()</script>")],
   ["holds a style element", svg("<style>path{fill:red}</style>")],
   ["holds an embedded picture", svg('<image width="8" height="8"/>')],
-  ["holds an element with a prefix", svg("<made:path/>")],
+  ["holds an element with a prefix", svg("<made:path/>", ' xmlns:made="http://made.example/up"')],
   ["holds an event handler", svg("", ' onload="made()"')],
   ["holds a link attribute", svg('<path href="#a"/>')],
   ["names an outside address", svg('<path fill="url(https://logo.example/a)"/>')],

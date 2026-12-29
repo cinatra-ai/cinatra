@@ -26,13 +26,15 @@ const ALLOWED_SVG_ATTRS = new Set([
 ]);
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace";
+// A browser does not draw a file with a namespace that is no valid address, although it is valid XML.
+const PLAIN_ADDRESS = /^https?:\/\/[\w.-]+(?:\/(?:[\w.~!$'()*+,;=:@/-]|%[0-9a-f]{2})*)?(?:#[\w.-]*)?$/i;
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 const XML_LINE =
   /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[Uu][Tt][Ff]-8"|'[Uu][Tt][Ff]-8'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
 const COMMENT = /<!--(?:[^-]|-[^-])*-->/y;
 const TEXT = /[^<]+/y;
 const END_TAG = /<\/([^\s<>/]+)[ \t\r\n]*>/y;
-const START_TAG = /<([^\s<>/!?=&"']+)/y;
+const START_TAG = /<([A-Za-z_:\u0080-\uFFFF][^\s<>/!?=&"']*)/y;
 const ATTRIBUTE = /[ \t\r\n]+([^\s<>/=&"']+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"<]*)"|'([^'<]*)')/y;
 const TAG_CLOSE = /[ \t\r\n]*(\/?)>/y;
 
@@ -41,7 +43,10 @@ const NOT_A_REFERENCE = /&(?!(?:amp|lt|gt|quot|apos);)/;
 /** What is wrong with the `&` signs of a text or a value, or null. */
 function referenceProblem(text) {
   if (!NOT_A_REFERENCE.test(text)) return null;
-  return /^&(?:#\w+|[a-z]\w*);/i.test(text.slice(text.search(NOT_A_REFERENCE))) ? "write the character itself instead of a reference such as &#65; or &nbsp;, and for a sign of the markup &amp;, &lt;, &gt; or &quot;" : 'write "&" as "&amp;"';
+  const wrong = text.slice(text.search(NOT_A_REFERENCE));
+  const unfinished = /^&(?:amp|lt|gt|quot|apos)\b/.exec(wrong)?.[0];
+  if (unfinished) return `write "${unfinished}" as "${unfinished};"`;
+  return /^&(?:#\w+|[a-z]\w*);/i.test(wrong) ? "write the character itself instead of a reference such as &#65; or &nbsp;, and for a sign of the markup &amp;, &lt;, &gt;, &quot; or &apos;" : 'write "&" as "&amp;"';
 }
 
 /** A name that is not in its list: the way to write it, when only the letters differ. */
@@ -53,14 +58,14 @@ function attributeProblem(name, value) {
   if (name.startsWith("xmlns:")) {
     // A second namespace declares a name for its author only: no element and no attribute may use it.
     // XML ties `xml` to its own address, and nothing else may name that address or `xmlns`.
-    const hasOwnAddress = (name === "xmlns:xml") === (value === XML_NAMESPACE) && name !== "xmlns:xmlns" && !["", "http://www.w3.org/2000/xmlns/"].includes(value);
-    const allowed = hasOwnAddress && /^xmlns:[A-Za-z_][\w.-]*$/.test(name);
-    return allowed ? referenceProblem(value) : `"${name}" may not stand in a logo with this value. Remove it`;
+    const hasOwnAddress = (name === "xmlns:xml") === (value === XML_NAMESPACE) && name !== "xmlns:xmlns" && value !== "http://www.w3.org/2000/xmlns/";
+    return hasOwnAddress && PLAIN_ADDRESS.test(value) && /^xmlns:[A-Za-z_][\w.-]*$/.test(name) ? null : `"${name}" may not stand in a logo with this value. Remove it`;
   }
   if (name !== "xml:space" && !ALLOWED_SVG_ATTRS.has(name)) {
     const known = listed(ALLOWED_SVG_ATTRS, name);
     return known ? `write the attribute "${name}" as "${known}"` : `a logo may not hold the attribute "${name}". Remove it`;
   }
+  if (name === "aria-label") return referenceProblem(value); // words for a reader, which load nothing
   // A CSS escape such as `u\72l(` would hide a function from the next test.
   if (value.includes("\\")) return `the attribute "${name}" holds a backslash. Remove it`;
   if (/url\(\s*&(?:quot|apos);\s*#/i.test(value)) return `write url(#id) without quotes in the attribute "${name}"`;
@@ -125,7 +130,7 @@ export function logoProblem(logo) {
     const end = take(END_TAG)?.[1];
     if (end !== undefined) {
       const last = open.pop();
-      if (!last) return inLine(`</${end}> closes nothing. Remove it`);
+      if (last?.name !== end && !open.some((element) => element.name === end)) return inLine(`</${end}> closes nothing. Remove it`);
       if (last.name !== end) return inLine(`</${end}> stands where </${last.name}> belongs. Close each element before the one around it`);
       continue;
     }
@@ -134,13 +139,14 @@ export function logoProblem(logo) {
       if (s.startsWith("<!--", at)) return inLine('a comment has no end or holds "--". Correct or remove it');
       if (s.startsWith("<!", at)) return inLine('remove the part that starts with "<!", such as a document type or CDATA');
       if (s.startsWith("<?", at)) return inLine('remove the instruction that starts with "<?"');
-      return inLine(s.startsWith("</", at) ? "an end tag is cut off or not written correctly" : 'write "<" as "&lt;" when it is part of a text');
+      const endTag = open.length ? `Write it as </${open.at(-1).name}>` : "Remove it";
+      return inLine(s.startsWith("</", at) ? `an end tag is cut off or not written correctly. ${endTag}` : 'write "<" as "&lt;" when it is part of a text');
     }
     if (!ALLOWED_SVG_TAGS.has(name)) {
-      const known = listed(ALLOWED_SVG_TAGS, name);
-      return inLine(known ? `write <${name}> as <${known}>` : `a logo may not hold the element <${name}>. Remove it`);
+      const known = listed(ALLOWED_SVG_TAGS, name.replace(/^svg:/i, ""));
+      return inLine(known ? `write <${name}> as <${known}>, and its end tag too` : `a logo may not hold the element <${name}>. Remove it`);
     }
-    if (!open.length && hasRoot) return inLine("a second element starts after </svg>. Keep one <svg> element");
+    if (!open.length && hasRoot) return inLine(name === "svg" ? "a second <svg> element starts here. Keep one <svg> element" : `<${name}> stands outside of <svg>. Move it into <svg> or remove it`);
     if (!hasRoot && name !== "svg") return inLine("the first element has to be <svg>");
     const names = new Set();
     let close;
@@ -148,11 +154,13 @@ export function logoProblem(logo) {
       const attribute = take(ATTRIBUTE);
       if (!attribute) {
         from = at + Math.max(s.slice(at).search(/\S/), 0);
-        return inLine(`the tag <${name}> is cut off or not written correctly. Each attribute needs a space before it, a name, "=" and a value in quotes, with "<" in the value written as "&lt;"`);
+        return inLine(`the tag <${name}> is cut off or not written correctly. Each attribute needs a space before it, a name, "=" and a value in quotes, with "<" in the value written as "&lt;", and the tag ends with ">" or "/>"`);
       }
-      const problem = names.has(attribute[1]) ? `<${name}> has the attribute "${attribute[1]}" twice. Keep one` : attributeProblem(attribute[1], attribute[2] ?? attribute[3]);
+      const value = attribute[2] ?? attribute[3];
+      const problem = names.has(attribute[1]) ? `<${name}> has the attribute "${attribute[1]}" twice. Keep one` : attributeProblem(attribute[1], value);
       if (problem) {
-        from = attribute.index + attribute[0].search(/\S/);
+        // A wrong reference has its own place in the value; any other problem is one of the attribute.
+        from = problem === referenceProblem(value) ? at - 1 - value.length + value.search(NOT_A_REFERENCE) : attribute.index + attribute[0].search(/\S/);
         return inLine(problem);
       }
       names.add(attribute[1]);
