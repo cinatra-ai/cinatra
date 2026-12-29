@@ -11,7 +11,7 @@ import {
 } from "../assistant-declaration";
 import { assistantConfigSchema } from "../assistant-config-contract";
 
-const PKG = { packageName: "@cinatra-ai/cinatra-assistant" };
+const PKG = { packageName: "@example/helper-assistant" };
 
 const block = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   abiVersion: 1,

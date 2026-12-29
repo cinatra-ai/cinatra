@@ -27,11 +27,11 @@ describe("parseEnvOverrideTarget", () => {
 describe("envNamespaceForPackage / isNamespacedEnvKey", () => {
   it("derives the namespace from the FULL package name (scope included) via an INJECTIVE, `__`-free encoding (each separator -> `_`+marker)", () => {
     // `-`->`_H`, `_`->`_U`, `.`->`_D`, `/`->`_S`; alnum passes through uppercased.
-    expect(envNamespaceForPackage("@cinatra-ai/nango-connector")).toBe("CINATRA_HAI_SNANGO_HCONNECTOR");
+    expect(envNamespaceForPackage("@example/vault-connector")).toBe("EXAMPLE_SVAULT_HCONNECTOR");
     expect(envNamespaceForPackage("@acme/acme-crm")).toBe("ACME_SACME_HCRM");
     expect(envNamespaceForPackage("simple")).toBe("SIMPLE");
     // no `__` is ever produced (the property the `__` key-terminator relies on).
-    for (const p of ["@cinatra-ai/nango-connector", "@acme/acme-crm", "@a/b.c_d-e"]) {
+    for (const p of ["@example/vault-connector", "@acme/acme-crm", "@a/b.c_d-e"]) {
       expect(envNamespaceForPackage(p)).not.toContain("__");
     }
   });
@@ -64,32 +64,32 @@ describe("envNamespaceForPackage / isNamespacedEnvKey", () => {
   });
 
   it("computes the required prefix and validates membership", () => {
-    expect(envNamespacePrefixForPackage("@cinatra-ai/nango-connector")).toBe(
-      "CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__",
+    expect(envNamespacePrefixForPackage("@example/vault-connector")).toBe(
+      "CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__",
     );
     expect(
-      isNamespacedEnvKey("@cinatra-ai/nango-connector", "CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__API_KEY"),
+      isNamespacedEnvKey("@example/vault-connector", "CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__API_KEY"),
     ).toBe(true);
-    expect(isNamespacedEnvKey("@cinatra-ai/nango-connector", "NANGO_SECRET_KEY")).toBe(false);
+    expect(isNamespacedEnvKey("@example/vault-connector", "NANGO_SECRET_KEY")).toBe(false);
     // The bare prefix with no key after the `__` terminator is not a valid claim.
     expect(
-      isNamespacedEnvKey("@cinatra-ai/nango-connector", "CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__"),
+      isNamespacedEnvKey("@example/vault-connector", "CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__"),
     ).toBe(false);
     // A different extension cannot claim another's namespace.
-    expect(isNamespacedEnvKey("@acme/acme-crm", "CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__API_KEY")).toBe(false);
+    expect(isNamespacedEnvKey("@acme/acme-crm", "CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__API_KEY")).toBe(false);
   });
 });
 
 describe("validateEnvOverrides — the security guard", () => {
-  const PKG = "@cinatra-ai/nango-connector";
+  const PKG = "@example/vault-connector";
 
   it("namespaced keys are honored regardless of allowLegacyNames", () => {
-    const raw = { CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__API_KEY: "secrets:apiKey" };
+    const raw = { CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__API_KEY: "secrets:apiKey" };
     for (const allowLegacyNames of [true, false]) {
       const { overrides, rejected } = validateEnvOverrides(PKG, raw, { allowLegacyNames });
       expect(rejected).toEqual([]);
       expect(overrides).toEqual({
-        CINATRA_EXT_CINATRA_HAI_SNANGO_HCONNECTOR__API_KEY: { port: "secrets", key: "apiKey" },
+        CINATRA_EXT_EXAMPLE_SVAULT_HCONNECTOR__API_KEY: { port: "secrets", key: "apiKey" },
       });
     }
   });
@@ -146,7 +146,7 @@ describe("validateEnvOverrides — the security guard", () => {
 describe("splitEnvOverridesByPort", () => {
   it("groups by port into per-port reverse (key -> envVar) maps", () => {
     const { overrides } = validateEnvOverrides(
-      "@cinatra-ai/nango-connector",
+      "@example/vault-connector",
       { NANGO_SECRET_KEY: "secrets:secretKey", NANGO_SERVER_URL: "settings:serverUrl" },
       { allowLegacyNames: true },
     );
