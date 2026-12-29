@@ -265,7 +265,11 @@ const FOR_THE_OTHER = "for the other one";
 const LATE = "late answer";
 const isOwn = (id: string) => (text: string) => (text === LATE ? turns.some((turn) => turn.threadId === id) : (id === THREAD) !== [ANOTHER, FOR_THE_OTHER].includes(text));
 
+/** Set: what the page writes to the log as an error. */
+let log: ReturnType<typeof vi.spyOn> | undefined;
 afterEach(() => {
+  log?.mockRestore();
+  log = undefined;
   vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
@@ -618,15 +622,19 @@ describe("an answer that arrives late belongs to the conversation it was asked f
     expect(savesOf(THREAD)).toHaveLength(1);
     return { view, end: () => { saving = undefined; resolve(200); } };
   }
-  /** The save of an edit is tried twice; both attempts fail. */
+  /** The save of an edit is tried twice; the edit has failed when both attempts have, and the page says so in the log. */
   async function editThatCannotBeSaved() {
     stored = FIRST;
     const view = await mount();
     const { promise, resolve } = Promise.withResolvers<number>();
     saving = promise;
+    log = vi.spyOn(console, "error").mockImplementation(() => {});
     await editMessage(view, 0);
     expect(savesOf(THREAD)).toHaveLength(1);
-    return { view, end: () => resolve(500), reached: () => expect(savesOf(THREAD)).toHaveLength(2) };
+    return { view, end: () => resolve(500), reached: () => {
+      expect(savesOf(THREAD)).toHaveLength(2);
+      expect(log!.mock.calls.filter(([what]) => String(what).includes("saveChatThread failed (edit)"))).toHaveLength(1);
+    } };
   }
   async function whoAnswersTheEdit() {
     stored = FIRST;
@@ -733,7 +741,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       // red-first-pin: who answers an edit ends, then the other one is opened
       // red-first-pin: who answers an edit ends after the other one was opened
       const { view, end, reached } = await start();
-      await undrawn(...(switchFirst ? [select(OTHER), end] : [end, select(OTHER)]));
+      await undrawn(...(switchFirst ? [select(OTHER), end] : [end, () => { reached?.(); select(OTHER)(); }]));
       reached?.();
       await onlyTheOther(view);
     },
@@ -767,7 +775,7 @@ describe("an answer that arrives late belongs to the conversation it was asked f
       const late = Promise.withResolvers<void>();
       held[OTHER] = late.promise;
       await openThread(OTHER);
-      const arrives = () => late.resolve();
+      const arrives = () => { if (!loadFirst) reached?.(); late.resolve(); };
       const before = otherReads;
       const ends = () => { expect(otherReads - before).toBe(loadFirst ? 1 : 0); end(); };
       await undrawn(...(loadFirst ? [arrives, ends] : [ends, arrives]));
