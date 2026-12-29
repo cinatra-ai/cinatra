@@ -1862,11 +1862,6 @@
     ],
     [
       "exports",
-      "src/lib/logging.ts",
-      "getAnthropicLoggingSettings"
-    ],
-    [
-      "exports",
       "src/lib/marketplace-detail-view.ts",
       "resolveModalInstallState"
     ],
