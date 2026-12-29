@@ -40,7 +40,7 @@ function productSendTaskCalls(): Record<string, number> {
 }
 
 /** The decision taken for each send. A resume road reads the hold before it sends. */
-const ROADS: Record<string, "resume" | "initial-dispatch" | "new-conversation"> = {
+const ROADS: Record<string, "resume" | "initial-dispatch"> = {
   // the generic `wayflow-` approve
   "packages/agents/src/review-task-actions.ts": "resume",
   // agent_run_resume: its send is in the claim helper since cinatra#4245 (mcp/handlers.ts calls it)
@@ -51,9 +51,6 @@ const ROADS: Record<string, "resume" | "initial-dispatch" | "new-conversation"> 
   "packages/agents/src/orchestrator-actions.ts": "resume",
   // the run's first message; the publish gate is reached only after it
   "packages/agents/src/execution.ts": "initial-dispatch",
-  // the content-editor dispatch: a NEW carrier run, sent with no context id, so it
-  // starts a new conversation and can never reach a held gate
-  "src/lib/host-content-editor-dispatch.ts": "new-conversation",
 };
 
 /** Where each resume road claims the run before its send, and where it reads the publish hold. The hold is read AFTER the
@@ -150,22 +147,6 @@ describe("the road list equals the product sendTask call sites", () => {
     expect(gate).toBeLessThan(released);
     expect(released).toBeLessThan(fence);
     expect(fence).toBeLessThan(send);
-  });
-
-  it("the content-editor send carries no existing context id, only the one its dispatch minted", () => {
-    const src = read("src/lib/host-content-editor-dispatch.ts");
-    const send = at(src, ".sendTask(");
-    const message = src.slice(send, at(src, "configuration:", send));
-    // The one context id the message may name is the local value minted in this call (cinatra#3745);
-    // never a run's stored a2aContextId, so no message is sent into a context that already exists.
-    const named = [...message.matchAll(/contextId\s*:\s*([A-Za-z_$][\w$.]*)/g)].map((m) => m[1]);
-    expect(named).toEqual(["mintedContextId"]);
-    expect(message).not.toContain("a2aContextId");
-    const dispatch = src.slice(at(src, "let mintedContextId"), send);
-    const refused = at(dispatch, 'if (run.a2aContextId) throw new Error("step_tool_dispatch_context_present");');
-    const minted = at(dispatch, "mintedContextId = randomUUID();");
-    expect(refused).toBeLessThan(minted);
-    expect(dispatch.match(/mintedContextId\s*=[^=]/g)).toHaveLength(1);
   });
 });
 

@@ -3226,7 +3226,9 @@ const DISPOSITION_KEYS = new Set([
   "sensitivity",
   "mutability",
 ]);
-const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "dispositions", "schema"]);
+const CLAIM_ENTRY_KEYS = new Set(["type", "claim", "coreRecord", "dispositions", "schema"]);
+// Mirrors CORE_RECORD_KINDS (claims.ts, cinatra#8061).
+export const CORE_RECORD_KINDS = Object.freeze(["dashboard"]);
 
 // The published fields of a type (cinatra#6401). Mirrors, value-identical,
 // CLAIM_PUBLISHED_FIELDS_KEYWORD, PUBLISHED_FIELD_KINDS, PUBLISHED_FIELDS_MAX,
@@ -3380,6 +3382,14 @@ export function validateArtifactObjectTypeClaims(packageName, cinatra) {
       errors.push(
         p(`objectTypes claim '${entry.type}': 'claim' must be 'dedicated' or 'default'`),
       );
+    }
+    if (entry.coreRecord !== undefined) {
+      if (!CORE_RECORD_KINDS.includes(entry.coreRecord)) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord names ${JSON.stringify(entry.coreRecord)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`));
+      }
+      if (claimedTypeRegisteringPackage(entry.type) !== packageName) {
+        errors.push(p(`objectTypes claim '${entry.type}': coreRecord may only be declared on a type this package owns`));
+      }
     }
     if (entry.dispositions !== undefined) {
       const d = entry.dispositions;
