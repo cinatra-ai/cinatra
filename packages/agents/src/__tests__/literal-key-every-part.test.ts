@@ -80,6 +80,13 @@ describe("a placeholder excuses only itself", () => {
     expect(detectCredentialPattern(value)).toBe("high-entropy-token");
   });
 
+  // A slash, and each other mark at which the search splits a value.
+  it.each(["/", "?", "=", "&", "#", "@", "*", "\\", "\\n"])("judges what follows a placeholder part and %j on its own", (mark) => {
+    const value = ["q7Xk2mZr9LpT", "4vBn8WcY1sDf", "6GhJ3aEuKo5Ni0Rb"].join("/");
+    expect(detectCredentialPattern(`https://host.invalid/example${mark}${value}`)).toBe("high-entropy-token");
+    expect(detectCredentialPattern(`${value}${mark}example`)).toBe("high-entropy-token");
+  });
+
   it("finds a key before an at sign and between stars", () => {
     const aws = KEYS[4][1];
     expect(detectCredentialPattern(`https://${aws}@host.invalid/x`)).toBe("aws-access-key");

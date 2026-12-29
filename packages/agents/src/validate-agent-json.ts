@@ -265,6 +265,16 @@ function detectKeyInPart(part: string): string | null {
   return !isPlaceholderPart(part) && isRandomLooking(part) ? "high-entropy-token" : null;
 }
 
+// The stretches of a path that stand beside its placeholder parts.
+function stretchesBetweenPlaceholders(run: string): string[] {
+  const stretches: string[][] = [[]];
+  for (const part of run.split("/")) {
+    if (isPlaceholderPart(part)) stretches.push([]);
+    else stretches[stretches.length - 1].push(part);
+  }
+  return stretches.map((parts) => parts.join("/"));
+}
+
 // Inspect a single scanned string value and return the first detected
 // credential pattern label, or null when the value looks safe.
 /**
@@ -298,11 +308,12 @@ export function detectCredentialPattern(value: string): string | null {
     }
 
     // High-entropy opaque token. Without a placeholder word it is scored whole.
-    // With one, each run of it that holds no placeholder part is scored.
+    // With one, the placeholder parts are taken out of each run of it, and what
+    // stands before, between and after them is scored on its own.
     const random =
       token.search(PLACEHOLDER_WORDS) === -1
         ? !isPlaceholderForm(token) && isRandomLooking(token)
-        : token.split(/[?=&#@*\\]+/).some((run) => !run.split("/").some(isPlaceholderPart) && isRandomLooking(run));
+        : token.split(/[?=&#@*\\]+/).some((run) => stretchesBetweenPlaceholders(run).some(isRandomLooking));
     if (random) return "high-entropy-token";
   }
 
