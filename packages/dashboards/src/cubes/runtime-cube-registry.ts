@@ -16,13 +16,12 @@ import "server-only";
 //   - a SUBSET of that base cube's published member ids.
 // The host owns FROM/JOIN/WHERE and every dimension/measure SQL. The alias
 // REUSES the base host cube's exact build (via `aliasCinatraCube`), so it
-// inherits the base cube's exact tenant predicate (e.g. agent_runs:
-// `org_id IN accessibleOrgIds OR run_by = userId`). No extension SQL, no new
-// table, no column the host did not already publish.
+// inherits the base cube's exact access predicate (agent_runs: the runs the
+// caller may read). No extension SQL, no new table, no column the host did not
+// already publish.
 //
-// FROM-ALLOWLIST FLOOR: only the four org-scoped tables whose host
-// predicate needs NO pre-computed visibility id-set / platform-admin gate are
-// runtime-eligible: agent_runs, projects, teams, organizations. `artifacts`
+// FROM-ALLOWLIST FLOOR: agent_runs, projects, teams and organizations are
+// runtime-eligible; their predicate travels with the reused build. `artifacts`
 // (needs SecurityContext.visibleArtifactIds) and `llm_usage` (needs the
 // isPlatformAdmin gate) are DELIBERATELY OMITTED — a runtime cube over them is
 // rejected — until their exact gates are carried into a runtime allowlist entry

@@ -34,7 +34,7 @@ const PEOPLE: Record<string, Person> = {
 
 type Row = Record<string, unknown>;
 const { tables, signedIn, jobs, canonicalWrites, events } = vi.hoisted(() => {
-  // The canonical store opens its own connection; the driver under it is a double.
+  // Run policies still use the synchronous Postgres helper.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   return {
     tables: { agent_runs: [], agent_templates: [] } as Record<string, Record<string, unknown>[]>,
@@ -122,7 +122,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
   const { getTableName, is, SQL } = await import("drizzle-orm");
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const rowsOf = (table: unknown) => (tables[getTableName(table as never)] ??= []);
-  const valuesOf = (statement: unknown) => new PgDialect().sqlToQuery(statement as never).params;
+  const queryOf = (statement: unknown) => new PgDialect().sqlToQuery(statement as never);
+  const valuesOf = (statement: unknown) => queryOf(statement).params;
   const matching = (table: unknown, where: unknown) => {
     const params = where ? valuesOf(where) : [];
     return rowsOf(table).filter((r) => params.every((p) => Object.values(r).includes(p)));
@@ -157,8 +158,16 @@ vi.mock("../../../packages/agents/src/db", async () => {
       },
     }),
     update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => written(r, patch))) }) }),
-    // The guard of a write locks the organization and reads whether it is archived.
-    execute: async () => ({ rows: [{ archivedAt: null, archiveEpoch: 0 }] }),
+    execute: async (statement: unknown) => {
+      const { sql, params } = queryOf(statement);
+      // The template upsert binds the id and policy, with the kind in the SQL.
+      if (/^\s*INSERT INTO .*\.extension_access_policy\b/.test(sql) && /VALUES\s*\('agent_template',/.test(sql)) {
+        canonicalWrites.push({ kind: "agent_template", id: String(params[0]), policy: JSON.parse(String(params[1])) });
+        return { rows: [], rowCount: 1 };
+      }
+      // The guard of a write locks the organization and reads whether it is archived.
+      return { rows: [{ archivedAt: null, archiveEpoch: 0 }] };
+    },
     transaction: async <R,>(work: (tx: unknown) => Promise<R>) => work(db),
   };
   return { db };

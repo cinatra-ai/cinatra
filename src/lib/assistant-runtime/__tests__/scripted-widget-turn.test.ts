@@ -1,14 +1,14 @@
 // Scripted-test-provider short-circuit for the public-site widget path
 // (cinatra#1919 AC3). Proves `runAssistantTurn`:
 //   1. REAL SEAM — under the deterministic provider + a widget principal, it
-//      streams the deterministic content-editor reply (sentinel text; an edit
-//      intent adds a `*_content_editor_run` tool_call + tool_result) through the
-//      SAME `send` sink the real turn uses, WITHOUT resolving an adapter — so the
+//      streams the deterministic reply (sentinel text, no tool call for an edit
+//      request) through the SAME `send` sink the real turn uses, WITHOUT
+//      resolving an adapter — so the
 //      widget renders its answer instead of "No LLM provider configured.".
 //   2. PROD-MODE CONFORMANCE PIN — with the flag OFF, the widget path is
 //      UNCHANGED: it still resolves the default adapter and (when none) fails with
 //      "No LLM provider configured." (adapter resolution untouched).
-//   3. SCOPE — the CMS stand-in is gated to the widget path; a cookie-session
+//   3. SCOPE — the widget stand-in is gated to the widget path; a cookie-session
 //      `@cinatra` turn (no widget principal) is NEVER short-circuited for it, even
 //      with the flag on, so its host-`stream()` scripted seam is unaffected.
 //   4. THE `/chat` LIFECYCLE BRANCH (cinatra#2683) — the one cookie-session turn
@@ -236,10 +236,9 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     expect(text).toContain(UAT_SENTINEL);
     // No "No LLM provider configured." error frame.
     expect(frames.some((f) => f.event === "error")).toBe(false);
-    // An edit intent emits a `*_content_editor_run` tool_call (the widget's content-edit key).
-    const toolCall = frames.find((f) => f.event === "tool_call");
-    expect((toolCall?.data as { name: string } | undefined)?.name).toBe("wordpress_content_editor_run");
-    expect(frames.some((f) => f.event === "tool_result")).toBe(true);
+    // An edit request composes no call: the widget is offered no tool that edits.
+    expect(frames.some((f) => f.event === "tool_call")).toBe(false);
+    expect(frames.some((f) => f.event === "tool_result")).toBe(false);
   });
 
   it("a plain widget prompt streams the sentinel with NO tool_call", async () => {

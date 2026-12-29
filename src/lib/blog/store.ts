@@ -55,8 +55,7 @@ export type BlogPostDraftRecord = {
   personalSkillName?: string;
   personalSkillCreatedAt?: string;
   // `updatedAt` is required so the SKILL.md tiebreaker can pick the entry with
-  // the latest update, and so the coalesce upsert in saveLinkedInDraftReference
-  // has a stable bump field. Stamped on every save/update path; backfilled on
+  // the latest update. Stamped on every save/update path; backfilled on
   // read for entries persisted before this field existed.
   //
   // LinkedIn copy reuses `@cinatra-ai/blog-post-artifact`; the draft entry
@@ -836,39 +835,6 @@ export async function readBlogPostDraftById(projectId: string, postId: string) {
   };
 }
 
-export async function createBlogPostsProject(input: {
-  name: string;
-  companyUrl: string;
-  ideasPerTranscript: number;
-  transcriptIds: string[];
-}) {
-  const store = readStore();
-  const createdAt = nowIso();
-  const projectId = randomUUID();
-  const nextProject: BlogPostsProjectRecord = {
-    id: projectId,
-    name: input.name.trim(),
-    companyUrl: input.companyUrl.trim(),
-    ideasPerTranscript: Math.max(1, Math.min(5, input.ideasPerTranscript)),
-    transcriptIds: input.transcriptIds,
-    createdAt,
-    updatedAt: createdAt,
-    ideas: [],
-    posts: [],
-    ideaGeneration: getDefaultBlogPostIdeaGenerationState(),
-    postGeneration: getDefaultBlogPostDraftGenerationState(),
-    imageGeneration: getDefaultBlogPostImageGenerationState(),
-    wordpressDraftGeneration: getDefaultBlogPostWordPressDraftState(),
-    linkedinDraftGeneration: getDefaultBlogPostLinkedInDraftState(),
-  };
-
-  writeStore({
-    projects: [nextProject, ...store.projects],
-  });
-
-  return nextProject;
-}
-
 export async function updateBlogPostIdeaGenerationState(projectId: string, state: BlogPostIdeaGenerationState) {
   const store = readStore();
   writeStore({
@@ -977,93 +943,6 @@ export async function updateBlogPostLinkedInDraftGenerationState(projectId: stri
         : project,
     ),
   });
-}
-
-export async function saveGeneratedIdeas(
-  projectId: string,
-  ideas: Array<{
-    transcriptId: string;
-    transcriptTitle: string;
-    title: string;
-    // Caller files the idea through the binding road and passes refs.
-    summaryArtifactId: string;
-    summaryRepresentationRevisionId: string;
-  }>,
-) {
-  const store = readStore();
-  const updatedAt = nowIso();
-  const ideasToShadow: BlogPostIdeaRecord[] = ideas.map((idea) => ({
-    id: randomUUID(),
-    transcriptId: idea.transcriptId,
-    transcriptTitle: idea.transcriptTitle,
-    title: idea.title,
-    summaryArtifactId: idea.summaryArtifactId,
-    summaryRepresentationRevisionId: idea.summaryRepresentationRevisionId,
-    createdAt: updatedAt,
-  }));
-  writeStore({
-    projects: store.projects.map((project) =>
-      project.id === projectId
-        ? {
-            ...project,
-            updatedAt,
-            ideas: ideasToShadow,
-          }
-        : project,
-    ),
-  });
-
-  // writeStore() writes canonical @cinatra-ai/assets:* rows directly via the
-  // objects substrate.
-}
-
-export async function saveGeneratedBlogPostDraft(input: {
-  projectId: string;
-  ideaId: string;
-  title: string;
-  excerpt: string;
-  // Caller materializes the post body via `materializeBlogPostBodyArtifact`
-  // (see `src/lib/blog-post-artifact-materializer.ts`) and passes refs.
-  postArtifactId: string;
-  postRepresentationRevisionId: string;
-  imageArtifactId?: string;
-  imageRepresentationRevisionId?: string;
-  imagePrompt?: string;
-}) {
-  const store = readStore();
-  const updatedAt = nowIso();
-  const postId = randomUUID();
-  const post: BlogPostDraftRecord = {
-    id: postId,
-    ideaId: input.ideaId,
-    title: input.title,
-    excerpt: input.excerpt,
-    postArtifactId: input.postArtifactId,
-    postRepresentationRevisionId: input.postRepresentationRevisionId,
-    imageArtifactId: input.imageArtifactId,
-    imageRepresentationRevisionId: input.imageRepresentationRevisionId,
-    imagePrompt: input.imagePrompt,
-    savedPrompts: [],
-    createdAt: updatedAt,
-    updatedAt,
-  };
-
-  writeStore({
-    projects: store.projects.map((project) =>
-      project.id === input.projectId
-        ? {
-            ...project,
-            updatedAt,
-            posts: [post, ...project.posts],
-          }
-        : project,
-    ),
-  });
-
-  // writeStore() writes canonical @cinatra-ai/assets:* rows directly via the
-  // objects substrate.
-
-  return postId;
 }
 
 export async function updateBlogPostDraftContent(input: {
@@ -1342,124 +1221,6 @@ export async function saveWordPressDraftReference(input: {
   // objects substrate.
 }
 
-export async function saveLinkedInDraftReference(input: {
-  projectId: string;
-  postId: string;
-  linkedinAccountId: string;
-  linkedinAccountName: string;
-  linkedinUserId?: string;
-  destinationType: "member" | "organization";
-  destinationId: string;
-  destinationName: string;
-  // Caller materializes LinkedIn copy via `materializeBlogPostBodyArtifact`;
-  // LinkedIn drafts reuse blog-post artifacts and pass refs.
-  contentArtifactId: string;
-  contentRepresentationRevisionId: string;
-  blogPostUrl: string;
-  status?: "draft" | "published";
-  linkedinPostUrn?: string;
-  linkedinPostUrl?: string;
-  publishedAt?: string;
-}) {
-  const store = readStore();
-  const updatedAt = nowIso();
-  const incomingStatus: "draft" | "published" = input.status ?? "draft";
-  const nextProjects = store.projects.map((project) =>
-    project.id === input.projectId
-      ? {
-          ...project,
-          updatedAt,
-          posts: project.posts.map((post) => {
-            if (post.id !== input.postId) return post;
-            const existing = post.linkedinDrafts ?? [];
-            // Coalesce on the natural key when the incoming entry is still a
-            // `draft`. Once an entry has been `published` we never overwrite
-            // it; a fresh draft for the same destination becomes its own row.
-            //
-            // The composite key is (linkedinAccountId, destinationId,
-            // blogPostUrl). Two `draft` entries with the same key
-            // represent two attempts at the same destination; only the
-            // latest one is meaningful, so re-running the agent on the
-            // same destination must produce 1 entry, not N. Without this
-            // coalesce and a stable updatedAt tiebreaker, there is no
-            // deterministic winner.
-            //
-            // `id` + `createdAt` are preserved across a coalesce so any
-            // downstream reference (HITL renderer payload, persisted
-            // linkedinDraftId) keeps resolving.
-            const matchIndex =
-              incomingStatus === "draft"
-                ? existing.findIndex(
-                    (draft) =>
-                      (draft.status ?? "draft") === "draft" &&
-                      draft.linkedinAccountId === input.linkedinAccountId &&
-                      draft.destinationId === input.destinationId &&
-                      draft.blogPostUrl === input.blogPostUrl,
-                  )
-                : -1;
-            const coalesced = matchIndex >= 0
-              ? existing.map((draft, idx) =>
-                  idx === matchIndex
-                    ? {
-                        ...draft,
-                        linkedinAccountId: input.linkedinAccountId,
-                        linkedinAccountName: input.linkedinAccountName,
-                        linkedinUserId: input.linkedinUserId,
-                        destinationType: input.destinationType,
-                        destinationId: input.destinationId,
-                        destinationName: input.destinationName,
-                        contentArtifactId: input.contentArtifactId,
-                        contentRepresentationRevisionId: input.contentRepresentationRevisionId,
-                        blogPostUrl: input.blogPostUrl,
-                        status: incomingStatus,
-                        linkedinPostUrn: input.linkedinPostUrn ?? draft.linkedinPostUrn,
-                        linkedinPostUrl: input.linkedinPostUrl ?? draft.linkedinPostUrl,
-                        publishedAt: input.publishedAt ?? draft.publishedAt,
-                        updatedAt,
-                      }
-                    : draft,
-                )
-              : [
-                  {
-                    id: randomUUID(),
-                    linkedinAccountId: input.linkedinAccountId,
-                    linkedinAccountName: input.linkedinAccountName,
-                    linkedinUserId: input.linkedinUserId,
-                    destinationType: input.destinationType,
-                    destinationId: input.destinationId,
-                    destinationName: input.destinationName,
-                    contentArtifactId: input.contentArtifactId,
-                    contentRepresentationRevisionId: input.contentRepresentationRevisionId,
-                    blogPostUrl: input.blogPostUrl,
-                    status: incomingStatus,
-                    linkedinPostUrn: input.linkedinPostUrn,
-                    linkedinPostUrl: input.linkedinPostUrl,
-                    publishedAt: input.publishedAt,
-                    createdAt: updatedAt,
-                    updatedAt,
-                  },
-                  ...existing,
-                ];
-            return {
-              ...post,
-              updatedAt,
-              linkedinDrafts: coalesced,
-            };
-          }),
-        }
-      : project,
-  );
-  writeStore({
-    projects: nextProjects,
-  });
-
-  // The mutated blog-post is already re-upserted by writeStore().
-  const mutatedProject = nextProjects.find((entry) => entry.id === input.projectId);
-  const mutatedPost = mutatedProject?.posts.find((entry) => entry.id === input.postId);
-  // writeStore() writes canonical @cinatra-ai/assets:* rows directly via the
-  // objects substrate.
-}
-
 export async function updateWordPressDraftReference(input: {
   projectId: string;
   postId: string;
@@ -1596,10 +1357,4 @@ export async function listAvailableTranscriptOptions(): Promise<AvailableTranscr
   // The transcript source package is archived. No transcript generators are
   // available until a new transcript source backend is wired into asset-blog.
   return [];
-}
-
-export async function readSelectedTranscriptOptions(transcriptIds: string[]) {
-  const options = await listAvailableTranscriptOptions();
-  const optionById = new Map(options.map((option) => [option.id, option]));
-  return transcriptIds.map((id) => optionById.get(id)).filter(Boolean) as AvailableTranscriptOption[];
 }

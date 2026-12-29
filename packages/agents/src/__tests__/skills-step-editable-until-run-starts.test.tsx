@@ -88,7 +88,7 @@ import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 import { resetDrawnRecommendationReadings } from "../run-recommendation-reading-register";
 
 const RUN_ID = "run-3047-editable";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 const HOLD_REF = "hold-ref-3047";
 
 /** The hold's own offer: one skill it recommended, one it did not. */

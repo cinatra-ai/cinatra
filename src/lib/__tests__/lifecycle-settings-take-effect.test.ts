@@ -24,7 +24,11 @@
  *     says `cinatra.kind` "agent"; its flow is `cinatra/oas.json`.
  *   - (a) The model steps of the flow: every ApiNode with a string id among the
  *     steps the run reads (`forEachRunStep`) that the run's own test
- *     `isModelBridgeApiNode` takes for a model step. For each, the tool policy
+ *     `isModelBridgeApiNode` takes for a model step. Each step's `data.agent_id`
+ *     must resolve to one pinned agent package (`resolveCanonicalAgentPackageFrom`,
+ *     cinatra#6799). With no such key the assigned tier supplies no skills
+ *     (src/lib/agent-assigned-skills-injection.ts).
+ *     For each, the tool policy
  *     the model bridge applies to that step today, read by its own reader
  *     `readTrustedOptionalStepToolLimit` (packages/agents/src/agent-run-serde.ts,
  *     cinatra#6459) from the flow: a model step inside an optional step
@@ -55,6 +59,12 @@
  *     discovers in the run's own project.
  *
  * STATED LIMITS (this stage).
+ *   - (a) The pinned agent packs stand in for the installed agents, including
+ *     packs without a flow. If an unknown id matches one or more unread
+ *     development packs, the check lists them for the step and defers the
+ *     decision until their kinds are known. A step may name another agent.
+ *     The key is checked separately from delivery, which uses the same
+ *     injected set for each step.
  *   - The flow is read as pinned, not as the WayFlow loader rewrites it at
  *     mount time (the injected context subflows); the step's tool list is
  *     carried over unchanged by that rewrite. Whether a context gate runs for a
@@ -129,8 +139,9 @@
  *       upload made from the pinned revision. The container's upload mirror is
  *       a double that binds each upload to the revision it was made from, as
  *       the byte-bound sync records it; the uploaded bytes themselves are not
- *       read. A skill's reference files are read from the installed skill, not
- *       from the pinned revision.
+ *       read. A chosen skill's reference file is read of the pinned revision on
+ *       the instruction text and the hosted reader (cinatra#6966), through a
+ *       double of core's read of a revision's stored files.
  *   - (c) The selection store and the bridge's port are doubles that apply the
  *     port's rule (a non-empty selected set replaces the computed assignment,
  *     each row with its pinned revision).
@@ -197,9 +208,8 @@
  *
  * NEXT STAGES (not read here): the schedule a person sets, the confirmation
  * card's consent ("do not ask me again"), the optional step, triggers,
- * permissions, limits, the reference files of a skill chosen at run start at
- * its pinned revision, and the skill and context delivery of a config-only assistant (an agent pack
- * without a flow; only (e) reads it).
+ * permissions, limits, and the skill and context delivery of a config-only assistant (an agent pack
+ * without a flow; (a) reads its identity and (e) its produced types).
  *
  * Run `node scripts/ci/sync-dev-extensions.mjs --pinned` before this suite or
  * its fleet cases fail by design.
@@ -376,6 +386,7 @@ import { readArtifactReviewTargetsInput } from "../../../packages/agents/src/art
 import { readTrustedOptionalStepToolLimit } from "../../../packages/agents/src/agent-run-serde";
 import { resolveEffectiveAssignedSkills } from "../../../packages/agents/src/effective-assigned-skills";
 import { injectedSkillMembers, resolveInjectedSkillSet } from "@cinatra-ai/skills/injection";
+import { resolveCanonicalAgentPackageFrom, type AgentIdentityCandidate } from "@cinatra-ai/skills/agent-package-resolver";
 import { WORKSPACE_SCOPE_SENTINEL } from "@/lib/assignment-scope";
 import { readTrustedContextSlots } from "@/lib/scope-assignment/context-slot-manifest.server";
 import { __clearContextAllocationGateCache, planAllocationForGate } from "@/lib/artifacts/context-allocation-gate";
@@ -441,6 +452,12 @@ const pinnedRevOf = (id: string) => `${slugOf(id)}-rev-1`;
 const laterRevOf = (id: string) => `${slugOf(id)}-rev-2`;
 /** (c) The pinned revision's body; the installed (later) revision's body is `bodyOf`. */
 const pinnedBodyOf = (id: string) => `CHOSEN-REVISION-TEXT-${slugOf(id)}`;
+/** (c) The reference file a chosen skill names, and its text at a revision. */
+const GUIDE = "references/guide.md";
+const guideOf = (id: string, rev: string) => `GUIDE-TEXT-${slugOf(id)}-AT-${rev}`;
+/** (c) Core's read of the files stored with a revision, over the revision table. */
+const readRevisionFiles = (id: string, rev: string) =>
+  revisionStore.content.has(`${id}@${rev}`) ? { files: [{ path: GUIDE, bytes: Buffer.from(guideOf(id, rev)) }] } : null;
 /** The provider container's upload made from a revision. */
 const uploadOf = (rev: string) => `upload-of-${rev}`;
 let skillRoot: string;
@@ -553,13 +570,55 @@ async function injectedSet() {
 let injectedSetCache: ReturnType<typeof injectedSet> | undefined;
 const injectedSetPromise = () => (injectedSetCache ??= injectedSet());
 
-/** The ids of the model steps of a flow, as the run reads them. */
-function modelStepIds(flow: unknown): string[] {
-  const ids = new Set<string>();
+/** Keep each occurrence for the identity check, even when child flows reuse an id. */
+function modelSteps(flow: unknown) {
+  const steps: Array<{ id: string; node: Record<string, unknown> }> = [];
   forEachRunStep(flow, ({ node, id }) => {
-    if (id !== null && isModelBridgeApiNode(node)) ids.add(id);
+    if (id !== null && isModelBridgeApiNode(node)) steps.push({ id, node });
   });
-  return [...ids].sort();
+  return steps;
+}
+
+function modelStepIds(flow: unknown): string[] {
+  return [...new Set(modelSteps(flow).map(({ id }) => id))].sort();
+}
+
+/** The identity fields readAgentPopulationSource takes from readAgentsForSkillMatching (src/lib/agents-store.ts). */
+function agentIdentity(packageId: string): AgentIdentityCandidate {
+  const packageSlug = (packageId.replace(/^@[^/]+\//, "") || packageId)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return { packageId, id: packageSlug, identifier: packageSlug, packageSlug };
+}
+
+function agentIdFindings(
+  name: string,
+  flow: unknown,
+  installed: AgentIdentityCandidate[],
+  unread: AgentIdentityCandidate[] = [],
+) {
+  const findings: string[] = [];
+  const notRead: string[] = [];
+  const steps = modelSteps(flow);
+  for (const { id, node } of steps) {
+    const raw = (node.data as { agent_id?: unknown } | null)?.agent_id;
+    const agentId = typeof raw === "string" ? raw.trim() : "";
+    const result = resolveCanonicalAgentPackageFrom(agentId, installed);
+    if (result.ok) continue;
+    if (result.reason === "unknown") {
+      const deferred = resolveCanonicalAgentPackageFrom(agentId, unread);
+      const packs = deferred.ok ? [deferred.packageName] : deferred.matches;
+      if (packs?.length) {
+        notRead.push(`${name}: ${FLOW_REL} ${id}: agent_id ${agentId}, packs not read: ${packs.join(", ")}`);
+        continue;
+      }
+    }
+    const problem = result.reason === "empty" ? "missing agent_id" : `${result.reason} agent_id ${agentId}`;
+    findings.push(`${name}: ${FLOW_REL} ${id}: ${problem}, so no assigned skill reaches the step`);
+  }
+  return { findings, notRead, steps: steps.length };
 }
 
 // --- (c) the skills a person chooses at run start --------------------------
@@ -628,7 +687,13 @@ async function runChosen(
   captured = undefined;
   const injectedSkills = await set();
   await withActorContext(actor, () =>
-    runSkillAwareDeterministicLlmTask({ provider, system: "BASE", user: "u", injectedSkills } as never),
+    runSkillAwareDeterministicLlmTask({
+      provider,
+      system: "BASE",
+      user: "u",
+      injectedSkills,
+      readSkillRevisionFiles: readRevisionFiles,
+    } as never),
   );
   return captured;
 }
@@ -670,6 +735,7 @@ async function skillFindings(
           system: "BASE",
           user: "u",
           injectedSkills,
+          readSkillRevisionFiles: readRevisionFiles,
           extraTools: [ownMount(), mcpServer([...listed, UNLISTED_ACTION])],
           stepToolPolicy: policy as never,
         } as never),
@@ -1194,6 +1260,38 @@ const sharedIdCollision = () =>
   ]);
 
 describe("made-up agents: a declaration that keeps the setting passes, one that cancels it fails", () => {
+  // red-first-pin: (a) a model step must name one installed agent for assigned skills to reach it
+  it("(a) a model step must name one installed agent for assigned skills to reach it", () => {
+    const installed = [agentIdentity(MADE_UP)];
+    const flow = (agent_id?: string) =>
+      flowOf([partOf("child", { ...modelStep("write"), data: agent_id === undefined ? {} : { agent_id } })]);
+    const finding = (problem: string) => [`${MADE_UP}: ${FLOW_REL} write: ${problem}, so no assigned skill reaches the step`];
+    const unread = [agentIdentity("@example/unread-pack")];
+    expect(agentIdFindings(MADE_UP, flow("unread-pack"), installed, unread)).toEqual({
+      findings: [],
+      notRead: [`${MADE_UP}: ${FLOW_REL} write: agent_id unread-pack, packs not read: @example/unread-pack`],
+      steps: 1,
+    });
+    const writers = [agentIdentity("@a/writer"), agentIdentity("@b/writer")];
+    expect(agentIdFindings(MADE_UP, flow("writer"), installed, writers)).toEqual({
+      findings: [],
+      notRead: [`${MADE_UP}: ${FLOW_REL} write: agent_id writer, packs not read: @a/writer, @b/writer`],
+      steps: 1,
+    });
+    // Both packs are checked out and neither is an agent.
+    expect(agentIdFindings(MADE_UP, flow("writer"), installed)).toEqual({
+      findings: finding("unknown agent_id writer"),
+      notRead: [],
+      steps: 1,
+    });
+    expect(agentIdFindings(MADE_UP, flow("nobody"), installed, unread).findings).toEqual(finding("unknown agent_id nobody"));
+    expect(agentIdFindings(MADE_UP, flow(), installed).findings).toEqual(finding("missing agent_id"));
+    expect(agentIdFindings(MADE_UP, flow("made-up-agent"), installed)).toEqual({ findings: [], notRead: [], steps: 1 });
+    const both = [...installed, agentIdentity("@other/made-up-agent")];
+    expect(agentIdFindings(MADE_UP, flow("made-up-agent"), both).findings).toEqual(finding("ambiguous agent_id made-up-agent"));
+    expect(agentIdFindings(MADE_UP, flow(MADE_UP), both).findings).toEqual([]);
+  });
+
   // red-first-pin: (a) outside an optional step an assigned skill reaches a model step whatever it lists
   it("(a) outside an optional step an assigned skill reaches a model step whatever it lists", async () => {
     const r = await skillFindings(MADE_UP, outsideOptionalSteps(), SERVED_WITH_A_KIND_NAME);
@@ -1309,6 +1407,19 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
         expect(await skillReached(call!, id, bodyOf(id), uploadOf(laterRevOf(id))), `${way}: ${slugOf(id)} at the later revision`).toBe(false);
       }
     }
+  });
+
+  it("(c) a chosen skill revised after the run-start choice brings its pinned revision's reference file, not the one on disk", async () => {
+    const id = CHOSEN[0]!;
+    revisionStore.content.set(`${id}@${pinnedRevOf(id)}`, `# ${slugOf(id)}\n${pinnedBodyOf(id)}\nRead \`${GUIDE}\`.\n`);
+    mkdirSync(path.join(dirOf(id), "references"), { recursive: true });
+    writeFileSync(path.join(dirOf(id), GUIDE), guideOf(id, laterRevOf(id)), "utf8");
+    const asText = await runChosen("gemini");
+    expect(asText!.system).toContain(guideOf(id, pinnedRevOf(id)));
+    expect(asText!.system).not.toContain(guideOf(id, laterRevOf(id)));
+    const reader = ((await runChosen("openai"))!.tools as LlmTool[]).find((t) => t.type === "shell") as unknown as SkillReader;
+    const [read] = await reader.execute({ commands: [`cat /skills/${slugOf(id)}/${GUIDE}`] });
+    expect(read!.stdout).toBe(guideOf(id, pinnedRevOf(id)));
   });
 
   it("(c) a pinned revision that cannot be read fails the step on every way instead of delivering the later revision", async () => {
@@ -1622,7 +1733,7 @@ describe("made-up agents: a declaration that keeps the setting passes, one that 
 
 // --- the pinned fleet -------------------------------------------------------
 type PinnedAgent = { name: string; pkg: unknown; flow: unknown; served: Served };
-/** An agent pack without a flow (a config-only assistant): only its package.json is read, by (e). */
+/** An agent pack without a flow contributes its identity to (a) and its produced types to (e). */
 type ConfigOnlyAgent = { name: string; pkg: unknown };
 /** How a pinned pack is read: not an agent, an agent pack without a flow (config-only), or an agent with a flow. */
 function classifyPack(pkg: { cinatra?: { kind?: string } } | null | undefined, hasFlow: boolean): "not-agent" | "config-only" | "with-flow" {
@@ -1717,6 +1828,22 @@ describe("every pinned agent: what a person sets on the scope assignment screen 
     expect(waived.types).toBe(2);
     expect(waived.events).toBe(2 * DESTINATION_CLASSES.length * LIFECYCLE_ORIGIN_KINDS.length * CONTINUATION_MODES.length * ELEVATIONS.length);
     expect(waived.findings).toEqual([]);
+  });
+
+  // red-first-pin: (a) every model step of every pinned agent names one installed agent
+  it("(a) every model step of every pinned agent names one installed agent", () => {
+    const installed = [...fleet.agents, ...fleet.configOnly].map(({ name }) => agentIdentity(name));
+    const unread = fleet.notRead.map(agentIdentity);
+    const findings: string[] = [];
+    let steps = 0;
+    for (const { name, flow } of fleet.agents) {
+      const r = agentIdFindings(name, flow, installed, unread);
+      findings.push(...r.findings);
+      for (const line of r.notRead) console.info(`[lifecycle-settings] ${line}`);
+      steps += r.steps;
+    }
+    if (fleet.notRead.length === 0) expect(steps).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
   });
 
   it("(a) a skill assigned at any scope reaches every model step of every pinned agent, on every delivery way", async () => {

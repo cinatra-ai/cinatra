@@ -49,6 +49,10 @@ export function leaseHeldStatement(key: LeaseKey): SQL {
  * that passes the shared live-attempt predicate at that instant. Expiry is the
  * run's own execution deadline; runs the predicate rejects (pre-dispatch,
  * reset-to-input, expired) get NO window — fail-closed.
+ *
+ * A run that waits for a person gets none either (cinatra#7240): its working
+ * time stands still, so there is no limit to copy. It stays parked under
+ * archive, like every parked run, and is answered after unarchive.
  */
 export function snapshotLeasesQuery(input: {
   schema: string;
@@ -63,6 +67,7 @@ export function snapshotLeasesQuery(input: {
       ` SELECT r.org_id, $2::int, r.id, r.execution_attempt_id, now(), r.execution_deadline_at` +
       ` FROM "${input.schema}".agent_runs r` +
       ` WHERE r.org_id = $1 AND ${liveAttemptSqlCondition("r")}` +
+      ` AND r.status <> 'pending_approval'` +
       ` ON CONFLICT (org_id, archive_epoch, run_id) DO NOTHING`,
     values: [input.orgId, input.archiveEpoch],
   };

@@ -145,10 +145,10 @@ describe("background-jobs authority — per-row classification snapshot", () => 
     );
 
     const expected: Record<string, AuthoritySummary> = {
-      // originating-actor (3)
+      // originating-actor (4)
       BLOG_POST_WORDPRESS_DRAFT_CREATION: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
       BLOG_POST_LINKEDIN_DRAFT_PUBLISH: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
-      TWENTY_POINTER_REPAIR: { kind: "originating-actor", actorSource: "payload-principal", orgSource: "payload", caps: ["content.write"], runField: null, purposes: null },
+      CRM_POINTER_REPAIR: { kind: "originating-actor", actorSource: "payload-principal", orgSource: "payload", caps: ["content.write"], runField: null, purposes: null },
       // grandfathered-run (2)
       AGENT_BUILDER_EXECUTION: { kind: "grandfathered-run", actorSource: "run-row", orgSource: "run-row", caps: ["run.execute", "run.complete"], runField: "runId", purposes: ["agent-run-dispatch"] },
       AGENT_RUN_TRIGGER_RELEASE: { kind: "grandfathered-run", actorSource: "run-row", orgSource: "run-row", caps: ["run.execute", "run.complete"], runField: "runId", purposes: ["agent-run-dispatch"] },
@@ -178,7 +178,7 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       SKILL_MATCH_MAINTENANCE_TICK: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       EXTENSION_STORE_GC_REAP: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       EXTENSION_AUTO_UPDATE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
-      MARKETPLACE_CATALOG_SYNC: { kind: "no-org-write", actorSource: "enqueuer-attribution-only", orgSource: null, caps: null, runField: null, purposes: null },
+      MARKETPLACE_CATALOG_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       VENDOR_APPLICATION_STATE_RECONCILE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       WEBHOOK_OUTBOUND_DELIVERY: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       // cinatra#2092 (epic #2086 S5) — the upload-on-install reconcile drain

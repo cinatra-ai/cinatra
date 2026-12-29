@@ -66,13 +66,3 @@ describe("the subordinate label rule (cinatra#3035)", () => {
     expect(takes('<label>Note<input type="text" /></label>')).toBe(false);
   });
 });
-
-describe("the pinned pipeline ships no idea chooser of its own (cinatra#3035)", () => {
-  it("its package declares no field renderer of the idea selection kind, so no label of the pack wraps an idea row", () => {
-    const pkg = JSON.parse(
-      readFileSync(join(REPO_ROOT, "extensions", "cinatra-ai", "blog-pipeline-agent", "package.json"), "utf8"),
-    ) as { cinatra?: { fieldRenderers?: Array<{ kind?: string }> } };
-    const kinds = (pkg.cinatra?.fieldRenderers ?? []).map((renderer) => renderer.kind);
-    expect(kinds).not.toContain("blog-idea-selection");
-  });
-});

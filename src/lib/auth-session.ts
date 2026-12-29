@@ -2,6 +2,7 @@ import { cache } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
+import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
 import { betterAuthDb, betterAuthMembers } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
@@ -212,7 +213,8 @@ export function isPlatformAdmin(
 // authz kernel's `orgRole` value, then build the `opts` object expected by
 // `canDo(session, perm, resource?, opts?)`.
 //
-// Better Auth writes "owner" | "admin" | "member" to public."member".role.
+// Better Auth writes "owner" | "admin" | "member" to public."member".role, or
+// several of them joined by commas (`mapMembershipRoleToOrgRole`).
 // The authz kernel (src/lib/authz/enforce.ts:resolveRoles) expects
 // "org_owner" | "org_admin" | "member". We perform the mapping in ONE
 // place so test fixtures stay aligned with production code.
@@ -239,26 +241,26 @@ export type AuthzOrgRole = "org_owner" | "org_admin" | "member";
  * a single React render pass — multiple call sites in one request (server
  * action gate + screen-level admin-button visibility) hit the DB once.
  */
-const cachedResolveOrgRole = cache(
-  async (orgId: string, userId: string): Promise<AuthzOrgRole | undefined> => {
-    const rows = await betterAuthDb
-      .select({ role: betterAuthMembers.role })
-      .from(betterAuthMembers)
-      .where(
-        and(
-          eq(betterAuthMembers.organizationId, orgId),
-          eq(betterAuthMembers.userId, userId),
-        ),
-      )
-      .limit(1);
+const cachedResolveOrgRole = cache((orgId: string, userId: string) => readOrgRole(orgId, userId, betterAuthDb));
 
-    const raw = rows[0]?.role ?? undefined;
-    if (raw === "owner") return "org_owner";
-    if (raw === "admin") return "org_admin";
-    if (raw === "member") return "member";
-    return undefined;
-  },
-);
+async function readOrgRole(
+  orgId: string,
+  userId: string,
+  exec: AuthReadExecutor,
+): Promise<AuthzOrgRole | undefined> {
+  const rows = await exec
+    .select({ role: betterAuthMembers.role })
+    .from(betterAuthMembers)
+    .where(
+      and(
+        eq(betterAuthMembers.organizationId, orgId),
+        eq(betterAuthMembers.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  return mapMembershipRoleToOrgRole(rows[0]?.role);
+}
 
 export async function resolveOrgRoleForSession(
   session: SessionWithUserAndActiveOrg,
@@ -304,8 +306,10 @@ export async function buildCanDoOptsFromSession(
 import { buildActorContext } from "@/lib/authz/enforce";
 import type { ActorContext, ProjectGrant } from "@/lib/authz/actor-context";
 import {
+  projectGrantReadersOn,
   readTeamsForUser,
   readProjectGrantsForUser,
+  type AuthReadExecutor,
   type TeamMembershipRow,
 } from "@/lib/better-auth-db";
 
@@ -409,6 +413,9 @@ async function resolveSessionGrantsAndTeams(
  *
  * Always returns arrays (`[]` = "resolved, none", never `undefined`), so the
  * kernel marks the context RESOLVED rather than degrading to "not resolved".
+ *
+ * With `tx`, every axis is read on the caller's open transaction and nothing is
+ * taken from the per-request cache.
  */
 export type ResolvedActorGrants = {
   projectGrants: ProjectGrant[];
@@ -420,17 +427,18 @@ export type ResolvedActorGrants = {
 export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
+  tx?: AuthReadExecutor,
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
-  const orgRole = await cachedResolveOrgRole(orgId, userId);
-  const teams = await readTeamsForUser(userId, orgId);
+  const orgRole = tx ? await readOrgRole(orgId, userId, tx) : await cachedResolveOrgRole(orgId, userId);
+  const teams = tx ? await readTeamsForUser(userId, orgId, tx) : await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);
   const projectGrants = await readProjectGrantsForUser(userId, orgId, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
     ...(orgRole ? { orgRole } : {}),
-  });
+  }, ...(tx ? [projectGrantReadersOn(tx)] : []));
   return {
     projectGrants,
     teamIds,

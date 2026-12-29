@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -369,12 +369,16 @@ describe("core's run enforces", () => {
     expect(text).not.toContain('CONFORMANCE_ENFORCE: "0"');
   });
 
+  it("records no finding: the list curator agent, the last package it recorded, has none left", async () => {
+    const m = await gate();
+    expect(m.parseBaseline(readFileSync(LIST, "utf8"))).toEqual({});
+  });
+
   it("every entry of the list names the issue that removes it, and an entry that names none is refused", async () => {
     const m = await gate();
     expect(m.parseBaseline, "the check exports parseBaseline").toBeTypeOf("function");
     expect(m.BASELINE_REL).toBe(LIST_REL);
     const list = m.parseBaseline(readFileSync(LIST, "utf8"));
-    expect(Object.keys(list).length).toBeGreaterThan(0);
     for (const [pkg, entries] of Object.entries(list)) {
       for (const [key, issue] of Object.entries(entries)) {
         expect(issue, `${pkg}: ${key}`).toMatch(/^[a-z0-9][a-z0-9-]*#[1-9][0-9]*$/);
@@ -457,11 +461,12 @@ describe("the list against the base", () => {
   const NAMES_LIST = `const LIST = "${LIST_REL}";\n`;
 
   /** A fixture repository: `base` files at origin/main, the head list on top; compared with the base named by the check's own variable. */
-  async function compare({ base, headList, ref = "origin/main" }) {
+  async function compare({ base, headList, ref = "origin/main", unreadable = [] }) {
     const m = await gate();
     expect(m.checkBaselineAgainstBase, "the check exports checkBaselineAgainstBase").toBeTypeOf("function");
     const repo = makeFloorRepo({ base, head: { [LIST_REL]: headList } });
     temps.push(repo.root);
+    for (const path of unreadable) dropContentAtBase(repo.root, path);
     const env = { GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", [m.BASELINE_BASE_VAR]: ref };
     return m.checkBaselineAgainstBase({ repoRoot: repo.root, env, headList: m.parseBaseline(JSON.stringify(headList)) });
   }
@@ -550,6 +555,15 @@ describe("the list against the base", () => {
     TIMEOUT,
   );
 
+  it.each([
+    ["without a script", {}],
+    ["with a script that does not name it", { [SCRIPT_REL]: "// the check, naming no list\n" }],
+  ])("a list that cannot be read on the base fails closed: %s", async (_label, script) => {
+    const r = await compare({ base: { [LIST_REL]: ONE, ...script }, headList: TWO, unreadable: [LIST_REL] });
+    expect(r.ok, r.lines.join("\n")).toBe(false);
+    expect(r.lines.join("\n")).toContain(`${LIST_REL} cannot be read on the base`);
+  });
+
   it("CI runs the comparison in the Border floors step of gates.yml with that step's base", () => {
     const text = readFileSync(GATES, "utf8");
     const at = text.indexOf("- name: Border floors — base guard");
@@ -597,8 +611,21 @@ describe("a split is proven with the rules of the base and the files they import
 
   it.each(Object.keys(at))("admits nothing when the base lacks a file that its rules %s import", async (where) => {
     const without = baseOf(at[where]);
-    delete without[at[where][2]];
+    const names = at[where][2];
+    delete without[names];
     const result = await compare(without);
+    expect(result.lines).toContain(`[extension-conformance-gate] NOTICE — the split proof could not load the base rules, so no split is admitted: ${names} is not on the base "origin/main"`);
+    expect(result.lines.join("\n")).not.toContain("splits the base entry");
+    expect(result.ok).toBe(false);
+  }, TIMEOUT);
+
+  it("admits nothing when all the base files are present but the import fails", async () => {
+    const layout = at["in the package folder"];
+    const files = baseOf(layout);
+    const names = layout[2];
+    files[names] += 'throw new Error("invalid names in " + import.meta.url);\n';
+    const result = await compare(files);
+    expect(result.lines).toContain(`[extension-conformance-gate] NOTICE — the split proof could not load the base rules, so no split is admitted: invalid names in ${names}`);
     expect(result.lines.join("\n")).not.toContain("splits the base entry");
     expect(result.ok).toBe(false);
   }, TIMEOUT);

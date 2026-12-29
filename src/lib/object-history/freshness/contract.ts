@@ -24,8 +24,7 @@ export type FreshnessState =
   | { state: "fresh"; baseRevision: string };
 
 export type FreshnessAdapter = {
-  // Name of the connector (e.g. "wordpress", "drupal"). Used in logs +
-  // surface in the UI.
+  // Connector name used in logs and the UI.
   connectorName: string;
   // Probe the remote source for the object identified by objectId. Should
   // resolve quickly (<3s); slow probes should resolve with `state: "unknown"`.
@@ -46,8 +45,7 @@ export type FreshnessAdapter = {
   }): Promise<FreshnessState>;
 };
 
-// Registry: connectorName -> FreshnessAdapter. WordPress is the reference
-// adapter. Other connectors register themselves in their own milestones.
+// Registry: connectorName -> FreshnessAdapter.
 const REGISTRY = new Map<string, FreshnessAdapter>();
 
 export function registerFreshnessAdapter(adapter: FreshnessAdapter): void {

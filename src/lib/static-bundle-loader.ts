@@ -41,6 +41,8 @@ import {
   promoteBundledExtensionIdentity,
   type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
+// cinatra#4893: when a load attempt counts as registered.
+import { createRegistrationCommits } from "@/lib/extension-capabilities-registry";
 
 /**
  * Split-brain guard — the StaticBundleLoader lifecycle gate, now a STRICT
@@ -313,6 +315,8 @@ async function activateBundledRecords(records: readonly LoaderRecord[]): Promise
 function staticActivationOptions(
   stampIdentity: (packageName: string) => LoadedExtensionIdentity | null,
 ) {
+  // cinatra#4893: one set per pass; `ctx.mcp.readStoredFile` works from the commit on.
+  const registrationCommits = createRegistrationCommits();
   return {
     // A `guardedOptional` server entry whose module is absent post-build
     // resolves the standardized degraded result — convert it to a THROWN
@@ -342,12 +346,14 @@ function staticActivationOptions(
       createExtensionHostContext(
         packageName,
         grantedPorts,
+        { envOverrides: record.envOverrides, resolution: record.resolution },
         {
-          envOverrides: record.envOverrides,
-          resolution: record.resolution,
+          loadedIdentity: stampIdentity(packageName),
+          imageCode: true,
+          registration: registrationCommits.begin(record),
         },
-        { loadedIdentity: stampIdentity(packageName), imageCode: true },
       ),
+    onRegisterSettled: (record, registered) => registrationCommits.settle(record, registered),
     // ABI verdict: does the frozen host SDK ABI satisfy the record's declared
     // sdkAbiRange? Unpinned ranges permit; a declared-but-incompatible range
     // (or a host below the range floor) is refused before any extension code runs.

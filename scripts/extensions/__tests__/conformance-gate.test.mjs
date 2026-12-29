@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
+import { parse } from "yaml";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, copyFileSync, symlinkSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -1469,7 +1470,7 @@ describe("conformance-gate — cinatra.llmProvider derivation + leaf parity (cin
   it("derives the llmProvider ABI version + vocabularies from live leaf source", () => {
     expect(UI_RULES.ok).toBe(true);
     expect(UI_RULES.llmProviderAbiVersion).toBe(2);
-    expect([...UI_RULES.llmProviders].sort()).toEqual(["anthropic", "gemini", "openai"]);
+    expect(UI_RULES.llmProviderIdPattern).toBe("^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$");
     expect(UI_RULES.llmCapabilities).toEqual(["media_input", "function_tools", "native_mcp"]);
     expect([...UI_RULES.nativeMcpStatuses].sort()).toEqual(["dormant", "native", "unsupported"]);
     expect([...UI_RULES.mcpApprovalModes].sort()).toEqual(["approval_required", "auto_execute", "unsupported"]);
@@ -1499,6 +1500,26 @@ function connectorDeclaring(fields) {
 const connectionFieldDetails = (result) =>
   result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
 
+describe("conformance-gate — who owns a connector's settings (cinatra#7175)", () => {
+  const page = { uiSurface: "bundled-react" };
+  const rule = "manifest.connector-settings-owner-advisory";
+
+  it("reports a missing owner only for a connector with a setup page and still succeeds", () => {
+    for (const fields of [page, { ...page, settingsOwner: "person" }, {}]) {
+      const pkgDir = writeFixture(connectorDeclaring(fields));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.conform).toBe(true);
+      const findings = result.advisory.filter((f) => f.rule === rule);
+      expect(findings).toHaveLength(fields === page ? 1 : 0);
+      if (fields === page) {
+        expect(findings[0].severity).toBe("advisory");
+        expect(findings[0].detail).toContain('"person", "organization" or "installation"');
+      }
+    }
+  });
+});
+
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
@@ -1523,6 +1544,22 @@ describe("conformance-gate — the declared connection fields of a connector (ci
       rmSync(pkgDir, { recursive: true, force: true });
     }
   });
+
+  for (const outsideSystem of [
+    "probe", 7, false, null, [], {}, { name: 7 }, { name: "" }, { name: " \t" },
+    { name: "probe", ordinaryWord: "false" }, { name: "probe", ordinaryWord: null },
+    { name: "probe", extra: true },
+  ]) {
+    it(`refuses cinatra.outsideSystem ${JSON.stringify(outsideSystem)} with the shared sentence`, () => {
+      const pkgDir = writeFixture(connectorDeclaring({ outsideSystem }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([
+        `cinatra.outsideSystem must be {"name": a non-empty string, "ordinaryWord": true or false}, the second optional, such as {"name":"examplecrm"}; it is ${JSON.stringify(outsideSystem)}.`,
+      ]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    });
+  }
 
   it("flags a wrong value of the other declared fields too", () => {
     const pkgDir = writeFixture(connectorDeclaring({ mcpPrimitivePrefixes: "probe_" }));
@@ -1616,8 +1653,22 @@ describe("conformance-gate — cinatra.llmProvider (optional; fail-closed at pub
     rmSync(pkgDir, { recursive: true, force: true });
   });
 
-  it("flags an unknown provider (derived vocabulary)", () => {
-    const pkgDir = writeFixture(connectorWithLlmProvider({ ...validLlmProvider, provider: "mistral" }));
+  const madeUpProvider = {
+    ...validLlmProvider,
+    provider: "made-up-provider",
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+  };
+
+  it("accepts a made-up provider", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider(madeUpProvider));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // red-first-pin: flags a malformed provider id
+  it("flags a malformed provider id", () => {
+    const pkgDir = writeFixture(connectorWithLlmProvider({ ...madeUpProvider, provider: "made_up" }));
     const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
     expect(result.conform).toBe(false);
     expect(llmProviderBlockingRules(result)).toContain("manifest.llm-provider-provider");
@@ -2095,6 +2146,35 @@ const REUSABLE_WORKFLOW_TEXT = readFileSync(
   join(REPO_ROOT, ".github", "workflows", "extension-conformance-gate-reusable.yml"),
   "utf8",
 );
+
+it("only checks out and runs the pinned runtime for packages with a flow", () => {
+  const { steps } = parse(REUSABLE_WORKFLOW_TEXT).jobs["extension-conformance-gate"];
+  const gate = steps.findIndex((step) => step.name === "Run the conformance gate");
+  expect(gate).toBeGreaterThanOrEqual(0);
+  expect(JSON.stringify(steps.slice(0, gate + 1))).not.toContain("docker/wayflow");
+  const runtime = steps.slice(gate + 1);
+  expect(runtime).toHaveLength(2);
+  for (const step of runtime) {
+    expect(step.if).toBe("${{ !cancelled() && hashFiles('package-under-test/cinatra/oas.json') != '' }}");
+  }
+  const [checkout, check] = runtime;
+  expect(checkout.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
+  expect(checkout.with).toEqual({
+    repository: "cinatra-ai/cinatra",
+    ref: "${{ inputs.ref }}",
+    path: "cinatra-agent-runtime",
+    "sparse-checkout": "docker/wayflow/",
+    "sparse-checkout-cone-mode": false,
+    "persist-credentials": false,
+  });
+  const script = "docker/wayflow/tests/assert_flow_starts.py";
+  expect(check.run).toBe(
+    `python3 ${checkout.with.path}/${script} --package package-under-test --enforce "$ENFORCE"`,
+  );
+  expect(existsSync(join(REPO_ROOT, script))).toBe(true);
+  expect(check.env).toEqual({ ENFORCE: "${{ inputs.enforce }}" });
+  expect(check["timeout-minutes"]).toBe(10);
+});
 
 function sparseCheckoutList(workflowText) {
   const lines = workflowText.split("\n");

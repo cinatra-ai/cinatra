@@ -13,6 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // drives the seam slot directly.
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
+import { GATE_OF_REVIEW_STEP } from "../gate-keys-not-from-run-inputs";
 
 const { enrichSpy, onInterruptSpy } = vi.hoisted(() => {
   const enrichSpy = vi.fn(async (schema: unknown) => ({ ...(schema as object) }));
@@ -206,7 +207,7 @@ function makeTemplate(step: Record<string, unknown>) {
     outputSchema: null,
     taskSpec: null,
     status: "published",
-    packageName: "@cinatra-ai/web-research-agent",
+    packageName: "@example/desk-research-agent",
     packageVersion: null,
     gatedSteps: [],
     triggerMode: "none",
@@ -222,7 +223,7 @@ const MARKED_STEP = {
   nodeType: "input_message",
   requiresApproval: true,
   hitlOwnedBy: "self",
-  xRenderer: "@cinatra-ai/web-research-agent:output",
+  xRenderer: "@example/desk-research-agent:output",
   artifactReviewTargetsInput: "reviewTargets",
 };
 const UNMARKED_STEP = {
@@ -230,7 +231,7 @@ const UNMARKED_STEP = {
   nodeType: "input_message",
   requiresApproval: true,
   hitlOwnedBy: "self",
-  xRenderer: "@cinatra-ai/web-research-agent:output",
+  xRenderer: "@example/desk-research-agent:output",
 };
 
 const TARGETS = [
@@ -304,11 +305,11 @@ describe("execution.ts — marked artifact-review gate (pin + route via the boot
     const v = values as Record<string, unknown>;
     // Owner ruling 2026-07-25 (3): the review reads UNDER the agent run — and
     // since cinatra#3693 it reads IN it, with no page of its own. The template
-    // packageName (@cinatra-ai/web-research-agent) gives the run base
-    // /agents/cinatra-ai/web-research-agent/run-rev-1, and the gate travels as
+    // packageName (@example/desk-research-agent) gives the run base
+    // /agents/example/desk-research-agent/run-rev-1, and the gate travels as
     // the run detail's own rail selection rather than as a sub-path.
     expect(v.reviewSurfaceUrl).toBe(
-      "/agents/cinatra-ai/web-research-agent/run-rev-1?step=review%3Awayflow-task-rev-1",
+      "/agents/example/desk-research-agent/run-rev-1?step=review%3Awayflow-task-rev-1",
     );
     expect(v.reviewSurfaceUrl).not.toContain("/review/");
     expect(v.reviewTaskId).toBe("wayflow-task-rev-1");
@@ -356,7 +357,7 @@ describe("execution.ts — marked artifact-review gate (pin + route via the boot
     expect(emitSpy).not.toHaveBeenCalled();
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
-    expect(xRenderer).toBe("@cinatra-ai/web-research-agent:output");
+    expect(xRenderer).toBe("@example/desk-research-agent:output");
     expect(xRenderer).not.toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
   });
 
@@ -432,6 +433,28 @@ describe("execution.ts — marked artifact-review gate (pin + route via the boot
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
     expect(xRenderer).toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
+  });
+
+  it("only the ordinary gate of a marked step says so in its schema, whatever the run or the gate brings (cinatra#6437)", async () => {
+    emitSpy.mockResolvedValue({ ok: false, code: "invalid-targets", message: "no usable target" });
+    const raise = async (step: Record<string, unknown>, asks?: Record<string, unknown>) => {
+      onInterruptSpy.mockClear();
+      bindTemplate(makeTemplate(step));
+      const run = makeRun({ stepNumber: 1, [GATE_OF_REVIEW_STEP]: true });
+      const task = {
+        ...inputRequiredTask(asks && JSON.stringify(asks)),
+        metadata: { pendingApproval: { [GATE_OF_REVIEW_STEP]: true } },
+      };
+      await handleWayflowTaskState({ authority: TEST_AUTHORITY, runId: run.id, run, fromStatus: "running", task });
+      expect(onInterruptSpy).toHaveBeenCalledTimes(1);
+      const [schema, xRenderer] = onInterruptSpy.mock.calls[0]!;
+      expect(xRenderer).not.toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
+      return (schema as Record<string, unknown>)[GATE_OF_REVIEW_STEP];
+    };
+    expect(await raise(MARKED_STEP)).toBe(true);
+    expect(await raise(UNMARKED_STEP)).toBeUndefined();
+    const contextAsk = { slotMeta: { slotId: "s", resolutionMode: "ask" }, candidates: [], selectedRefs: [] };
+    expect(await raise(MARKED_STEP, contextAsk)).toBeUndefined();
   });
 
   it("invalid-targets (no gate pinned) fails OPEN to the legacy gate (never dead-ends)", async () => {
