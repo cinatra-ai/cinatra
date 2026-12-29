@@ -89,7 +89,7 @@ export const RUN_CREATION_CALL_SITES: readonly RunCreationCallSite[] = Object.fr
     launchAnchor: "launchAgentRun (create.kind: full)",
     anchor: "threaded_from_launch",
     anchorWhy:
-      "the same single fence, on the create-and-start half — so a composed or recurring descendant inherits its parent's anchor by handing the parent's value back in here",
+      "the same single fence, on the create-and-start half — a run started by another run takes the anchor the fence reads from the row of that run (cinatra#7660), any other run the one its producer passes",
     what: "the create-and-start half of the launch fence — every producer that starts a run now",
   },
 ]);

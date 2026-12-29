@@ -639,12 +639,26 @@ export type LaunchInput = {
    * absence is the honest record, and nothing here infers a home from the org,
    * the project or the actor, because all three move.
    *
-   * Composed and recurring descendants INHERIT their parent's anchor by passing
-   * the parent's value here — a child of a team-scoped run belongs to that team
-   * however far down the chain it was born.
+   * A RUN STARTED BY ANOTHER RUN takes the anchor of that run, read from its row
+   * (`startPlaceOf`, cinatra#7660). A value passed here does not count for it.
+   * A recurring copy names no starting run, so its road passes the stored value.
    */
   launchScopeAnchor?: unknown;
 };
+
+/**
+ * The start place of the new run (cinatra#7660). When a run starts it, that is
+ * the start place of the starting run, only inside the same organization. A
+ * starting run without one gives none: nothing is guessed.
+ */
+async function startPlaceOf(input: LaunchInput): Promise<unknown> {
+  const { create } = input;
+  const startingRunId =
+    create.kind === "full" ? (create.input.startedByRunId ?? create.input.parentRunId ?? null) : null;
+  if (startingRunId === null) return input.launchScopeAnchor ?? null;
+  const startingRun = await readAgentRunById(startingRunId);
+  return startingRun?.orgId === create.input.orgId ? (startingRun.launchScopeAnchor ?? null) : null;
+}
 
 /**
  * Create a run and decide the moments that apply at its start.
@@ -742,6 +756,7 @@ async function runTheLaunch(
     }
   }
 
+  const launchScopeAnchor = await startPlaceOf(input);
   const run =
     create.kind === "pre_dispatch"
       ? await createAgentRunPendingInput(
@@ -757,7 +772,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
-            launchScopeAnchor: input.launchScopeAnchor ?? null,
+            launchScopeAnchor,
           },
           authority,
         )
@@ -774,7 +789,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
-            launchScopeAnchor: input.launchScopeAnchor ?? null,
+            launchScopeAnchor,
           },
           authority,
         );

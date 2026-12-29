@@ -144,8 +144,12 @@ vi.mock("../store", () => ({
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
-  // Read only by the strict moment clear after a stop: the repair run states no moment.
+  // Read by the launch for the start place of the starting run (cinatra#7660), and by
+  // the strict moment clear after a stop: the repair run states no moment.
   readAgentRunById: async (id: string) => {
+    if (id === "producer-original" || id === "provenance-run") {
+      return { id, orgId: "repair-org", launchScopeAnchor: { v: 1, kind: "team", id: `team-of-${id}` } };
+    }
     if (!ports.run) throw new Error("Unexpected run read-back");
     ports.clears.push(id);
     return { id, orgId: "repair-org", lifecycleMoment: null };
@@ -438,7 +442,8 @@ describe("input data cannot become repair authorization", () => {
     expect(segmentPlan.calls[0].findings).toEqual([currentFinding]);
     expect(segmentPlan.calls[0]).not.toHaveProperty("note");
     expect(ports.created).toHaveLength(1);
-    expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org" });
+    expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org",
+      launchScopeAnchor: { v: 1, kind: "team", id: "team-of-provenance-run" } });
     expect(inputParams()).toEqual(segmentInputs);
     expect(ports.queued).toHaveBeenCalledOnce();
     expect(ports.writes).toHaveLength(1);

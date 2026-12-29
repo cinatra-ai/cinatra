@@ -20,7 +20,7 @@
  * cannot be added by editing this list — it has to survive the fence too.
  */
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -93,7 +93,56 @@ function launchesAs(raw: string, key: string): boolean {
   return new RegExp(String.raw`producer:\s*["'\`]${key}["'\`]`).test(executable(raw));
 }
 
+/**
+ * WHERE A RUN'S START PLACE COMES FROM, per producer (cinatra#7660).
+ *
+ * `from` says what fills it, and `test` is the real-database test that starts a
+ * run this way. `open` names, in words, every start by
+ * this producer that stores none yet. A producer can have both.
+ */
+type StartPlace = { from: string; test: string; open?: string } | { open: string };
+const STARTED_RUN_TEST = "packages/agents/src/__tests__/start-place-of-a-started-run-7660.integration.test.ts";
+const OUTSIDE_ANY_PLACE = "a start by a person outside any place: open until a maintainer decision";
+const START_PLACES: Record<string, StartPlace> = {
+  chat_or_widget_dispatch: {
+    from: "called by a run: the start place of that run",
+    test: "src/lib/__tests__/a-run-starts-a-run-over-the-tool-route-7660.integration.test.ts",
+    open: `called by a conversation (cinatra#7139); called by a person's own AI client: ${OUTSIDE_ANY_PLACE}`,
+  },
+  registry_run_action: { open: OUTSIDE_ANY_PLACE },
+  run_page_pending: { open: OUTSIDE_ANY_PLACE },
+  run_page_create_and_trigger: {
+    from: "started from the page of a place: that place, the personal area included",
+    test: STARTED_RUN_TEST,
+    open: "Run on the general Agents page: the dialog that asks for the scope (cinatra#7916, cinatra#7918)",
+  },
+  run_page_dev_preview: { open: "the start place of the run whose page shows the preview: a later part of cinatra#7660" },
+  agent_as_tool: { open: "a run cannot call this tool today" },
+  external_a2a_invocation: { open: "what a service account may start waits for a maintainer decision" },
+  lifecycle_repair: {
+    from: "the start place of the run it repairs",
+    test: "packages/agents/src/__tests__/lifecycle-repair-dispatch.integration.test.ts",
+  },
+  recurring_trigger_tick: {
+    from: "the start place of the run it copies (cinatra#6436)",
+    test: "packages/agents/src/__tests__/a-scheduled-copy-is-under-the-teams-waiver-6436.integration.test.ts",
+  },
+  schedule_confirm: { open: "a schedule stated in a conversation (cinatra#7138)" },
+  external_agent_message: { open: OUTSIDE_ANY_PLACE },
+  agent_builder_in_process: { open: OUTSIDE_ANY_PLACE },
+};
+
 describe("the run-producer inventory", () => {
+  it("says for every producer where the start place comes from, or names it as open", () => {
+    expect(Object.keys(START_PLACES).sort()).toEqual(RUN_PRODUCERS.map((p) => p.key).sort());
+    for (const [key, place] of Object.entries(START_PLACES)) {
+      if (place.open !== undefined) expect(place.open.length, `${key} is open without a reason`).toBeGreaterThan(20);
+      if (!("from" in place)) continue;
+      expect(existsSync(join(REPO_ROOT, place.test)), `${place.test} is not there`).toBe(true);
+      expect(executable(read(place.test)), `${place.test} is not about the start place`).toMatch(/launch_?scope_?anchor/i);
+    }
+  });
+
   it("names every producer exactly once", () => {
     const keys = RUN_PRODUCERS.map((p) => p.key);
     expect(new Set(keys).size, `duplicate producer key: ${keys.join(", ")}`).toBe(keys.length);

@@ -98,7 +98,11 @@ vi.mock("../store", () => ({
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
-  readAgentRunById: () => { throw new Error("Unexpected run read-back"); },
+  // Read only by the launch, for the start place of the starting run (cinatra#7660).
+  readAgentRunById: async (id: string) => {
+    if (id !== "producer-original") throw new Error("Unexpected run read-back");
+    return { id, orgId: "repair-org", launchScopeAnchor: { v: 1, kind: "team", id: "repair-team" } };
+  },
   recordRunLifecycleMoment: () => { throw new Error("Unexpected moment write"); },
   transitionRunStatus: () => { throw new Error("Unexpected transition"); },
   RunTransitionError: class extends Error {},
@@ -371,12 +375,14 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
 describe("input data cannot become repair authorization", () => {
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
     const parentCeiling = { marker: "original-parent-ceiling" };
-    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent" },
+    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent",
+      launchScopeAnchor: { v: 1, kind: "workspace" } },
       { oboCeiling: JSON.stringify(parentCeiling) });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
     expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
-      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
+      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair",
+      launchScopeAnchor: { v: 1, kind: "team", id: "repair-team" } });
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
     expect(authority.can("run.execute")).toBe(true);

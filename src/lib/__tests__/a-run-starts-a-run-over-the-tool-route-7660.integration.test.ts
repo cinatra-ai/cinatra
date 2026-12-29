@@ -1,0 +1,208 @@
+/**
+ * A run calls `agent_run` over the real tool route, on a real database (cinatra#7660).
+ *
+ * The run signs its call with its own token and the proof of its running step. The new run takes
+ * the start place from the row of that run; the arguments of the call do not name it.
+ *
+ * Stand-ins: the job queue, the request headers of the framework, and an agent runtime that
+ * answers the question whether the agent is loaded. All names are made up.
+ */
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Client } from "pg";
+import { afterAll, beforeAll, expect, it, describe, vi } from "vitest";
+import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+const queued = vi.hoisted(() => [] as string[]);
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined, getAll: () => [] }),
+}));
+vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  enqueueAgentRun: async ({ runId }: { runId: string }) => {
+    queued.push(runId);
+    return { runId, jobId: runId, status: "queued" };
+  },
+}));
+
+const DB_URL = process.env.SUPABASE_DB_URL ?? "";
+const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
+if (process.env.CINATRA_LIFECYCLE_MOMENT_REALDB === "1" && !HAS_DB && process.env.X2928_ALLOW_SKIP !== "1") {
+  throw new Error("test:lifecycle-moment needs SUPABASE_DB_URL");
+}
+const SCHEMA = (process.env.SUPABASE_SCHEMA ?? "cinatra_x2928").replaceAll('"', '""');
+const RUNS = `"${SCHEMA}"."agent_runs"`;
+const ORG = "org-tool-route-7660";
+const PERSON = "person-tool-route-7660";
+const PACKAGE = "@test-7660/tool-route-agent";
+const STEP = "ask";
+const TEAM_PLACE = { v: 1, kind: "team", id: "team-7660" };
+
+const node = (id: string, type: string, more: object = {}) => ({ component_type: type, id, name: id, ...more });
+const FLOW = JSON.stringify({
+  component_type: "Flow",
+  agentspec_version: "26.1.0",
+  id: "flow",
+  name: "flow",
+  start_node: { $component_ref: "start" },
+  nodes: ["start", STEP, "end"].map((id) => ({ $component_ref: id })),
+  control_flow_connections: [],
+  data_flow_connections: [],
+  $referenced_components: {
+    start: node("start", "StartNode"),
+    [STEP]: node(STEP, "ApiNode", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", data: {}, metadata: {} }),
+    end: node("end", "EndNode"),
+  },
+});
+
+const runtime = createServer((_request, response) => {
+  response.setHeader("content-type", "application/json");
+  response.end("{}");
+});
+let db: Client;
+let templateId: string;
+
+/** This run is at its step now; the answer is the token that the step calls its tools with. */
+async function atItsStep(runId: string): Promise<string> {
+  const { bindRunStepToolPolicy, createRunStepToolPolicy } = await import("../../../packages/agents/src/agent-run-serde");
+  const { issueAgentRunMcpActorToken } = await import("@/lib/agent-run-mcp-actor-token");
+  const contextId = `ctx-${randomUUID()}`;
+  const executionAttemptId = randomUUID();
+  await db.query(
+    `UPDATE ${RUNS} SET status = 'running', execution_attempt_id = $2, a2a_context_id = $3,
+       execution_deadline_at = now() + interval '1 hour' WHERE id = $1`,
+    [runId, executionAttemptId, contextId],
+  );
+  const policy = createRunStepToolPolicy({ contextId, rawSource: FLOW });
+  await bindRunStepToolPolicy({ orgId: ORG, runId, executionAttemptId, policy, authority: { orgId: ORG, can: () => true } as never });
+  return issueAgentRunMcpActorToken({
+    delegation: "agent_run",
+    userId: PERSON,
+    orgId: ORG,
+    runId,
+    platformRole: "member",
+    oboCeiling: [{ tier: "organization", id: ORG }],
+    executionAttemptId,
+    verifiedStepId: STEP,
+    verifiedExecutedSource: {
+      contextId,
+      stepId: STEP,
+      executionAttemptId,
+      sourceSha256: policy.sourceSha256,
+      executedSourceSha256: policy.executedSourceSha256,
+      declarationSourceSha256: policy.declarationSourceSha256,
+    },
+  } as never);
+}
+
+/** The run calls `agent_run`; the answer is the row of the run it started. */
+async function startsARun(runId: string, more: object = {}) {
+  const { POST } = await import("@/app/api/mcp/route");
+  const token = await atItsStep(runId);
+  const audience = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()).aud as string;
+  const response = await POST(
+    new Request(audience, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "agent_run", arguments: { packageName: PACKAGE, ...more } },
+      }),
+    }) as never,
+  );
+  const body = await response.text();
+  const started = JSON.parse(body).result?.structuredContent?.runId as string | undefined;
+  expect(started, body).toBeTruthy();
+  expect(queued).toContain(started);
+  const { rows } = await db.query(
+    `SELECT id, launch_producer, started_by_run_id, launch_scope_anchor FROM ${RUNS} WHERE id = $1`,
+    [started],
+  );
+  expect(rows).toHaveLength(1);
+  return rows[0] as { id: string };
+}
+
+async function firstRun(place: object | null): Promise<string> {
+  const id = `run-${randomUUID()}`;
+  await db.query(
+    `INSERT INTO ${RUNS} (id, template_id, org_id, run_by, input_params, status, launch_scope_anchor)
+     VALUES ($1, $2, $3, $4, '{}', 'running', $5)`,
+    [id, templateId, ORG, PERSON, place && JSON.stringify(place)],
+  );
+  return id;
+}
+
+const removePeople = async () => {
+  await db.query(`DELETE FROM public."member" WHERE "organizationId" = $1`, [ORG]);
+  await db.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
+  await db.query(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
+};
+
+describe.skipIf(!HAS_DB)("a run starts a run over the tool route (cinatra#7660)", () => {
+  beforeAll(async () => {
+    await new Promise<void>((ready) => runtime.listen(0, "127.0.0.1", ready));
+    vi.stubEnv("WAYFLOW_BASE_URL", `http://127.0.0.1:${(runtime.address() as AddressInfo).port}`);
+    db = new Client({ connectionString: DB_URL });
+    await db.connect();
+    await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+    for (const statement of buildCreateStoreSchemaQueries(SCHEMA)) await db.query(statement.text);
+    await removePeople();
+    await db.query(`INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now())`, [ORG]);
+    await db.query(
+      `INSERT INTO public."user" (id, name, email, "emailVerified", role) VALUES ($1, $1, $1 || '@example.test', false, 'user')`,
+      [PERSON],
+    );
+    await db.query(
+      `INSERT INTO public."member" (id, "organizationId", "userId", "createdAt", role) VALUES ($1, $2, $1, now(), 'member')`,
+      [PERSON, ORG],
+    );
+    templateId = `t_${randomUUID()}`;
+    const { createAgentTemplate } = await import("../../../packages/agents/src/store");
+    await createAgentTemplate({
+      id: templateId,
+      name: "tool route",
+      packageName: PACKAGE,
+      status: "published",
+      sourceNl: "test",
+      compiledPlan: [],
+      inputSchema: {},
+      approvalPolicy: { steps: [] },
+      orgId: ORG,
+      creatorId: PERSON,
+      ownerLevel: "organization",
+      ownerId: ORG,
+    } as never);
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    runtime.close();
+    await removePeople();
+    await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+    await db.end();
+  });
+
+  it("the new run takes the start place of the run that called, and so does the next one", async () => {
+    const first = await firstRun(TEAM_PLACE);
+    const second = await startsARun(first);
+    expect(second).toMatchObject({ launch_producer: "chat_or_widget_dispatch", started_by_run_id: first, launch_scope_anchor: TEAM_PLACE });
+    const third = await startsARun(second.id);
+    expect(third).toMatchObject({ started_by_run_id: second.id, launch_scope_anchor: TEAM_PLACE });
+  });
+
+  it("a calling run without a start place gives none, whatever the call says", async () => {
+    const first = await firstRun(null);
+    const place = { v: 1, kind: "workspace" };
+    const started = await startsARun(first, { launchScopeAnchor: place, inputParams: JSON.stringify({ launchScopeAnchor: place }) });
+    expect(started).toMatchObject({ started_by_run_id: first, launch_scope_anchor: null });
+  });
+});
