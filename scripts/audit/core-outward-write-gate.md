@@ -61,9 +61,10 @@ A file must be on the list when it takes one of them in one of these ways:
 - **`export * from`** the file that declares it: each writer and contract of that file counts.
 
 A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
-`a?.["b"]` and `const { b } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
+`a?.["b"]`, `const { b } = a` and `const { ["b"]: c } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
 or handed on. TypeScript says which declaration the member has, so it makes no difference where the file got
-the client from, and a `register` of another object does not count. Neither does a use as a type. The list
+the client from, and a `register` of another object does not count. Neither does a use as a type, or a
+parameter taken apart in a function type or in a declaration without a body: nothing runs there. The list
 holds the member once for each place: the second one in a file is `webhookSubscriptions.register #2`. So the
 one file that passes the connector's own call on is listed, and a call that core adds to that file fails.
 
@@ -105,13 +106,15 @@ Each row is one test with the same number.
 | 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
 | 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
 | 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
-| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken | fails |
-| 18 | the other members of the client, those of a Drupal site, a use as a type, a function of core's own with the same name | passes |
+| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken; beside a function type with the same parameter it counts once | fails |
+| 18 | the other members of the client, those of a Drupal site, a use as a type, a parameter taken apart in a function type or a declaration without a body, a function of core's own with the same name | passes |
 | 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
 | 20 | a contract no longer declares a watched member | fails |
 
 ## Next stage
 
+- A name that a file takes from a module by a computed text (`const { ["a"]: b } = await import("...")`) is
+  not read as a name: the module counts as taken as a whole.
 - A name taken beside a rest element from a file in between (`const { a, ...rest } = await import("...")`,
   also with `require`) is not seen.
 - A type or a function of core's own for the tasks of a project is not seen when it uses no contract
@@ -138,7 +141,7 @@ Each row is one test with the same number.
 - A member of `MEMBERS` is not seen when the check does not know the type of the object: a client that is
   `any`, that is cast to a type written out in the file, that is given to a function whose parameter has a
   type of its own, or that comes back from a function of an outside package. Neither is one taken by an assignment to a
-  pattern (`({ register } = a)`), by a rest element or by a name that is put together at run time.
+  pattern (`({ register } = a)`), by a rest element, or by a name that is held in a constant or put together at run time.
 - In the listed file the check counts the uses of a member. It does not judge whether that one call still
   carries what the connector gave.
 - A new member that changes the site has to be added to `MEMBERS` by hand.
