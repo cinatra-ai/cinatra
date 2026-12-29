@@ -280,7 +280,7 @@ export function deleteStoredGoogleOAuthSettings(): void {
 }
 
 function writeStoredGoogleOAuthSettings(value: GoogleOAuthStoredSettings) {
-  writeConnectorConfigToDatabase("google_oauth", value);
+  writeConnectorConfigToDatabase("google_oauth", value, { secretFields: ["clientSecret"] });
 }
 
 /**

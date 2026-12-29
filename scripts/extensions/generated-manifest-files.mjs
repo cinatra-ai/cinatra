@@ -19,6 +19,7 @@
 // Paths are repo-relative, forward-slash.
 export const GENERATED_MANIFEST_FILES = Object.freeze([
   "src/lib/generated/extensions.server.ts",
+  "src/lib/generated/connector-secret-settings.ts",
   "src/lib/generated/connector-setup-pages.ts",
   "src/lib/generated/extensions.client.tsx",
   // Agent UI bindings + agent role bindings (cinatra#151 Stage 5): pure-data

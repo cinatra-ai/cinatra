@@ -41,6 +41,7 @@ import {
   createNonDefaultVersionHostContext,
   storeCopyRefusal,
 } from "@/lib/extension-host-context";
+import { registerSecretSettings } from "@/lib/connector-config-secret-fields";
 import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consumes";
 // TYPE-ONLY (erased): the version-keyed sink handle threaded from makeContext to
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
@@ -282,6 +283,7 @@ export async function loadRuntimePackageExtensions(
   const activationHosts = trustedActivationHosts();
   const bootstrapTrust = allowMarketplaceBootstrapTrust();
   const refused: string[] = [];
+  const declarationFailures: ActivationResult[] = [];
   for (const [packageName, recs] of byName) {
     // A pinned extension runs from the image only (cinatra#6790): its store copy
     // is refused here, before any import, so the image copy stays as it registered.
@@ -380,6 +382,16 @@ export async function loadRuntimePackageExtensions(
         allowMarketplaceBootstrapTrust: bootstrapTrust,
       });
       if (verdict.trusted) {
+        // Check before migrations, module evaluation and both versions' register calls.
+        if (rec.secretSettingsFields !== undefined) {
+          try {
+            await registerSecretSettings(rec);
+          } catch (error) {
+            refused.push(`${label}: ${String(error)}`);
+            declarationFailures.push({ packageName, status: "failed", error });
+            continue;
+          }
+        }
         // Grant ONLY the admin-approved port subset — NOT the raw manifest's
         // requestedHostPorts. cinatra#1040 S4: the host-port grant is per
         // (package, org) and SHARED across a package's side-by-side versions, so
@@ -425,7 +437,7 @@ export async function loadRuntimePackageExtensions(
     // Refresh even when the whole pass was refused by the trust gates (codex
     // S8 round-1 #2 — a rejected pass must not strand stale pins).
     await refreshPreResolvedEdgeMaps();
-    return [];
+    return declarationFailures;
   }
 
   // Apply each TRUSTED-SIGNED package's declared migrations (the node-pg-migrate
@@ -517,7 +529,7 @@ export async function loadRuntimePackageExtensions(
   if (activatable.length === 0) {
     // Same rationale as the trusted-empty return above (codex S8 round-1 #2).
     await refreshPreResolvedEdgeMaps();
-    return [];
+    return declarationFailures;
   }
 
   // DEPENDENCY-ORDERED ACTIVATION (#180 item 8): topo-sort the activatable
@@ -923,5 +935,5 @@ export async function loadRuntimePackageExtensions(
   // tracks planner re-resolutions at the same cadence activation does.
   await refreshPreResolvedEdgeMaps();
 
-  return activationResults;
+  return [...activationResults, ...declarationFailures];
 }

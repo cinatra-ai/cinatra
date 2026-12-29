@@ -48,6 +48,7 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
+import { registerSecretSettings, SecretSettingsDeclarationError } from "@/lib/connector-config-secret-fields";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";
 
@@ -124,6 +125,9 @@ export async function activateInstalledPackageInProcess(
         `[extension-runtime-activate] hot-update for "${packageName}" ABORTED before teardown — ` +
           `the new digest is not activatable (${verify.reason}); the previous digest is left intact.`,
       );
+      if (verify.declarationError) {
+        return [{ packageName, status: "failed", error: verify.declarationError }];
+      }
       return [{ packageName, status: "failed", reason: "register-threw" }];
     }
   }
@@ -197,7 +201,7 @@ async function verifyNewDigestActivatable(
   storeRoot: string,
   currentStoreDir: string | undefined,
   resolveInstallAnchor: (pkg: string) => Promise<import("@/lib/extension-package-store").InstallTrustAnchor | null>,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<DigestVerification> {
   const anchor = await resolveInstallAnchor(packageName);
   if (!anchor) return { ok: false, reason: "no-trusted-anchor" };
   // The new digest must also be TRUSTED (grant approved) — a finalized-but-
@@ -211,6 +215,12 @@ async function verifyNewDigestActivatable(
     approvedPorts: anchor.approvedPorts ?? [],
   });
 }
+
+type DigestVerification = { ok: true } | {
+  ok: false;
+  reason: string;
+  declarationError?: SecretSettingsDeclarationError;
+};
 
 /**
  * The shared "prove a materialized digest activates" check, parameterized by the
@@ -245,7 +255,7 @@ export async function verifyDigestImportsAndRegisters(
      */
     metadataOnlyOk?: boolean;
   } = {},
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<DigestVerification> {
   try {
     const { resolveServerEntry } = await import("@cinatra-ai/sdk-extensions");
     const { discoverStoreRecordsV2 } = await import("@/lib/extension-store-io");
@@ -271,8 +281,10 @@ export async function verifyDigestImportsAndRegisters(
     });
     if (!integrityOk) return { ok: false, reason: "integrity-mismatch" };
 
+    await registerSecretSettings(rec);
+
     // Metadata-only skip (cinatra#793): no declared serverEntry → nothing to
-    // import/register; the integrity re-verify above is the whole gate.
+    // import or register after the integrity and declaration checks.
     if (opts.metadataOnlyOk && !rec.invalidExportsTargetDeclared && resolveServerEntryPath(rec) === null) {
       return { ok: true };
     }
@@ -314,6 +326,9 @@ export async function verifyDigestImportsAndRegisters(
     }
     return { ok: true };
   } catch (err) {
+    if (err instanceof SecretSettingsDeclarationError) {
+      return { ok: false, reason: err.message, declarationError: err };
+    }
     return { ok: false, reason: `verify-threw:${err instanceof Error ? err.message : String(err)}` };
   }
 }
@@ -526,7 +541,7 @@ export async function hotUpdateWithDurableRollback(
   // `failed` result; the `failed` one carries the actionable reason), falling back
   // to the first result, then `anchor-refused` when the loader returned none.
   const refusal = pkgResults.find((r) => r.status === "failed") ?? pkgResults[0];
-  const failReason = refusal ? `${refusal.status}${refusal.reason ? `:${refusal.reason}` : ""}` : "anchor-refused";
+  const failReason = activationFailureReason(refusal);
 
   // (d-i) restore the OLD durable anchor (pipeline owns the writers). Capture the
   // completeness verdict: a PARTIAL restore (≥1 step failed) must NOT be reported
@@ -645,10 +660,15 @@ export function summarizeActivation(results: ActivationResult[], packageName: st
   if (hasRegistered && !hasFailed) return { activated: true };
   // Prefer the actionable failed result for the surfaced reason, not the earlier "registered".
   const refusal = pkgResults.find((r) => r.status === "failed") ?? pkgResults[0];
-  return {
-    activated: false,
-    reason: refusal ? `${refusal.status}${refusal.reason ? `:${refusal.reason}` : ""}` : "anchor-refused",
-  };
+  return { activated: false, reason: activationFailureReason(refusal) };
+}
+
+function activationFailureReason(refusal: ActivationResult | undefined): string {
+  if (!refusal) return "anchor-refused";
+  if (refusal.error instanceof SecretSettingsDeclarationError) {
+    return refusal.error.message;
+  }
+  return `${refusal.status}${refusal.reason ? `:${refusal.reason}` : ""}`;
 }
 
 /**

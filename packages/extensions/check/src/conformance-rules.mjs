@@ -354,6 +354,29 @@ export const CONNECTOR_CONNECTION_FIELDS = Object.freeze(["mcpPrimitivePrefixes"
 // name (SCOPED_PACKAGE_NAME_RE in packages/extensions/src/connector-handler.ts).
 const SCOPED_PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
 
+const SECRET_SETTINGS_ID_RE = /^[a-z0-9_-]+$/;
+const SECRET_SETTINGS_PATH_RE = /^[A-Za-z_]\w*(?:\[\]\.[A-Za-z_]\w*)?$/;
+
+/**
+ * The problems of a `cinatra.secretSettingsFields` value, one full sentence
+ * each; empty when it is sound. The host seals the named fields of a settings
+ * row, so a value it cannot read in full is refused.
+ * @param {unknown} declaration
+ * @returns {string[]}
+ */
+export function secretSettingsProblems(declaration) {
+  const field = "cinatra.secretSettingsFields";
+  if (!isPlainObject(declaration)) {
+    return [`${field} must be an object keyed by settings id; it is ${JSON.stringify(declaration)}.`];
+  }
+  return Object.entries(declaration).flatMap(([id, paths]) => {
+    if (!SECRET_SETTINGS_ID_RE.test(id)) return [`${field} has an invalid settings id ${JSON.stringify(id)}.`];
+    const sound = Array.isArray(paths) && paths.length > 0 && new Set(paths).size === paths.length &&
+      Array.from(paths).every((path) => typeof path === "string" && SECRET_SETTINGS_PATH_RE.test(path));
+    return sound ? [] : [`${field}.${id} must be a non-empty array of distinct paths (field or list[].field); it is ${JSON.stringify(paths)}.`];
+  });
+}
+
 /**
  * The fields of one `cinatra` block that are present, values as written, or
  * `undefined` when the package is no connector or declares none of them.
@@ -3627,6 +3650,11 @@ export function checkManifest(tree, pkg, rules, options = {}) {
     // use, with the same sentence.
     for (const detail of connectorConnectionProblems(connectorConnectionDeclarationOf(kind, cinatra), pkg.name)) {
       findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+    }
+    if (Object.hasOwn(cinatra, "secretSettingsFields")) {
+      for (const detail of secretSettingsProblems(cinatra.secretSettingsFields)) {
+        findings.push({ rule: "manifest.connector-connection-fields", file: "package.json", detail });
+      }
     }
     // cinatra#3821 class 4: a connector declares no produced type, claims no
     // artifact type and registers no artifact display.

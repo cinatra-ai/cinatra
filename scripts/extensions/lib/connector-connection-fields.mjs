@@ -59,8 +59,22 @@
 // Both are plain JavaScript with no imports but Node's own: the generator runs
 // before any install.
 
+import { secretSettingsProblems } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+
 export {
   CONNECTOR_CONNECTION_FIELDS,
   connectorConnectionDeclarationOf,
   connectorConnectionProblems,
 } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+
+/**
+ * Check all settings paths before publishing any of them.
+ * @param {string} packageName
+ * @param {unknown} declaration
+ * @returns {[string, string[]][]}
+ */
+export function secretSettingsEntries(packageName, declaration) {
+  const [problem] = secretSettingsProblems(declaration);
+  if (problem) throw new Error(`${packageName} ${problem}`);
+  return Object.entries(/** @type {Record<string, string[]>} */ (declaration));
+}

@@ -46,6 +46,8 @@ import { connectorConnectionDeclarationOf } from "../../scripts/extensions/lib/c
 export type PackageStoreRecordV2 = PackageStoreRecord & {
   kind: ExtensionStoreKind;
   consumesDeclaration?: ConsumesDeclaration;
+  /** Raw cinatra.secretSettingsFields, checked after trust and integrity. */
+  secretSettingsFields?: unknown;
   /** cinatra#5115: the manifest's RAW `cinatra.llmProvider` block (unparsed),
    *  present only when the manifest declares one. The loader hands it to the
    *  host context, which records the declaration of the activated connector. */
@@ -182,10 +184,12 @@ async function collectSlugDirRecords(
     const consumesDeclaration = consumesDeclarationOfManifestText(manifestText);
     const llmProviderDeclaration = llmProviderDeclarationOfManifestText(manifestText);
     // `recordFromManifest` above has already parsed this text; the kind is the store path's.
-    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(kind, JSON.parse(manifestText).cinatra);
+    const cinatra = JSON.parse(manifestText).cinatra;
+    const connectorConnectionDeclaration = connectorConnectionDeclarationOf(kind, cinatra);
     out.push({
       ...rec,
       kind,
+      ...(cinatra?.secretSettingsFields !== undefined ? { secretSettingsFields: cinatra.secretSettingsFields } : {}),
       ...(consumesDeclaration ? { consumesDeclaration } : {}),
       ...(llmProviderDeclaration !== undefined ? { llmProviderDeclaration } : {}),
       ...(connectorConnectionDeclaration ? { connectorConnectionDeclaration } : {}),

@@ -14,6 +14,19 @@ fix it, each one anchored in a contract this repository already carries.
 9. **Gates are whole-suite and fail closed, so joining a check is the default.** The canonical extension invariants job "runs the WHOLE package … every carve-out is an explicit `exclude` entry … with a written reason and a filed follow-up issue"; host-side rules "DERIVE … from the LIVE kind-gates" (`scripts/extensions/lib/conformance-rules.mjs`), and pack source may not reach the filesystem directly (`scripts/audit/extension-fs-import-ban.mjs`).
 10. **Therefore exactly four crossings are legitimate:** the lock re-pin written by the updater script; the materializer's generated alias and renderer maps; the display map resolving a DECLARED type to a DECLARED renderer slot; and a passthrough tool admitted by name whose scope is the caller's own declared dependency or declared table. Everything else crosses — a package-name branch, a pack's type id or physical table spelled in the host, a host-invented duplicate of a pack's declaration, a host-authored renderer for a pack's type, growth of a shrink-only legacy list, and a materialized pack file committed into this tree.
 
+## Connector settings secrets
+
+Extensions declare secret paths by settings id in package.json under
+`cinatra.secretSettingsFields`, for example `{ "quill": ["ink", "pens[].color"] }`.
+Settings ids use lowercase letters, digits, underscores and hyphens. Each array
+contains one or more distinct paths of the form `field` or `list[].field`, with
+identifiers for list and field names. Image and installed declarations add up
+across packages and versions. Core also seals paths named by writers or already
+sealed in the row. A list path applies to every object entry. Reads open stored
+seals even without a declaration. The cache keeps ciphertext. A plain value at a
+declared path reads as absent, like an empty field, and the warning names the
+field only.
+
 ## Family contracts stay in the SDK and are neutral
 
 A family contract is the port that core offers to every provider of one family of connectors:

@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 import { normalizeConcreteOrigin } from "@cinatra-ai/streams/origin-policy";
 
+import { unsealSecretFields } from "@/lib/connector-config-secret-fields";
 import type { GeneratedWidgetStreamAuth } from "@/lib/generated/extensions.server";
 import {
   readConnectorConfigFromDatabase,
@@ -14,6 +15,12 @@ import {
   listActiveConnectSiteOrigins,
   touchConnectSiteLastUsed,
 } from "@/lib/connect-sites-store";
+
+// Bypass the settings cache so revocations and key rotations take effect immediately.
+export function readWidgetSettingsFresh<T>(settingsId: string): T | null {
+  const row = readMetadataValueFromDatabase<unknown>(`connector_config:${settingsId}`, null);
+  return unsealSecretFields(settingsId, row).value as T | null;
+}
 
 // ---------------------------------------------------------------------------
 // cinatra#221 — per-site credential + connect-site allowlist union.
@@ -138,10 +145,7 @@ export function isConfiguredOrigin(
   const want = forCompare(String(origin ?? "").trim());
   if (!want) return false;
   const config = opts.forceFresh
-    ? readMetadataValueFromDatabase<{ instances?: unknown }>(
-        `connector_config:${auth.instancesConfigKey}`,
-        { instances: [] },
-      )
+    ? readWidgetSettingsFresh<{ instances?: unknown }>(auth.instancesConfigKey)
     : readConnectorConfigFromDatabase<{ instances?: unknown }>(
         auth.instancesConfigKey,
         { instances: [] },
@@ -358,13 +362,7 @@ export function validateWidgetStreamToken(
 
   // Legacy shared apiKey path (browser back-compat behind the kill switch).
   if (!isLegacySharedKeyEnabled()) return false;
-  // cinatra#220: read the legacy apiKey UNCACHED (via readMetadataValueFromDatabase
-  // on the `connector_config:` key) so key rotation takes effect immediately,
-  // not after the 10s connector_config cache TTL.
-  const config = readMetadataValueFromDatabase<{ apiKey?: unknown } | null>(
-    `connector_config:${auth.tokenConfigKey}`,
-    null,
-  );
+  const config = readWidgetSettingsFresh<{ apiKey?: unknown }>(auth.tokenConfigKey);
   const apiKey = typeof config?.apiKey === "string" ? config.apiKey : "";
   if (!apiKey) return false;
   const a = Buffer.from(token);

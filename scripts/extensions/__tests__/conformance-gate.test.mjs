@@ -1521,6 +1521,23 @@ describe("conformance-gate — who owns a connector's settings (cinatra#7175)", 
 });
 
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
+  it("accepts sound secret settings fields and refuses unknown or malformed ones", () => {
+    const run = (secretSettingsFields) => {
+      const pkgDir = writeFixture(connectorDeclaring({ secretSettingsFields }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      return { conform: result.conform, details: connectionFieldDetails(result) };
+    };
+    expect(run({ quill: ["ink", "nibs[].tip"] })).toEqual({ conform: true, details: [] });
+    const unsound = [null, "ink", ["ink"], { "Quill Box": ["ink"] }, { quill: [] }, { quill: "ink" }, { quill: ["ink", "ink"] }, { quill: ["a.b"] }, { quill: [7] }];
+    for (const value of unsound) {
+      const { conform, details } = run(value);
+      expect(conform, JSON.stringify(value)).toBe(false);
+      expect(details, JSON.stringify(value)).toHaveLength(1);
+      expect(details[0]).toContain("cinatra.secretSettingsFields");
+    }
+  });
+
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
       connectorDeclaring({ mcpPrimitivePrefixes: ["probe_"], connectionConfigurationOnly: false, connectionKeys: ["probeMail", "probeMailOauth"] }),

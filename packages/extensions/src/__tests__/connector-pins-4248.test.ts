@@ -7,6 +7,7 @@
 // cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
 // cinatra#5317: they move again to the commits that declare their connection keys and setup pages.
 // cinatra#4520: the linkedin pin moves to the commit whose publish says whether the post went out.
+// cinatra#7395: both linkedin pins move to the commits that declare their secret settings fields.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,13 +39,13 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
   it("pins linkedin-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-connector")).toBe(
-      "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3",
+      "2c9460c82b82474268c8eb4ed6cc58032406a1e9",
     );
   });
 
   it("pins linkedin-oauth-connector in the dev lock to its merged commit", () => {
     expect(shaOf(readLock("cinatra-dev-extensions.lock.json"), "@cinatra-ai/linkedin-oauth-connector")).toBe(
-      "1e424234f4aa303a8f3b602751674d3d79edfa1f",
+      "05d3b652ef2337400f66468611ab498128972923",
     );
   });
 });

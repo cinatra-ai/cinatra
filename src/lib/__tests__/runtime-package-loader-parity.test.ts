@@ -897,6 +897,31 @@ describe("legacy-store defense (store dirs written by OLDER installers — fail 
     ).rejects.toThrow(/a TypeScript source entry/);
   });
 
+  // red-first-expect: hot update refused before import
+  it("refuses malformed secret settings before the update probe imports the package", async () => {
+    const { verifyDigestImportsAndRegisters } = await import("@/lib/extension-runtime-activate");
+    const storeRoot = path.join(workDir, "store-secret-probe");
+    const packageName = "@example/quill-probe";
+    const anchor = await handWriteLegacyStore({
+      storeRoot, packageName,
+      pkgJson: {
+        name: packageName, version: VERSION,
+        cinatra: {
+          kind: "connector", serverEntry: "./register.mjs", requestedHostPorts: [], sdkAbiRange: "^2",
+          secretSettingsFields: { quill: [] },
+        },
+      },
+      files: { "register.mjs": "globalThis.__quillImported = true;\n" + REGISTER_MJS },
+    });
+    const verdict = await verifyDigestImportsAndRegisters(packageName, storeRoot, undefined, {
+      integrity: anchor.integrity, contentHash: anchor.contentHash, approvedPorts: [],
+    });
+    expect(verdict, "hot update refused before import").toMatchObject({
+      ok: false, reason: expect.stringContaining("secretSettingsFields"),
+    });
+    expect((globalThis as Record<string, unknown>).__quillImported).toBeUndefined();
+  });
+
   it("the pre-finalize hot-update PROBE refuses what the loader refuses — a declared-invalid exports target never executes top-level code (codex AB-r1 finding 1)", async () => {
     // serverEntry "./register.mjs" + a PRESENT literal register.mjs would import
     // fine as a literal — but the manifest DECLARES exports["./register.mjs"]

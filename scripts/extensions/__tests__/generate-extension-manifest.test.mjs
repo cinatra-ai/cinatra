@@ -133,6 +133,7 @@ describe("the zero-tolerance flip (#36) fail-closed --check + the shared generat
       // view components, keyed by wire viewType. Inert until an extension
       // declares `cinatra.views` (the chart migration).
       "src/lib/generated/chat-views.ts",
+      "src/lib/generated/connector-secret-settings.ts",
       "src/lib/generated/connector-setup-pages.ts",
       // The short names of the catalogued extensions by kind (cinatra#4519).
       "src/lib/generated/extension-short-names.ts",

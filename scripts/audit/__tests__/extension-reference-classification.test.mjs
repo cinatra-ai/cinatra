@@ -53,6 +53,7 @@ describe("extension-reference classification taxonomy", () => {
       // exempt class, same --check byte pin. Intentionally empty until an
       // extension declares `cinatra.views` (S9-b+).
       "src/lib/generated/chat-views.ts",
+      "src/lib/generated/connector-secret-settings.ts",
       "src/lib/generated/connector-setup-pages.ts",
       // The short names of the catalogued extensions by kind (cinatra#4519).
       "src/lib/generated/extension-short-names.ts",

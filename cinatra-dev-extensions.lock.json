@@ -245,7 +245,7 @@
     {
       "packageName": "@cinatra-ai/github-connector",
       "repo": "cinatra-ai/github-connector",
-      "resolvedSha": "9278ed0c00f1800eb59f6db02c90753d6edc8ee1"
+      "resolvedSha": "1e836867bc14530acc88f8dcfa81e15bb099a59e"
     },
     {
       "packageName": "@cinatra-ai/gmail-connector",
@@ -265,7 +265,7 @@
     {
       "packageName": "@cinatra-ai/google-oauth-connector",
       "repo": "cinatra-ai/google-oauth-connector",
-      "resolvedSha": "a9347fb154133446423131f00e7ed9ac46fc7b73"
+      "resolvedSha": "b9d444c4100ee6a5490b3954c33e165defe0741d"
     },
     {
       "packageName": "@cinatra-ai/linkedin-artifacts",
@@ -275,12 +275,12 @@
     {
       "packageName": "@cinatra-ai/linkedin-connector",
       "repo": "cinatra-ai/linkedin-connector",
-      "resolvedSha": "e3f8bc2d26b034252ad1ba107b3107e0576f9bf3"
+      "resolvedSha": "2c9460c82b82474268c8eb4ed6cc58032406a1e9"
     },
     {
       "packageName": "@cinatra-ai/linkedin-oauth-connector",
       "repo": "cinatra-ai/linkedin-oauth-connector",
-      "resolvedSha": "1e424234f4aa303a8f3b602751674d3d79edfa1f"
+      "resolvedSha": "05d3b652ef2337400f66468611ab498128972923"
     },
     {
       "packageName": "@cinatra-ai/list-curation-skill",

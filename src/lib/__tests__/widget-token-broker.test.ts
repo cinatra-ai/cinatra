@@ -59,6 +59,9 @@ import {
   normalizeOriginStrict,
   __testing,
 } from "@/lib/widget-token-broker";
+import { encryptSecret } from "@/lib/instance-secrets";
+import { sealSecretFields } from "@/lib/connector-config-secret-fields";
+import { isConfiguredOrigin, validateWidgetStreamToken } from "@/lib/widget-stream-auth";
 import type { GeneratedWidgetStreamAuth } from "@/lib/generated/extensions.server";
 
 const WP_AUTH: GeneratedWidgetStreamAuth = {
@@ -94,9 +97,10 @@ let nowMs: number;
 function configFor(key: string, fallback: unknown) {
   return key in CONFIG ? CONFIG[key] : fallback;
 }
+// A stored row holds its declared fields sealed; a fresh read opens them.
 function metadataFor(key: string, fallback: unknown) {
   const id = key.startsWith("connector_config:") ? key.slice("connector_config:".length) : key;
-  return id in CONFIG ? CONFIG[id] : fallback;
+  return id in CONFIG ? sealSecretFields(id, CONFIG[id]) : fallback;
 }
 
 function runQueries(input: {
@@ -172,6 +176,7 @@ function runQueries(input: {
 }
 
 beforeEach(() => {
+  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
   store = new Map();
   nowMs = Date.now();
   CONFIG = {
@@ -370,6 +375,38 @@ describe("widget-token-broker — mint guards + sweep", () => {
 });
 
 describe("widget-token-broker — long-lived key auth + flag", () => {
+  const auth = { instancesConfigKey: "pages", tokenConfigKey: "gate", requiredInstanceFields: ["id"] };
+
+  it("recognises a sealed site on a fresh origin check", () => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+    try {
+      const origin = "https://page.test";
+      const siteUrl = { __enc: 1, ...encryptSecret(origin, "connector_config:pages.instances[].siteUrl") };
+      CONFIG.pages = { instances: [{ id: "one", siteUrl }] };
+      expect(isConfiguredOrigin(origin, auth, { forceFresh: true })).toBe(true);
+      CONFIG.pages = { instances: [] };
+      expect(isConfiguredOrigin(origin, auth, { forceFresh: true })).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    { reader: "shared key", accepts: validateWidgetStreamToken },
+    { reader: "token exchange", accepts: isAuthorizedLongLivedKey },
+  ])("opens a sealed $reader key and sees rotation immediately", ({ accepts }) => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+    try {
+      const sealed = (key: string) => ({ __enc: 1, ...encryptSecret(key, "connector_config:gate.apiKey") });
+      CONFIG.gate = { apiKey: sealed("sample-key") };
+      expect(accepts("sample-key", auth)).toBe(true);
+      CONFIG.gate = { apiKey: sealed("replacement") };
+      expect(accepts("sample-key", auth)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("isAuthorizedLongLivedKey: constant-time match against configured apiKey", () => {
     expect(isAuthorizedLongLivedKey("long-lived-key-value", WP_AUTH)).toBe(true);
     expect(isAuthorizedLongLivedKey("wrong", WP_AUTH)).toBe(false);

@@ -1,24 +1,42 @@
 // The stored Google OAuth client at rest: the secret is sealed in its row, the
-// connection reads it as before, and a disconnect removes the row. The real
-// sealing code runs; the rows are in memory, written and read as
-// `@/lib/database` does it.
+// connection reads it as before, and a disconnect removes the row.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { rows } = vi.hoisted(() => ({ rows: new Map<string, string>() }));
+const { rows, compareAndSwap } = vi.hoisted(() => ({
+  rows: new Map<string, string>(),
+  compareAndSwap: vi.fn(),
+}));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/generated/connector-secret-settings", () => ({ GENERATED_SECRET_SETTINGS: {} }));
+vi.mock("@/lib/objects-dual-write", () => ({}));
+vi.mock("@/lib/drizzle-store", () => ({}));
+vi.mock("@/lib/postgres-schema-init", () => ({}));
+vi.mock("@/lib/skill-lifecycle-store", () => ({}));
+vi.mock("@/lib/skill-bundle-store", () => ({}));
+vi.mock("@/lib/database-metadata", () => ({
+  compareAndSwapMetadataValueInternal: compareAndSwap,
+  readRawMetadataStringInternal: (key: string) => rows.get(key) ?? null,
+  writeMetadataValueIfAbsentInternal: vi.fn(),
+  writeMetadataValueIfGuardTokenHeldInternal: vi.fn(),
+  safeParseJson: JSON.parse,
+  readMetadataValueInternal: (key: string, fallback: unknown) =>
+    rows.has(key) ? JSON.parse(rows.get(key)!) : fallback,
+  writeMetadataValueInternal: (key: string, value: unknown) => rows.set(key, JSON.stringify(value)),
+  deleteMetadataValueInternal: (key: string) => rows.delete(key),
+}));
+// The test config replaces `@/lib/database` with a stub; load the real module by its path.
 vi.mock("@/lib/database", async () => {
-  const { prepareSealedWrite, unsealSecretFields } = await import("@/lib/connector-config-secret-fields");
-  const raw = (id: string) => (rows.has(id) ? JSON.parse(rows.get(id) as string) : null);
+  const db = await vi.importActual<typeof import("../database")>("../database");
   return {
-    readConnectorConfigFromDatabase: (id: string, fallback: unknown) =>
-      rows.has(id) ? unsealSecretFields(id, raw(id)).value : fallback,
-    writeConnectorConfigToDatabase: (id: string, value: unknown) =>
-      void rows.set(id, JSON.stringify(prepareSealedWrite(id, value, raw(id)))),
-    deleteConnectorConfig: (id: string) => void rows.delete(id),
+    readConnectorConfigFromDatabase: db.readConnectorConfigFromDatabase,
+    writeConnectorConfigToDatabase: vi.fn(db.writeConnectorConfigToDatabase),
+    deleteConnectorConfig: db.deleteConnectorConfig,
   };
 });
+import { registerSecretSettings } from "@/lib/connector-config-secret-fields";
+import { encryptSecret } from "@/lib/instance-secrets";
 // No connection service: this test is about the stored row.
 vi.mock("@/lib/nango-system", () => ({
   CINATRA_NANGO_PROVIDER_CONFIG_KEYS: { googleOAuth: "google-oauth" },
@@ -34,15 +52,57 @@ vi.mock("@/lib/connection-identity-seam", () => ({ requireConnectionKeyOwner: as
 import { getGoogleOAuthSettings, saveGoogleOAuthSettings } from "@cinatra-ai/google-oauth-connection";
 import { clearGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
 
+import { readConnectorConfigFromDatabase as read, writeConnectorConfigToDatabase as write } from "@/lib/database";
+import { provisionConnectorServiceSecret } from "@/lib/dev-instance-provisioning/provision-connector-service-secret";
+
 const CLIENT = { clientId: "id-1", clientSecret: "SYNTHETIC_CLIENT_SECRET" };
 
 beforeEach(() => {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
   rows.clear();
+  globalThis.__cinatraConnectorConfigCache?.clear();
+  vi.clearAllMocks();
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+// red-first-expect: a plain stored value reads as absent
+it("reads a plain stored value as absent without rewriting the row", async () => {
+  // Optional call: on a tree without the registry the read below is what fails.
+  await registerSecretSettings?.({ packageName: "@example/folio", secretSettingsFields: { folio: ["ink"] } });
+  const key = "connector_config:folio";
+  const raw = '{ "ink": "black" }';
+  rows.set(key, raw);
+  expect(read("folio", {}), "a plain stored value reads as absent").toEqual({});
+  expect(compareAndSwap).not.toHaveBeenCalled();
+  expect(rows.get(key)).toBe(raw);
+  write("folio", { ink: "black" });
+  expect(JSON.parse(rows.get(key)!)).toMatchObject({ ink: { __enc: 1 } });
+});
+
+// red-first-expect: OAuth writer names clientSecret
+it("names the OAuth secret on save and opens it for a plain reader", async () => {
+  await saveGoogleOAuthSettings(CLIENT);
+  expect(write, "OAuth writer names clientSecret").toHaveBeenCalledWith(
+    "google_oauth", expect.objectContaining(CLIENT), { secretFields: ["clientSecret"] },
+  );
+  expect(JSON.parse(rows.get("connector_config:google_oauth")!).clientSecret.__enc).toBe(1);
+  globalThis.__cinatraConnectorConfigCache?.clear();
+  expect(read("google_oauth", {})).toMatchObject(CLIENT);
+});
+
+// red-first-expect: provisioner names secretKey
+it("seals the provisioned service secret with an empty image", () => {
+  vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
+  const input = { secretKey: "dummy" };
+  provisionConnectorServiceSecret(input);
+  expect(write, "provisioner names secretKey").toHaveBeenCalledWith(
+    "nango", expect.objectContaining(input), { secretFields: ["secretKey"] },
+  );
+  expect(JSON.parse(rows.get("connector_config:nango")!).secretKey.__enc).toBe(1);
+  expect(read("nango", {})).toMatchObject(input);
 });
 
 describe("the stored Google OAuth client", () => {
@@ -50,8 +110,8 @@ describe("the stored Google OAuth client", () => {
   it("is saved with a sealed secret and read as it was typed", async () => {
     await saveGoogleOAuthSettings(CLIENT);
 
-    expect(rows.get("google_oauth")).toContain("id-1");
-    expect(rows.get("google_oauth")).not.toContain(CLIENT.clientSecret);
+    expect(rows.get("connector_config:google_oauth")).toContain("id-1");
+    expect(rows.get("connector_config:google_oauth")).not.toContain(CLIENT.clientSecret);
     expect(await getGoogleOAuthSettings()).toMatchObject(CLIENT);
   });
 
@@ -61,8 +121,27 @@ describe("the stored Google OAuth client", () => {
 
     await clearGoogleOAuthConnection();
 
-    expect(rows.has("google_oauth")).toBe(false);
+    expect(rows.has("connector_config:google_oauth")).toBe(false);
     const { clientId, clientSecret } = await getGoogleOAuthSettings();
     expect([clientId, clientSecret]).toEqual([undefined, undefined]);
   });
+});
+
+// red-first-expect: plain read opens a sealed field
+it("opens and preserves a sealed field across replacements, omissions and blanks", () => {
+  const key = "connector_config:quill";
+  const sealed = { __enc: 1, ...encryptSecret("dummy", key + ".ink") };
+  rows.set(key, JSON.stringify({ ink: { ...sealed, extra: "dummy" } }));
+  expect(read("quill", {}), "plain read opens a sealed field").toEqual({ ink: "dummy" });
+  expect(globalThis.__cinatraConnectorConfigCache?.get(key)?.value).toEqual({ ink: sealed });
+  write("quill", { ink: "dummy2" });
+  const replacement = JSON.parse(rows.get(key)!).ink;
+  expect(replacement.__enc).toBe(1);
+  for (const update of [{}, { ink: "" }]) {
+    write("quill", update);
+    expect(JSON.parse(rows.get(key)!).ink).toEqual(replacement);
+    expect(read("quill", {})).toEqual({ ink: "dummy2" });
+  }
+  vi.stubEnv("CINATRA_ENCRYPTION_KEY", "abcdef0123456789".repeat(4));
+  expect(read("quill", {})).toEqual({});
 });

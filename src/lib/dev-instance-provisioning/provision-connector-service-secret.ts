@@ -73,7 +73,7 @@ export function provisionConnectorServiceSecret(
     };
   }
 
-  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next);
+  writeConnectorConfigToDatabase(CONNECTOR_SERVICE_CONFIG_ID, next, { secretFields: ["secretKey"] });
   return {
     written: true,
     secretKeyOnFile: Boolean(next.secretKey),

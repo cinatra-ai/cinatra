@@ -70,6 +70,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Client } from "pg";
+import { encryptSecret } from "../../../src/lib/instance-secrets";
 
 // ---------------------------------------------------------------------------
 // Connection
@@ -93,6 +94,16 @@ function readEnvLocal(): Record<string, string> {
 }
 
 const ENV_LOCAL = readEnvLocal();
+
+// The application reads a declared secret field only sealed, with its own key.
+function sealedPlaceholder() {
+  process.env.CINATRA_ENCRYPTION_KEY ??= ENV_LOCAL.CINATRA_ENCRYPTION_KEY;
+  const sealed = encryptSecret(
+    "laneb fixture placeholder",
+    "connector_config:wordpress.instances[].applicationPassword",
+  );
+  return { __enc: 1, ...sealed };
+}
 
 export const DATABASE_URL =
   process.env.SUPABASE_DB_URL ??
@@ -388,7 +399,7 @@ export async function seedFixtures(c: Client): Promise<void> {
       // dropped from the connector's instance list entirely (no card renders at
       // all). The value is never used to authenticate: the site is an
       // unroutable `.invalid` host.
-      applicationPassword: "laneb fixture placeholder",
+      applicationPassword: sealedPlaceholder(),
       createdAt: i.updatedAt,
       updatedAt: i.updatedAt,
     })),

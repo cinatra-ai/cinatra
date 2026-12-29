@@ -73,6 +73,12 @@ vi.mock("@/lib/extension-migration-host", () => ({
 
 import { loadRuntimePackageExtensions } from "@/lib/runtime-package-loader";
 
+vi.mock("@/lib/generated/connector-secret-settings", () => ({
+  GENERATED_SECRET_SETTINGS: { quill: ["ink"] },
+}));
+
+import { prepareSealedWrite, unsealSecretFields, secretFieldsFor } from "@/lib/connector-config-secret-fields";
+
 const REGISTRY = "https://registry.cinatra.ai";
 
 function rec(packageName: string, storeDir: string): PackageStoreRecord {
@@ -105,6 +111,63 @@ describe("loadRuntimePackageExtensions — onlyPackage targeted activation (DI-u
     applyMigrationsForTrustedRecords.mockResolvedValue({ applied: [], refused: [] });
     runRuntimePackageActivation.mockResolvedValue([]);
   });
+
+  async function activate(name: string, secretSettingsFields: unknown, version = "1.0.0") {
+    const record = { ...rec(name, "/store/quill"), secretSettingsFields };
+    discoverPackageStoreRecords.mockResolvedValue([record]);
+    return loadRuntimePackageExtensions("/store", {
+      onlyPackage: name, resolveInstallAnchor: async () => ({ ...anchor(name), version }),
+    });
+  }
+
+  // red-first-expect: image and installed fields sealed before registration
+  it("adds each installed version to the image before registration", async () => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+    try {
+      await activate("@example/quill", { quill: ["paper"] });
+      const value = { ink: "dummy", paper: "dummy", nib: "dummy" };
+      runRuntimePackageActivation.mockImplementationOnce(async () => {
+        const row = prepareSealedWrite("quill", value, null);
+        expect(row, "image and installed fields sealed before registration").toMatchObject({
+          ink: { __enc: 1 }, paper: { __enc: 1 }, nib: { __enc: 1 },
+        });
+        expect(unsealSecretFields("quill", row).value).toEqual(value);
+        return [];
+      });
+      await activate("@example/quill", { quill: ["nib"] }, "2.0.0");
+      expect(runRuntimePackageActivation).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("adds paths across packages and keeps the list when its head is declared", async () => {
+    vi.stubEnv("CINATRA_ENCRYPTION_KEY", "0123456789abcdef".repeat(4));
+    try {
+      await activate("@example/pen", { pen: ["ink", "tips[].color"] });
+      await activate("@example/second", { pen: ["tips", "cap"] });
+      expect(runRuntimePackageActivation).toHaveBeenCalledTimes(2);
+      const value = { ink: "blue", cap: "red", tips: [{ color: "green" }, { size: 2 }] };
+      const row = prepareSealedWrite("pen", value, null);
+      expect(row).toMatchObject({
+        ink: { __enc: 1 }, cap: { __enc: 1 }, tips: [{ color: { __enc: 1 } }, { size: 2 }],
+      });
+      expect(unsealSecretFields("pen", row).value).toEqual(value);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // red-first-expect: refused package reached registration
+  it.each([{ bad: ["tips[].color.more"] }, { bad: ["tips[0].color"] }, { bad: [] }, { bad: ["a.b"] }, { bad: ["x", "x"] }])(
+    "refuses malformed declarations before writes %j", async claim => {
+      const results = await activate("@example/second", { unused: ["dummy"], ...claim });
+      expect(runRuntimePackageActivation, "refused package reached registration").not.toHaveBeenCalled();
+      expect(applyMigrationsForTrustedRecords).not.toHaveBeenCalled();
+      expect(String(results[0]?.error)).toContain("secretSettingsFields");
+      expect(secretFieldsFor("unused")).toEqual([]);
+    },
+  );
 
   it("narrows 3 discovered records to ONLY the matching package: trust gate + activation run for it alone", async () => {
     const THREE = [
