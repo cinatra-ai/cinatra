@@ -135,6 +135,9 @@ vi.mock("../wayflow-url", async (orig) => ({
   resolveWayflowUrl: vi.fn(() => "http://flow.test"),
   createWayflowFetch: () => globalThis.fetch,
 }));
+// Setup approval takes its own road, past the claim and the send. It succeeds
+// here, so a request that gets that far is seen and is not hidden by an error.
+vi.mock("../resume-run-from-setup-approval", () => ({ resumeRunFromSetupApproval: vi.fn(async () => undefined) }));
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {} }));
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: vi.fn(async () => "member") }));
 // Listed in full and without the original: that package imports this one, and
@@ -845,6 +848,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     if (kind === "unverified") delete world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE];
     expect(await readListAgain(kind === "setup" ? `setup-${RUN}` : task)).toEqual({ ok: false });
     expect((await import("../run-pause-claim")).claimPause).not.toHaveBeenCalled();
+    expect((await import("../resume-run-from-setup-approval")).resumeRunFromSetupApproval).not.toHaveBeenCalled();
+    expect((await import("@/lib/background-jobs")).enqueueBackgroundJob).not.toHaveBeenCalled();
     expect(captureHitlPromptForContinue).not.toHaveBeenCalled();
     expect(world.sent).toEqual([]);
   });
