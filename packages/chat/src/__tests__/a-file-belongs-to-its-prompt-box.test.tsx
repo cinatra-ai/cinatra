@@ -62,8 +62,8 @@ const summary = (id: string) => ({
 });
 
 type WireMessage = { role: string; content: string; attachments?: { filename?: string }[] };
-/** The newest message of the person, once for every time the page stores the chat. */
-let stored: WireMessage[] = [];
+/** The chat and its newest message of the person, once for every time the page stores a chat. */
+let stored: { chat: string; message: WireMessage }[] = [];
 /** Opens the uploads that are held back; `null` lets each one through at once. */
 let uploadGate: Promise<void> | null = null;
 let uploadsStarted = 0;
@@ -81,8 +81,8 @@ function installNetwork() {
       }
       if (u === "/api/assistants/threads") {
         if (init?.method !== "POST") return Response.json([summary(A), summary(B)]);
-        const messages = JSON.parse(String(init.body)).messages as WireMessage[];
-        stored.push(messages.findLast((m) => m.role === "user")!);
+        const thread = JSON.parse(String(init.body)) as { id: string; messages: WireMessage[] };
+        stored.push({ chat: thread.id, message: thread.messages.findLast((m) => m.role === "user")! });
         return new Response("{}");
       }
       const id = [A, B].find((t) => u === `/api/assistants/threads/${t}`);
@@ -129,15 +129,16 @@ async function openChat(page: Page, threadId: string) {
   await settle();
 }
 
-/** Types and sends; answers with the names of the files that went with the message. */
+/** Types and sends; answers with the chat that got the message and the names of its files. */
 async function send(page: Page, text: string) {
   const editor = page.getByTestId("chat-prompt-input");
   editor.textContent = text;
   fireEvent.input(editor);
   fireEvent.keyDown(editor, { key: "Enter" });
-  await waitFor(() => expect(stored.at(-1)?.content).toBe(text), { timeout: 5_000 });
+  await waitFor(() => expect(stored.at(-1)?.message.content).toBe(text), { timeout: 5_000 });
   await settle();
-  return (stored.at(-1)!.attachments ?? []).map((file) => file.filename);
+  const { chat, message } = stored.at(-1)!;
+  return { chat, files: (message.attachments ?? []).map((file) => file.filename) };
 }
 
 beforeEach(async () => {
@@ -159,10 +160,10 @@ describe("a file goes only with a message from the box it was added in (cinatra#
     const page = await openPage(A);
     await addFile(page, "price-list.txt");
     await openChat(page, B);
-    expect(await send(page, "a question in B")).toEqual([]);
+    expect(await send(page, "a question in B")).toEqual({ chat: B, files: [] });
     await openChat(page, A);
-    expect(await send(page, "a question in A")).toEqual(["price-list.txt"]);
-    expect(await send(page, "one more question in A")).toEqual([]);
+    expect(await send(page, "a question in A")).toEqual({ chat: A, files: ["price-list.txt"] });
+    expect(await send(page, "one more question in A")).toEqual({ chat: A, files: [] });
   });
 
   it("a file whose upload ends in another chat goes to the chat it was added in", async () => {
@@ -173,19 +174,21 @@ describe("a file goes only with a message from the box it was added in (cinatra#
     await openChat(page, B);
     open();
     await settle();
-    expect(await send(page, "a question in B")).toEqual([]);
+    expect(await send(page, "a question in B")).toEqual({ chat: B, files: [] });
     await openChat(page, A);
-    expect(await send(page, "a question in A")).toEqual(["price-list.txt"]);
+    expect(await send(page, "a question in A")).toEqual({ chat: A, files: ["price-list.txt"] });
   });
 
   it("a file added on the start page stays there when a chat is opened", async () => {
     const page = await openPage();
     await addFile(page, "price-list.txt");
     await openChat(page, B);
-    expect(await send(page, "a question in B")).toEqual([]);
+    expect(await send(page, "a question in B")).toEqual({ chat: B, files: [] });
     act(() => void window.dispatchEvent(new CustomEvent("cinatra:chat:new")));
     await settle();
-    expect(await send(page, "the first question")).toEqual(["price-list.txt"]);
+    const first = await send(page, "the first question");
+    expect(first.files).toEqual(["price-list.txt"]);
+    expect([undefined, A, B]).not.toContain(first.chat);
   });
 
   // red-first-pin: a file still uploading on the start page goes with the next message of the chat it opened
@@ -194,10 +197,12 @@ describe("a file goes only with a message from the box it was added in (cinatra#
     uploadGate = new Promise((r) => (open = r));
     const page = await openPage();
     await addFile(page, "price-list.txt");
-    expect(await send(page, "the first question")).toEqual([]);
+    const first = await send(page, "the first question");
+    expect(first.files).toEqual([]);
+    expect([undefined, A, B]).not.toContain(first.chat);
     open();
     await settle();
-    expect(await send(page, "the second question")).toEqual(["price-list.txt"]);
+    expect(await send(page, "the second question")).toEqual({ chat: first.chat, files: ["price-list.txt"] });
   });
 
   it("the chat window on a website keeps the same rule", async () => {
