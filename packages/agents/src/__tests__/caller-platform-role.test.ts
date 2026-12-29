@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   admins: new Set<string>(),
   storeThrows: false,
   listQueries: [] as Array<{ organizationId?: string }>,
+  audit: vi.fn(async (_event: Record<string, unknown>) => undefined),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -34,6 +35,11 @@ vi.mock("@/lib/auth-session", () => ({
     return state.left.has(`${userId}@${orgId}`) ? undefined : "member";
   }),
 }));
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
+  logAuditEvent: state.audit,
+}));
+vi.mock("../readable-run-ids", () => ({ readReadableRuns: vi.fn(async () => ({ items: [], total: 0, hidden: [] })) }));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectGrantsForUser: vi.fn(async () => []),
@@ -53,6 +59,7 @@ vi.mock("../store", async (importOriginal) => ({
     return { items: [], total: 0 };
   }),
   readAgentTemplateByPackageName: vi.fn(async () => null),
+  readAgentRunById: vi.fn(async () => null),
   resolveDefaultOrgId: vi.fn(async () => "org-oldest"),
 }));
 
@@ -62,6 +69,7 @@ vi.mock("../mcp/discovery", () => ({ registerAgentBuilderDiscovery: vi.fn(async 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import { resolveOrgRoleForUser } from "@/lib/auth-session";
 import { actorContextFromMcpRequest } from "../auth-policy";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../mcp/handlers";
 import { registerAgentBuilderPrimitives } from "../mcp/registry";
@@ -86,6 +94,7 @@ beforeEach(() => {
   state.membershipThrows = false;
   state.admins = new Set([ADMIN]);
   state.listQueries = [];
+  state.audit.mockClear();
   vi.stubEnv("A2A_DEV_BYPASS", "");
 });
 
@@ -399,5 +408,55 @@ describe("the organization of a caller", () => {
       }
     }
     expect(answers).toEqual(expected);
+  });
+});
+
+describe("every road that reads the caller's standing", () => {
+  const DENIED = { error: "Run access denied." };
+  const NOT_FOUND = { error: "Run not found: run-1" };
+  const read = { operation: "read", decision: "denied" };
+  /** The tool, its input, the answer to a member, the answer to a refused organization and its audit record. */
+  const ROADS: Array<[string, object, unknown, unknown, Record<string, unknown> | null]> = [
+    ["agent_run_get", { runId: "run-1" }, NOT_FOUND, DENIED, read],
+    ["agent_run_update", { runId: "run-1", projectId: null }, NOT_FOUND, DENIED, null],
+    ["agent_run_move_with_outputs", { runId: "run-1", newProjectId: null }, NOT_FOUND, DENIED, null],
+    ["agent_run_list", {}, { items: [] }, DENIED, null],
+    ["agent_run_messages_list", { runId: "run-1" }, NOT_FOUND, DENIED, read],
+    ["agent_run_resume", { runId: "run-1" }, NOT_FOUND, DENIED, null],
+    ["agent_run_stop", { runId: "run-1" }, NOT_FOUND, DENIED, { operation: "stop", decision: "denied" }],
+    ["agent_runs_stop", { runIds: ["run-1"] }, { stopped: 0 }, DENIED, { operation: "bulk_stop", decision: "denied" }],
+    ["agent_run_hitl_prompts_list", {}, NOT_FOUND, DENIED, read],
+    ["agent_run_hitl_prompts_exclude", { ids: ["prompt-1"] }, NOT_FOUND, DENIED, { operation: "respondToHitl", decision: "denied" }],
+    ["agents_list", {}, [], [], null],
+  ];
+  const ask = async (primitiveName: string, input: object): Promise<unknown> => {
+    const handlers = { ...createAgentBuilderPrimitiveHandlers(), ...createAgentsPrimitiveHandlers() } as unknown as Record<string, (req: unknown) => Promise<unknown>>;
+    const request = { primitiveName, input, actor: model({ userId: MEMBER }), mode: "deterministic" };
+    return mcpRequestContextStorage.run({ verifiedRunScopeId: "run-1" } as never, () => handlers[primitiveName]!(request))
+      .catch((error: unknown) => ({ rejected: String(error) }));
+  };
+
+  // Catches: a second membership read, whose failure refuses a caller the first one admitted.
+  it.each(ROADS)("%s reads the membership once", async (tool, input, answer) => {
+    signIn(MEMBER, "org-session");
+    const membership = vi.mocked(resolveOrgRoleForUser);
+    membership.mockClear();
+    membership.mockImplementationOnce(async () => {
+      state.membershipThrows = true;
+      return "member";
+    });
+    const got = await ask(tool, input);
+    if (Array.isArray(answer)) expect(got).toEqual(answer);
+    else expect(got).toMatchObject(answer as object);
+    expect(membership).toHaveBeenCalledTimes(1);
+    expect(state.audit).not.toHaveBeenCalled();
+  });
+
+  // Catches: a read of the standing outside the block that answers and records a refusal.
+  it.each(ROADS)("%s answers a refused organization", async (tool, input, _answer, refusal, record) => {
+    signIn(MEMBER, "org-session");
+    state.left.add(`${MEMBER}@org-session`);
+    expect(await ask(tool, input)).toEqual(refusal);
+    expect(state.audit.mock.calls.map(([event]) => event)).toEqual(record ? [expect.objectContaining({ ...record, actorPrincipalId: MEMBER })] : []);
   });
 });

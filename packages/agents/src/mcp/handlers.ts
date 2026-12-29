@@ -358,12 +358,18 @@ export type RoleHintsActor = (FrameRoleHintsEnvelope & { userId?: string }) | nu
  * actor's own teams, projects and organization role from the store, never those of another person
  * signed in beside the call. The platform role is the actor's own too (cinatra#7034). The parameter is
  * required, so that no road can leave its actor out.
+ *
+ * It throws an AuthzError when the organization is refused, so a road calls it inside the block that
+ * answers and records a refusal. A road that has read the organization hands it over (`resolved`).
  */
-export async function resolveRoleHintsFromSession(actor: RoleHintsActor): Promise<ActorRoleHints | undefined> {
+export async function resolveRoleHintsFromSession(
+  actor: RoleHintsActor,
+  resolved?: { organizationId: string | undefined },
+): Promise<ActorRoleHints | undefined> {
   const fromFrame = roleHintsFromActorEnvelope(actor);
   if (fromFrame) return fromFrame;
   if (!actor) return undefined;
-  const organizationId = await resolveOrgIdFromSession(actor);
+  const organizationId = resolved ? resolved.organizationId : await resolveOrgIdFromSession(actor);
   const platformRole = (await resolveIsPlatformAdminFromSession(actor)) ? "platform_admin" : "member";
   if (!organizationId) {
     const known = platformRole === "platform_admin" || (await getAuthSession().catch(() => null));
@@ -1216,7 +1222,7 @@ async function handleAgentBuilderRunGet(
     // and forward into readAgentRunById so admin users are recognized at the
     // kernel boundary.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     return run;
@@ -1711,7 +1717,7 @@ async function handleAgentBuilderRunList(
         /* @admin-cross-org */ // admin without an active org reads all orgs.
         skipOrgFilter: isAdmin && !organizationId,
       },
-      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor) },
+      { actor, op: "read", roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }) },
       { limit, offset },
     );
     for (const runId of result.hidden) emitReadDenialAudit(actor, runId);
@@ -1775,7 +1781,7 @@ async function handleAgentBuilderRunMessagesList(
     // forward role hints so admin users can read
     // messages from non-owned runs.
     const actor = request.actor as PrimitiveActorContext;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
     const messages = await readAgentRunMessages(runId);
@@ -2157,6 +2163,13 @@ async function handleAgentBuilderRunStop(
     recordStop(actor, { operation: "stop", resourceId: runId, runId, decision: "allowed" });
     return { runId, status: "stopped", message: "Run marked stopped. The background job will halt after its current step." };
   } catch (err) {
+    if (err instanceof AuthzError) {
+      recordStop(request.actor as StopActor, {
+        operation: "stop", resourceId: runId, runId,
+        decision: "denied", deniedCooldown: "record_every",
+      });
+      return authzErrorToResponse(err, `Run not found: ${runId}`);
+    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Stop failed: ${message}` };
   }
@@ -2183,7 +2196,7 @@ async function handleAgentBuilderRunsStop(
       return { error: "Active organization required." };
     }
     const actor = request.actor as StopActor;
-    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     // cinatra#1940 P1 (Decision 4): thread the same frame authority into
     // each canonical transitionRunStatus in the bulk stop.
     const frameAuthority = actor?.orgWriteAuthority;
@@ -2214,7 +2227,13 @@ async function handleAgentBuilderRunsStop(
     });
     return result;
   } catch (err) {
-    if (err instanceof AuthzError) return authzErrorToResponse(err, "Bulk stop denied.");
+    if (err instanceof AuthzError) {
+      recordStop(request.actor as StopActor, {
+        operation: "bulk_stop", decision: "denied", deniedCooldown: "record_every",
+        resourceId: hasRunIds ? "run_ids" : templateId!,
+      });
+      return authzErrorToResponse(err, "Bulk stop denied.");
+    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Bulk stop failed: ${message}` };
   }
@@ -5291,8 +5310,8 @@ async function handleAgentRunHitlPromptsList(
   const ctx = resolveRunScopedRunId();
   if ("error" in ctx) return { error: ctx.error };
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     // read-enforced load: readAgentRunById(actor, roles) applies
     // enforceRunAccess("read") internally and throws AuthzError on denial /
     // returns null for a hidden/cross-tenant row.
@@ -5359,8 +5378,8 @@ async function handleAgentRunHitlPromptsExclude(
   const excluded = excludedRaw === undefined ? true : excludedRaw;
 
   const actor = request.actor as PrimitiveActorContext;
-  const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
   try {
+    const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor);
     const run = await readAgentRunById(ctx.runId, actor, roles);
     if (!run) return { error: `Run not found: ${ctx.runId}` };
     // Read the declaring template ONCE — it supplies both the scope key
@@ -5925,7 +5944,7 @@ export function createAgentsPrimitiveHandlers() {
         {
           actor: request.actor as PrimitiveActorContext,
           op: "list",
-          roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor),
+          roles: await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId }),
         },
         { limit: 200, offset: 0 },
       );

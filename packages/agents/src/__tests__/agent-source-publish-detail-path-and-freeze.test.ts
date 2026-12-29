@@ -11,8 +11,6 @@
  * source write-file rescoping setup; the only additional mocks are the
  * publish-path dependencies (license, destination resolver, dev-extensions
  * override).
- *
- * red-first-pin: agent_source_publish — detailPath + freeze-on-publish wiring reads the caller's organization once, so a later failed read does not stop the publish
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as path from "node:path";
@@ -404,7 +402,8 @@ describe("agent_source_publish — detailPath + freeze-on-publish wiring", () =>
   // Catches: reading the membership again after the gate, where a failed read escapes as an error.
   it("reads the caller's organization once, so a later failed read does not stop the publish", async () => {
     vi.mocked(getAuthSession).mockResolvedValue({ user: { id: "u-admin", role: "admin" }, session: { activeOrganizationId: "org-session" } } as never);
-    vi.mocked(resolveOrgRoleForUser).mockResolvedValueOnce("member" as never).mockRejectedValueOnce(new Error("membership read failed"));
+    mockInstallExtensionWithDependencies.mockClear();
+    vi.mocked(resolveOrgRoleForUser).mockReset().mockResolvedValueOnce("member" as never).mockRejectedValueOnce(new Error("membership read failed"));
     mockPublishAgentPackageFromGitDir.mockResolvedValueOnce({
       packageName: `@cinatra/${TEST_SLUG}`,
       packageVersion: "0.1.0",
@@ -415,7 +414,13 @@ describe("agent_source_publish — detailPath + freeze-on-publish wiring", () =>
     try {
       const answer = await Promise.resolve(getSourcePublishHandler()(buildSourcePublishRequest())).catch((error: unknown) => ({ rejected: String(error) }));
       expect(answer).toMatchObject({ published: true });
+      expect(resolveOrgRoleForUser).toHaveBeenCalledTimes(1);
       expect(vi.mocked(preflightAgentPublishClaim).mock.lastCall![0]).toMatchObject({ publisherOrgId: "org-session" });
+      expect(mockInstallExtensionWithDependencies).toHaveBeenCalledTimes(1);
+      expect(mockInstallExtensionWithDependencies).toHaveBeenCalledWith(expect.objectContaining({
+        actor: expect.objectContaining({ orgId: "org-session" }),
+        rowOwnership: { ownerLevel: "organization", ownerId: "org-session", organizationId: "org-session" },
+      }));
     } finally {
       vi.mocked(getAuthSession).mockResolvedValue(null);
       vi.mocked(resolveOrgRoleForUser).mockReset();
