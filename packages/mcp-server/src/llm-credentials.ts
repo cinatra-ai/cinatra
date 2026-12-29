@@ -18,7 +18,7 @@ import { readConnectorConfigFromDatabase } from "@/lib/database";
 // Pure URL-shape rules live in a dependency-free .mjs
 // module the CLI can also import (the CLI has no Next path aliases and no
 // `server-only` runtime, so it cannot import this TS file directly).
-import { buildMcpPublicBaseUrlRow } from "./mcp-public-base-url-shape.mjs";
+import { buildMcpPublicBaseUrlRow, normaliseMcpPublicBaseUrl } from "./mcp-public-base-url-shape.mjs";
 import { buildMcpAuthPlugins, type McpAuthPlugins } from "./auth-plugins";
 import { buildMcpHandshakeUrls, normalizeMcpBasePath } from "./handshake-urls";
 
@@ -168,9 +168,11 @@ export function getMcpPublicBaseUrl(): { publicBaseUrl: string | null; publicBas
 export function setMcpPublicBaseUrl(url: string | null | undefined): void {
   // Validation + URL-shape lives in `mcp-public-base-url-shape.mjs`
   // so the Cinatra CLI can run the same rules when writing into a clone DB.
-  // `buildMcpPublicBaseUrlRow` throws on invalid input (preserving the
-  // pre-refactor error wording for the path / scheme / query / fragment cases).
-  updateConnectorConfigInDatabase(MCP_SERVER_SETTINGS_KEY, (stored) => buildMcpPublicBaseUrlRow(stored, url));
+  // `normaliseMcpPublicBaseUrl` throws on invalid input, with a message that
+  // names what is wrong. It runs before the save, so a refused address stores
+  // nothing.
+  const { url: address } = normaliseMcpPublicBaseUrl(url);
+  updateConnectorConfigInDatabase(MCP_SERVER_SETTINGS_KEY, (stored) => buildMcpPublicBaseUrlRow(stored, address));
 }
 
 

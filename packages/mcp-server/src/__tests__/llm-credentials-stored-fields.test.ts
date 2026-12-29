@@ -26,6 +26,7 @@ vi.mock("@/lib/connector-config-update", () => ({
 import * as credentials from "../llm-credentials";
 
 const CLIENT = { clientId: "c-1", clientSecret: "s-1", clientName: "Cinatra OpenAI", scope: "mcp:connect" };
+const NEW_CLIENT = { ...CLIENT, clientId: "c-2", clientSecret: "s-2" };
 
 beforeEach(() => {
   store.values.clear();
@@ -59,7 +60,7 @@ describe("llm_mcp_access stored fields", () => {
   });
 
   it.each([
-    { name: "granting access", creds: CLIENT, want: { gemini: CLIENT, openai: CLIENT } },
+    { name: "granting access", creds: NEW_CLIENT, want: { gemini: CLIENT, openai: NEW_CLIENT } },
     { name: "removing access", creds: null, want: { gemini: CLIENT } },
   ])("$name keeps the other providers as they are stored", ({ creds, want }) => {
     store.oldCopy.set("llm_mcp_access", { providers: { openai: CLIENT } });

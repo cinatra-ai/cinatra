@@ -183,8 +183,13 @@ describe("access settings that share one stored row", () => {
     it("an address that is refused changes nothing", async () => {
       const before = { publicBaseUrl: "https://old.example", publicBaseUrlSource: "manual", selfClient: client("old") };
       writeConnectorConfigToDatabase("mcp_server", before);
-      expect(() => setMcpPublicBaseUrl("https://new.example/path")).toThrow();
+      expect(() => setMcpPublicBaseUrl("https://new.example/path")).toThrow("an origin without a path");
       expect(await stored("mcp_server")).toEqual(before);
+    });
+
+    it("an address that is refused stores nothing where nothing is stored", async () => {
+      expect(() => setMcpPublicBaseUrl("https://new.example/path")).toThrow("an origin without a path");
+      expect(await stored("mcp_server")).toBeNull();
     });
   });
 });
