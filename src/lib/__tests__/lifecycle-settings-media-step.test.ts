@@ -26,6 +26,11 @@
  * pinned for it, and no assigned one. The expected sets are written here; they
  * are not read from the text road.
  *
+ * WHICH PROVIDER IS ASKED. A step that names a provider is answered by that one; a
+ * step that names none, by a provider that takes media. Each provider has an
+ * adapter of its own here, and a call records whose adapter was asked. For the
+ * uploaded file the same provider must hold the file and answer.
+ *
  * LIMITS.
  *   - The leaf reads are doubles: the provider adapter (it records the call),
  *     the text road's orchestration (it only marks a call that took that road),
@@ -37,8 +42,8 @@
  *     installed agent, and cuts rows at all five scopes to the run's scopes with
  *     the real chain.
  *   - What is read is the instruction text of the provider call.
- *   - No provider connector is active: every provider is taken to accept media,
- *     and the step's preferred model is not sent.
+ *   - No provider connector is active: which providers are set up and which of
+ *     them take media is stated by the test. The step's preferred model is not sent.
  *   - The agent's own skill and its declared skill dependencies are not read; no
  *     personal skill is stored.
  *   - The compiled data is posted with its templates unrendered and without its
@@ -52,7 +57,7 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const world = vi.hoisted(() => ({
   run: {
@@ -73,8 +78,11 @@ const world = vi.hoisted(() => ({
   selected: [] as Array<{ skillId: string; skillRevisionId: string }>,
   /** The agent the step being posted names. */
   named: "",
-  /** The model calls of one request: what was called, and its instruction text. */
-  calls: [] as Array<{ member: string; system: string }>,
+  /** The providers that are set up, and those of all providers that take media. */
+  setUp: [] as string[],
+  takesMedia: [] as string[],
+  /** The model calls of one request: whose adapter was asked, what was called, and its instruction text. */
+  calls: [] as Array<{ provider: string; member: string; system: string }>,
   liveBody: (id: string) => `INSTALLED-TEXT-OF-${id.split(":")[1]}.`,
   pinnedBody: (id: string) => `PINNED-TEXT-OF-${id.split(":")[1]}.`,
   /** The revision a run start pins a skill to: one of its own, so a swapped pin is not delivered. */
@@ -85,24 +93,29 @@ vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/llm", async () => {
   // The real text delivery, pinned-revision read and skill reader.
   const skills = await vi.importActual<Record<string, unknown>>("../../../packages/llm/src/tools/skills");
-  const record = (member: string) => async (input: { system?: string }) => {
-    world.calls.push({ member, system: input.system ?? "" });
-    return { text: "ok" };
-  };
-  const adapter = {
-    provider: "made-up",
-    defaultModel: "made-up-model",
-    mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.invalid"] },
-    generate: record("generate"),
-    uploadFile: async () => ({ id: "files/made-up" }),
-    generateFromMediaFile: record("generateFromMediaFile"),
-    deleteFile: async () => undefined,
+  const adapterOf = (provider: string) => {
+    const record = (member: string) => async (input: { system?: string; mediaFileUri?: string }) => {
+      if (member === "generateFromMediaFile" && input.mediaFileUri !== `files/held-by-${provider}`) {
+        throw new Error(`${provider} does not hold ${input.mediaFileUri}`);
+      }
+      world.calls.push({ provider, member, system: input.system ?? "" });
+      return { text: "ok" };
+    };
+    return {
+      provider,
+      defaultModel: "made-up-model",
+      mediaInput: { mimeTypes: ["audio/mpeg"], urlHosts: ["media.example.invalid"] },
+      generate: record("generate"),
+      uploadFile: async () => ({ id: `files/held-by-${provider}` }),
+      generateFromMediaFile: record("generateFromMediaFile"),
+      deleteFile: async () => undefined,
+    };
   };
   return {
     ...skills,
-    resolveProviderAdapter: async () => adapter,
+    resolveProviderAdapter: async (provider: string) => (world.setUp.includes(provider) ? adapterOf(provider) : null),
     runResolvedSkillAwareDeterministicLlmTask: async () => {
-      world.calls.push({ member: "the text road", system: "" });
+      world.calls.push({ provider: "", member: "the text road", system: "" });
       return { text: "ok", artifacts: [] };
     },
     resolveConfiguredLlmRuntime: async () => ({ provider: "made-up", model: "made-up-model" }),
@@ -110,10 +123,10 @@ vi.mock("@cinatra-ai/llm", async () => {
     PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
   };
 });
-// No provider connector is active here, so what a provider can do is stated: it takes media, and no native MCP.
+// No provider connector is active here, so what a provider can do is stated: some take media, none has native MCP.
 vi.mock("@cinatra-ai/agents/llm-provider-policy", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  canProviderSatisfyCapability: (_provider: string, capability: string) => capability === "media_input",
+  canProviderSatisfyCapability: (provider: string, capability: string) => capability === "media_input" && world.takesMedia.includes(provider),
 }));
 vi.mock("@cinatra-ai/agents", async () => ({
   ...(await import("@cinatra-ai/agents/llm-provider-policy")),
@@ -176,7 +189,7 @@ vi.mock("@/lib/agent-run-skills-used", () => ({
 }));
 
 import { POST } from "@/app/api/llm-bridge/route";
-import type { OasCinatraLlm } from "../../../packages/agents/src/llm-provider-policy";
+import { LLM_PROVIDERS, type OasCinatraLlm } from "../../../packages/agents/src/llm-provider-policy";
 import { injectCinatraLlmIntoApiNodes, propagateToolboxesIntoApiNodes } from "../../../packages/agents/src/oas-compiler";
 import { forEachRunStep, isModelBridgeApiNode } from "../../../packages/agents/src/validate-oas-runtime-invariants";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
@@ -191,6 +204,11 @@ const MEDIA_CALLS = [
   { call: "a URL the provider reads itself", member: "generate", url: "https://media.example.invalid/a.mp3" },
   { call: "an uploaded file", member: "generateFromMediaFile", url: "https://files.example.invalid/a.mp3" },
 ];
+
+/** Core's providers by their places in its list: every one is set up, and all but the first take media. */
+const [NO_MEDIA, MEDIA, MEDIA_TOO] = LLM_PROVIDERS;
+const allSetUp = () => Object.assign(world, { setUp: [NO_MEDIA, MEDIA, MEDIA_TOO], takesMedia: [MEDIA, MEDIA_TOO] });
+allSetUp();
 
 const SCOPE_IDS = { project: "project-1", user: "user-1", team: "team-1", organization: "org-1", workspace: "" } as const;
 const ASSIGNED = Object.keys(SCOPE_IDS).map((scope) => `@example/made-up-skill-pack:assigned-at-${scope}`);
@@ -263,7 +281,8 @@ async function post(data: StepData, url: string): Promise<void> {
   if (res.status !== 200) throw new Error(`the model bridge answers ${res.status}: ${await res.text()}`);
 }
 
-/** Findings for one agent: each media step and media call that does not carry exactly what the setting gives. */
+/** Findings for one agent: each media step and media call that asks another provider than the step names, or one that
+ * takes no media, and each that does not carry exactly what the setting gives. */
 async function mediaStepFindings(name: string, flow: unknown, setting: Setting): Promise<{ findings: string[]; steps: number }> {
   const findings: string[] = [];
   const steps = mediaSteps(flow);
@@ -277,6 +296,10 @@ async function mediaStepFindings(name: string, flow: unknown, setting: Setting):
         findings.push(`${at} the one call expected is not made (made: ${made})`);
         continue;
       }
+      const named = (data.cinatra_llm as OasCinatraLlm)?.preferredProvider;
+      const wanted = named ? [named as string] : world.takesMedia;
+      const { provider } = world.calls[0]!;
+      if (!wanted.includes(provider)) findings.push(`${at}, the provider asked is ${provider} and should be ${wanted.join(" or ")}`);
       const got = received(world.calls[0]!.system);
       if (got !== setting.receives) {
         findings.push(`${at}, ${setting.label}, the step receives ${got} and should receive ${setting.receives}`);
@@ -303,11 +326,12 @@ afterAll(() => {
 
 // --- made-up agents ---------------------------------------------------------
 const MADE_UP = "@example/made-up-listener-agent";
-/** A made-up flow of one media step that names the given agent; the flow states the model block, as pinned flows do. */
-const madeUpFlow = (agentId: string) => ({
+/** A made-up flow of one media step that names the given agent and, if given, a provider; the flow states the model
+ * block, as pinned flows do. */
+const madeUpFlow = (agentId: string, preferredProvider?: string) => ({
   component_type: "Flow",
   id: "made-up-flow",
-  metadata: { cinatra: { type: "flow", llm: { capabilityRequired: "media_input" } } },
+  metadata: { cinatra: { type: "flow", llm: { capabilityRequired: "media_input", ...(preferredProvider ? { preferredProvider } : {}) } } },
   $referenced_components: {
     transcribe: {
       component_type: "ApiNode",
@@ -322,6 +346,9 @@ describe("made-up agents: a media step that gets a person's skills passes, one t
   beforeAll(() => {
     world.installed = new Set([MADE_UP, "made-up-listener-agent"]);
   });
+  afterEach(() => {
+    allSetUp();
+  });
 
   // red-first-pin: a skill assigned at any scope reaches a made-up media step on both media calls
   it("a skill assigned at any scope reaches a made-up media step on both media calls", async () => {
@@ -331,6 +358,36 @@ describe("made-up agents: a media step that gets a person's skills passes, one t
   // red-first-pin: the skills chosen at run start reach a made-up media step in place of the assigned ones
   it("the skills chosen at run start reach a made-up media step in place of the assigned ones", async () => {
     expect(await mediaStepFindings(MADE_UP, madeUpFlow("made-up-listener-agent"), CHOSEN_SETTING)).toEqual({ findings: [], steps: 1 });
+  });
+
+  // red-first-pin: the provider a media step names is asked, also where another one takes media too
+  it("the provider a media step names is asked, also where another one takes media too", async () => {
+    for (const provider of [MEDIA, MEDIA_TOO]) {
+      const flow = madeUpFlow("made-up-listener-agent", provider);
+      for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+        expect(await mediaStepFindings(MADE_UP, flow, setting), provider).toEqual({ findings: [], steps: 1 });
+      }
+    }
+  });
+
+  // red-first-pin: a media step that names no provider asks one that takes media, whichever that is
+  it("a media step that names no provider asks one that takes media, whichever that is", async () => {
+    for (const provider of world.setUp) {
+      world.takesMedia = [provider];
+      expect(await mediaStepFindings(MADE_UP, madeUpFlow("made-up-listener-agent"), ASSIGNED_SETTING), provider).toEqual({ findings: [], steps: 1 });
+    }
+  });
+
+  // red-first-pin: where the named provider is not set up, another one is asked, which is a finding, and it gets the person's skills
+  it("where the named provider is not set up, another one is asked, which is a finding, and it gets the person's skills", async () => {
+    world.setUp = [NO_MEDIA, MEDIA_TOO];
+    const at = `${MADE_UP}: ${FLOW_REL} transcribe: on the media call with`;
+    for (const setting of [ASSIGNED_SETTING, CHOSEN_SETTING]) {
+      expect(await mediaStepFindings(MADE_UP, madeUpFlow("made-up-listener-agent", MEDIA), setting)).toEqual({
+        findings: ["a URL the provider reads itself", "an uploaded file"].map((call) => `${at} ${call}, the provider asked is ${MEDIA_TOO} and should be ${MEDIA}`),
+        steps: 1,
+      });
+    }
   });
 
   // red-first-pin: a nested step is a media step only where the compiler carries the flow's model block to it
