@@ -28,6 +28,7 @@
 //
 // The suite owns a lane-unique schema, dropped in `afterAll`.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import { Client } from "pg";
 import { randomUUID } from "node:crypto";
 
@@ -41,7 +42,8 @@ const RUN = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && CONNECTION.lengt
 
 const SCHEMA = `t2650_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 
-const DEFAULT_PACKAGE = "@cinatra-ai/cinatra-assistant";
+const DEFAULT_PACKAGE = DEFAULT_ASSISTANT_PACKAGE;
+const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
 const OTHER_PACKAGE = "@acme/helper-assistant";
 const REMOTE_PACKAGE = "@cinatra-ai/wordpress-assistant";
 
@@ -376,7 +378,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     await resetUpdateAudit();
 
     const res = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(res).toMatchObject({ kind: "resolved", threadId: id });
@@ -590,7 +592,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
       [id, OWNER.userId, OWNER.orgId],
     );
     const res = await resolver.resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", id],
+      [vendor, slug, id],
       depsFor(OWNER),
     );
     expect(res).toMatchObject({ kind: "resolved", threadId: id });
@@ -606,7 +608,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
       [other, OWNER.userId, OWNER.orgId],
     );
     expect(
-      await resolver.resolveChatRoute(["cinatra-ai", "cinatra-assistant", other], depsFor(STRANGER)),
+      await resolver.resolveChatRoute([vendor, slug, other], depsFor(STRANGER)),
     ).toEqual({ kind: "not-found" });
     expect((await row(other)).assistant_package).toBeNull();
   });
@@ -623,7 +625,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     expect(store.getOwnedUnboundAssistantThreadById(id, OWNER)).toBeNull();
     expect(store.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false);
     expect(
-      await resolver.resolveChatRoute(["cinatra-ai", "cinatra-assistant", id], depsFor(OWNER)),
+      await resolver.resolveChatRoute([vendor, slug, id], depsFor(OWNER)),
     ).toEqual({ kind: "not-found" });
     expect((await row(id)).assistant_package).toBe(OTHER_PACKAGE);
   });
