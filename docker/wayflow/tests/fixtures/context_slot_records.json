@@ -67,6 +67,9 @@
    "firstCall": {
     "path": "/api/context-resolve",
     "headers": {
+     "content-type": "application/json",
+     "x-cinatra-bridge-token": "test-token",
+     "x-cinatra-run-token": "made-up-run-token",
      "x-cinatra-a2a-context-id": "made-up-context",
      "x-cinatra-context-node": "ctx-first-resolve_context",
      "x-cinatra-context-attestation": "v3:1900000000:1069dc5974964a39d2f8b4c5d592f622ecc38ac5b173cab01c771af19ee73746"

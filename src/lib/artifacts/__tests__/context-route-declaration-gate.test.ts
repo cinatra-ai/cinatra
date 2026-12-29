@@ -2,7 +2,7 @@
 // red-first-pin: rejects a different run id on finalize
 // red-first-pin: requires a run token
 // red-first-pin: refuses a forged v2 signature
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
@@ -320,13 +320,22 @@ describe("embedded context slots", () => {
     const { path, headers, body } = row.firstCall;
     const clock = vi.spyOn(Date, "now").mockReturnValue(fixture.expiry * 1000);
     vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", fixture.key);
-    const send = (data: unknown) => resolve(new Request(new URL(path, "http://localhost"), {
-      method: "POST",
-      headers: { ...headers, "x-cinatra-run-token": "raw-token" },
-      body: JSON.stringify(data),
-    }));
+    // Sent as the loader sent it: nothing is added here.
+    const send = (data: unknown, sent: Record<string, string> = headers) =>
+      resolve(new Request(new URL(path, "http://localhost"), {
+        method: "POST",
+        headers: sent,
+        body: JSON.stringify(data),
+      }));
+    // Only the credential the task was given finds the run.
+    const hash = createHash("sha256").update("made-up-run-token").digest("hex");
+    readAgentRunByTokenHash.mockImplementation(async found => (found === hash ? RUN : null));
     try {
       expect((await send(body)).status).toBe(200);
+      const { "x-cinatra-run-token": _credential, ...without } = headers;
+      const refused = await send(body, without);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: "run_token_absent" });
       const missing = await send({ ...body, contextRecord: undefined });
       expect(missing.status).toBe(403);
       expect(await missing.json()).toMatchObject({ error: "attestation_missing" });

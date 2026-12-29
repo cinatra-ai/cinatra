@@ -347,8 +347,9 @@ describe("cinatra#1151 — stale installed markers", () => {
     }
   });
 
-  // Catches: a release that carries declarations only and is refused although the loader signed them.
-  it("the same release binds every child with the loader's signed record", () => {
+  // Catches: a release that carries declarations only and is refused although its calls are signed.
+  // The record is signed here; the loader's own signing is checked against the shared fixture.
+  it("the same release binds every child with a signed record", () => {
     for (const { agent, slot } of CHILDREN) {
       const packageName = `@cinatra-ai/${agent}`;
       const node = `ctx-${slot}-resolve_context`;

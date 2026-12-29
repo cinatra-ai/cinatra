@@ -1366,7 +1366,11 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
         "kind": "message",
         "role": "user",
         "message_id": "first",
-        "parts": [{"kind": "text", "text": json.dumps({"brief": "test"})}],
+        "parts": [{"kind": "text", "text": json.dumps({
+            "brief": "test",
+            # The dispatch puts the run's credential here.
+            al.CINATRA_RUN_TOKEN_MESSAGE_KEY: "made-up-run-token",
+        })}],
     }
 
     async def run():
@@ -1379,7 +1383,13 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
     (request,) = calls
     assert {
         "path": request.url.path,
-        "headers": {name: request.headers[name] for name in expected["headers"]},
+        # Every header the server reads from the loader, so the server's test
+        # can send this request as it is.
+        "headers": {
+            name: value
+            for name, value in request.headers.items()
+            if name == "content-type" or name.startswith("x-cinatra-")
+        },
         "body": json.loads(request.content),
     } == expected
 

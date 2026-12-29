@@ -1,5 +1,5 @@
 // red-first-pin: refuses a declaration without a record even with an unrelated marker
-// red-first-pin: ANY marker for the slot keeps the legacy join authoritative
+// red-first-pin: a marker that no package-named node refers to binds no child package
 // red-first-pin: legacy marker join is unchanged for compiled parents
 import { describe, it, expect } from "vitest";
 import {
@@ -162,9 +162,9 @@ describe("installed marker provenance", () => {
     ).toEqual({ slotId: "legacySlot", kind: "resolve" });
   });
 
-  it("ANY marker for the slot keeps the legacy join authoritative", () => {
-    // A legacy marker exists for the slot but its def has no package-named
-    // referencer, so the join yields null.
+  it("a marker that no package-named node refers to binds no child package", () => {
+    // A marker for the slot, but no node with a package name refers to the
+    // definition that holds it.
     const oas = slimParentOas({
       extraRefs: {
         stray_marker: {
