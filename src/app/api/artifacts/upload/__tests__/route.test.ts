@@ -41,23 +41,25 @@ function typeRefusal(
 
 // Raw-body upload: never multipart formData.
 async function POST(
-  body: string | null,
+  body: string | ReadableStream<Uint8Array> | null,
   opts?: {
     origin?: string;
     filename?: string;
     contentLength?: string;
     chatThreadId?: string;
+    headers?: Record<string, string>;
+    query?: string;
   },
 ) {
   const { POST: handler } = await import("../route");
-  const headers = new Headers();
+  const headers = new Headers(opts?.headers);
   if (opts?.origin) headers.set("origin", opts.origin);
   if (opts?.filename) headers.set("x-artifact-filename", opts.filename);
   if (opts?.contentLength) headers.set("content-length", opts.contentLength);
   if (opts?.chatThreadId)
     headers.set("x-artifact-chat-thread-id", opts.chatThreadId);
   if (body != null) headers.set("content-type", "text/plain");
-  const req = new Request("http://localhost:3000/api/artifacts/upload", {
+  const req = new Request(`http://localhost:3000/api/artifacts/upload${opts?.query ?? ""}`, {
     method: "POST",
     headers,
     body: body ?? undefined,
@@ -65,6 +67,13 @@ async function POST(
     duplex: "half",
   });
   return handler(req);
+}
+
+/** A body that records whether anybody read it: with no high-water mark the
+ *  stream is pulled only for a reader. */
+function watchedBody() {
+  const pull = vi.fn((c: ReadableStreamDefaultController<Uint8Array>) => c.close());
+  return { pull, body: new ReadableStream({ pull }, { highWaterMark: 0 }) };
 }
 
 describe("POST /api/artifacts/upload", () => {
@@ -78,12 +87,18 @@ describe("POST /api/artifacts/upload", () => {
 
   it("401 when unauthenticated", async () => {
     getAuthSession.mockResolvedValue(null);
-    expect((await POST("x", { filename: "a.txt" })).status).toBe(401);
+    const { body, pull } = watchedBody();
+    expect((await POST(body, { filename: "a.txt" })).status).toBe(401);
+    expect(pull).not.toHaveBeenCalled();
+    expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
   it("400 when no active organization", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "u1" }, session: {} });
-    expect((await POST("x", { filename: "a.txt" })).status).toBe(400);
+    const { body, pull } = watchedBody();
+    expect((await POST(body, { filename: "a.txt" })).status).toBe(400);
+    expect(pull).not.toHaveBeenCalled();
+    expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
   it("400 when request body is empty", async () => {
@@ -99,15 +114,18 @@ describe("POST /api/artifacts/upload", () => {
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
     });
-    const res = await POST("x", {
+    const { body, pull } = watchedBody();
+    const res = await POST(body, {
       filename: "big.bin",
       contentLength: String(60 * 1024 * 1024),
     });
     expect(res.status).toBe(413);
+    expect(pull).not.toHaveBeenCalled();
+    expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
-  it("413 when the streamed blob exceeds the cap mid-stream", async () => {
+  it("gives the writer the 50 MB cap and answers 413 when the writer reports an overflow", async () => {
     getAuthSession.mockResolvedValue({
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
@@ -115,6 +133,9 @@ describe("POST /api/artifacts/upload", () => {
     writeUploadedArtifact.mockRejectedValue(new BlobTooLargeError(10));
     const res = await POST("xxxx", { filename: "big.bin" });
     expect(res.status).toBe(413);
+    const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(call?.maxBytes).toBe(50 * 1024 * 1024);
+    expect((await res.json()).error).toBe("The file is larger than the 50 MB limit.");
   });
 
   it("201 + ref on success", async () => {
@@ -139,6 +160,10 @@ describe("POST /api/artifacts/upload", () => {
     const json = (await res.json()) as { ok: boolean; ref: { representationRevisionId: string } };
     expect(json.ok).toBe(true);
     expect(json.ref.representationRevisionId).toBe("v1");
+    const call = writeUploadedArtifact.mock.calls[0]?.[0] as { stream: AsyncIterable<Uint8Array> };
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of call.stream) chunks.push(chunk);
+    expect(Buffer.concat(chunks).toString()).toBe("hi");
   });
 
   it("403 on cross-origin", async () => {
@@ -146,11 +171,14 @@ describe("POST /api/artifacts/upload", () => {
       user: { id: "u1" },
       session: { activeOrganizationId: "org1" },
     });
-    const res = await POST("x", {
+    const { body, pull } = watchedBody();
+    const res = await POST(body, {
       filename: "a.txt",
       origin: "https://evil.example",
     });
     expect(res.status).toBe(403);
+    expect(pull).not.toHaveBeenCalled();
+    expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
   it("x-artifact-chat-thread-id header forwards as chatContextSource handle", async () => {
@@ -222,7 +250,18 @@ describe("POST /api/artifacts/upload", () => {
         originKind: "upload",
       },
     });
-    const res = await POST("hi", { filename: "a.txt" });
+    // The client asks for a project, an owner and a visibility of its own.
+    const res = await POST("hi", {
+      filename: "a.txt",
+      query: "?projectId=client-choice&ownerId=client-choice",
+      headers: {
+        "x-artifact-project-id": "client-choice",
+        "x-project-id": "client-choice",
+        "x-artifact-owner-id": "client-choice",
+        "x-artifact-owner-level": "organization",
+        "x-artifact-visibility": "organization",
+      },
+    });
     expect(res.status).toBe(201);
     const call = writeUploadedArtifact.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(call?.ownerLevel).toBe("user");
@@ -232,6 +271,7 @@ describe("POST /api/artifacts/upload", () => {
     // Org boundary still carried, never client-supplied project input.
     expect(call?.orgId).toBe("org1");
     expect(call?.projectId).toBeUndefined();
+    expect(JSON.stringify(call)).not.toContain("client-choice");
   });
 
   it("session without a user id is Unauthorized (uploader ownership requires a user)", async () => {
@@ -239,8 +279,10 @@ describe("POST /api/artifacts/upload", () => {
       user: {},
       session: { activeOrganizationId: "org1" },
     });
-    const res = await POST("hi", { filename: "a.txt" });
+    const { body, pull } = watchedBody();
+    const res = await POST(body, { filename: "a.txt" });
     expect(res.status).toBe(401);
+    expect(pull).not.toHaveBeenCalled();
     expect(writeUploadedArtifact).not.toHaveBeenCalled();
   });
 
@@ -322,6 +364,7 @@ describe("POST /api/artifacts/upload", () => {
     notifyUploadRefusal.mockRejectedValue(new Error("bell down"));
     const res = await POST("x", { filename: "bundle.zip" });
     expect(res.status).toBe(415);
+    expect(notifyUploadRefusal).toHaveBeenCalledTimes(1);
     const json = (await res.json()) as { marketplaceHref?: string };
     expect(json.marketplaceHref).toBe(
       "/configuration/marketplace?accepts=application%2Fzip",
