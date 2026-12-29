@@ -320,9 +320,9 @@ describe("a host rule outside a layer on a component slot", () => {
         '[data-theme="retro"] [data-slot="sidebar-wrapper"] { --sidebar-width-icon: var(--app-sidebar-width-icon) !important }',
       ].sort(),
     );
-    const placed = rules.filter(
-      ({ selector, body }) => /\[data-slot[^\]]*sidebar-(?:wrapper|gap|container)/.test(selector) && PLACES.test(body),
-    );
+    // The slot in the last part of a selector: a rule for something inside the sidebar does not place the sidebar.
+    const sidebar = /\[data-slot[^\]]*sidebar-(?:wrapper|gap|container)[^\]]*\][^\s>+~]*(?:,|$)/;
+    const placed = rules.filter(({ selector, body }) => sidebar.test(selector) && PLACES.test(body));
     expect(placed.map(({ selector }) => selector), "only the banner rule places the sidebar").toEqual([BANNER]);
   });
 
@@ -330,7 +330,7 @@ describe("a host rule outside a layer on a component slot", () => {
   it("the header has the height and the top that the offset of the ground is made of", () => {
     const header = read("src/components/app-shell.tsx").match(/data-testid="app-shell-topbar"[\s\S]*?\n\s*>/)?.[0] ?? "";
     expect(header).toContain('style={{ top: "var(--banner-height, 0px)" }}');
-    expect(header.match(/[\w:[\]-]*\bh-[\w.[\]-]+/g)).toEqual(["h-16"]);
+    expect(header.match(/[\w:[\]-]*\bh-[\w.[\]()-]+/g)).toEqual(["h-16"]);
   });
 
   // red-first-expect: to deeply equal
