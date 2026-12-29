@@ -909,7 +909,6 @@
     },
     "src/lib/__tests__/host-connector-services-publication.test.ts": {
       "@cinatra-ai/drupal-mcp-connector": 1,
-      "@cinatra-ai/linkedin-connector": 1,
       "@cinatra-ai/wordpress-mcp-connector": 2,
       "@cinatra-ai/youtube-connector": 1
     },
