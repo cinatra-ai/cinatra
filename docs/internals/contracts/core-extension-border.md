@@ -2035,8 +2035,9 @@ picture:
 - a condition that asks for the name with `===` or `==`, alone or joined by `&&` and `||`, and gives a
   picture: `name === "LinkedIn" ? <Mark /> : null`, `name === "LinkedIn" && <Mark />`,
   `if (name === "LinkedIn") return <Mark />`. Only a name with a capital letter in it is read here;
-  the vendor short-name rules read short names in a condition. A picture that is only asked for is not
-  given: `if (name === "LinkedIn" && mark.blurDataURL) return "available"` passes.
+  the vendor short-name rules read short names in a condition. Of an `if`, what it
+  returns is read. A picture that is only asked for, in the condition itself, after `!` or in `Boolean(…)`,
+  is not given: `if (name === "LinkedIn" && mark.blurDataURL) return "available"` passes.
 
 The names are compared exactly, never by a part of a word, and come from every package the two locks pin,
 whatever its name ends in. Read for each: its package name. For a package whose manifest says
@@ -2105,10 +2106,13 @@ be shared on, `linkedin` among them, and gives no extension a logo.
 
 Stated limits, because no product code uses these forms (searched by syntax in all files this rule reads):
 
-- An image address in a JSON file, a picture from a `.cjs` module, or one from `memo(…)` or `new URL(…)`.
+- An image address in a JSON file, a picture from a `.cjs` module, or one from `memo(…)`, `useMemo(…)`,
+  `lazy(…)`, `require(…)` or `new URL(…)`.
 - The source of an SVG as text (`"<svg …>"`), or an image address put together in a template (`${name}.png`).
 - A picture put into a table later (`.set("linkedin", …)`, `LOGOS.linkedin = …`) or spread into a row.
 - A `switch` on a display name that returns a picture.
+- A picture that an `if` on a display name puts into a variable (`icon = <Mark />`). Product code has this
+  form only without an extension's name.
 - A condition with `!==`, `!` or a list (`["LinkedIn"].includes(name)`), and the picture in its other branch.
 - An extension's name that a constant holds (`const SLUG = "linkedin"; [SLUG, <svg />]`).
 - An image file or a hand-drawn mark in core with no extension's name beside it: nothing says whose it is.
