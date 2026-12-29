@@ -339,6 +339,8 @@ export async function reproposeExpiredSchedule(
   );
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** A day with its time. A day alone is no time. */
 const ONE_OFF_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z?)$/;
 
@@ -351,8 +353,8 @@ const ONE_OFF_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z?)$
  * would read the string in the SERVER's zone (UTC), which is the bug this
  * exists to avoid.
  *
- * KNOWN LIMIT. A wall clock that a clock change leaves out or repeats is read
- * with the offset in force at that clock time in UTC, and nobody is asked.
+ * A wall clock that a clock change leaves out names no instant: NaN, as for a day
+ * that is not in the calendar. One that a clock change repeats names the first.
  */
 export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
   // A server action passes on whatever the request holds.
@@ -386,12 +388,11 @@ export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
     const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
     return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second")) - second;
   };
-  // Near a clock change the offset at the first guess is another one. The
-  // instant whose own offset gives this wall clock is the one that is meant.
-  const guessed = offsetAt(asUtcMs);
-  const first = asUtcMs - guessed;
-  const found = offsetAt(first);
-  const second = asUtcMs - found;
-  return found !== guessed && offsetAt(second) === found ? second : first;
+  // The offsets of the day before and the day after are the two that can hold.
+  // An instant counts when its own offset gives this wall clock back.
+  const instants = [asUtcMs - DAY_MS, asUtcMs + DAY_MS]
+    .map((near) => asUtcMs - offsetAt(near))
+    .filter((ms) => ms + offsetAt(ms) === asUtcMs);
+  return instants.length > 0 ? Math.min(...instants) : NaN;
 }
 
