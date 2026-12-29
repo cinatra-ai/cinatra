@@ -1158,6 +1158,29 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     }
   }, 120_000);
 
+  it("a run refuses a skill that is shared just before its write reads the catalog", async () => {
+    const { id } = await draft("Draft shared before the read");
+    const catalog = await skillPackages.readSkillsCatalogSnapshot();
+    const accessPolicy = {
+      runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"], allowRunSharing: false,
+    };
+    const next = { ...stored(id), accessPolicy };
+    const readGuard = skillPackages.readSkillCatalogUnmovedGuard;
+    const guard = vi.spyOn(skillPackages, "readSkillCatalogUnmovedGuard").mockImplementationOnce(async () => {
+      db.replaceSkillCatalogInDatabase({
+        skillPackages: catalog.skillPackages,
+        skills: catalog.skills.map((row) => row.id === id ? { ...next, id } : row),
+      });
+      return readGuard();
+    });
+    try {
+      expect(await callSkillTool("skills_installed_upsert", { skillId: id })).toEqual(refused);
+      expect(stored(id)).toEqual(next);
+    } finally {
+      guard.mockRestore();
+    }
+  }, 120_000);
+
   it("a run keeps the saved prefill text", async () => {
     const { id } = await draft("Saved prefill", undefined, "Draft an outline");
     const before = stored(id);

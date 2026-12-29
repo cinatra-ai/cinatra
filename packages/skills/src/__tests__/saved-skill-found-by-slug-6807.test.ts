@@ -69,12 +69,13 @@ vi.mock("@/lib/database", () => ({
     const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
     if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
-      const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
-      const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
+      // The guard's own answer to whether the access policy names the owner alone.
+      const ownersPolicy = own?.values?.[7] === true;
       const same = row && row.ownerUserId === owner && (row.agentId ?? "") === agentId
-        && row.name === name && row.content === content && (row.description ?? "") === description;
+        && row.name === name && row.content === content && (row.description ?? "") === description
+        && row.packageId === own?.values?.[6];
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
-        && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
+        && ownersPolicy
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
       if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
