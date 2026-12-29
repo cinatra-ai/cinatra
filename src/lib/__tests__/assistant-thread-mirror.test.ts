@@ -296,7 +296,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     expect(del.text).toContain("NOT (id = ANY($2::text[]))");
     // The third value is what the save names as removed: nothing here.
     // red-first-expect: to deeply equal
-    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"], []]);
+    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"], [], ["legacy:2:t1:m1"]]);
 
     // Constant parameter count regardless of history length: parallel arrays,
     // the durable content array as $6 and the faithful-order ordinal as $7.
@@ -346,7 +346,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       turns: [],
     });
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["t1", [], []]);
+    expect(queries[0].values).toEqual(["t1", [], [], []]);
   });
 
   // ── the supersede half (cinatra#2823 S9j), scoped onto an EXPLICIT

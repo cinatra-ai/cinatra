@@ -135,6 +135,33 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(ids("read")).toEqual(["u1", answer.id, "a1"]);
   });
 
+  // A save that writes another message under an id changes what the message says, its role
+  // and its author included; the columns of the row keep what was stored first.
+  it("goes by what the message says: a mention is offered, answered and its answer kept after an assistant's message had its id", async () => {
+    await save(chat("reused", [{ ...reply, id: "u1" }]));
+    await save(chat("reused", [question("pending")]));
+    const offered = () => store.scanPendingMentionsForAssistant(OTHER, { limit: 100 }).filter((item) => item.threadId === "reused").length;
+    expect(offered()).toBe(1);
+    expect(await answerNow("reused", "one")).toBe(true);
+    expect(offered()).toBe(0);
+    const answer = ids("reused")[1];
+    await save(chat("reused", [question("pending"), reply]));
+    expect(ids("reused")).toEqual(["u1", "a1", answer]);
+    // The question becomes an assistant's message: its answer goes with it, at once.
+    await save(chat("reused", [{ ...reply, id: "u1" }]));
+    expect(ids("reused")).toEqual(["u1"]);
+    expect(await answerNow("reused", "two")).toBe(false);
+  });
+
+  it.each([
+    ["another author", { authorUserId: "someone-else" }], ["a user", { role: "user" }],
+  ])("keeps an answer only while the message says that it is one: rewritten for %s", async (name, over) => {
+    const answer = await answered(name);
+    await save(chat(name, [question("handled"), { ...answer, ...over }]));
+    await save(chat(name, [question("handled")]));
+    expect(ids(name)).toEqual(["u1"]);
+  });
+
   it("removes it when an edit names it, or when its question is gone", async () => {
     const { id: answer } = await answered("named");
     await save(chat("named", [question("handled")], { removedMessageIds: [answer] }));
@@ -377,6 +404,16 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
     expect(texts()).toEqual(["what is new?", "reply", "one", "two"]);
     await save(chat(id, [asked]));
     expect(texts()).toEqual(["what is new?", "reply", "one", "two"]);
+  });
+
+  it("takes no time from a reply that was removed", async () => {
+    await save(chat("removed", [question("pending")]));
+    await admin.query(
+      `INSERT INTO "${SCHEMA}"."assistant_turns" (id, thread_id, run_id, role, status, created_at, superseded_at) VALUES ('turn-removed', 'removed', 'run-3', 'assistant', 'completed', '2099-01-01T00:00:00.000Z', now())`,
+    );
+    expect(await answerNow("removed", "one")).toBe(true);
+    const { rows } = await admin.query(`SELECT created_at FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = 'removed' AND content->>'content' = 'one'`);
+    expect(rows[0].created_at.getTime()).toBeLessThan(Date.parse("2099-01-01T00:00:00.000Z"));
   });
 
   it("counts a message that was stored while the answer waited", async () => {

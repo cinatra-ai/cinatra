@@ -3102,7 +3102,9 @@ export type MentionAnswer = {
 /**
  * The only writer of that answer. Takes the waiting mark of the mention and stores the
  * answer in ONE statement. False when no mark waits: another call has answered, or the
- * message is gone.
+ * message is gone. Who said the message is read from the message itself, as where a
+ * mention is offered (`scanPendingMentionsForAssistant`): a save can write another message
+ * under the same id, and the role column keeps what was stored first.
  *
  * The conversation is locked first, as a save of the page does, in a statement of its
  * own: what follows then reads what the calls and saves before it have stored. The
@@ -3145,7 +3147,7 @@ WHERE turn.id = shown.id AND shown.unnumbered`,
         text: `WITH asked AS (
   UPDATE "${schema}"."assistant_turns" AS question
   SET content = jsonb_set(question.content, ARRAY['mentionState', $3::text], '"handled"'::jsonb), updated_at = now()
-  WHERE question.thread_id = $1 AND question.id = $2 AND question.run_id IS NULL AND question.role = 'user'
+  WHERE question.thread_id = $1 AND question.id = $2 AND question.run_id IS NULL AND question.content->>'role' = 'user'
     AND question.content->'mentionState'->$3::text = '"pending"'::jsonb
   RETURNING question.thread_id
 ), taking_part AS (
@@ -3163,7 +3165,7 @@ SELECT $4, asked.thread_id, NULL, $3::text, 'assistant', 'completed', $5::jsonb,
        (SELECT max(ordinal) + 1 FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND ${isMessage}),
        shown.at, shown.at
 FROM asked, (SELECT GREATEST($7::timestamptz, date_trunc('milliseconds', max(turn.created_at)) + interval '1 millisecond') AS at
-             FROM "${schema}"."assistant_turns" AS turn WHERE turn.thread_id = $1 AND turn.run_id IS NOT NULL) AS shown
+             FROM "${schema}"."assistant_turns" AS turn WHERE turn.thread_id = $1 AND turn.run_id IS NOT NULL AND turn.superseded_at IS NULL) AS shown
 RETURNING id`,
         values: [
           answer.threadId,

@@ -648,8 +648,9 @@ export function extractRemovedRunIdsFromThread(
  *      legacy write can NEVER delete a runtime-minted turn row. THE ANSWER OF AN
  *      OUTSIDE ASSISTANT STAYS (cinatra#7877): it is stored while the page may be
  *      writing a reply, so a page's copy can lack it. It is known by its author, who is
- *      marked on the message it answers, and stays while the save keeps that message. A
- *      save that names it as removed removes it.
+ *      marked on the message it answers, and stays while the save keeps that message of a
+ *      user. A save that names it as removed removes it. Role and author are read from the
+ *      message itself: the columns keep what was first stored under an id.
  *   2. Constant-parameter multi-row INSERT (parallel unnest arrays — no
  *      per-message parameters, so long histories cannot hit the parameter
  *      ceiling). run_id NULL, status 'completed', plus the durable per-turn
@@ -711,13 +712,14 @@ export function buildAssistantTurnMirrorReconcileQueries(args: {
 WHERE thread_id = $1
   AND id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'
   AND NOT (id = ANY($2::text[]))
-  AND (id = ANY($3::text[]) OR role <> 'assistant' OR assistant_user_id IS NULL OR NOT EXISTS (
+  AND (id = ANY($3::text[]) OR content->>'role' IS DISTINCT FROM 'assistant' OR content->>'authorUserId' IS NULL OR NOT EXISTS (
     SELECT 1 FROM "${schema}"."assistant_turns" AS asked
-    WHERE asked.thread_id = $1 AND asked.id = ANY($2::text[]) AND asked.run_id IS NULL
-      AND asked.role = 'user' AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
-      AND asked.content->'mentionState' ? "assistant_turns".assistant_user_id
+    WHERE asked.thread_id = $1 AND asked.id = ANY($4::text[]) AND asked.run_id IS NULL
+      AND asked.content->>'id' = "assistant_turns".content->>'answerTo'
+      AND asked.content->'mentionState' ? ("assistant_turns".content->>'authorUserId')
   ))`,
-      values: [args.threadId, ids, assertedRemovedIds],
+      // The last: the messages that this save stores as said by a user.
+      values: [args.threadId, ids, assertedRemovedIds, args.turns.filter((t) => t.role === "user").map((t) => t.id)],
     },
   ];
   if (args.turns.length > 0) {
