@@ -48,6 +48,7 @@ import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { resolveProjectInheritanceForType } from "@/lib/project-inheritance";
 // Sync archive gate. Reject artifact creation when the resolved projectId points at an archived row.
 import { assertProjectWritableSync } from "@/lib/project-writable";
+import { AuthzError } from "@/lib/authz/errors";
 // Leaf-subpath import. NOT the heavy `@cinatra-ai/objects` barrel
 // (which pulls mcp/registries surface).
 import {
@@ -228,6 +229,12 @@ export type CreateSemanticArtifactInput = {
    */
   expectedAcceptMimes?: readonly string[];
   /**
+   * Asks again whether the artifact may still be made where the caller puts it,
+   * and throws when it may not. Called at the end of the bytes, before they are
+   * kept, and again right before Tx 2 writes the rows (cinatra#7751).
+   */
+  assertStillAllowed?: () => Promise<void>;
+  /**
    * Tx-composable follow-on queries appended at the END of Tx 2
    * (cinatra#923 — the materialization-ledger finalize op). Called AFTER
    * the artifact/representation ids are allocated but BEFORE Tx 2 opens;
@@ -250,6 +257,9 @@ export type CreateSemanticArtifactResult = {
   representationRevision: number;
   ref: ArtifactRef;
 };
+
+/** What the project check in Tx2 fails with; the error of the query carries it in its message. */
+const PROJECT_NOT_WRITABLE_AT_COMMIT = "project_not_writable_at_commit:";
 
 export class ResourceOrphanedError extends Error {
   readonly code = "RESOURCE_ORPHANED_NO_STORAGE_BINDING";
@@ -412,13 +422,15 @@ export async function createSemanticArtifact(
   // the type is not on the substrate exclusion list (semantic artifacts never
   // are). It is asked at the END of the bytes: a project archived while they
   // arrive is seen, and the store still holds only its staged copy, which it
-  // removes on a throw. So a refusal leaves no file and no row (cinatra#7751).
+  // removes on a throw. So a refusal here leaves no file and no row
+  // (cinatra#7751). Tx2 asks again and holds the answer to its commit.
   const projectIdForRow = resolveProjectInheritanceForType(
     mcpRequestContextStorage.getStore()?.projectContext?.projectId,
     input.objectType,
   );
   const bytesThenGate = async function* () {
     yield* input.stream;
+    await input.assertStillAllowed?.();
     if (projectIdForRow !== null) assertProjectWritableSync(projectIdForRow);
   };
 
@@ -1008,6 +1020,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
     | undefined;
 
   try {
+    await input.assertStillAllowed?.();
     // ---------------------------------------------------------------
     // Tx 2 — held-lock artifact creation. The advisory lock on
     // hashtext(artifactId) keeps the floor-rebalance correct against
@@ -1056,10 +1069,7 @@ WHERE org_id = $1 AND id = $2 LIMIT 1`,
           // mcpRequestContextStorage frame. A semantic-artifact type is never
           // on the substrate exclusion list, so the helper returns the frame
           // projectId verbatim (or null when no frame is active).
-          projectId: resolveProjectInheritanceForType(
-            mcpRequestContextStorage.getStore()?.projectContext?.projectId,
-            input.objectType,
-          ),
+          projectId: projectIdForRow,
         }),
         // Representation (revision=1 at creation — the append-only table is
         // empty for this artifactId). `classifier_signals` carries the
@@ -1136,6 +1146,19 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
               },
             ]
           : []),
+        // The project, at the commit (cinatra#7751): its row is held FOR SHARE
+        // until then, so an archive or a delete waits or was seen. Without an
+        // active row the cast fails with our own words, and all of Tx2 rolls back.
+        ...(projectIdForRow !== null
+          ? [
+              {
+                text: `SELECT CASE WHEN count(*) > 0 THEN 1 ELSE ($2::text || count(*)::text)::int END AS writable FROM (
+  SELECT id FROM "${schema}"."projects" WHERE id = $1 AND archived_at IS NULL FOR SHARE
+) AS project`,
+                values: [projectIdForRow, PROJECT_NOT_WRITABLE_AT_COMMIT],
+              },
+            ]
+          : []),
         // Caller-composed follow-on ops (cinatra#923 — the materialization-
         // ledger finalize). Appended LAST so every fixed offset above
         // (PRODUCER_OPS_OFFSET and the producer splice) is untouched; they
@@ -1171,6 +1194,14 @@ VALUES ($1::text, $2::text, $3::text, $4::text)`,
           storageKey: newBlob.storageKey,
         })
         .catch(() => {});
+    }
+    // cinatra#7751: the project was archived or deleted before the commit.
+    if (err instanceof Error && err.message.includes(PROJECT_NOT_WRITABLE_AT_COMMIT)) {
+      throw new AuthzError({
+        statusCode: 403,
+        reason: "forbidden",
+        message: `Project is archived or gone; new writes rejected (${projectIdForRow})`,
+      });
     }
     // cinatra#4762: the in-flight fence of the produced event is surfaced typed
     // (PublishCallInFlightError); any other failure is thrown as it was.

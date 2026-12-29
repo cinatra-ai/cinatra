@@ -175,17 +175,26 @@ export async function POST(request: Request): Promise<Response> {
     // A file added in a chat belongs to the place that is stored with the chat
     // (cinatra#7751); without one it is private to the person (#1885 C1). The
     // request names the chat only, never an owner, a visibility or a project.
-    const ownership = await resolveChatUploadOwnership({
+    const readPlace = () => resolveChatUploadOwnership({
       threadId: viaWidget ? undefined : chatThreadId,
       userId,
       orgId,
     });
+    const ownership = await readPlace();
     if (!ownership) return placeRefused();
     const { projectId, ...owner } = ownership;
+    // The person can lose the team or the project, and the chat can move, while
+    // the file arrives. A private file has no place that can be lost.
+    const assertStillAllowed = async () => {
+      const now = await readPlace();
+      if (now?.projectId === projectId && now?.ownerLevel === owner.ownerLevel && now?.ownerId === owner.ownerId) return;
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "The place of the chat is not writable any more" });
+    };
     const write = () => createUploadedArtifact({
       orgId,
       createdBy: userId,
       ...owner,
+      ...(projectId || owner.ownerLevel === "team" ? { assertStillAllowed } : {}),
       declaredMime: request.headers.get("content-type") ?? undefined,
       title: title ?? undefined,
       originKind: "upload",
@@ -201,8 +210,8 @@ export async function POST(request: Request): Promise<Response> {
       : await write();
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
-    // The project was archived or deleted while the file arrived. The writer asks
-    // again at the end of the bytes and has stored nothing.
+    // The place was lost after the first check. The writer has asked again, and
+    // has made no artifact.
     if (err instanceof AuthzError) return placeRefused();
     // name-based check too: robust across module duplication / realms
     // (instanceof alone is brittle under bundler/test module isolation).

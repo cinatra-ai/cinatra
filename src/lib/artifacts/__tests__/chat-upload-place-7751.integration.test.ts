@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -37,8 +38,8 @@ const enabled = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && base !== "" 
 const lane = `verify_7751_${randomUUID().replaceAll("-", "")}`;
 const SCHEMA = process.env.SUPABASE_SCHEMA ?? "";
 
-// ann, tom: the team; pia, rob: the project (rob may only read); zoe: neither.
-// olga is in another organization with a team; ann is in it too and owns a project there.
+// ann, tom: the team; pia, rob, wim: the project (rob may only read, wim may write); zoe: neither.
+// olga is in another organization with a team; ann is in both too and owns a project there.
 const people = `
   CREATE TABLE public."user" (id text, role text);
   CREATE TABLE public.organization (id text, name text, slug text);
@@ -46,11 +47,11 @@ const people = `
   CREATE TABLE public.team (id text, name text, "organizationId" text);
   CREATE TABLE public."teamMember" ("teamId" text, "userId" text, role text);
   INSERT INTO public.organization VALUES ('studio', 'Studio', 'studio'), ('office', 'Office', 'office');
-  INSERT INTO public."user" SELECT unnest(ARRAY['ann','tom','pia','rob','zoe','olga']), 'user';
-  INSERT INTO public.member SELECT 'm-' || u, u, 'studio', 'member' FROM unnest(ARRAY['ann','tom','pia','rob','zoe']) u;
+  INSERT INTO public."user" SELECT unnest(ARRAY['ann','tom','pia','rob','wim','zoe','olga']), 'user';
+  INSERT INTO public.member SELECT 'm-' || u, u, 'studio', 'member' FROM unnest(ARRAY['ann','tom','pia','rob','wim','zoe']) u;
   INSERT INTO public.member VALUES ('m-olga', 'olga', 'office', 'member'), ('m-ann-2', 'ann', 'office', 'member');
   INSERT INTO public.team VALUES ('crew', 'Crew', 'studio'), ('desk', 'Desk', 'office');
-  INSERT INTO public."teamMember" VALUES ('crew', 'ann', 'member'), ('crew', 'tom', 'member'), ('desk', 'olga', 'member');
+  INSERT INTO public."teamMember" VALUES ('crew', 'ann', 'member'), ('crew', 'tom', 'member'), ('desk', 'olga', 'member'), ('desk', 'ann', 'member');
 `;
 
 let db: Client;
@@ -83,10 +84,10 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
         ('film', 'Film', 'film', 'user', 'pia', 'studio'), ('files', 'Files', 'files', 'user', 'ann', 'office'),
         ('short', 'Short', 'short', 'user', 'pia', 'studio');
       INSERT INTO project_access (project_id, role, principal_level, principal_id, granted_by)
-        VALUES ('film', 'read', 'user', 'rob', 'pia');
+        VALUES ('film', 'read', 'user', 'rob', 'pia'), ('film', 'write', 'user', 'wim', 'pia');
       INSERT INTO assistant_threads (id, owner_user_id, org_id, project_id, team_id) VALUES
         ('of-crew', NULL, NULL, NULL, 'crew'), ('of-film', 'pia', 'studio', 'film', NULL),
-        ('of-film-rob', 'rob', 'studio', 'film', NULL), ('plain', 'ann', 'studio', NULL, NULL),
+        ('of-film-rob', 'rob', 'studio', 'film', NULL), ('of-film-wim', 'wim', 'studio', 'film', NULL), ('plain', 'ann', 'studio', NULL, NULL),
         ('of-desk', NULL, NULL, NULL, 'desk'), ('crew-in-film', NULL, NULL, 'film', 'crew'),
         ('of-files', 'ann', 'office', 'files', NULL), ('of-short', 'pia', 'studio', 'short', NULL);
     `);
@@ -114,6 +115,9 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
   async function upload(userId: string, threadId?: string, whileSending?: () => Promise<unknown>) {
     as(userId);
     const { POST } = await import("@/app/api/artifacts/upload/route");
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const parts = [async () => encode(`%PDF-1.4\n% ${randomUUID()}\n`), async () => (await whileSending?.(), encode("%%EOF\n"))];
+    let reads = 0;
     const res = await POST(new Request("http://localhost:3000/api/artifacts/upload", {
       method: "POST",
       headers: {
@@ -121,14 +125,17 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
         "x-artifact-filename": "note.pdf",
         ...(threadId ? { "x-artifact-chat-thread-id": threadId } : {}),
       },
-      body: (async function* () {
-        yield new TextEncoder().encode(`%PDF-1.4\n% ${randomUUID()}\n`);
-        await whileSending?.();
-        yield new TextEncoder().encode("%%EOF\n");
-      })() as unknown as BodyInit,
+      // Nothing is asked of the body before somebody reads it.
+      body: new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const part = parts[reads++];
+          if (part) controller.enqueue(await part());
+          else controller.close();
+        },
+      }, { highWaterMark: 0 }),
       duplex: "half",
     } as RequestInit));
-    return { status: res.status, ref: (await res.json()).ref as { artifactId: string; representationRevisionId: string } };
+    return { status: res.status, reads, ref: (await res.json()).ref as { artifactId: string; representationRevisionId: string } };
   }
 
   async function opens(userId: string, ref: Awaited<ReturnType<typeof upload>>["ref"]) {
@@ -152,8 +159,8 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
 
   it("gives a file of a team's chat to the team", async () => {
     const before = await stored();
-    const { status, ref } = await upload("ann", "of-crew");
-    expect(status).toBe(201);
+    const { status, reads, ref } = await upload("ann", "of-crew");
+    expect([status, reads]).toEqual([201, 3]);
     // What the refusals below are measured with sees a stored file.
     const after = await stored();
     expect(after).toMatchObject({
@@ -201,27 +208,140 @@ describe.skipIf(!enabled)("whom a file added in a chat belongs to", () => {
     ["a person of another organization", "olga", "of-crew"],
     ["a person who is signed in to an organization the team is not in", "ann", "of-desk"],
     ["a person who is signed in to another organization than that of the own project", "ann", "of-files"],
-  ])("refuses the file of %s and stores nothing", async (_case, userId, threadId) => {
+  ])("refuses the file of %s before it reads the file", async (_case, userId, threadId) => {
     const before = await stored();
-    expect((await upload(userId, threadId)).status).toBe(403);
+    expect(await upload(userId, threadId)).toMatchObject({ status: 403, reads: 0 });
     expect(await stored()).toEqual(before);
   });
 
   it("refuses a file for an archived project", async () => {
     await db.query("UPDATE projects SET archived_at = now() WHERE id = 'film'");
     const before = await stored();
-    expect((await upload("pia", "of-film")).status).toBe(403);
+    expect(await upload("pia", "of-film")).toMatchObject({ status: 403, reads: 0 });
     expect(await stored()).toEqual(before);
     await db.query("UPDATE projects SET archived_at = NULL WHERE id = 'film'");
   });
 
+  const changes: Array<[string, string, string, string]> = [
+    ["the person leaves the team", "ann", "of-crew", `DELETE FROM public."teamMember" WHERE "teamId" = 'crew' AND "userId" = 'ann'`],
+    ["the person may only read the project any more", "wim", "of-film-wim", "UPDATE project_access SET role = 'read' WHERE principal_id = 'wim'"],
+    ["the chat leaves the project", "wim", "of-film-wim", "UPDATE assistant_threads SET project_id = NULL WHERE id = 'of-film-wim'"],
+    ["the project is archived", "pia", "of-short", "UPDATE projects SET archived_at = now() WHERE id = 'short'"],
+    ["the project is deleted", "pia", "of-short", "DELETE FROM projects WHERE id = 'short'"],
+  ];
+  /** Puts back what a change above has changed. */
+  const restore = () => db.query(`
+    DELETE FROM public."teamMember" WHERE "teamId" = 'crew' AND "userId" = 'ann';
+    INSERT INTO public."teamMember" VALUES ('crew', 'ann', 'member');
+    UPDATE project_access SET role = 'write' WHERE principal_id = 'wim';
+    UPDATE assistant_threads SET project_id = 'film' WHERE id = 'of-film-wim';
+    INSERT INTO projects (id, name, slug, owner_level, owner_id, organization_id)
+      VALUES ('short', 'Short', 'short', 'user', 'pia', 'studio') ON CONFLICT DO NOTHING;
+    UPDATE projects SET archived_at = NULL WHERE id = 'short';
+  `);
+  /** Runs `change` when the bytes are stored and the rows of the artifact are not written yet. */
+  async function betweenBytesAndRows<T>(change: string, run: () => Promise<T>): Promise<T> {
+    await db.query(`CREATE FUNCTION change_7751() RETURNS trigger LANGUAGE plpgsql SET search_path = "${SCHEMA}", public AS $f$
+      BEGIN ${change}; RETURN NULL; END $f$;
+      CREATE TRIGGER change_7751 AFTER INSERT ON resource EXECUTE FUNCTION change_7751()`);
+    try {
+      return await run();
+    } finally {
+      await db.query("DROP TRIGGER change_7751 ON resource; DROP FUNCTION change_7751()");
+    }
+  }
+  const artifacts = async () => (await db.query(`SELECT (SELECT count(*)::int FROM objects) AS objects,
+    (SELECT count(*)::int FROM representation) AS representations, (SELECT count(*)::int FROM artifact_audit) AS audit`)).rows[0];
+
+  it.each(changes)("refuses the file when %s while it is sent, and stores nothing", async (_case, userId, threadId, change) => {
+    await restore();
+    const before = await stored();
+    expect((await upload(userId, threadId, () => db.query(change))).status).toBe(403);
+    expect(await stored()).toEqual(before);
+    await restore();
+    expect((await upload(userId, threadId)).status).toBe(201);
+  });
+
+  it.each(changes)("refuses the file when %s after its last byte, and makes no artifact", async (_case, userId, threadId, change) => {
+    await restore();
+    const before = await artifacts();
+    expect((await betweenBytesAndRows(change, () => upload(userId, threadId))).status).toBe(403);
+    expect(await artifacts()).toEqual(before);
+    await restore();
+  });
+
+  /** A writer in the project `short` that is not the upload and states no place of its own. */
+  async function writeInProject(over: {
+    whileSending?: () => Promise<unknown>;
+    additionalTx2Queries?: () => Array<{ text: string; values: unknown[] }>;
+  } = {}) {
+    const { createUploadedArtifact } = await import("@/lib/artifacts/artifact-service");
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { whileSending, ...rest } = over;
+    return mcpRequestContextStorage.run({ projectContext: { projectId: "short" } }, () => createUploadedArtifact({
+      orgId: "studio", createdBy: "pia", ownerLevel: "user", ownerId: "pia", title: "note.pdf", declaredMime: "application/pdf",
+      stream: (async function* () {
+        yield new TextEncoder().encode(`%PDF-1.4\n% ${randomUUID()}\n%%EOF\n`);
+        await whileSending?.();
+      })(),
+      ...rest,
+    }));
+  }
+
   it.each([
     ["archived", "UPDATE projects SET archived_at = now() WHERE id = 'short'"],
     ["deleted", "DELETE FROM projects WHERE id = 'short'"],
-  ])("refuses a file whose project is %s while the file is sent, and stores nothing", async (_case, change) => {
-    await db.query("UPDATE projects SET archived_at = NULL WHERE id = 'short'");
-    const before = await stored();
-    expect((await upload("pia", "of-short", () => db.query(change))).status).toBe(403);
-    expect(await stored()).toEqual(before);
+  ])("makes no artifact in a project that is %s, whoever writes it", async (_case, change) => {
+    await restore();
+    const nothing = await stored();
+    await expect(writeInProject({ whileSending: () => db.query(change) })).rejects.toMatchObject({ name: "AuthzError" });
+    expect(await stored()).toEqual(nothing);
+    await restore();
+    const before = await artifacts();
+    await expect(betweenBytesAndRows(change, () => writeInProject())).rejects.toMatchObject({ name: "AuthzError" });
+    expect(await artifacts()).toEqual(before);
+    await restore();
+    expect(await row((await writeInProject()).artifactId)).toMatchObject({ project_id: "short" });
+  });
+
+  it("lets an archive of the project wait for the commit of an artifact", async () => {
+    await restore();
+    // The writer blocks this thread, so the archive comes from another one: it
+    // begins when the transaction holds the lock 7751, after the project check.
+    const archive = new Worker(`
+      const { Client } = require("pg");
+      const { url, schema } = require("node:worker_threads").workerData;
+      (async () => {
+        const db = new Client({ connectionString: url, application_name: "archive_7751" });
+        await db.connect();
+        while ((await db.query("SELECT pg_try_advisory_lock(7751) AS got")).rows[0].got) {
+          await db.query("SELECT pg_advisory_unlock(7751), pg_sleep(0.02)");
+        }
+        await db.query('UPDATE "' + schema + '".projects SET archived_at = clock_timestamp() WHERE id = $1', ["short"]);
+        await db.end();
+      })();
+    `, { eval: true, workerData: { url: process.env.SUPABASE_DB_URL, schema: SCHEMA } });
+    const ended = new Promise((resolve, reject) => archive.once("exit", resolve).once("error", reject));
+    ended.catch(() => undefined);
+    // Fails, and with it the write, unless the archive is seen to wait.
+    const seesItWait = `DO $f$ BEGIN
+      FOR i IN 1..1000 LOOP
+        PERFORM pg_stat_clear_snapshot();
+        IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'archive_7751' AND wait_event_type = 'Lock') THEN RETURN; END IF;
+        PERFORM pg_sleep(0.02);
+      END LOOP;
+      RAISE EXCEPTION 'the archive did not wait';
+    END $f$`;
+    try {
+      const { artifactId } = await writeInProject({
+        additionalTx2Queries: () => [{ text: "SELECT pg_advisory_xact_lock(7751)", values: [] }, { text: seesItWait, values: [] }],
+      });
+      expect(await row(artifactId)).toMatchObject({ project_id: "short" });
+      expect(await ended).toBe(0);
+      expect((await db.query("SELECT archived_at FROM projects WHERE id = 'short'")).rows[0].archived_at).not.toBeNull();
+    } finally {
+      await archive.terminate();
+      await restore();
+    }
   });
 });
