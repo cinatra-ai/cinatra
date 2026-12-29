@@ -339,6 +339,9 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     ["the end of a sentence", (key) => `Use {{name}}. The key is ${key}.`],
     ["an exclamation", (key) => `Use {{name}}, never share ${key}!`],
     ["bold text", (key) => `Set \${HOST} and **${key}**.`],
+    ["a bold sentence", (key) => `Set \${HOST}. **The key is ${key}.**`],
+    ["a bold word with its full stop", (key) => `Set \${HOST} and **${key}.**`],
+    ["a text with escaped quotes", (key) => `{"text":"\${TITLE} \\u0022${key}\\u0022"}`],
     ["a text with an escaped line break", (key) => `{"text":"\${TITLE}\\n${key}"}`],
   ];
 
@@ -359,13 +362,48 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     jwt: ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJ4In0", "redacted"].join("."),
   };
 
-  it.each([
-    ["beside it", (sample: string, key: string) => `${sample} ${key}`],
-    ["in a text", (sample: string, key: string) => `Replace ${sample} with ${key} today.`],
-    ["in a text with a placeholder", (sample: string, key: string) => `Set \${HOST}, not ${sample} but ${key}.`],
-  ])("is found after a sample of its shape %s", (_where, write) => {
-    for (const [pattern, key] of keys) {
+  // The AWS sample is reported by itself where no placeholder stands (a positive
+  // fixture above), so it can prove nothing there.
+  const withoutAws = keys.filter(([pattern]) => pattern !== "aws-access-key");
+  it.each<[string, typeof keys, (sample: string, key: string) => string]>([
+    ["beside it", withoutAws, (sample, key) => `${sample} ${key}`],
+    ["in a text", withoutAws, (sample, key) => `Replace ${sample} with ${key} today.`],
+    ["in a text with a placeholder", keys, (sample, key) => `Set \${HOST}, not ${sample} but ${key}.`],
+  ])("is found after a sample of its shape %s, and the sample alone is not reported", (_where, shapes, write) => {
+    for (const [pattern, key] of shapes) {
       expect([pattern, detectCredentialPattern(write(samples[pattern], key))]).toEqual([pattern, pattern]);
+      expect([pattern, detectCredentialPattern(write(samples[pattern], "the key"))]).toEqual([pattern, null]);
+    }
+  });
+
+  // A name in braces beside other words is a placeholder like any other.
+  it.each([
+    "Set {{ASIAPACIFICREGIONKEY}} first.",
+    "{{ASIAPACIFICREGIONKEY}}",
+    "Set <ASIAPACIFICREGIONKEY> first.",
+    "Set ${ASIAPACIFICREGIONKEY} first.",
+    "Set {{ ASIAPACIFICREGION001 | upper }} first.",
+    "Set {{" + ["gh", "p_"].join("") + "yourPersonalAccessTokenHere}} first.",
+    ...withoutAws.map(([pattern]) => `Set {{ ${samples[pattern]} }} first.`),
+  ])("reports no placeholder in %s", (value) => {
+    expect(detectCredentialPattern(value)).toBeNull();
+  });
+
+  it("is found as a literal in an expression", () => {
+    const letters: [string, string] = ["aws-access-key", ["AK", "IA"].join("") + "QZLANTERNCOURTYA"];
+    expect(detectCredentialPattern(`Send {{ token | default("${letters[1]}") }} now.`)).toBe(letters[0]);
+    for (const [pattern, key] of keys) {
+      const expression = `{{ token | default("${key}") }}`;
+      for (const value of [
+        `Send ${expression} now.`,
+        `Send {{${key}}} now.`,
+        `Call \${BASE_URL} with ${expression} now.`,
+        `Call <API_URL> with ${expression} now.`,
+        `{{first}} and ${expression}`,
+        expression,
+      ]) {
+        expect([value, detectCredentialPattern(value)]).toEqual([value, pattern]);
+      }
     }
   });
 
@@ -382,6 +420,32 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     const token = ["xo", "xb-"].join("") + "1234-5678-abcdefghijklmnopqrstuvwxyz";
     expect(detectCredentialPattern(token)).toBe("slack-token");
     expect(detectCredentialPattern(`\${HOST} ${token}`)).toBe("slack-token");
+  });
+
+  it.each([
+    "2024-annual-conference",
+    "2024-05-17-annual-conference",
+    "2024-05-internationalconference",
+    "2024-2025-annual-conference",
+    "2024-internationalconference",
+    "20240517-internationalconference",
+    "2024-2025-conference",
+    "1234-5678",
+  ])("takes no page for a Slack token: %s", (rest) => {
+    const page = ["xo", "xb-"].join("") + rest;
+    for (const value of [page, `https://acme.io/news/${page}`, `\${BASE_URL}/news/${page}`]) {
+      expect([value, detectCredentialPattern(value)]).toEqual([value, null]);
+    }
+  });
+
+  it.each([
+    ["a bot token", "xb-", "2468013579-1357924680246-Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1"],
+    ["a bot token with one group", "xb-", "2468013579-Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1"],
+    ["a bot token with one group and letters", "xb-", "2468013579-abcdefghijklmnopqrstuvwx"],
+    ["a user token", "xp-", "2468013579-1357924680-3692581470-0a1b2c3d4e5f60718293a4b5c6d7e8f9"],
+  ])("finds %s", (_kind, end, rest) => {
+    const token = "xo" + end + rest;
+    for (const value of [token, `\${HOST} ${token}`]) expect(detectCredentialPattern(value)).toBe("slack-token");
   });
 
   // A short key whose random part is cut into small pieces by "-" and "_".
@@ -433,6 +497,7 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
   // The text comes from authors, so a long one must not stall the search.
   it("reads a long run of dots at once", () => {
     expect(detectCredentialPattern("${HOST} a" + ".".repeat(300_000) + "b")).toBeNull();
+    expect(detectCredentialPattern("${HOST} a" + ".".repeat(300_000))).toBeNull();
   });
 
   // A name that only starts like a key is no key.

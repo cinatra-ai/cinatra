@@ -264,28 +264,33 @@ function isPlaceholderToken(token: string): boolean {
 // hold beside other words are read here, and the known key shapes are searched
 // in every part that is left.
 const PLACEHOLDER_IN_TEXT_RE = /\{\{[^{}]*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>/g;
+const BRACES_IN_TEXT_RE = /\{\{[^{}]*\}\}/g;
+const NAME_IN_BRACES_RE = /^\{\{\s*[A-Z]+\d{0,3}(?=[\s|}])/;
 // The parts of a text for that search: also what an address, an assignment or
 // an escaped line break joins.
-const PART_SPLIT_RE = /(?:\\[bfnrt]|[\s,;:|()\[\]<>{}"'`=&?#/@\\])+/;
+const PART_SPLIT_RE = /(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4})|[\s,;:|()\[\]<>{}"'`=&?#/@\\])+/;
 
 function withoutPlaceholders(value: string): string {
   return value.replace(PLACEHOLDER_IN_TEXT_RE, " ");
 }
 
 // A known shape as a whole key: a name or a date that only starts like one is
-// none. An AWS key id has 20 characters and a Slack token starts with numbered
-// groups. Any other key has, after its prefix, 8 or more characters in pieces
-// that read as no word and no number.
+// none. An AWS key id has 20 characters. Any other key has, after its prefix, 8
+// or more characters in pieces that read as no word and no number, or is a Slack
+// token: two or more numbered groups of 4 or more digits, or one of 9 or more,
+// and one long last piece.
 // A word in camel case has any number of parts without digits and at most
 // three with them. A number may be a date with a time or a size (`1920x1080`).
 const WORD_OR_NUMBER_RE =
   /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*|(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+){0,2}|[A-Z]+)(?:\d{1,5}|\d{8})?|\d+(?:[Tx]\d+)*Z?)$/;
+const AWS_KEY_ID_RE = /^(?:AKIA|ASIA)[A-Z0-9]{16}$/;
+const SLACK_GROUPS_RE = /^[a-z]+(?:-\d{9,}|(?:-\d{4,}){2,})-[A-Za-z0-9]{16,}$/;
 const KEY_PREFIX_RE = /^[A-Za-z0-9]+[-_.]/;
 const KEY_PIECE_SPLIT_RE = /[-_.]/;
 
 function isWholeKeyShape(name: string, part: string): boolean {
-  if (name === "aws-access-key") return part.length === 20;
-  if (name === "slack-token" && /^[a-z]+-\d+-/.test(part)) return true;
+  if (name === "aws-access-key") return AWS_KEY_ID_RE.test(part);
+  if (name === "slack-token" && SLACK_GROUPS_RE.test(part)) return true;
   const random = part
     .replace(KEY_PREFIX_RE, "")
     .split(KEY_PIECE_SPLIT_RE)
@@ -298,11 +303,8 @@ function isWholeKeyShape(name: string, part: string): boolean {
 function bareWord(part: string): string {
   let start = 0;
   let end = part.length;
-  while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
-  if (part[0] === "*" && part[end - 1] === "*") {
-    while (part[start] === "*") start++;
-    while (end > start && part[end - 1] === "*") end--;
-  }
+  while (part[start] === "*") start++;
+  while (end > start && ".!*".includes(part[end - 1]!)) end--;
   return part.slice(start, end);
 }
 
@@ -330,11 +332,13 @@ export function detectCredentialPattern(value: string): string | null {
   const rest = withoutPlaceholders(value);
   const wholeKey = findWholeKey(rest);
   if (wholeKey) return wholeKey;
+  // Braces may hold an expression with a literal in it. The name they begin with
+  // is the placeholder itself.
+  const inBraces = findWholeKey(
+    (value.match(BRACES_IN_TEXT_RE) ?? []).map((text) => text.replace(NAME_IN_BRACES_RE, " ")).join(" "),
+  );
+  if (inBraces) return inBraces;
   if (isPlaceholderValue(value)) return null;
-
-  // JWT scan operates on the whole value (its body fragments are not always
-  // word-split friendly).
-  if (holdsJwt(value)) return "jwt";
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set.
@@ -345,21 +349,14 @@ export function detectCredentialPattern(value: string): string | null {
     return detectCredentialPattern(inner);
   }
 
+  // The known shapes were searched above, without samples. The key id of the AWS
+  // documentation is flagged all the same, although it contains "EXAMPLE": the
+  // prefix and the length are high-signal enough on their own.
+  if (rest.split(TOKEN_SPLIT_RE).some((token) => AWS_KEY_ID_RE.test(token))) return "aws-access-key";
+
   // Tokenize, then score each candidate token independently.
   const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
   for (const token of tokens) {
-    // Known prefix match — flag immediately regardless of entropy. The
-    // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
-    // short placeholder tokens like `sk-EXAMPLE` (10 chars) won't match.
-    // Real AWS example keys like `AKIAIOSFODNN7EXAMPLE` (20 chars) DO match
-    // — they are intentionally flagged as positive fixtures even though
-    // they contain the substring "EXAMPLE", because the AKIA prefix +
-    // length is high-signal enough on its own.
-    // A name or a date that only starts like a key is none.
-    for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-      if (re.test(token) && isWholeKeyShape(name, token)) return name;
-    }
-
     if (isPlaceholderToken(token)) continue;
 
     // High-entropy opaque token.
