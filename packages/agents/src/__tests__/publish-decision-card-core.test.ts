@@ -361,10 +361,10 @@ describe("the artifacts row (C1b)", () => {
     const row = state.rows[1] as { kind: string; label: string; ref: string; islandSrc: null };
     expect(row).toMatchObject({ kind: "artifacts", label: "Proposed page", islandSrc: null });
     expect(decodePublishDecisionIslandRef(row.ref)).toEqual({ runId: "run-1", decisionId: "d1", input: "page" });
-    // Not a gate ref, and no target id travels on the card.
+    // Not a gate ref, and no target id travels in the ref.
     expect(decodeLifecycleGateRef(row.ref)).toBeNull();
-    expect(JSON.stringify(state)).not.toContain("rev-1");
-    expect(JSON.stringify(state)).not.toContain("art-1");
+    expect(row.ref).not.toContain("rev-1");
+    expect(row.ref).not.toContain("art-1");
   });
 
   it.each([
@@ -382,20 +382,23 @@ describe("the artifacts row (C1b)", () => {
   });
 
   it("names the row's items only after they are proven for this reader, before and after the answer", async () => {
-    const headers = ["Draft", "Second draft"].map((title, i) => ({ title, typeLabel: "Page", objectType: "page", revisionId: `rev-${i + 1}`, facts: [] }));
-    pinned.readPinnedTargetHeaders.mockResolvedValue({ headers, complete: true });
+    const two = [...TARGETS, { artifactId: "art-2", representationRevisionId: "rev-2" }];
+    // One header for each item that is asked for, so a card that asks for the first only shows one.
+    const headerOf = (target: { artifactId: string; representationRevisionId: string }) =>
+      ({ title: target.artifactId, typeLabel: "Page", objectType: "page", revisionId: target.representationRevisionId, facts: [] });
+    pinned.readPinnedTargetHeaders.mockImplementation(async (targets: typeof TARGETS) => ({ headers: targets.map(headerOf), complete: true }));
     // The third: answered between the two readings of the decision. Each asks for the live reading.
     for (const [status, decided] of [["parked", false], ["released", true], ["parked", true]] as const) {
-      proven.readProvenPublishDecisionSubject.mockResolvedValue({ targets: TARGETS, decided });
+      proven.readProvenPublishDecisionSubject.mockResolvedValue({ targets: two, decided });
       decisions.readLatestDecisionForRun.mockResolvedValue(
-        decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status, decidedBy: "user-b", surfacedValues: { page: TARGETS } }),
+        decision({ declaredRows: WITH_ARTIFACTS.publishRows.post, status, decidedBy: "user-b", surfacedValues: { page: two } }),
       );
       const state = await read();
       if (state.state === "none") throw new Error("expected a card");
       // red-first-expect: the headers of the proven items
-      expect((state.rows[0] as { headers?: unknown }).headers, "the headers of the proven items").toEqual(headers);
+      expect((state.rows[0] as { headers?: unknown }).headers, "the headers of the proven items").toEqual(two.map(headerOf));
       expect(proven.readProvenPublishDecisionSubject).toHaveBeenLastCalledWith(expect.objectContaining({ runId: "run-1", decisionId: "d1", input: "page" }));
-      expect(pinned.readPinnedTargetHeaders).toHaveBeenLastCalledWith(TARGETS, expect.objectContaining({ orgId: "org-1" }), false);
+      expect(pinned.readPinnedTargetHeaders).toHaveBeenLastCalledWith(two, expect.objectContaining({ orgId: "org-1" }), false);
     }
     proven.readProvenPublishDecisionSubject.mockResolvedValue(null);
     pinned.readPinnedTargetHeaders.mockClear();
