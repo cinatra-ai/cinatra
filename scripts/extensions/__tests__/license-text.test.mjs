@@ -344,17 +344,52 @@ describe("more than one license file", () => {
   });
 });
 
+/** What the check reports for a package that names MIT: the text of LICENSE, or undefined for no such file, the text of `file`, and every finding. */
+const expectEach = (file, rows) => {
+  for (const [license, text, findings] of rows) {
+    const files = { ...(license === undefined ? {} : { LICENSE: license }), [file]: text };
+    expect(brief("MIT", files), JSON.stringify(Object.entries(files).map(([path, all]) => [path, all.trim().slice(0, 20)]))).toEqual(findings);
+  }
+};
+
+// Both files count the same. Of two, the finding names the one that is no standard text, or else the first by name.
+describe("a file with the other spelling of LICENSE", () => {
+  it.each(["LICENCE", "LICENCE.md", "LICENCE.txt"])("%s is read like LICENSE, alone and beside it", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, refused(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, refused(file)],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted(file)],
+    ]));
+});
+
 // The other names that are read. Such a file can hold the license of bundled code, so its text alone refuses nothing.
 const NAMED_AFTER_A_LICENSE = ["LICENSE-MIT", "LICENSE.mit", "LICENSE-MIT.txt", "licence-mit.md", "COPYING.MIT", "LICENSE-ISC", "LICENSE.BSD", "LICENSE-BSD-2-Clause", "LICENSE-BSD-3-Clause.txt", "LICENSE-APACHE", "LICENSE-Apache-2.0"];
 
 describe("a file named after a license", () => {
-  it.each(NAMED_AFTER_A_LICENSE)("%s is read, and its text counts and not its name", (file) => {
-    expect(brief("MIT", { [file]: MIT })).toEqual([]);
-    expect(brief("MIT", { LICENSE: APACHE, [file]: MIT })).toEqual([]);
-    expect(brief("MIT", { [file]: "made up" })).toEqual(hinted(file));
-    expect(brief("MIT", { [file]: APACHE })).toEqual(hinted(file));
-    expect(brief("MIT", { LICENSE: APACHE, [file]: ISC_BODY })).toEqual(hinted());
-  });
+  it.each(NAMED_AFTER_A_LICENSE)("%s is read, and its text counts and not its name", (file) =>
+    expectEach(file, [
+      [undefined, MIT, []],
+      [undefined, APACHE, hinted(file)],
+      [undefined, "made up", hinted(file)],
+      [MIT, MIT, []],
+      [MIT, APACHE, []],
+      [MIT, "made up", []],
+      [APACHE, MIT, []],
+      [APACHE, APACHE, hinted("LICENSE")],
+      [APACHE, "made up", hinted(file)],
+      ["made up", MIT, []],
+      ["made up", APACHE, hinted("LICENSE")],
+      ["made up", "made up", hinted("LICENSE")],
+    ]));
 });
 
 describe("not read", () => {
