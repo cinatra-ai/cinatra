@@ -1482,11 +1482,6 @@
     ],
     [
       "exports",
-      "src/lib/dashboards/portlet-actions.ts",
-      "loadWordpressInstanceOptions"
-    ],
-    [
-      "exports",
       "src/lib/dashboards/ref-swap-primitives.ts",
       "getRefSwapPrimitive"
     ],
@@ -2512,6 +2507,21 @@
     ],
     [
       "files",
+      "src/lib/blog-system-provider.ts",
+      "blog-system-provider.ts"
+    ],
+    [
+      "files",
+      "src/lib/blog/index.ts",
+      "index.ts"
+    ],
+    [
+      "files",
+      "src/lib/blog/wordpress.ts",
+      "wordpress.ts"
+    ],
+    [
+      "files",
       "src/lib/connection-credential-resolver.ts",
       "connection-credential-resolver.ts"
     ],
@@ -2574,6 +2584,11 @@
       "files",
       "src/lib/postgres-sync-inventory.ts",
       "postgres-sync-inventory.ts"
+    ],
+    [
+      "files",
+      "src/lib/social-media-system-provider.ts",
+      "social-media-system-provider.ts"
     ],
     [
       "files",
