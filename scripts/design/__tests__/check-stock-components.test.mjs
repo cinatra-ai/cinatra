@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import * as check from "../check-stock-components.mjs";
 import { BASELINE_REL, COMMUNITY, COMPOSITES, CONFIG_REL, COPY_DIR_REL, COPY_NOT_REGISTRY, NOT_REGISTRY, OWN, STYLE, STYLE_OF, UI_DIR_REL, bodyOf, compositeFindings, configFindings, copyFindings, directoryFindings, uiFiles, findings, recordedStateOf, sha256, stateOf, stockCopyPaths, summaryOf, transformStock } from "../check-stock-components.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -143,6 +144,40 @@ describe("an own component", () => {
     const two = { style: "radix-rhea", components: { a: { state: "same" }, b: { state: "differs" }, c: { state: "own" } } };
     expect(summaryOf(two)).toBe("1 of 2 components are the standard components of radix-rhea; 1 own components have a registry name: c");
     expect(summaryOf({ style: "radix-rhea", components: { a: { state: "same" } } })).toBe("1 of 1 components are the standard components of radix-rhea");
+  });
+});
+
+describe("a component with an exception", () => {
+  // red-first-expect: the list of exceptions
+  const exceptions = { avatar: { reason: "a rule", changes: [{ registry: '"text-sm"', ours: '"text-[43.75cqi]"' }] } };
+  const stock = '<p className="text-sm" data-a="b" />';
+  const ours = '<p className="text-[43.75cqi]" data-a="b" />';
+  const baseline = { components: { avatar: { body: check.sha256(check.bodyOf(stock)), state: "same" } } };
+
+  it("is the registry component with the registry text in the place of the changed one", () => {
+    expect(typeof check.withoutException, "the list of exceptions").toBe("function");
+    expect(check.withoutException("avatar", ours, exceptions)).toBe(stock);
+    expect(check.withoutException("button", ours, exceptions)).toBe(ours);
+  });
+
+  it("differs when another text is changed too", () => {
+    const more = check.withoutException("avatar", ours.replace('"b"', '"c"'), exceptions);
+    expect(check.stateOf(more, baseline.components.avatar.body)).toBe("differs");
+  });
+
+  it("holds each change once, in both directories, and names a component of the registry", () => {
+    const readers = (first, second) => ({ first: () => first, second: () => second });
+    expect(check.exceptionFindings(baseline, readers(ours, ours), exceptions)).toEqual([]);
+    expect(check.exceptionFindings(baseline, readers(ours, stock), exceptions)).toEqual([
+      'avatar: the file of second does not hold the text of the list EXCEPTIONS once: "text-[43.75cqi]"',
+    ]);
+    expect(check.exceptionFindings({ components: {} }, readers(ours, null), exceptions)).toEqual([
+      "avatar: the list EXCEPTIONS names no registry component; remove the entry",
+    ]);
+  });
+
+  it("is the avatar only: its letters are the same share of the circle in every size", () => {
+    expect(Object.keys(check.EXCEPTIONS ?? {}), "the list of exceptions").toEqual(["avatar"]);
   });
 });
 

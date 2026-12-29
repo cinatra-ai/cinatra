@@ -104,8 +104,9 @@ export function avatarAccentProps(accent: ExtensionAccent | null | undefined): {
  *
  * It stands on the fallback and not on the logo. The fallback has the size of
  * the avatar, so the share follows that size, and the class wins over a size
- * that the logo brings itself. So a call site gives the logo no size. The
- * stock avatar file stays as it is, and initials keep the type it gives them.
+ * that the logo brings itself. So a call site gives the logo no size. The class
+ * does not change initials: the avatar file gives them their size, 14/32 of the
+ * circle (10.5px in 24, 14px in 32, 17.5px in 40).
  * `src/components/__tests__/avatar-logo.test.tsx` checks this class, and that
  * the chat and the account page use it.
  */

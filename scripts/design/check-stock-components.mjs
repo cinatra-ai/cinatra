@@ -24,6 +24,10 @@
 // The baseline holds no registry text, so no second copy of a component
 // exists in the repository.
 //
+// AN EXCEPTION is a registry component with a few changed texts. The list
+// EXCEPTIONS names each text with its reason. The rest of the file is compared
+// as always.
+//
 // THE TRANSFORM turns a registry source into the application's form: `cn`
 // comes from "@/lib/utils", a registry component comes from
 // "@/components/ui/<name>", and an icon placeholder becomes its lucide icon.
@@ -135,7 +139,7 @@ export function copyFindings(baseline, files, readCopy, notRegistry = COPY_NOT_R
       out.push(`${name}: ${COPY_DIR_REL} holds a file that is not a registry component; take the component from a registry, or put the composite outside the directory`);
       continue;
     }
-    if (stateOf(readCopy(name), known[name].body) !== "same") {
+    if (stateOf(withoutException(name, readCopy(name)), known[name].body) !== "same") {
       out.push(`${name}: the file of ${COPY_DIR_REL} is different from the registry component`);
     }
   }
@@ -239,6 +243,51 @@ export const COMMUNITY = {
   },
 };
 
+/**
+ * The exceptions: a component that is the registry component apart from the
+ * texts that this list names. The check puts the registry text back in the
+ * place of each changed text and then compares the file as it compares each
+ * other one, so nothing else in the file can differ. No exception enters the
+ * list without an owner decision.
+ */
+export const EXCEPTIONS = {
+  avatar: {
+    reason: "the owner's rule: initials look the same in every size",
+    // The letters are 14/32 of the width of the avatar in every size, as in the
+    // default size of the registry. The registry draws 12/24, 14/32 and 14/40.
+    changes: [
+      { registry: '"group/avatar relative flex', ours: '"@container group/avatar relative flex' },
+      {
+        registry: "bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
+        // eslint-disable-next-line no-restricted-syntax -- the changed text of the part, compared here and not drawn
+        ours: "bg-muted text-[43.75cqi] leading-none text-muted-foreground",
+      },
+    ],
+  },
+};
+
+/** A component file with the registry text in the place of each change that the list names. */
+export function withoutException(name, source, exceptions = EXCEPTIONS) {
+  if (source === null || !Object.hasOwn(exceptions, name)) return source;
+  return exceptions[name].changes.reduce((text, { registry, ours }) => text.replace(ours, registry), source);
+}
+
+/** The findings on the list: a change that a file does not hold exactly once, and an entry for no component. */
+export function exceptionFindings(baseline, readers, exceptions = EXCEPTIONS) {
+  const out = [];
+  for (const [name, { changes }] of Object.entries(exceptions)) {
+    if (!Object.hasOwn(baseline.components ?? {}, name)) out.push(`${name}: the list EXCEPTIONS names no registry component; remove the entry`);
+    for (const [dir, read] of Object.entries(readers)) {
+      const source = read(name);
+      if (source === null) continue;
+      for (const { ours } of changes) {
+        if (source.split(ours).length !== 2) out.push(`${name}: the file of ${dir} does not hold the text of the list EXCEPTIONS once: ${ours}`);
+      }
+    }
+  }
+  return out;
+}
+
 const ICON_LIBRARY_PROPS = /\s+(tabler|hugeicons|phosphor|remixicon)=("[^"]*"|\{[^}]*\})/g;
 
 /** A registry source in the application's form. */
@@ -292,7 +341,7 @@ export function stateOf(appSource, stockBodyHash) {
 
 /** The state that the baseline records: a file that differs is `own` when the list names it. */
 export function recordedStateOf(name, appSource, stockBodyHash, own = OWN) {
-  const state = stateOf(appSource, stockBodyHash);
+  const state = stateOf(withoutException(name, appSource), stockBodyHash);
   return state === "differs" && Object.hasOwn(own, name) ? "own" : state;
 }
 
@@ -390,6 +439,7 @@ function main(argv) {
   const found = [
     ...findings(baseline, readApp),
     ...copyFindings(baseline, copies, readCopy),
+    ...exceptionFindings(baseline, { [UI_DIR_REL]: readApp, [COPY_DIR_REL]: readCopy }),
     ...directoryFindings(baseline, uiFiles(readdirSync(join(ROOT, UI_DIR_REL)))),
     ...configFindings(JSON.parse(readFileSync(join(ROOT, CONFIG_REL), "utf8"))),
     ...Object.keys(COMPOSITES).flatMap((name) => compositeFindings(name, readApp(name) ?? "")),
@@ -401,7 +451,8 @@ function main(argv) {
   const open = Object.keys(NOT_REGISTRY).sort();
   const rest = open.length > 0 ? `; ${open.length} files of ${UI_DIR_REL} are not registry components yet: ${open.join(", ")}` : "";
   const copied = `; the ${stockCopyPaths(copies).length} component files of ${COPY_DIR_REL} are standard components too`;
-  console.log(`check-stock-components: PASS (${summaryOf(baseline)}${rest}${copied})`);
+  const excepted = Object.entries(EXCEPTIONS).map(([name, { reason }]) => `; ${name} has an exception: ${reason}`).join("");
+  console.log(`check-stock-components: PASS (${summaryOf(baseline)}${rest}${copied}${excepted})`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2));
