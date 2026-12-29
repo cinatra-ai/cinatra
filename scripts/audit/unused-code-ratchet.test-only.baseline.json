@@ -67,6 +67,26 @@
     ],
     [
       "exports",
+      "packages/agent-ui-protocol/src/events.ts",
+      "buildConfirmationInterrupt"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/events.ts",
+      "buildInterruptedRunFinished"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/events.ts",
+      "readResumeEntries"
+    ],
+    [
+      "exports",
+      "packages/agent-ui-protocol/src/events.ts",
+      "readRunFinishedInterrupts"
+    ],
+    [
+      "exports",
       "packages/agent-ui-protocol/src/renderable-views.ts",
       "isRenderableViewDataPart"
     ],
@@ -142,6 +162,36 @@
     ],
     [
       "exports",
+      "packages/agents/src/artifact-review-gate-store.ts",
+      "readGateAuditRows"
+    ],
+    [
+      "exports",
+      "packages/agents/src/artifact-review-gate-store.ts",
+      "readGateDispositions"
+    ],
+    [
+      "exports",
+      "packages/agents/src/auditor-apply.ts",
+      "applyAuditorPatches"
+    ],
+    [
+      "exports",
+      "packages/agents/src/auditor-snapshot-store.ts",
+      "computeInputDigest"
+    ],
+    [
+      "exports",
+      "packages/agents/src/auditor-snapshot-store.ts",
+      "computeSnapshotHash"
+    ],
+    [
+      "exports",
+      "packages/agents/src/auditor-snapshot-store.ts",
+      "writeProposalSnapshot"
+    ],
+    [
+      "exports",
       "packages/agents/src/field-renderer-bindings.server.ts",
       "__clearInstalledFieldRendererBindingsCache"
     ],
@@ -167,6 +217,61 @@
     ],
     [
       "exports",
+      "packages/agents/src/lifecycle-card-runtime.tsx",
+      "defaultRunMomentCardReader"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-continuation-park-store.ts",
+      "strandPark"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-coordinator.ts",
+      "UNROUTED_PRODUCERS"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-coordinator.ts",
+      "onArtifactProduced"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-coordinator.ts",
+      "onReviewedWorkChanged"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-effect-hold-store.ts",
+      "isArtifactEffectHeld"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-effect-hold-store.ts",
+      "resolveArtifactEffectDisposition"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-part-outbox.ts",
+      "LIFECYCLE_PLATFORM_PRODUCER_ACT"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-part-outbox.ts",
+      "LIFECYCLE_PLATFORM_PRODUCER_LABEL"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-part-outbox.ts",
+      "isLifecyclePartProvenance"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-policy-store.ts",
+      "readReviewsNotAskedForRun"
+    ],
+    [
+      "exports",
       "packages/agents/src/lifecycle-produced-outbox-store.ts",
       "emitArtifactProduced"
     ],
@@ -177,13 +282,113 @@
     ],
     [
       "exports",
+      "packages/agents/src/lifecycle-repair-dispatch-store.ts",
+      "dispatchEscalationReason"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-dispatch-store.ts",
+      "toChangesRequestedRequest"
+    ],
+    [
+      "exports",
       "packages/agents/src/lifecycle-repair-producer-registry.ts",
       "BLOG_POST_LIFECYCLE"
     ],
     [
       "exports",
+      "packages/agents/src/lifecycle-repair-store.ts",
+      "readRepairBySuccessorGateId"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-repair-store.ts",
+      "recordBatchDisposition"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-review-orchestration-store.ts",
+      "__testOnly"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-verification-store.ts",
+      "flattenToFieldMap"
+    ],
+    [
+      "exports",
+      "packages/agents/src/lifecycle-verification-store.ts",
+      "recordVerificationForExternalChange"
+    ],
+    [
+      "exports",
+      "packages/agents/src/llm-provider-policy.ts",
+      "wizardEligibleProviders"
+    ],
+    [
+      "exports",
+      "packages/agents/src/mcp/handlers.ts",
+      "__handleAgentBuilderGitCompileAndWrite"
+    ],
+    [
+      "exports",
+      "packages/agents/src/mcp/handlers.ts",
+      "__handleAgentBuilderGitList"
+    ],
+    [
+      "exports",
+      "packages/agents/src/mcp/handlers.ts",
+      "__handleAgentBuilderGitRead"
+    ],
+    [
+      "exports",
+      "packages/agents/src/mcp/handlers.ts",
+      "__handleAgentBuilderGitWrite"
+    ],
+    [
+      "exports",
+      "packages/agents/src/mcp/handlers.ts",
+      "__handleAgentBuilderGitWriteFiles"
+    ],
+    [
+      "exports",
       "packages/agents/src/oas-compiler.ts",
       "__resetRegistryCacheForTests"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-dispatch-ledger-store.ts",
+      "beginDispatchAttempt"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-dispatch-ledger-store.ts",
+      "settleDispatchAttempt"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-instance-store.ts",
+      "createProjectInstance"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-lease-store.ts",
+      "acquireProjectLease"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-lease-store.ts",
+      "heartbeatProjectLease"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-lease-store.ts",
+      "releaseProjectLease"
+    ],
+    [
+      "exports",
+      "packages/agents/src/project-template-install-gate.ts",
+      "templateWorkerAllowlist"
     ],
     [
       "exports",
@@ -212,13 +417,63 @@
     ],
     [
       "exports",
+      "packages/agents/src/run-actions.ts",
+      "deleteRunTrigger"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-page-chrome.tsx",
+      "RUN_WINDOW_HOST_ATTRIBUTE"
+    ],
+    [
+      "exports",
       "packages/agents/src/run-pause-claim.ts",
       "fencePauseInPlace"
     ],
     [
       "exports",
+      "packages/agents/src/run-recommendation-chip-row.tsx",
+      "forgetAuthorizedRecommendationAnswers"
+    ],
+    [
+      "exports",
       "packages/agents/src/run-sharing-actions.ts",
       "addRunCoOwner"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-status.ts",
+      "claimGateForResume"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-status.ts",
+      "runHasActuallyRun"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-surface-status.ts",
+      "statusBadgeVariant"
+    ],
+    [
+      "exports",
+      "packages/agents/src/run-wait-notifier.ts",
+      "getRunWaitNotifier"
+    ],
+    [
+      "exports",
+      "packages/agents/src/runtime-install-gate.ts",
+      "isAgentRuntimeRunnable"
+    ],
+    [
+      "exports",
+      "packages/agents/src/runtime-install-gate.ts",
+      "resolveRunnableAgentPackageNames"
+    ],
+    [
+      "exports",
+      "packages/agents/src/schedule-rail-step.tsx",
+      "ScheduleRailStep"
     ],
     [
       "exports",
@@ -247,8 +502,73 @@
     ],
     [
       "exports",
+      "packages/agents/src/trigger-recurrence.ts",
+      "frozenScheduleReason"
+    ],
+    [
+      "exports",
+      "packages/agents/src/trigger-recurrence.ts",
+      "normalizeRecurringConfig"
+    ],
+    [
+      "exports",
+      "packages/agents/src/trigger-schedule-proposal-service.ts",
+      "drainScheduleInstallIntents"
+    ],
+    [
+      "exports",
+      "packages/agents/src/upload-archive.ts",
+      "buildCanonicalAgentZip"
+    ],
+    [
+      "exports",
+      "packages/agents/src/upload-archive.ts",
+      "resolveAgentArchive"
+    ],
+    [
+      "exports",
+      "packages/artifacts/src/blob-store.ts",
+      "ArtifactCreationDisabledError"
+    ],
+    [
+      "exports",
+      "packages/chat/src/actions.ts",
+      "deleteAllChatThreads"
+    ],
+    [
+      "exports",
+      "packages/chat/src/ag-ui-chat-client.ts",
+      "__resetAssistantChatNegotiation"
+    ],
+    [
+      "exports",
       "packages/chat/src/assistant-parts.ts",
       "hydrateLegacyParts"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-path-codec.ts",
+      "assertChatRoute"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-path-codec.ts",
+      "chatSegmentsFromPathname"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-path-codec.ts",
+      "routeIsThread"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-path-codec.ts",
+      "routePackageName"
+    ],
+    [
+      "exports",
+      "packages/chat/src/chat-path-codec.ts",
+      "threadSlugFromPathname"
     ],
     [
       "exports",
@@ -284,6 +604,16 @@
       "exports",
       "packages/chat/src/renderable-views/lifecycle-card.tsx",
       "LifecycleCard"
+    ],
+    [
+      "exports",
+      "packages/chat/src/renderer/ag-ui-interactive.tsx",
+      "ConversationTurn"
+    ],
+    [
+      "exports",
+      "packages/chat/src/renderer/ag-ui-reducer.ts",
+      "reduceAgUiEvents"
     ],
     [
       "exports",
@@ -457,13 +787,178 @@
     ],
     [
       "exports",
+      "packages/execution-plane/src/environment/cache.ts",
+      "makeEnvironmentTeardownParticipant"
+    ],
+    [
+      "exports",
+      "packages/execution-plane/src/environment/promotion.ts",
+      "applyPromotion"
+    ],
+    [
+      "exports",
+      "packages/execution-plane/src/service/mtls.ts",
+      "EXEC_SERVICE_ROLES"
+    ],
+    [
+      "exports",
+      "packages/execution-plane/src/workspace.ts",
+      "gcExpiredWorkspaces"
+    ],
+    [
+      "exports",
+      "packages/extension-types/src/index.ts",
+      "CONTENT_DIGEST_ALGORITHM"
+    ],
+    [
+      "exports",
+      "packages/extension-types/src/index.ts",
+      "describeSuppliedProvenance"
+    ],
+    [
+      "exports",
+      "packages/extension-types/src/index.ts",
+      "isPackageRefProvenance"
+    ],
+    [
+      "exports",
+      "packages/extension-types/src/index.ts",
+      "resolveSkillExtensionRole"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/canonical-types.ts",
+      "isExtensionLifecycleStatus"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/canonical-types.ts",
+      "isExtensionSource"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/canonical-types.ts",
+      "kindExecutesPackageCode"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/components/lifecycle-badges.tsx",
+      "LifecycleBadges"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/cross-kind-dep-graph.ts",
+      "buildCrossKindGraph"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/cross-kind-dep-graph.ts",
+      "checkAuthoringRecursionBudget"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/cross-kind-dep-graph.ts",
+      "decideUninstall"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/cross-kind-dep-graph.ts",
+      "detectCycles"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/cross-kind-dep-graph.ts",
+      "resolveInstall"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dependency-closure.ts",
+      "assertArchiveDoesNotBreakClosure"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/dev-version.ts",
+      "shaFromDevVersion"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/extension-resource-identity.ts",
+      "resolveConnectorResource"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/extension-resource-identity.ts",
+      "resolveInstalledExtensionResource"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/index.ts",
+      "extensionHasBeenUsedBatch"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-access-contract.ts",
+      "KIND_INSTALL_DEFAULT_KINDS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/install-access-contract.ts",
+      "kindInstallDefaultIsOwnerOnly"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/lifecycle-target-resolver.ts",
+      "LIFECYCLE_CAPABILITY_OPS"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/lifecycle-target-resolver.ts",
+      "isSupersededRow"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/lifecycle-ui.ts",
+      "disabledActionReason"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/lifecycle-ui.ts",
+      "matchesLifecycleFilter"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/lifecycle-ui.ts",
+      "pickLifecycleBadgeStatus"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/manifest-dependencies.ts",
+      "persistDependencyEdgesOnCanonicalRows"
+    ],
+    [
+      "exports",
       "packages/extensions/src/permissions-kind-hooks.ts",
       "__resetExtensionKindHooksCacheForTesting"
     ],
     [
       "exports",
+      "packages/extensions/src/publish-authority.ts",
+      "authorizePublish"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/required-in-prod.ts",
+      "_resetCachedRequiredForTesting"
+    ],
+    [
+      "exports",
       "packages/extensions/src/scope-containment-filter.ts",
       "allowedScopesFromPolicy"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/extension-resolution-panel.tsx",
+      "ExtensionResolutionPanel"
     ],
     [
       "exports",
@@ -477,6 +972,21 @@
     ],
     [
       "exports",
+      "packages/extensions/src/screens/update-plan-model.ts",
+      "updatePlanMemberNote"
+    ],
+    [
+      "exports",
+      "packages/extensions/src/screens/update-plan-model.ts",
+      "updatePlanMemberVersionLabel"
+    ],
+    [
+      "exports",
+      "packages/google-oauth-connection/src/index.ts",
+      "deleteStoredGoogleOAuthSettings"
+    ],
+    [
+      "exports",
       "packages/llm/src/execution-plane/policy.ts",
       "assertsExecution"
     ],
@@ -487,6 +997,416 @@
     ],
     [
       "exports",
+      "packages/marketplace-mcp-client/src/client.ts",
+      "createMockMarketplaceMcpClient"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/capability-plan.ts",
+      "plannedServableNormalizedNames"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/capability-plan.ts",
+      "readDeclaredOutward"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/core-delegated-chat-surface.ts",
+      "coreDelegatedChatAdmittedNames"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/delegated-chat-admission.ts",
+      "admissionSnapshotCacheKey"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/delegated-chat-tool-policy.ts",
+      "delegatedChatProposalOverrideNames"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/delegated-widget-tool-policy.ts",
+      "delegatedWidgetAllowedToolNames"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/dev-admin-bypass.ts",
+      "effectiveRequestHost"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/dev-admin-bypass.ts",
+      "parseTrustedHosts"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/dev-admin-bypass.ts",
+      "resetDevAdminBypassPortForTest"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/dev-local-token.ts",
+      "readDevLocalTokenFile"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/dev-local-token.ts",
+      "resetDevLocalTokenForTest"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/local-connection.ts",
+      "getLocalConnectionPeer"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/local-connection.ts",
+      "runWithLocalConnection"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/mcp-public-base-url-shape.mjs",
+      "MCP_PUBLIC_BASE_URL_METADATA_KEY"
+    ],
+    [
+      "exports",
+      "packages/mcp-server/src/request-context.ts",
+      "markUsesPublishReleaseItself"
+    ],
+    [
+      "exports",
+      "packages/memory/src/manifest.ts",
+      "buildMemoryManifest"
+    ],
+    [
+      "exports",
+      "packages/memory/src/manifest.ts",
+      "serializeMemoryManifest"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "MEMORY_RULE_VOCABULARY"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "MEMORY_SEED_BUNDLE_PATH"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "buildMemoryAdapterDescription"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "buildMemorySeedBundle"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "extractMemoryBootstrapPointer"
+    ],
+    [
+      "exports",
+      "packages/memory/src/seed.ts",
+      "extractMemoryWalkthroughScript"
+    ],
+    [
+      "exports",
+      "packages/memory/src/sync.ts",
+      "planMemorySync"
+    ],
+    [
+      "exports",
+      "packages/migrations/src/core-migrations.mjs",
+      "CORE_MIGRATION_FILE_RE"
+    ],
+    [
+      "exports",
+      "packages/migrations/src/core-migrations.mjs",
+      "assertDownTargetsAreCore"
+    ],
+    [
+      "exports",
+      "packages/migrations/src/core-migrations.mjs",
+      "isFreshCoreSchema"
+    ],
+    [
+      "exports",
+      "packages/migrations/src/core-migrations.mjs",
+      "validateCoreMigrationsDir"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/flyout-state.ts",
+      "isRunAwaitingHumanNotification"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/flyout-state.ts",
+      "isRunFailedNotification"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/realtime.ts",
+      "__disposeForTest"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/realtime.ts",
+      "__emitForTest"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/service.ts",
+      "deleteHoldNotificationForUser"
+    ],
+    [
+      "exports",
+      "packages/notifications/src/service.ts",
+      "deleteNotificationsByDedupeKeyForUser"
+    ],
+    [
+      "exports",
+      "packages/objects/src/artifact-renderer-registry.ts",
+      "isSemanticTypeKey"
+    ],
+    [
+      "exports",
+      "packages/objects/src/artifact-ui-cutover-matrix.ts",
+      "evaluateArmCutover"
+    ],
+    [
+      "exports",
+      "packages/objects/src/automap/dispatcher.ts",
+      "decideDispatch"
+    ],
+    [
+      "exports",
+      "packages/objects/src/claims.ts",
+      "effectiveMutableBy"
+    ],
+    [
+      "exports",
+      "packages/objects/src/claims.ts",
+      "parseArtifactObjectTypeClaims"
+    ],
+    [
+      "exports",
+      "packages/objects/src/claims.ts",
+      "validateMutabilityNarrowsBaseline"
+    ],
+    [
+      "exports",
+      "packages/objects/src/classifier-signals.ts",
+      "stripChatMessagesForClassifier"
+    ],
+    [
+      "exports",
+      "packages/objects/src/compose.ts",
+      "canCompose"
+    ],
+    [
+      "exports",
+      "packages/objects/src/compose.ts",
+      "findCompositionMatches"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "applyConnectorRefVerification"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "buildConnectorRefArtifactData"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "buildConnectorRefSnapshotArtifact"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "connectorRefDeeplink"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "externalPointerDispositionErrors"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "isConnectorRefContextSelectable"
+    ],
+    [
+      "exports",
+      "packages/objects/src/connector-ref.ts",
+      "parseConnectorRefPointer"
+    ],
+    [
+      "exports",
+      "packages/objects/src/graphiti-client.ts",
+      "getEpisodeEntities"
+    ],
+    [
+      "exports",
+      "packages/objects/src/graphiti-projection-policy.ts",
+      "deriveEntitledMemoryLanes"
+    ],
+    [
+      "exports",
+      "packages/objects/src/graphiti-projection-policy.ts",
+      "deriveMemoryConceptLane"
+    ],
+    [
+      "exports",
+      "packages/objects/src/graphiti-rebuild.ts",
+      "openRollbackRebuild"
+    ],
+    [
+      "exports",
+      "packages/objects/src/mcp/handlers.ts",
+      "getInternalReadAuthzDropMetric"
+    ],
+    [
+      "exports",
+      "packages/objects/src/mcp/handlers.ts",
+      "handlers"
+    ],
+    [
+      "exports",
+      "packages/objects/src/mcp/handlers.ts",
+      "onInternalReadAuthzDrop"
+    ],
+    [
+      "exports",
+      "packages/objects/src/mcp/handlers.ts",
+      "resetInternalReadAuthzDropMetric"
+    ],
+    [
+      "exports",
+      "packages/objects/src/namespace.ts",
+      "UNOWNED_ARTIFACT_TYPE_REASONS"
+    ],
+    [
+      "exports",
+      "packages/objects/src/renderer-types.ts",
+      "hasReactRenderers"
+    ],
+    [
+      "exports",
+      "packages/objects/src/semantic-manifest.ts",
+      "semanticProducesSchema"
+    ],
+    [
+      "exports",
+      "packages/objects/src/sync-adapters/config-store.ts",
+      "readActiveObjectSyncAdapterConfigs"
+    ],
+    [
+      "exports",
+      "packages/objects/src/sync-adapters/config-store.ts",
+      "readAllObjectSyncAdapterConfigs"
+    ],
+    [
+      "exports",
+      "packages/objects/src/sync-adapters/config-store.ts",
+      "upsertObjectSyncAdapterConfig"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "ARTIFACT_STATUSES"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "OBJECT_CATEGORIES"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "OBJECT_RBAC_RESOURCE_TYPES"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "UI_FAMILIES"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "WRAPPER_PRIMITIVES"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "assertDomainNamespacedTypeId"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "isKnownObjectTypeId"
+    ],
+    [
+      "exports",
+      "packages/objects/src/taxonomy.ts",
+      "uiFamilyForTypeId"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/capabilities.ts",
+      "ORG_LIFECYCLE_STATES"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/capabilities.ts",
+      "ORG_WRITE_CAPABILITIES"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/leases.ts",
+      "settleLeaseForRunQuery"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/permit.ts",
+      "assertPermitUsable"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/testing.ts",
+      "fakeOrgWriteDb"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/testing.ts",
+      "holdOrgLocks"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/testing.ts",
+      "isKernelOrgWriteQuery"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/testing.ts",
+      "simulateArchiveTransition"
+    ],
+    [
+      "exports",
+      "packages/org-write-kernel/src/tickets.ts",
+      "redeemCompletionTicket"
+    ],
+    [
+      "exports",
       "packages/registries/src/update-read-model.ts",
       "InMemoryExtensionUpdateReadModelStore"
     ],
@@ -494,6 +1414,11 @@
       "exports",
       "packages/registries/src/update-read-model.ts",
       "extractLatestSdkAbiRange"
+    ],
+    [
+      "exports",
+      "packages/registries/src/verdaccio/client.ts",
+      "getPackageReadme"
     ],
     [
       "exports",
@@ -514,6 +1439,151 @@
       "exports",
       "packages/sdk-ui/src/ui/select.tsx",
       "SelectSeparator"
+    ],
+    [
+      "exports",
+      "packages/skills/src/actions.ts",
+      "grantPersonalSkillUploadConsentAction"
+    ],
+    [
+      "exports",
+      "packages/skills/src/actions.ts",
+      "personalSkillSaveAction"
+    ],
+    [
+      "exports",
+      "packages/skills/src/actions.ts",
+      "readSkillUploadConsentLedgerAction"
+    ],
+    [
+      "exports",
+      "packages/skills/src/actions.ts",
+      "revokePersonalSkillUploadConsentAction"
+    ],
+    [
+      "exports",
+      "packages/skills/src/actions.ts",
+      "revokeSkillPackageUploadConsentAction"
+    ],
+    [
+      "exports",
+      "packages/skills/src/cli.mjs",
+      "compileAndRegisterAgentSkillsViaPg"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/constants.ts",
+      "BATCH_STATUS_ALL"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/cost-estimate.ts",
+      "__resetPricingStaleDedupeForTests"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/drift-sampler-boot.ts",
+      "unregisterSkillMatchDriftSampler"
+    ],
+    [
+      "exports",
+      "packages/skills/src/llm-matching/skill-matches-store.ts",
+      "readSkillMatch"
+    ],
+    [
+      "exports",
+      "packages/skills/src/manifest-identity.ts",
+      "computeSkillManifestParity"
+    ],
+    [
+      "exports",
+      "packages/skills/src/manifest-identity.ts",
+      "planSkillManifestNpmMigration"
+    ],
+    [
+      "exports",
+      "packages/skills/src/matching.ts",
+      "evaluateSkillMatchRules"
+    ],
+    [
+      "exports",
+      "packages/skills/src/mcp/handlers.ts",
+      "customSkillOwnerSchema"
+    ],
+    [
+      "exports",
+      "packages/skills/src/personal-skills.ts",
+      "createOrUpdatePersonalSkillForAgent"
+    ],
+    [
+      "exports",
+      "packages/skills/src/relocate-worker.ts",
+      "stopRelocationWorker"
+    ],
+    [
+      "exports",
+      "packages/skills/src/repository-package-intake.ts",
+      "previewRepositorySuppliedPackage"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-packages.ts",
+      "readSkillsCatalogRebuildState"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-paths.ts",
+      "projectLevelFromIdentity"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-paths.ts",
+      "resolveSkillDirsBatch"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-paths.ts",
+      "resolveSkillDirsBatchKeyed"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-scanner.ts",
+      "scanSkillsRoot"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-source.ts",
+      "SKILL_LIFECYCLE_CONSUMER_MATRIX"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-source.ts",
+      "authorizeTransition"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-source.ts",
+      "isCustomOrPersonalSkillPayload"
+    ],
+    [
+      "exports",
+      "packages/skills/src/skill-source.ts",
+      "wouldCreateSupersedeCycle"
+    ],
+    [
+      "exports",
+      "packages/streams/src/event-log.ts",
+      "createDurableEventLog"
+    ],
+    [
+      "exports",
+      "packages/streams/src/sse.ts",
+      "createResumableSseContext"
+    ],
+    [
+      "exports",
+      "packages/streams/src/token-broker.ts",
+      "createTokenBroker"
     ],
     [
       "exports",
@@ -2577,6 +3647,11 @@
     ],
     [
       "types",
+      "packages/agent-ui-protocol/src/a2ui-messages.ts",
+      "DateTimeInputComponent"
+    ],
+    [
+      "types",
       "packages/agent-ui-protocol/src/renderable-views/lifecycle-cards.ts",
       "LifecycleCardCarriage"
     ],
@@ -2587,8 +3662,43 @@
     ],
     [
       "types",
+      "packages/agents/src/artifact-binding.ts",
+      "ArtifactOutputFanOut"
+    ],
+    [
+      "types",
+      "packages/artifacts/src/artifact-version.ts",
+      "ArtifactVersion"
+    ],
+    [
+      "types",
       "packages/dashboards/src/entity-dashboards-contract.ts",
       "EntityDashboardsDataSource"
+    ],
+    [
+      "types",
+      "packages/extensions/src/install-access-target.ts",
+      "OwnerDefaultInstallKind"
+    ],
+    [
+      "types",
+      "packages/mcp-server/src/runtime-server.ts",
+      "NavigationTarget"
+    ],
+    [
+      "types",
+      "packages/objects/src/integration/register-types.ts",
+      "MemoryConceptEnvelope"
+    ],
+    [
+      "types",
+      "packages/objects/src/mcp/client/deterministic-client.ts",
+      "DeterministicObjectsClient"
+    ],
+    [
+      "types",
+      "packages/objects/src/types.ts",
+      "ArtifactCapabilities"
     ],
     [
       "types",

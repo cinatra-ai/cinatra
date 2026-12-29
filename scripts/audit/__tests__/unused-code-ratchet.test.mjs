@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { changesRecord, check, declared, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
+import { changesRecord, check, declared, isLoadedByNext, readBase, scan, testOnly } from "../unused-code-ratchet.mjs";
 
 const { reasons } = JSON.parse(readFileSync(
   new URL("../unused-code-ratchet.baseline.json", import.meta.url), "utf8",
@@ -389,6 +389,24 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project: ["src/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...withoutTests],
       },
       "packages/*": {
+        includeEntryExports: true,
+        entry: [],
+        project,
+      },
+      // Extensions import these, and knip does not read extensions.
+      "packages/mcp-client": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-dashboard": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-extensions": {
+        entry: [],
+        project,
+      },
+      "packages/sdk-ui": {
         entry: [],
         project,
       },
@@ -397,6 +415,7 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/agents": {
+        includeEntryExports: true,
         vitest: false,
         entry: [
           "vitest.config.ts",
@@ -415,10 +434,12 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/agent-ui-protocol": {
+        includeEntryExports: true,
         entry: [],
         project,
       },
       "packages/execution-plane": {
+        includeEntryExports: true,
         entry: [
           "src/__tests__/e2e/support/kill-broker-harness.ts",
           "src/service/__tests__/audit-spool-kill-child.ts",
@@ -429,10 +450,12 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/cli": {
+        includeEntryExports: true,
         entry: ["bin/cinatra.mjs!"],
         project,
       },
       "packages/google-oauth-connection": {
+        includeEntryExports: true,
         entry: [],
         project,
       },
@@ -854,3 +877,165 @@ test.each([
 ])("a tag holds for the name it leads to: %s", (_, text, names) => {
   expect([...declared("src/example.ts", text)].sort()).toEqual(names);
 });
+
+// A package of the workspace with an entry file that passes on what another file declares.
+const { workspaces, ignoreExportsUsedInFile } = JSON.parse(readFileSync(new URL("../../../knip.json", import.meta.url), "utf8"));
+function withPackage(folder, passedOn, entry = []) {
+  const project = madeUpProject({
+    "package.json": '{"name":"example","type":"module","workspaces":["packages/*"]}',
+    "knip.json": JSON.stringify({
+      ignoreExportsUsedInFile,
+      workspaces: {
+        ".": { entry: ["src/main.ts!", "src/proxy.ts!", "src/app/**/page.tsx!", "src/__tests__/lib.test.ts"], project: workspaces["."].project },
+        "packages/*": workspaces["packages/*"],
+        "packages/tools": { ...workspaces["packages/*"], entry },
+        "packages/sdk-ui": workspaces["packages/sdk-ui"],
+      },
+    }),
+    [`packages/${folder}/package.json`]: `{"name":"@cinatra-ai/${folder}","type":"module","main":"./src/index.ts","exports":{".":"./src/index.ts","./other":"./src/other.ts"}}`,
+    [`packages/${folder}/src/index.ts`]: passedOn,
+    [`packages/${folder}/src/lib.ts`]: lib,
+    "src/main.ts": `import { first } from "@cinatra-ai/${folder}";\nfirst();\n`,
+    "src/__tests__/lib.test.ts": "export {};\n",
+  });
+  mkdirSync(join(project.dir, "node_modules/@cinatra-ai"), { recursive: true });
+  symlinkSync(join(project.dir, "packages", folder), join(project.dir, "node_modules/@cinatra-ai", folder));
+  return project;
+}
+
+test.each([
+  ["export *", 'export * from "./lib.ts";\n', "../../packages/tools/src/lib.ts"],
+  ["export *", 'export * from "./lib.ts";\n', "../../packages/tools/src/index.ts"],
+  ["export *", 'export * from "./lib.ts";\n', "@cinatra-ai/tools"],
+  ["a name", 'export { first, second, fresh } from "./lib.ts";\n', "@cinatra-ai/tools"],
+])("a new export that a package's entry file passes on with %s is refused when only a test uses it (%#)", (_, passedOn, from) => {
+  const project = withPackage("tools", passedOn);
+  try {
+    project.asBase();
+    const fresh = ["exports", "packages/tools/src/lib.ts", "fresh"];
+    project.write("packages/tools/src/lib.ts", `${lib}export function fresh() {}\n`);
+    project.write("src/__tests__/lib.test.ts", `import { fresh } from "${from}";\nfresh();\n`);
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(fresh)}`);
+    expect(result.stderr).toContain(threeWays.slice(0, -1));
+    expect(result.status).toBe(1);
+    // Production code that reaches it through the entry file makes it used.
+    project.write("src/main.ts", 'import { first, fresh } from "@cinatra-ai/tools";\nfirst();\nfresh();\n');
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test("an unused export passes in a test that is listed as an entry, not in a product entry or a helper of tests", () => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n', [
+    "src/start.ts!", "src/__tests__/started.ts", "src/**/*.integration.test.{ts,tsx}",
+  ]);
+  try {
+    const files = ["start.ts", "__tests__/started.ts", "__tests__/a.integration.test.ts", "__tests__/helper.ts"];
+    for (const file of files) project.write(`packages/tools/src/${file}`, "export function used() {}\n");
+    project.write("src/__tests__/lib.test.ts", files.map((file, at) =>
+      `import { used as used${at} } from "../../packages/tools/src/${file}";\nused${at}();\n`).join(""));
+    project.write("src/main.ts", 'import { first } from "@cinatra-ai/tools";\nimport { used } from "../packages/tools/src/start.ts";\nfirst();\nused();\n');
+    project.asBase();
+    for (const file of files) project.write(`packages/tools/src/${file}`, "export function used() {}\nexport function fresh() {}\nexport type Fresh = 1;\n");
+    const named = [...project.main().stderr.matchAll(/New unused (\[.*?\])\. /g)].map(([, key]) => JSON.parse(key).slice(1));
+    expect(named.sort()).toEqual([
+      ["packages/tools/src/__tests__/helper.ts", "Fresh"], ["packages/tools/src/__tests__/helper.ts", "fresh"],
+      ["packages/tools/src/start.ts", "Fresh"], ["packages/tools/src/start.ts", "fresh"],
+    ]);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+test.each([
+  ["src/app/page.tsx", true], ["src/app/a/[id]/route.ts", true], ["src/app/a/icon2.tsx", true], ["src/app/a/sitemap.ts", true],
+  ["src/app/manifest.ts", true], ["src/app/global-error.tsx", true], ["src/proxy.ts", true], ["src/instrumentation.ts", true],
+  ["src/app/a/manifest.ts", false], ["src/app/a/robots.ts", false], ["src/app/a/page-parts.tsx", false],
+  ["src/app/_parts/page.tsx", false], ["src/app/proxy.ts", false], ["src/lib/page.tsx", false], ["src/instrumentation.node.ts", false],
+])("Next.js loads %s by its name: %s", (file, loaded) => {
+  expect(isLoadedByNext(file)).toBe(loaded);
+});
+
+test("the types beside a JavaScript file are not named, an unused export of the file is", () => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.write("packages/tools/tsconfig.json", '{"include":["src"]}');
+    project.write("packages/tools/src/plain.mjs", "export function plain() {}\n");
+    project.write("packages/tools/src/plain.d.mts", "export declare function plain(): void;\n");
+    project.write("src/main.ts", 'import { first } from "@cinatra-ai/tools";\nimport { plain } from "../packages/tools/src/plain.mjs";\nfirst();\nplain();\n');
+    project.asBase();
+    const names = ["shown", "fresh"];
+    project.write("packages/tools/src/plain.mjs", ["plain", ...names].map((name) => `export function ${name}() {}\n`).join(""));
+    project.write("packages/tools/src/plain.d.mts", ["plain", ...names].map((name) => `export declare function ${name}(): void;\n`).join(""));
+    project.write("src/proxy.ts", 'export { shown as proxy } from "../packages/tools/src/plain.mjs";\n');
+    const named = [...project.main().stderr.matchAll(/New unused (\["(?:exports|types)".*?\])\. /g)].map(([, key]) => JSON.parse(key));
+    expect(named).toEqual([["exports", "packages/tools/src/plain.mjs", "fresh"]]);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// What the check does not read yet: `State` and `helper` have a use inside their own file, and the entry file imports
+// `carried` before it exports it. No other file imports one of them.
+test("a new export that only its own file uses is not named, the one beside it is", () => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/tools/src/lib.ts",
+      `${lib}export type State = string;\nexport function helper(): State { return ""; }\nexport function fresh() { helper(); }\n`);
+    project.write("packages/tools/src/carried.ts", "export function carried() {}\n");
+    project.write("packages/tools/src/index.ts",
+      'import { carried } from "./carried.ts";\nexport * from "./lib.ts";\nexport { carried };\n');
+    const result = project.main();
+    expect(result.stderr).toContain(`New unused ${JSON.stringify(["exports", "packages/tools/src/lib.ts", "fresh"])}`);
+    expect(result.stderr).not.toMatch(/"(State|helper|carried)"/);
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// `other.ts` is another module of the package. It has a `Screen` of its own.
+test.each([
+  ["export *", 'export * from "./lib.ts";\n'],
+  ["a name", 'export { first, second, Screen, Farther, Other } from "./lib.ts";\n'],
+])("a page uses the export it passes on, not one of that name in another module, nor what a helper passes on (%s)", (_, passedOn) => {
+  const project = withPackage("tools", 'export * from "./lib.ts";\n');
+  try {
+    project.write("packages/tools/src/other.ts", "export function kept() {}\n");
+    project.write("src/main.ts", 'import { first } from "@cinatra-ai/tools";\nimport { kept } from "@cinatra-ai/tools/other";\nfirst();\nkept();\n');
+    project.asBase();
+    project.write("packages/tools/src/index.ts", passedOn);
+    project.write("packages/tools/src/lib.ts", `${lib}export function Screen() {}\nexport function Farther() {}\nexport function Other() {}\n`);
+    project.write("packages/tools/src/other.ts", "export function kept() {}\nexport function Screen() {}\n");
+    project.write("src/app/tools/page.tsx", 'export { Screen as default } from "@cinatra-ai/tools";\n');
+    // A second page passes on what a file of core passes on from the package.
+    project.write("src/app/more/page.tsx", 'export { Mounted as default } from "../../mounts.ts";\n');
+    project.write("src/mounts.ts", 'export { Farther as Mounted } from "@cinatra-ai/tools";\n');
+    project.write("src/app/tools/helper.tsx", 'export { Other } from "@cinatra-ai/tools";\n');
+    const result = project.main();
+    const refused = (file, name) => `New unused ${JSON.stringify(["exports", `packages/tools/src/${file}`, name])}`;
+    expect(result.stderr).toContain(refused("lib.ts", "Other"));
+    expect(result.stderr).toContain(refused("other.ts", "Screen"));
+    expect(result.stderr).not.toContain(refused("lib.ts", "Screen"));
+    expect(result.stderr).not.toContain(refused("index.ts", "Screen"));
+    expect(result.stderr).not.toContain('"Farther"');
+    expect(result.status).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 120_000);
+
+// red-first-pin: an export of an SDK package that core does not use is accepted: an extension may import it
+test("an export of an SDK package that core does not use is accepted: an extension may import it", () => {
+  const project = withPackage("sdk-ui", 'export * from "./lib.ts";\n');
+  try {
+    project.asBase();
+    project.write("packages/sdk-ui/src/lib.ts", `${lib}export function fresh() {}\n`);
+    expect(project.main()).toMatchObject({ status: 0, stderr: "" });
+  } finally {
+    project.remove();
+  }
+}, 120_000);
