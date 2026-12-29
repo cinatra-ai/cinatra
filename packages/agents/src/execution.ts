@@ -751,9 +751,11 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
   globalThis.__cinatraDefaultRoadPickupRunner = runner;
 }
 
+type EndNodePart = { outputs: Record<string, unknown>; names: unknown };
+
 /**
- * Walk WayFlow `task.history` and return the EndNode output object the
- * Python loader stashed via the sentinel DataPart. Returns `null` when no
+ * Walk WayFlow `task.history` and return the EndNode output object and the
+ * declared output names the Python loader stashed via the sentinel DataPart. Returns `null` when no
  * sentinel is present (WayFlow image without sentinel support / non-completed task / agent
  * with no declared EndNode outputs).
  *
@@ -761,15 +763,7 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
  * (defensive — shouldn't happen) the LAST one wins so the most-recent
  * EndNode outputs are surfaced.
  */
-export function extractCinatraEndNodeOutputs(
-  history: ReadonlyArray<HistoryMessage> | undefined,
-): Record<string, unknown> | null {
-  return readEndNodePart(history)?.outputs ?? null;
-}
-
-type EndNodePart = { outputs: Record<string, unknown>; names: unknown };
-
-function readEndNodePart(history: ReadonlyArray<HistoryMessage> | undefined): EndNodePart | null {
+export function readEndNodePart(history: ReadonlyArray<HistoryMessage> | undefined): EndNodePart | null {
   if (!history || history.length === 0) return null;
   let found: EndNodePart | null = null;
   for (const message of history) {
