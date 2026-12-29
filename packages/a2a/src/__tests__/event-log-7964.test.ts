@@ -1,9 +1,10 @@
 /**
- * cinatra#7964: two rules for the reader of a run log.
+ * cinatra#7964: three rules for the reader of a run log.
  *
  * - An abort ends it, also while it waits for a Redis that does not reply.
  * - It says when the entry after which it goes on is not kept any more, because
  *   entries behind that one can be lost too.
+ * - It misses no entry, also when the word of it comes while it still works on others.
  *
  * The real client talks to a small server in this file. So the server can stay
  * silent at any command, and can forget entries when the test wants it.
@@ -138,6 +139,40 @@ describe("the reader of a run log (cinatra#7964)", () => {
     wake();
     await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4, 8, 9]));
     expect(onGap).toHaveBeenCalledOnce();
+    abort.abort();
+    await reading;
+  });
+
+  it("reads an entry whose word came while it handed on the ones before", async () => {
+    const abort = new AbortController();
+    const seen: number[] = [];
+    const reading = (async () => {
+      for await (const { event } of readRunEvents("r-1", { inactivityMs: 60_000, signal: abort.signal })) {
+        seen.push(event.n as number);
+        if (event.n !== 3) continue;
+        // The last entry comes now, and nothing after it.
+        kept = [1, 2, 3, 4];
+        wake();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    })();
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4]));
+    // No word: it waits, and does not ask again and again.
+    const before = asked.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asked.length - before).toBeLessThanOrEqual(1);
+    abort.abort();
+    await reading;
+  });
+
+  it("reads an entry whose word came while its connection was broken", async () => {
+    const abort = new AbortController();
+    const seen: number[] = [];
+    const reading = read({ signal: abort.signal }, (n) => seen.push(n));
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3]));
+    kept = [1, 2, 3, 4];
+    for (const socket of sockets) socket.destroy();
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3, 4]), { timeout: 5_000 });
     abort.abort();
     await reading;
   });

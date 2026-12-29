@@ -12,10 +12,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { Client } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { Client, type PoolClient } from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
+import { buildSupersedeRunBoundTurnsQuery } from "@/lib/assistant-turn-supersede";
+import { getPostgresAsyncPool } from "@/lib/postgres-async";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { buildAssistantThreadMirrorDeleteQuery } from "@/lib/project-inheritance";
 
@@ -143,7 +145,6 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     for (const stop of running.splice(0)) stop();
   });
   afterAll(async () => {
-    const { getPostgresAsyncPool } = await import("@/lib/postgres-async");
     await getPostgresAsyncPool(DB_URL).end();
     await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
     await db.end();
@@ -580,6 +581,77 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect((await claim(threadId)).kind).toBe("started");
     const old = await db.query(`SELECT status, end_reason FROM ${TURNS} WHERE thread_id = $1 AND answer_slot IS NULL`, [threadId]);
     expect(old.rows).toEqual([{ status: "running", end_reason: null }, { status: "running", end_reason: null }]);
+  });
+
+  it("gives no place to an old running row that is read again, and calls it alive as long as it can be", async () => {
+    const threadId = await conversation();
+    const old = `old-${threadId}`;
+    await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id) VALUES ($1, $2, $1)`, [old, threadId]);
+    // Its server is of before and renews nothing. It lives, so its reader must not get an error.
+    expect(await store.readAgain(old, "reader-1")).toEqual({ lease: null, alive: true });
+    expect((await claim(threadId, { signal: AbortSignal.timeout(5_000) })).kind).toBe("started");
+    expect(await row(old)).toMatchObject({ status: "running" });
+    // No answer of such a server takes that long.
+    await db.query(`UPDATE ${TURNS} SET created_at = now() - interval '11 minutes' WHERE id = $1`, [old]);
+    expect(await store.readAgain(old, "reader-1")).toMatchObject({ alive: false });
+  });
+
+  it.each([
+    ["the answer was written", 2],
+    ["everything was read", 3],
+  ])("leaves nothing behind when the reply to a claim is lost after %s, and is asked again", async (_when, statement) => {
+    const threadId = await conversation();
+    const pool = getPostgresAsyncPool(DB_URL);
+    const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
+    vi.spyOn(pool, "connect").mockImplementationOnce((async () => {
+      const client = await connect();
+      const query = client.query.bind(client) as (...given: unknown[]) => Promise<unknown>;
+      let asked = 0;
+      client.query = (async (...given: unknown[]) => {
+        const reply = await query(...given);
+        asked += 1;
+        if (asked < statement) return reply;
+        client.query = query as never;
+        throw new Error("Connection terminated unexpectedly");
+      }) as never;
+      return client;
+    }) as never);
+    // Long, so that the end of a lease does not help.
+    const again = { messageId: "m-1", withQuestion: true, leaseMs: 60_000, signal: AbortSignal.timeout(5_000) };
+    await expect(claim(threadId, again)).rejects.toThrow("terminated");
+    expect((await claim(threadId, again)).kind).toBe("started");
+    const { rows } = await db.query(`SELECT role FROM ${TURNS} WHERE thread_id = $1 ORDER BY created_at, id`, [threadId]);
+    expect(rows).toEqual([{ role: "user" }, { role: "assistant" }]);
+  });
+
+  it("knows the end that a run wrote, also when nobody read it, and no other one", async () => {
+    expect(store.hasEnded, "a run can ask for its end").toBeTypeOf("function");
+    const end = async (reason: "done" | "error", left = false) => {
+      const { runId } = await start(await conversation());
+      expect(await store.hasEnded(runId, reason)).toBe(false);
+      await store.endAnswer({ runId, reason, left, content: { content: "Four" } });
+      return runId;
+    };
+    const [done, gone, failed] = [await end("done"), await end("done", true), await end("error")];
+    expect([await store.hasEnded(done, "done"), await store.hasEnded(gone, "done"), await store.hasEnded(failed, "error")]).toEqual([true, true, true]);
+    expect(await store.hasEnded(failed, "done")).toBe(false);
+    const lost = await end("error");
+    await db.query(`UPDATE ${TURNS} SET end_reason = 'lost' WHERE run_id = $1`, [lost]);
+    expect(await store.hasEnded(lost, "error")).toBe(false);
+  });
+
+  it("keeps an answer away that the person removed while it still ran, also after its end", async () => {
+    const threadId = await conversation();
+    const [{ runId }, { runId: other }] = [await start(threadId, { slot: null }), await start(threadId, { slot: null })];
+    const { text, values } = buildSupersedeRunBoundTurnsQuery({
+      schema: SCHEMA, threadId, keptIds: [], removedIds: [], removedRunIds: [runId], mirrorPrefix: "legacy:", actorUserId: "u-1",
+    });
+    await db.query(text, values);
+    for (const ends of [runId, other]) {
+      await store.endAnswer({ runId: ends, reason: "done", content: { format: "assistant-turn-v1", content: "Four" } });
+    }
+    const { rows } = await db.query(`SELECT run_id FROM ${TURNS} WHERE thread_id = $1 AND superseded_at IS NULL`, [threadId]);
+    expect(rows).toEqual([{ run_id: other }]);
   });
 
   it("tells the run when its conversation was deleted", async () => {

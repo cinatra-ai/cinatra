@@ -56,6 +56,9 @@ export const ANSWER_RENEW_MS = 3_000;
 export const LEFT_LEASE_MS = ANSWER_LEASE_MS + LONGER_WHEN_LEFT_MS;
 /** How long one word of a reader counts. */
 const READER_MS = 10_000;
+/** How long a claim waits at most. An answer whose server says nothing has lost its place
+ *  before that. */
+const CLAIM_MS = 30_000;
 /** The slot of a conversation with one assistant. */
 export const CONVERSATION_SLOT = "conversation";
 
@@ -141,10 +144,11 @@ export function buildAnswerClaim(request: AnswerRequest): {
   runId: string;
   turnId: string;
   queries: { text: string; values: unknown[] }[];
+  /** Takes back what the statements wrote, for a caller that got no reply to them. */
+  undo: { text: string; values: unknown[] };
   read: (results: ReadonlyArray<{ rows: Array<Record<string, unknown>>; rowCount: number }>) => AnswerTry;
 } {
-  const turnId = randomUUID();
-  const runId = randomUUID();
+  const [turnId, runId, questionId] = [randomUUID(), randomUUID(), randomUUID()];
   const { ownerUserId, teamId, orgId, assistantUserId } = request.checked;
   const checked = [JSON.stringify({ ownerUserId, teamId, orgId, assistantUserId }), request.askedBy];
   // The lock: the conversation stays the checked one until the answer is in it.
@@ -178,7 +182,7 @@ export function buildAnswerClaim(request: AnswerRequest): {
         values: [
           turnId, request.threadId, runId, request.assistantUserId,
           request.messageId, request.promptMessageId, request.slot, request.leaseMs ?? ANSWER_LEASE_MS, ...checked,
-          ...(request.withQuestion ? [randomUUID()] : []),
+          ...(request.withQuestion ? [questionId] : []),
         ],
       },
       {
@@ -199,6 +203,7 @@ export function buildAnswerClaim(request: AnswerRequest): {
         values: [request.threadId, request.messageId, request.slot, ...checked],
       },
     ],
+    undo: { text: `DELETE FROM ${TURNS} WHERE id = ANY($1::text[])`, values: [[turnId, questionId]] },
     read: ([, inserted, found]) => {
       if (inserted?.rowCount === 1) return { kind: "started", runId, turnId };
       const other = found?.rows[0];
@@ -227,21 +232,35 @@ export function buildAnswerClaim(request: AnswerRequest): {
  *
  * The same message asked again waits for a sign of life in the same way, and counts as a
  * reader from its first look on. So the answer cannot lose its place meanwhile.
+ *
+ * It ends after {@link CLAIM_MS} whatever the other row says. When the database gives no
+ * reply, it can have written the answer all the same, and nobody runs that one. So the claim
+ * takes it back: the message is asked again at once, and its question stands there once.
  */
 export async function claimAnswer(
   /** `signal` ends the wait (it throws) when nobody waits for the claim any more. */
   request: AnswerRequest & { signal?: AbortSignal },
 ): Promise<AnswerClaim> {
   ensurePostgresSchema();
-  const { runId: reader, queries, read } = buildAnswerClaim(request);
+  const { runId: reader, queries, undo, read } = buildAnswerClaim(request);
+  const run = (statements: typeof queries) =>
+    runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries: statements });
   const from = performance.now();
   let alive = false;
   let seen = null as { runId: string; lease: string } | null;
   for (;;) {
     request.signal?.throwIfAborted();
     // No transaction: see buildAnswerClaim.
-    const found = read(await runPostgresQueriesAsync({ connectionString: getPostgresConnectionString(), queries }));
+    const found = read(await run(queries).catch((error: unknown) => {
+      void run([undo]).catch(() => {}); // Else it ends with its lease.
+      throw error;
+    }));
     if (found?.kind === "started" || found?.kind === "gone") return found;
+    if (performance.now() - from >= CLAIM_MS) {
+      if (!found) throw new Error("The claim of an answer came to no end.");
+      const { runId, turnId } = found;
+      return found.sameMessage ? { kind: "joined", runId, turnId, reader } : { kind: "taken", runId };
+    }
     if (found?.sameMessage && found.running && seen?.runId !== found.runId) {
       const running = await readAgain(found.runId, reader);
       if (running === null) continue; // It ended since: look again at once.
@@ -327,6 +346,10 @@ export async function answerRuns(runId: string): Promise<boolean> {
  * The first page can be gone, and the server of the answer with it. So the answer has its
  * place again if nobody took it, and its lease is as long as every other one after its last
  * renewal: nobody waits ten minutes for a server that says nothing.
+ *
+ * An answer without a lease runs on a server of before, which renews nothing. It gets no
+ * place, because nobody could close it there. It counts as alive for {@link LEFT_LEASE_MS}
+ * from its start on.
  */
 export async function readAgain(runId: string, reader: string): Promise<{ lease: string; alive: boolean } | null> {
   const read = (place: string) =>
@@ -336,8 +359,10 @@ export async function readAgain(runId: string, reader: string): Promise<{ lease:
         {
           text: `UPDATE ${TURNS} AS mine
                     SET read_by = COALESCE(read_by, '{}') || jsonb_build_object($3::text, ${inMs("$2")}),
-                        end_reason = NULL, answer_slot = ${place}, lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
-                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease, lease_expires_at > clock_timestamp() AS alive`,
+                        end_reason = NULL, answer_slot = CASE WHEN lease_expires_at IS NOT NULL THEN ${place} END,
+                        lease_expires_at = lease_expires_at - ${LONGER_WHEN_LEFT}
+                  WHERE run_id = $1 AND status = 'running' RETURNING lease_expires_at::text AS lease,
+                        COALESCE(lease_expires_at, created_at + ${LEFT_LEASE_MS} * interval '1 millisecond') > clock_timestamp() AS alive`,
           values: [runId, READER_MS, reader],
         },
       ],
@@ -413,6 +438,18 @@ export async function endAnswer(input: {
     ],
   });
   return closed?.rowCount === 1;
+}
+
+/** The stored end of this answer is the one that its run wrote, for a run that got no reply. */
+export async function hasEnded(runId: string, reason: "done" | "stopped" | "error"): Promise<boolean> {
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{
+      text: `SELECT 1 FROM ${TURNS} WHERE run_id = $1 AND status = $2 AND end_reason IN ($3, 'left')`,
+      values: [runId, reason === "error" ? "error" : "completed", reason],
+    }],
+  });
+  return found?.rowCount === 1;
 }
 
 /**

@@ -591,6 +591,21 @@ describe("assistant_send", () => {
     expect(String(reason)).toContain("ended");
   });
 
+  it("is no complete answer when it was told to stop after its first words (cinatra#7964)", async () => {
+    mocks.checkAnswer.mockResolvedValueOnce("go-on").mockResolvedValue("stop");
+    mocks.runAssistantTurn.mockImplementation(async (_cfg: unknown, args: { signal: AbortSignal; send: (e: string, d: unknown) => void }) => {
+      args.send("text", { content: "Half an answer" });
+      await new Promise((resolve) => args.signal.addEventListener("abort", resolve, { once: true }));
+      // The runtime does not throw for that: it hands on what the provider says.
+      args.send("error", { message: "Request was aborted." });
+    });
+    const out = await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+    expect(out).toMatchObject({ status: "failed", code: "TURN_FAILED" });
+    expect(JSON.stringify(out)).not.toContain("Half an answer");
+    expect(mocks.endAnswer).toHaveBeenCalledExactlyOnceWith({ runId: "run-1", reason: "error", content: null });
+    expect(mocks.xaddRunEvent.mock.calls.at(-1)?.[1]).toMatchObject({ type: "turn_error" });
+  });
+
   it.each([
     ["its log does not reply", (slow: Promise<never[]>) => { mocks.xaddRunEvent.mockReturnValueOnce(slow); }],
     ["the history is read", (slow: Promise<never[]>) => { mocks.readRecentRunEventsReverse.mockReturnValue(slow); }],

@@ -227,9 +227,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // reason this module exists. A second org-axis statement here is a
       // deliberate re-pin, not a silent addition.
       "src/lib/assistant-turn-supersede.ts": 1,
-      // cinatra#7964: close a lost answer, insert the new one and its question,
-      // renew, end, two for a reader, ask to stop.
-      "src/lib/assistant-answer-store.ts": 8,
+      // cinatra#7964: close a lost answer, insert the new one and its question, take both
+      // back, renew, end, two for a reader, ask to stop.
+      "src/lib/assistant-answer-store.ts": 9,
     });
   });
 

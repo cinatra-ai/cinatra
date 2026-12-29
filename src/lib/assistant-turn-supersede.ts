@@ -168,6 +168,9 @@ function jsonbArrayOrEmpty(expr: string): string {
  * the message-id half is argued from, and the reason the ownership fence below
  * governs this arm too.
  *
+ * It is marked also while it still runs and has no content yet (cinatra#7964). Its server
+ * writes its end later, and that must not bring it back. Such a row names its message.
+ *
  * A tombstone is the strictly more expensive way to be wrong here: a refused one
  * costs a turn that has to be removed again, an over-eager one costs a kept turn
  * its card forever.
@@ -236,7 +239,7 @@ UPDATE "${schema}"."assistant_turns" t
  WHERE t.thread_id = $1
    AND t.run_id IS NOT NULL
    AND t.superseded_at IS NULL
-   AND t.content->>'format' = 'assistant-turn-v1'
+   AND (t.content->>'format' = 'assistant-turn-v1' OR t.message_id IS NOT NULL)
    -- SELF-HARM ONLY: a personally-owned thread, owned by THIS actor. A team or
    -- unowned thread has other legitimate writers, so no writer's assertion is
    -- self-harm there and none of them may tombstone.
