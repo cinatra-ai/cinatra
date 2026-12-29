@@ -96,6 +96,14 @@ describe.skipIf(!hasDb)("cinatra#6427 — an administrator sees and sets the pro
     ]);
   });
 
+  it("the screen shows the limits stored now, also right after this process read older ones", async () => {
+    await storeSetting(JSON.stringify({ maxOpenProposalsPerAuthor: 3 }));
+    expect(readAgentCreationLimitsOverview(org).limits.maxOpenProposalsPerAuthor).toBe(3);
+    // As a save whose answer was lost and that was kept a moment later, or one of another process.
+    await storeSetting(JSON.stringify(SAVED));
+    expect(readAgentCreationLimitsOverview(org).limits).toEqual(SAVED);
+  });
+
   it("a change that lands between the read and the write is kept: the setting is read again", async () => {
     await storeSetting(JSON.stringify({ allowSelfApproval: false }));
     const { runPostgresQueriesSync } = await import("@/lib/postgres-sync");

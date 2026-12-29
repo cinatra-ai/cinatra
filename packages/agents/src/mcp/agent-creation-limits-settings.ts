@@ -5,7 +5,7 @@ import {
   listAgentCreationReviewRecordsByAuthor,
 } from "@/lib/agent-creation-requests-store";
 import { ConnectorConfigChangeUnknownError, changeConnectorConfigWithRecord } from "@/lib/connector-config-change";
-import { postgresSchema } from "@/lib/database";
+import { forgetCachedConnectorConfig, postgresSchema } from "@/lib/database";
 import { auditEventInsertQuery } from "@/lib/authz/audit";
 import {
   AGENT_CREATION_LIMIT_CEILINGS,
@@ -51,6 +51,8 @@ export type AgentCreationLimitsOverview = {
 };
 
 export function readAgentCreationLimitsOverview(orgId: string | null, now: Date = new Date()): AgentCreationLimitsOverview {
+  // What is stored now, past this process's cache: the screen settles whether a save whose answer was lost was kept.
+  forgetCachedConnectorConfig(LIMITS_CONFIG_KEY);
   const limits = readAgentCreationLimits();
   const use = { openInOrganization: 0, mostOpenByOneAuthor: 0, mostReviewsByOneAuthorInWindow: 0 };
   if (orgId) {
