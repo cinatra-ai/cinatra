@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 import { collectProblems, parseCompose } from "../../check-upgrade-matrix.mjs";
 import {
@@ -68,6 +69,29 @@ describe("upgrade-matrix LIVE gate (the CI completeness/pin-drift check of recor
   });
 });
 
+// The profiles a compose file puts its services under. `parseCompose` keeps no
+// profiles, so they are read from the file itself.
+const composeProfiles = (text) =>
+  Object.values(parse(text)?.services ?? {}).flatMap((service) => service?.profiles ?? []);
+
+// What the lines of a shell script do: without its comments, with continued
+// lines joined, and without the messages it prints.
+const shellCommands = (text) =>
+  text
+    .replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'|(^|\s)#.*/gm, (match, before) => (before === undefined ? match : before))
+    .replace(/\\\n/g, " ")
+    .replace(/\b(?:info|warn|error|echo|printf)\s+(?:-\w+\s+)?"(?:\\[\s\S]|[^"\\])*"/g, "");
+
+// The profiles a shell script starts and the apps it waits for, by whole name.
+const startedAndAwaited = (text) => {
+  const commands = shellCommands(text);
+  return [
+    ...[...commands.matchAll(/--profile[=\s]+["']?([\w.-]+)/g)].map((m) => m[1]),
+    ...[...commands.matchAll(/\bCOMPOSE_PROFILES=["']?([\w.,-]+)/g)].flatMap((m) => m[1].split(",")),
+    ...[...commands.matchAll(/\bwait_for_app\s+["']?([\w.-]+)/g)].map((m) => m[1].toLowerCase()),
+  ];
+};
+
 describe("Plane and Twenty are not among the services core brings up (cinatra#5374)", () => {
   it("no service of the compose file and no pin of the matrix runs one of their images", () => {
     const services = Object.values(parseCompose(composeText).services);
@@ -78,14 +102,30 @@ describe("Plane and Twenty are not among the services core brings up (cinatra#53
 
   it("core names no service, volume or profile of theirs", () => {
     const { services, topVolumes } = parseCompose(composeText);
-    const names = [...Object.keys(services), ...topVolumes, ...loadUpgradeMatrix().services.map((s) => s.profile ?? "")];
+    const names = [...Object.keys(services), ...topVolumes];
     expect(names.filter((name) => /(^|-)(plane|twenty)(-|$)/.test(name))).toEqual([]);
+
+    const files = ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.exec.yml"];
+    const profiles = files.flatMap((file) => composeProfiles(readFileSync(path.join(REPO_ROOT, file), "utf8")));
+    expect(profiles).toEqual(expect.arrayContaining(["a2a-peers", "wayflow"]));
+    const named = [...profiles, ...loadUpgradeMatrix().services.map((s) => s.profile)];
+    expect(named.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
   });
 
   it("the setup starts and awaits neither of them itself", () => {
     const setup = readFileSync(path.join(REPO_ROOT, "scripts", "setup.sh"), "utf8");
-    expect(setup).toContain("node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/dev-services.mjs");
-    expect(setup).not.toMatch(/--profile (plane|twenty)|wait_for_app "(Plane|Twenty)"/);
+    expect(shellCommands(setup)).toMatch(/^\s*node .*scripts\/dev-services\.mjs/m);
+    const names = startedAndAwaited(setup);
+    expect(names).toEqual(expect.arrayContaining(["wordpress", "drupal"]));
+    expect(names.filter((name) => ["plane", "twenty"].includes(name))).toEqual([]);
+  });
+
+  it("the profiles are read from the commands and the lists, by whole name", () => {
+    expect(composeProfiles('services:\n  a:\n    profiles: ["x", "twenty"]\n  b:\n    profiles:\n      - plane\n  c: {}\n')).toEqual(["x", "twenty", "plane"]);
+    expect(startedAndAwaited('# up --profile twenty\nup -d # --profile twenty\ninfo "no --profile twenty here"\n')).toEqual([]);
+    expect(startedAndAwaited("up --profile twenty-other -d\n")).toEqual(["twenty-other"]);
+    expect(startedAndAwaited('up \\\n  --profile a \\\n  --profile=twenty -d\nARGS="--profile plane"\n')).toEqual(["a", "twenty", "plane"]);
+    expect(startedAndAwaited('COMPOSE_PROFILES=a,twenty up\nwait_for_app "Twenty" "http://localhost" 300\n')).toEqual(["a", "twenty", "twenty"]);
   });
 });
 
