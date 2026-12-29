@@ -1,4 +1,5 @@
 // cinatra#7807: the chat guard's stop is read in every language the database speaks.
+// red-first-expect: isThreadGuardAbort) is not a function
 import { describe, expect, it } from "vitest";
 
 import { resultsOrThrow } from "@/lib/postgres-sync";
