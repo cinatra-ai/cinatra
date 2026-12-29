@@ -95,6 +95,7 @@ import {
   createOrUpdateRunTrigger,
   readRunTriggerByRunId,
 } from "./trigger-store";
+import { withTriggerClaim } from "./trigger-claim";
 import { scheduleTrigger } from "./trigger-schedule";
 import { missedItsStart, setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
@@ -440,6 +441,25 @@ export async function drainScheduleInstallIntents(opts?: {
 }
 
 /**
+ * Run `write` only while the lease of this pass is still its own, and answer whether it ran
+ * (cinatra#6981). A lease ends after a minute and another pass can take the installation over
+ * and finish it. A person can save a new time then, and a pass that slept meanwhile must not
+ * put the old one back. The save holds the same trigger claim, so it comes before this
+ * question or after the write, never between them.
+ */
+async function whileLeaseIsOwn(
+  runId: string,
+  leaseToken: string,
+  write: () => Promise<unknown>,
+): Promise<boolean> {
+  return withTriggerClaim(runId, async () => {
+    if ((await readInstallIntent(runId))?.leaseToken !== leaseToken) return false;
+    await write();
+    return true;
+  });
+}
+
+/**
  * Install ONE claimed intent, in the pinned order.
  *
  * SCHEDULED / RECURRING — the order is the whole point:
@@ -461,7 +481,8 @@ export async function drainScheduleInstallIntents(opts?: {
  *
  * Every step is idempotent, because delivery is at-least-once: the row upsert
  * is an upsert, and `scheduleTrigger` keys the BullMQ job on a per-run id so
- * re-installing replaces rather than duplicates.
+ * re-installing replaces rather than duplicates. Steps 1, 3 and 4 happen only while the
+ * lease is still this pass's own (`whileLeaseIsOwn`).
  *
  * The EXPOSE is reached only for a run this pass OBSERVED as `armed` — either
  * because it armed it, or because it read `armed` back after a stale CAS. A run
@@ -502,15 +523,18 @@ export async function installScheduleForIntent(
     }
 
     // 1. The durable row. No scheduler id yet — nothing can fire from this.
-    await createOrUpdateRunTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt,
-      cronExpression: intent.cronExpression,
-      timezone: intent.timezone,
-      enabled: true,
-      jobSchedulerId: null,
-    });
+    const rowWritten = await whileLeaseIsOwn(intent.runId, leaseToken, () =>
+      createOrUpdateRunTrigger({
+        runId: intent.runId,
+        triggerType: intent.triggerType,
+        scheduledAt: intent.scheduledAt,
+        cronExpression: intent.cronExpression,
+        timezone: intent.timezone,
+        enabled: true,
+        jobSchedulerId: null,
+      }),
+    );
+    if (!rowWritten) return "retry";
 
     // 2. ARM — the step that makes a fire impossible to lose.
     const run = await readAgentRunById(intent.runId);
@@ -558,24 +582,27 @@ export async function installScheduleForIntent(
 
     // 3. EXPOSE. Only now can the scheduler see it — and the run it will fire
     //    is already armed.
-    const scheduled = await scheduleTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt ?? undefined,
-      cronExpression: intent.cronExpression ?? undefined,
-      timezone: intent.timezone,
-    });
+    const exposed = await whileLeaseIsOwn(intent.runId, leaseToken, async () => {
+      const scheduled = await scheduleTrigger({
+        runId: intent.runId,
+        triggerType: intent.triggerType,
+        scheduledAt: intent.scheduledAt ?? undefined,
+        cronExpression: intent.cronExpression ?? undefined,
+        timezone: intent.timezone,
+      });
 
-    // 4. Persist the scheduler id so Cancel can find the job.
-    await createOrUpdateRunTrigger({
-      runId: intent.runId,
-      triggerType: intent.triggerType,
-      scheduledAt: intent.scheduledAt,
-      cronExpression: intent.cronExpression,
-      timezone: intent.timezone,
-      enabled: true,
-      jobSchedulerId: scheduled.jobSchedulerId,
+      // 4. Persist the scheduler id so Cancel can find the job.
+      await createOrUpdateRunTrigger({
+        runId: intent.runId,
+        triggerType: intent.triggerType,
+        scheduledAt: intent.scheduledAt,
+        cronExpression: intent.cronExpression,
+        timezone: intent.timezone,
+        enabled: true,
+        jobSchedulerId: scheduled.jobSchedulerId,
+      });
     });
+    if (!exposed) return "retry";
 
     await markInstallIntentDone(intent.runId, leaseToken);
     return "installed";

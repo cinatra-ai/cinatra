@@ -78,6 +78,9 @@ const INTENT = {
 async function loadService() {
   vi.resetModules();
   vi.doMock("../trigger-schedule", () => ({ scheduleTrigger, cancelTriggerSchedule: vi.fn() }));
+  vi.doMock("../trigger-claim", () => ({
+    withTriggerClaim: async (_run: string, body: () => Promise<unknown>) => body(),
+  }));
   vi.doMock("../trigger-store", () => ({
     createOrUpdateRunTrigger,
     readRunTriggerByRunId: vi.fn(async () => null),
@@ -98,7 +101,7 @@ async function loadService() {
     claimPendingInstallIntents: vi.fn(async () => []),
     markInstallIntentArmed,
     markInstallIntentDone,
-    readInstallIntent: vi.fn(async () => null),
+    readInstallIntent: vi.fn(async () => ({ leaseToken: INTENT.leaseToken })),
     readProposalConsume: vi.fn(async () => null),
     parkInstallIntent,
     releaseInstallIntent,

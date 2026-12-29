@@ -25,6 +25,10 @@ const state = vi.hoisted(() => ({
   beforeClaim: null as null | (() => unknown),
   consumed: null as null | Record<string, unknown>,
   intent: null as null | Record<string, unknown>,
+  /** The trigger claim: one holder at a time, the others wait. */
+  claim: Promise.resolve() as Promise<unknown>,
+  duringEnqueue: null as null | (() => Promise<unknown>),
+  duringArm: null as null | (() => Promise<unknown>),
 }));
 
 vi.mock("../store", async () => {
@@ -60,12 +64,29 @@ vi.mock("../trigger-claim", async (orig) => ({
     const hook = state.beforeClaim;
     state.beforeClaim = null;
     if (hook) await hook();
-    return body(state.trigger ? { ...state.trigger } : null);
+    const answer = state.claim.then(() => body(state.trigger ? { ...state.trigger } : null));
+    state.claim = answer.catch(() => undefined);
+    return answer;
   },
 }));
 vi.mock("../trigger-schedule-proposal-store", () => ({
   ProposalAlreadyConsumedError: class extends Error {},
   readInstallIntent: async () => state.intent,
+  // The real ones write only for the holder of the lease.
+  markInstallIntentArmed: async (_run: string, leaseToken: string) => {
+    const hook = state.duringArm;
+    state.duringArm = null;
+    if (hook) await hook();
+    if (state.intent?.leaseToken === leaseToken) state.intent = { ...state.intent, armedAt: new Date() };
+  },
+  markInstallIntentDone: async (_run: string, leaseToken: string) => {
+    if (state.intent?.leaseToken === leaseToken) state.intent = { ...state.intent, status: "done", leaseToken: null };
+  },
+  releaseInstallIntent: async (_run: string, leaseToken: string) => {
+    if (state.intent?.leaseToken !== leaseToken) return "not-owned";
+    state.intent = { ...state.intent, status: "pending", leaseToken: null };
+    return "retry";
+  },
   readProposalConsume: async () => state.consumed,
   readProposalConsumeByRunId: async () => state.consumed,
 }));
@@ -82,6 +103,9 @@ vi.mock("@/lib/background-jobs", () => ({
   enqueueBackgroundJob: async (_name: string, data: { runId: string }, options: { delay?: number; jobId?: string } = {}) => {
     if (state.jobs.some((job) => job.id === options.jobId)) return;
     state.jobs.push({ id: options.jobId, data, dueAt: Date.now() + (options.delay ?? 0), at: "waiting" });
+    const hook = state.duringEnqueue;
+    state.duringEnqueue = null;
+    if (hook) await hook();
   },
   ensureBackgroundJobRuntime: async () => ({
     queue: {
@@ -138,7 +162,7 @@ vi.mock("@/lib/org-write/dispatch-freeze", () => ({ readOrgArchivedAtForDispatch
 
 import { runAgentRunTriggerReleaseJob } from "../trigger-release-job";
 import { SAVE_SCHEDULE_REFUSALS, setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
-import { resolveProposalForReader, resolveProposalForRun } from "../trigger-schedule-proposal-service";
+import { installScheduleForIntent, resolveProposalForReader, resolveProposalForRun } from "../trigger-schedule-proposal-service";
 import { resolveBoundReference } from "@/lib/lifecycle/bound-reference-resolver";
 import { encodeScheduleRunRef } from "@/lib/lifecycle/lifecycle-card-ref";
 
@@ -148,7 +172,7 @@ const READER = { userId: "user-1", orgId: "org-1" };
 const FIRST = "2027-01-12T10:00:00.000Z";
 const SECOND = "2027-01-12T12:00:00.000Z";
 const at = (iso: string) => ({ kind: "scheduled" as const, runAt: iso.slice(0, 16), timezone: "UTC" });
-const save = (iso: string) => updateRunTriggerScheduleForActor(OWNER, { runId: RUN, schedule: at(iso) });
+const save = (iso: string, actor: Parameters<typeof updateRunTriggerScheduleForActor>[0] = OWNER) => updateRunTriggerScheduleForActor(actor, { runId: RUN, schedule: at(iso) });
 const FINISHED = "This run has already finished \u2014 it can't be run again. Start a new run instead.";
 const STARTED = "This run has already started, so a time can't start it. Start a new run to schedule it.";
 
@@ -181,6 +205,7 @@ beforeEach(async () => {
   Object.assign(state, {
     run: { id: RUN, templateId: "template-1", status: "pending_trigger", lifecycleMoment: "schedule", runBy: "user-1", orgId: "org-1", inputParams: {} },
     trigger: null, jobs: [], starts: [], missing: [], duringCheck: null, beforeClaim: null, consumed: null, intent: null,
+    claim: Promise.resolve(), duringEnqueue: null, duringArm: null,
   });
   expect(await setRunTriggerForActor(OWNER, { runId: RUN, triggerType: "scheduled", scheduledAt: FIRST.slice(0, 16), timezone: "UTC" })).toMatchObject({ ok: true });
 });
@@ -251,6 +276,12 @@ describe("a one-off whose start was refused for a missing connection", () => {
   it("an administrator may set the new time -6981", async () => {
     const other = { ...READER, userId: "user-2" };
     expect(settled(await resolveProposalForRun(RUN, other, admin)).canSave).toBe(true);
+    expect(await save(SECOND, { userId: "user-2", source: "ui" })).toEqual({ ok: false, error: "forbidden" });
+    expect(await save(SECOND, { userId: "user-2", source: "ui", role: "admin" })).toEqual({ ok: true, runId: RUN });
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
+    state.missing = [];
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
   });
 
   it("a second missed time leaves the next one free -6981", async () => {
@@ -268,6 +299,69 @@ describe("a one-off whose start was refused for a missing connection", () => {
   it("a run at its open setup form takes the new time -6981", async () => {
     state.run.status = "pending_approval";
     for (const shown of await bothCards()) expect(shown).toMatchObject({ canSave: true, saveRefusal: null });
+  });
+});
+
+// The lease of an installation ends after a minute: another worker takes it over while the first one sleeps.
+describe("an installation that a second worker took over", () => {
+  const takenBy = (leaseToken: string) => {
+    state.intent = {
+      runId: RUN, orgId: "org-1", requestedBy: OWNER.userId, triggerType: "scheduled", scheduledAt: new Date(FIRST),
+      cronExpression: null, timezone: "UTC", status: "installing", leaseToken, armedAt: null,
+    };
+    return state.intent as never;
+  };
+  /** The start is missed, and the owner saves a new time. */
+  async function missedAndSavedAgain() {
+    await clockTo("2027-01-12T10:05:00.000Z");
+    expect(state.starts).toEqual([]);
+    expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+  }
+  async function theNewTimeStarts() {
+    expect(state.trigger).toMatchObject({ scheduledAt: new Date(SECOND) });
+    state.missing = [];
+    await clockTo("2027-01-13T12:00:00.000Z");
+    expect(state.starts).toEqual([SECOND]);
+  }
+  beforeEach(() => {
+    Object.assign(state, { trigger: null, jobs: [], missing: ["Made-up CRM"] });
+    state.run.status = "pending_input";
+  });
+
+  it("the first worker sleeps before its last write: the new time stays, and the run starts at it -6981", async () => {
+    const slept = Promise.withResolvers<void>();
+    const asleep = new Promise<void>((resolve) => {
+      state.duringEnqueue = async () => { resolve(); await slept.promise; };
+    });
+    const first = installScheduleForIntent(takenBy("lease-1"));
+    await asleep;
+    const rest = installScheduleForIntent(takenBy("lease-2")).then(missedAndSavedAgain);
+    // Time for the second worker and the save, if nothing keeps them waiting.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    slept.resolve();
+    await first;
+    await rest;
+    await theNewTimeStarts();
+  });
+
+  // The time is still ahead here: a passed one is refused by the queue anyway.
+  it("the first worker sleeps while it arms the run: a time saved since stays, and the run starts at it -6981", async () => {
+    state.duringArm = async () => {
+      expect(await installScheduleForIntent(takenBy("lease-2"))).toBe("installed");
+      expect(await save(SECOND)).toEqual({ ok: true, runId: RUN });
+    };
+    expect(await installScheduleForIntent(takenBy("lease-1"))).toBe("retry");
+    await theNewTimeStarts();
+  });
+
+  it("the first worker sleeps before its first write: it writes nothing any more -6981", async () => {
+    const early = takenBy("lease-1");
+    expect(await installScheduleForIntent(takenBy("lease-2"))).toBe("installed");
+    await missedAndSavedAgain();
+    const saved = { ...state.trigger };
+    expect(await installScheduleForIntent(early)).toBe("retry");
+    expect(state.trigger).toEqual(saved);
+    await theNewTimeStarts();
   });
 });
 
