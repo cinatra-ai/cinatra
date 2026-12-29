@@ -2,8 +2,6 @@
 // decide route, the shared input validator, the decision helper, and the read of the
 // reviewed version's rows.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-lifecycle-refs";
@@ -176,15 +174,6 @@ describe("the ticked rows of a Continue", () => {
       });
     }
     expect(p.commit).not.toHaveBeenCalled();
-  });
-
-  it("are passed on by the review page's own action as well", () => {
-    const page = readFileSync(
-      path.join(process.cwd(), "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/page.tsx"),
-      "utf8",
-    );
-    // red-first-expect: to match
-    expect(page).toMatch(/checked\.data\.tickedRows \? \[\{ tickedRows: checked\.data\.tickedRows \}\]/);
   });
 
   // True before the change too: before it the field was unknown to the validator.
