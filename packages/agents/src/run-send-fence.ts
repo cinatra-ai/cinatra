@@ -1,4 +1,5 @@
 import "server-only";
+import { storeGateSchema } from "./gate-keys-not-from-run-inputs";
 import { and, eq, type SQL } from "drizzle-orm";
 import { AGENT_RUN_HITL_GATES_TABLE } from "@/lib/artifacts/artifact-review-gate-schema";
 import { agentBuilderPool, db, type db as Db } from "./db";
@@ -132,7 +133,7 @@ export async function writeFencedHitlGateArtifact(artifact: DurableHitlGateArtif
       artifact.runId,
       artifact.reviewTaskId,
       artifact.xRenderer,
-      JSON.stringify(artifact.inputSchema ?? {}),
+      JSON.stringify(storeGateSchema(artifact.inputSchema ?? {})),
       JSON.stringify(artifact.values ?? {}),
       artifact.fieldName ?? null,
       new Date(),
