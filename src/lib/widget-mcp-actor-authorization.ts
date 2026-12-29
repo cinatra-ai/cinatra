@@ -30,11 +30,11 @@ import { readAssistantTurnActivityByRunId } from "@/lib/assistant-thread-store";
 //      capture probe and the chat resume route ask, so "the parent is dead" has
 //      one definition and this path cannot hold a laxer copy of it.
 //   2. IS THE TURN STILL RUNNING — `readAssistantTurnActivityByRunId(run)`,
-//      against the `assistant_turns` row of the turn. The run writes its terminal
-//      status there BEFORE it publishes the terminal frame (cinatra#7964); a
-//      request to stop and a lease that is over count as the end too — see the
-//      store predicate's own note. This is the binding the `jti` only claimed to
-//      be.
+//      against the `assistant_turns` row of the turn. The run writes a good end
+//      there BEFORE it publishes RUN_FINISHED; a RUN_ERROR is published first, and
+//      the row is closed directly after it (cinatra#7964). A request to stop and a
+//      lease that is over count as the end too — see the store predicate's own
+//      note. This is the binding the `jti` only claimed to be.
 //
 // BOTH REFUSE ON ANYTHING BUT A POSITIVE ANSWER. `unknown` — a database that
 // could not be reached, a table that is not there — refuses exactly like `dead`
