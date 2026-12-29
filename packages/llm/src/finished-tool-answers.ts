@@ -21,13 +21,24 @@ import {
 /** Only core can name this key, so no other tool can say that it answers with parts. */
 const ANSWERS_WITH_PARTS = Symbol("answers-with-parts");
 
-/** A copy of a tool. It runs the tool itself, so a method of a class keeps its object. */
-function copyOf<T extends LlmTool & { execute: unknown }>(tool: T): T {
-  return { ...tool, execute: (tool.execute as (...args: unknown[]) => unknown).bind(tool) };
+/** A plain copy of all that a tool says about itself, also what it has from its class.
+ *  A method and a getter keep the tool itself as their object. */
+function copyOf<T extends LlmTool>(tool: T): T {
+  const copy: Record<PropertyKey, unknown> = {};
+  const ends: unknown[] = [null, Object.prototype, Function.prototype];
+  for (let from: object = tool; !ends.includes(from); from = Object.getPrototypeOf(from)) {
+    for (const key of Reflect.ownKeys(from)) {
+      if (key === "constructor" || Object.hasOwn(copy, key)) continue;
+      const value: unknown = Reflect.get(tool, key);
+      copy[key] = typeof value === "function" ? value.bind(tool) : value;
+    }
+  }
+  return copy as T;
 }
 
 /** A tool of core whose result is a list of parts. The answer of every other tool is
- *  a plain answer, also when it looks like such a list.
+ *  a plain answer, also when it looks like such a list. Hand the tool on as it is, or
+ *  as a copy: one that is put together again from single fields gives a plain answer.
  *  @internal Only tests use it until the reader of picked items is here (cinatra#5957). */
 export function toolThatAnswersWithParts(
   tool: Omit<LlmFunctionTool, "execute"> & {
@@ -53,7 +64,7 @@ function withFinishedAnswer(tool: LlmTool, forms: unknown, modelId: string): Llm
   if (forms) return { ...copyOf(tool), finishAnswer: finish };
   // No forms are stated: the text, and a note for each file.
   return {
-    ...tool,
+    ...copyOf(tool),
     execute: async (args) =>
       finish(await tool.execute(args)).answer.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
   };
