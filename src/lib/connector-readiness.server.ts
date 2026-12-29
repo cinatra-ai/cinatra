@@ -155,9 +155,8 @@ const BUILT_IN_PROBES: Record<string, ConnectorReadinessProbe> = {
   // Twenty CRM (cinatra#2073): a WORKSPACE-scoped external-MCP connector. Its
   // connection is the instance-global `external_mcp_servers` singleton
   // (TWENTY_WORKSPACE_ROW_ID), resolved by fixed row id — NEVER the viewer's
-  // personal scope. `enabled` + a bound Nango connection = healthy (the same
-  // signal `getTwentyConnectionState` reads for the connector's status page), so
-  // an org member with no personal connection row still sees Connected.
+  // personal scope. `enabled` + a bound Nango connection = healthy, so an org
+  // member with no personal connection row still sees Connected.
   //
   // Fail-CLOSED on scope (codex): the fixed id is NOT reserved — the generic
   // external-MCP write handler accepts a caller-supplied `id` with a personal

@@ -280,7 +280,7 @@ describe("agent_run start applies the agent's execute access for the actor's own
 // is created (cinatra#6834).
 describe("a later start in its starter's project needs the person's access to that project", () => {
   const PROJECT = "project-made-up";
-  const REFUSED = { error: "Missing project_access grant for project context." };
+  const REFUSED = { code: "AGENT_START_PROJECT_DENIED", error: "Missing project_access grant for project context." };
   const grant = { projectId: PROJECT, effectiveRole: "write", accessSource: "user" };
 
   async function startLater(actor: Record<string, unknown>) {
@@ -313,6 +313,8 @@ describe("a later start in its starter's project needs the person's access to th
     projectBindingMock.resolveAgentProjectAccess.mockResolvedValue({ granted: true, viaProjectId: "project-other", role: "write" });
     storeMock.readAgentRunById.mockResolvedValue({ id: "run-starter", orgId: ORG, runBy: "outsider", projectId: PROJECT, status: "running" });
     const outsider = { userId: "outsider", projectGrants: [{ ...grant, projectId: "project-other" }] };
+    // The person has that grant now, too.
+    authSessionMock.resolveActorGrantsForUserInOrg.mockResolvedValueOnce({ teamIds: [], projectGrants: outsider.projectGrants });
     expect(await startLater(outsider)).toEqual(REFUSED);
     expect(projectBindingMock.resolveAgentProjectAccess).toHaveBeenCalled();
     expect(storeMock.createAgentRun).not.toHaveBeenCalled();

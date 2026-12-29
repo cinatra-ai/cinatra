@@ -60,11 +60,13 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
   isLoadedExtensionIdentityCurrent,
   isLoadedExtensionIdentityMinted,
   type LoadedExtensionIdentity,
+  type RegistrationCommit,
 } from "@/lib/extension-capabilities-registry";
 // The host-internal SYSTEM capability id(s) — fenced behind the `/internal`
 // subpath (host modules are the sanctioned value-importer; see
@@ -78,14 +80,7 @@ import {
   CONNECTION_SERVICE_SETUP_CAPABILITY,
   SIGN_IN_CLIENT_CAPABILITY,
 } from "@cinatra-ai/sdk-extensions/internal";
-// The FIRST-PARTY host-build extension set — the packages COMPILED INTO the host
-// image (static bundle). Pure DATA (the connector `import()`s are lazy `load()`
-// thunks in GENERATED_EXTENSION_SERVER_ENTRIES, not this map), so importing it is
-// boot-safe and pulls no connector onto the boot path. Membership is the
-// host-owned, build-time first-party trust root that keys reserved-capability
-// access (a package compiled into the host is first-party regardless of whether
-// it activates via the static bundle OR the runtime package store — cinatra#161
-// republishes first-party connectors through the store).
+// The packages this image holds. Pure data, boot-safe: no connector code is reached through it.
 import {
   STATIC_EXTENSION_MANIFEST,
   GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS,
@@ -317,19 +312,26 @@ function bindProviderIdentity(
 }
 
 /**
- * Whether `packageName` is a FIRST-PARTY extension — one COMPILED INTO the host
- * build (a key of `STATIC_EXTENSION_MANIFEST`). This is a build-time trust root
- * (a third party cannot inject itself into the host image, and the marketplace
- * publish gate reserves the first-party package names), NOT a vendor/scope
- * heuristic. It holds regardless of the activation LOADER: a first-party
- * connector activates the same whether via the static bundle OR the runtime
- * package store (cinatra#161 republishes first-party connectors through the
- * store, and the runtime loader's own trust classification gates the source),
- * so keying on the package identity — not the loader — is what preserves
- * first-party behavior while fencing arbitrary third-party marketplace code.
+ * Why a copy from the runtime package store may not run under this name, or
+ * `null` when it may (cinatra#6790). A pinned extension (`resolution:
+ * "required"`) runs only the code compiled into the image, so a store copy with
+ * code under its name is never imported: it would replace part of what the image
+ * copy registered and fail at the first reserved capability. A pinned package
+ * without code of its own is served from its files and is not affected, unless
+ * its store copy brings a server entry.
+ *
+ * The text is read by `classifyActivationFailure`: it must stay a configuration
+ * refusal, so that no install is archived over it.
  */
-function isFirstPartyPackage(packageName: string): boolean {
-  return Object.prototype.hasOwnProperty.call(STATIC_EXTENSION_MANIFEST, packageName);
+export function storeCopyRefusal(packageName: string, storeServerEntry: string | null | undefined): string | null {
+  const pinned = Object.prototype.hasOwnProperty.call(STATIC_EXTENSION_MANIFEST, packageName)
+    ? STATIC_EXTENSION_MANIFEST[packageName]
+    : undefined;
+  if (pinned?.resolution !== "required" || !(pinned.serverEntry || storeServerEntry)) return null;
+  return (
+    `"${packageName}" runs only the copy built into this image; its store copy is not loaded. ` +
+    `It updates with a new image`
+  );
 }
 
 /**
@@ -397,12 +399,13 @@ const RESERVED_SYSTEM_CAPABILITIES: ReadonlySet<string> = new Set<string>([
 
 /** True when `capability` is a host-internal system credential surface that a
  * NON-first-party extension may neither resolve nor register through the
- * `ctx.capabilities` port. First-party packages are never denied. */
+ * `ctx.capabilities` port. First-party is code compiled into the image, stated
+ * by the caller that runs it; the package name decides nothing (cinatra#6790). */
 function isReservedSystemCapabilityDeniedFor(
-  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
   capability: string,
 ): boolean {
-  return RESERVED_SYSTEM_CAPABILITIES.has(capability) && !isFirstPartyPackage(packageName);
+  return RESERVED_SYSTEM_CAPABILITIES.has(capability) && identity?.imageCode !== true;
 }
 
 /** Fail-loud denial for a non-first-party attempt to REGISTER a reserved system
@@ -458,6 +461,18 @@ export type ExtensionRecordIdentityInput = {
    * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
    */
   llmProviderDeclaration?: unknown;
+  /**
+   * cinatra#6790: `true` = the code that gets this context is compiled into the
+   * host image. Only the caller that runs that code states it, and it is what
+   * makes an extension first-party. Omitted = not first-party.
+   */
+  imageCode?: boolean;
+  /**
+   * cinatra#4893: whether the load attempt this ctx belongs to was registered,
+   * from the loader's `createRegistrationCommits`. `ctx.mcp.readStoredFile`
+   * works only with it. Omit it for a ctx that registers nothing.
+   */
+  registration?: RegistrationCommit;
 };
 
 function effectiveIdentity(identity: ExtensionRecordIdentityInput | undefined): {
@@ -575,12 +590,13 @@ type CapabilityProviderLike = { packageName: string; impl: unknown };
  */
 async function registerConnectorSavedConnectionIdentity(input: {
   connectorKey: unknown;
-  connectionId: unknown;
+  record: unknown;
   /** The EFFECTIVE scope the gateway persisted the pointer under. */
   scope: "app" | "user";
+  leftRegistrationId: string | null;
 }): Promise<void> {
   const connectorKey = typeof input.connectorKey === "string" ? input.connectorKey : null;
-  const connectionId = typeof input.connectionId === "string" ? input.connectionId : null;
+  const connectionId = savedConnectionId(input.record);
   if (!connectorKey || !connectionId) return;
 
   const { connectorPackageForKey, registerSavedConnectionIdentity } = await import(
@@ -630,7 +646,24 @@ async function registerConnectorSavedConnectionIdentity(input: {
     // never-auto-share OWNER default. (A null-org row is force-narrowed to
     // owner-only inside the seam regardless of what is asked for here.)
     seed: input.scope === "user" ? "owner" : "workspace",
+    leftRegistrationId: input.leftRegistrationId,
   });
+}
+
+/**
+ * The registration this connection left behind when its saved record went
+ * (cinatra#5114), looked up before the save. A lookup that fails finds none: the
+ * save goes on, and a registration of another person refuses it as before.
+ */
+async function leftRegistrationBeforeSave(connectorKey: unknown, record: unknown): Promise<string | null> {
+  const connectionId = savedConnectionId(record);
+  if (typeof connectorKey !== "string" || !connectionId) return null;
+  try {
+    const { findLeftRegistration } = await import("@/lib/connection-identity-seam");
+    return await findLeftRegistration(connectorKey, connectionId);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -655,6 +688,7 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       record: unknown,
       options?: unknown,
     ): Promise<unknown> => {
+      const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
         connectorKey,
@@ -675,11 +709,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
       try {
         await registerConnectorSavedConnectionIdentity({
           connectorKey,
-          connectionId:
-            typeof record === "object" && record !== null
-              ? (record as { connectionId?: unknown }).connectionId
-              : undefined,
+          record,
           scope: effectiveSavedScope(record, options),
+          leftRegistrationId,
         });
       } catch (error) {
         console.error(
@@ -836,7 +868,7 @@ function makeCapabilities(
 ): ExtensionHostContext["capabilities"] {
   return {
     registerProvider: (capability, provider) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       registerCapabilityProvider(capability, bindProviderIdentity(packageName, provider));
@@ -845,7 +877,7 @@ function makeCapabilities(
       }
     },
     resolveProviders: (capability) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         console.warn(
           `[capabilities] "${packageName}" (not a first-party host-build extension) attempted to ` +
             `resolve the host-internal system capability "${capability}" via the extension port — ` +
@@ -858,7 +890,7 @@ function makeCapabilities(
       // fail-closed (torn retention throws; no pins = the global set unchanged).
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
-    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(identity, capability),
   };
 }
 
@@ -868,8 +900,11 @@ function makeCapabilities(
  * host's own facades use), as a provider id only. A capability this package
  * may not resolve on the port answers "none", as `resolveProviders` answers [].
  */
-function resolveChosenProviderFor(packageName: string, capability: string): HostChosenCapabilityProvider {
-  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+function resolveChosenProviderFor(
+  identity: ExtensionRecordIdentityInput | undefined,
+  capability: string,
+): HostChosenCapabilityProvider {
+  if (typeof capability !== "string" || isReservedSystemCapabilityDeniedFor(identity, capability)) {
     return { kind: "none" };
   }
   return chosenCapabilityProviderId(capability);
@@ -906,6 +941,38 @@ function makeCallPrimitive(
   };
 }
 
+type StoredFileRequest = Parameters<NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]>>[0];
+
+/** The extension's request as it is at the call, each field read once: the extension can change its object while the
+ *  read waits. Only unreadable fields leave us without a copy. */
+function copiedStoredFileRequest(input: StoredFileRequest): StoredFileRequest | undefined {
+  try {
+    const { artifactId, representationRevisionId, mimeTypes, maxBytes } = input ?? {};
+    return { artifactId, representationRevisionId, mimeTypes: Array.isArray(mimeTypes) ? [...mimeTypes] : [], maxBytes };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `ctx.mcp.readStoredFile` (cinatra#4893), the one implementation of every host
+ * context. The run of the call is judged in the read, never this package. A
+ * context whose registration was not committed, or that no loader registers (a
+ * probe, a teardown, a seeder), is refused there too, so the refusal is recorded.
+ */
+function makeReadStoredFile(
+  packageName: string,
+  identity: ExtensionRecordIdentityInput | undefined,
+): NonNullable<ExtensionHostContext["mcp"]["readStoredFile"]> {
+  return async (input) => {
+    const request = copiedStoredFileRequest(input);
+    const registered = identity?.registration?.isCommitted() === true;
+    const reader = { packageName, version: identity?.version ?? null };
+    const { readStoredFileForCall } = await import("@/lib/artifacts/extension-artifact-reads");
+    return readStoredFileForCall({ reader, registered, request });
+  };
+}
+
 function makeMcp(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -922,6 +989,7 @@ function makeMcp(
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
     callPrimitive: makeCallPrimitive(packageName, identity),
+    readStoredFile: makeReadStoredFile(packageName, identity),
     listExternalServers: async () => {
       const { listEnabledGlobalExternalMcpServers } = await import("@/lib/external-mcp-registry");
       return listEnabledGlobalExternalMcpServers();
@@ -1378,13 +1446,16 @@ async function extensionJobFullName(
 
 /** cinatra#6459: the agent run of the current request frame, as a queued job
  * records it, or null off a run frame. The decision is the one the run's
- * runtime verified for the current visit (`verifiedPublishDecisionId`). */
-function packageJobAgentRunAtEnqueue(): { runId: string; orgId: string; publishDecisionId: string | null } | null {
+ * runtime verified for the current visit (`verifiedPublishDecisionId`).
+ * The frame of the run's own execution job names the run in `runAttempt` and no
+ * organisation: there it is the one of the current actor, and there is no decision. */
+async function packageJobAgentRunAtEnqueue(): Promise<{ runId: string; orgId: string; publishDecisionId: string | null } | null> {
   const frame = mcpRequestContextStorage.getStore();
   if (!frame || typeof frame !== "object") return null;
-  const runId = ownString(frame, "runId");
+  const runId = ownString(frame, "runId") ?? frame.runAttempt?.runId;
   if (!runId) return null;
-  const orgId = ownString(frame, "orgId");
+  const orgId = ownString(frame, "orgId") ??
+    (frame.runAttempt?.runId === runId ? (await resolveExtensionActorSummary())?.organizationId : undefined);
   if (!orgId) throw new Error("[ExtensionHostContext] ctx.jobs.enqueue: the agent run's frame names no organisation.");
   return { runId, orgId, publishDecisionId: ownString(frame, "verifiedPublishDecisionId") ?? null };
 }
@@ -1415,8 +1486,8 @@ function makeJobs(packageName: string): ExtensionHostContext["jobs"] {
       // during an agent run runs later, outside the run. It carries the run and
       // the person's decision of the run's visit (null: none), so the MCP
       // boundary admits the job's outward calls only on that decision.
-      const agentRun = packageJobAgentRunAtEnqueue();
-      const queued = agentRun && fullName.startsWith(`${packageName}/`) ? { ...data, __agentRun: agentRun } : data;
+      const agentRun = fullName.startsWith(`${packageName}/`) ? await packageJobAgentRunAtEnqueue() : null;
+      const queued = agentRun ? { ...data, __agentRun: agentRun } : data;
       const id = await enqueueBackgroundJob(
         fullName as Parameters<typeof enqueueBackgroundJob>[0],
         queued,
@@ -1756,6 +1827,7 @@ export function createExtensionProbeHostContext(
     },
     listExternalServers: async () => [],
     getPublicBaseUrl: async () => ({ publicBaseUrl: null }),
+    readStoredFile: makeReadStoredFile(packageName, identity),
   };
   const probeCapabilities: ExtensionHostContext["capabilities"] = {
     registerProvider: (capability, provider) => {
@@ -1766,7 +1838,7 @@ export function createExtensionProbeHostContext(
       // register — so apply the same bind+reservation as the live port. The
       // reserved-system-capability guard applies identically (a non-first-party
       // digest must not pass pre-verify by registering a shadow `nango-system`).
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
         denyReservedSystemCapabilityRegister(packageName, capability);
       }
       recorder.capabilityProviders.push({
@@ -1782,12 +1854,12 @@ export function createExtensionProbeHostContext(
     // capability (e.g. the email/blog facades' `@cinatra-ai/host:*` routing)
     // still sees the same live providers the real activation would.
     resolveProviders: (capability) => {
-      if (isReservedSystemCapabilityDeniedFor(packageName, capability)) return [];
+      if (isReservedSystemCapabilityDeniedFor(identity, capability)) return [];
       // Same edge-bound substitution as the live port (cinatra#1392 S8) — the
       // pre-verify must resolve what the real activation would.
       return resolveProvidersEdgeBound(packageName, identity, capability);
     },
-    resolveChosenProvider: (capability) => resolveChosenProviderFor(packageName, capability),
+    resolveChosenProvider: (capability) => resolveChosenProviderFor(identity, capability),
   };
   const probeObjects: ExtensionHostContext["objects"] = granted.has("objects")
     ? {
@@ -1980,7 +2052,7 @@ export function createNonDefaultVersionHostContext(
           // non-default sibling must not register a reserved host-system
           // capability, and its provider identity is FORCED to the host-injected
           // packageName (caller-supplied provider.packageName is untrusted).
-          if (isReservedSystemCapabilityDeniedFor(packageName, capability)) {
+          if (isReservedSystemCapabilityDeniedFor(identity, capability)) {
             denyReservedSystemCapabilityRegister(packageName, capability);
           }
           sink.retainCapabilityProvider(
@@ -2020,8 +2092,8 @@ import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunAction
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalStepToolLimit,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
-import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, type PlannedOutwardDeclaration,
-  type PlannedPassthroughStep }
+import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, OUTWARD_BELONGS_TO_ARGUMENT,
+  type PlannedOutwardDeclaration, type PlannedPassthroughStep }
   from "@cinatra-ai/mcp-server/capability-plan";
 import { isProxy } from "node:util/types";
 
@@ -2217,7 +2289,9 @@ function readBoundCall(outward: PlannedOutwardDeclaration, args: ActionJson): Bo
  *      carries the run's write authority, else `action_write_authority_missing`;
  *   2. the run store reads that decision with the consumption's own checks and takes each `bind.fromRow` value from a
  *      row the card draws (`readBoundRunActionValues`: its refusals pass on with their codes, any other failure is
- *      `action_person_decision_unavailable`); each value must be text, else `action_bound_value_not_text`;
+ *      `action_person_decision_unavailable`). Only the fixed `belongsTo` argument may take an undrawn reference.
+ *      Connector review must check that it changes neither what is sent nor who receives it.
+ *      Each value must be text, else `action_bound_value_not_text`;
  *   3. for `bind.revisionText`, the item's pinned revision is read through the one text reader of a representation:
  *      `action_bound_revision_not_text` (not a text form), `action_bound_revision_cut_off` (longer than the cap),
  *      `action_bound_revision_unreadable` (any other failure, or an answer for another item or revision);
@@ -2237,12 +2311,13 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   const orgId = ownString(frame, "orgId");
   const runId = ownString(frame, "runId");
   if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
+  const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   let values: unknown;
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
-      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow };
-    // cinatra#5649: only a call whose text is read from the item's pinned revision may act on an item the run did not
-    // make (a run with no review of its own, every item approved by a person in an earlier run).
+      proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow,
+      ...(belongsTo && { belongsTo }) };
+    // Without pinned text, an external item needs both a release on the run's own review and current approval.
     values = bound.bind.revisionText !== null
       ? await readBoundRunActionValues(read, { contentFromRevision: true })
       : await readBoundRunActionValues(read);
@@ -2251,7 +2326,10 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
   const names = Object.keys(bound.bind.fromRow);
-  if (!values || typeof values !== "object" || Object.keys(values).length !== names.length ||
+  if (belongsTo && values && typeof values === "object" && Object.hasOwn(values, OUTWARD_BELONGS_TO_ARGUMENT)) {
+    names.push(OUTWARD_BELONGS_TO_ARGUMENT);
+  }
+  if (!values || typeof values !== "object" || Reflect.ownKeys(values).length !== names.length ||
       names.some((name) => typeof Object.getOwnPropertyDescriptor(values, name)?.value !== "string")) {
     throw new OutwardActionRefusal("action_bound_value_not_text");
   }

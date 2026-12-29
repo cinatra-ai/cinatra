@@ -30,6 +30,7 @@ import {
 } from "@/lib/better-auth-db";
 import { readAgentTemplateBySlug, readAgentRunById, readAgentRunMessages, readAgentTemplates, readRunCoOwners } from "./store";
 import { readRunCrumbIdentity } from "./run-crumb-identity";
+import { runReaderFromSession } from "./run-reader";
 import { randomUUID } from "node:crypto";
 import { RunStartedRuns } from "./run-started-runs";
 import { resolveEffectivePolicy, buildScopeReason, resolveTemplateVisibilityActor, buildActorContextFromPrimitive } from "./auth-policy";
@@ -147,10 +148,14 @@ import {
   type RunStepSelection,
   type RunSurfaceRailStep,
   parseRunStepSelection,
+  runOptionalStepFailureStepKey,
   runReviewAuditStepKey,
   runReviewGateStepKey,
   runStepDrawingTheAddressedGate,
 } from "./run-surface-rail-step";
+// cinatra#6415: the steps a run's agents declared optional that failed and were skipped.
+import { readOptionalStepFailuresForRun } from "./optional-step-failure-store";
+import { OptionalStepFailureDetail } from "./run-step-rail-extra-entry";
 import { buildSetupRailSteps, type SetupRailStep } from "./setup-run-surface-steps";
 // The labels come from a module with NO "use client" directive, deliberately:
 // this screen is a server component, and a constant imported from the rail's own
@@ -1738,16 +1743,7 @@ export async function SetupScreen({
   // Without actor context, the policy gate is skipped and a co-owner on a
   // template with runDataVisibility:"admin" could view run data via SSR.
   // Access denial is surfaced as AuthzError and mapped to notFound() below.
-  const setupActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const setupRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: setupActor, roles: setupRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>> = null;
   if (instanceId !== "new") {
     try {
@@ -2130,6 +2126,18 @@ export async function SetupScreen({
   // default-skip / manifest-skip review was indistinguishable from no lifecycle
   // machinery running. Plain run-scoped read behind the access door already cleared.
   const railLifecycleDecisions = run ? await readLifecycleDecisionsForRun(run.id) : [];
+  // cinatra#6415: the tolerated failures of the steps the run's agents declared
+  // optional. Each stays on the rail as a terminal "skipped" row. Plain
+  // run-scoped read behind the access door already cleared. The rows are
+  // history the page shows, not a state the run depends on, so a read that
+  // fails leaves them out and the page still draws; the failure is logged by
+  // its kind only.
+  const railOptionalStepFailures = run
+    ? await readOptionalStepFailuresForRun(run.id).catch((err: unknown) => {
+        console.error(`[run-page] skipped steps not read: ${err instanceof Error ? err.name : "unknown"}`);
+        return [];
+      })
+    : [];
   // S4 (cinatra#2042): the run's post-change verification records, keyed to their
   // gate — woven into the rail as "Audit" entries beneath each gate.
   const railVerifications = railGates.length
@@ -2203,6 +2211,7 @@ export async function SetupScreen({
           reason: d.reason,
           createdAt: d.createdAt,
         })),
+        optionalStepFailures: railOptionalStepFailures,
       })
     : { entries: [], activeOrdinal: null };
   // Under the run's own scope base (cinatra#3693): after the home check above,
@@ -2260,7 +2269,8 @@ export async function SetupScreen({
   const runReviewSlot = run ? await readRunReviewSlot(run.id) : null;
   const initialReviewGate = run
     ? {
-        ref: runReviewSlot?.reviewTaskId
+        // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+        ref: runReviewSlot?.reviewTaskId && !runReviewSlot.endedAfterAllow
           ? encodeLifecycleGateRef({
               runId: run.id,
               reviewTaskId: runReviewSlot.reviewTaskId,
@@ -2369,9 +2379,28 @@ export async function SetupScreen({
       </LifecycleCardSurfaceProvider>
     ),
   }));
+  // AND A STEP THAT FAILED AND WAS SKIPPED OPENS ITS OWN STEP DETAIL
+  // (cinatra#6415). The rail draws its row; this step is what selecting the row
+  // opens: the title, the failed pill reading "Skipped", the sentence and the
+  // code, read-only. It travels with the review rows' steps because it is drawn
+  // and numbered the same way: a row the rail entry draws, no row of its own.
+  const optionalStepFailureSelectionSteps: RunSurfaceRailStep[] = railOptionalStepFailures.map((failure) => ({
+    key: runOptionalStepFailureStepKey(failure.id),
+    row: null,
+    reached: true,
+    settled: true,
+    surface: (
+      <OptionalStepFailureDetail
+        title={failure.title}
+        sentence={failure.sentence}
+        errorCode={failure.errorCode}
+      />
+    ),
+  }));
   const reviewSelectionSteps: RunSurfaceRailStep[] = [
     ...settledGateSelectionSteps,
     ...auditSelectionSteps,
+    ...optionalStepFailureSelectionSteps,
   ];
   // cinatra#2739 — the merged rail's NON-SPINE entries: review gates, their
   // verifications, lifecycle policy decisions, and any surplus stepResult row
@@ -3697,16 +3726,7 @@ export async function PermissionsScreen({
   // Pass actor + roles so readAgentRunById enforces effectivePolicy
   // (runDataVisibility). Access denial is surfaced as AuthzError and mapped to
   // notFound() below.
-  const permActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const permRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: permActor, roles: permRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>>;
   try {
     run = await readAgentRunById(instanceId, permActor, permRoles);
@@ -4012,16 +4032,7 @@ export async function TriggerScreen({
   // Pass actor + roles so readAgentRunById
   // enforces effectivePolicy (runDataVisibility). The manual co-owner gate
   // is replaced by enforceRunAccess("read") inside readAgentRunById.
-  const triggerActor: PrimitiveActorContext = { actorType: "human", source: "ui", userId: actorUserId ?? undefined };
-  const triggerRoles: ActorRoleHints = {
-    platformRole: isAdmin ? "platform_admin" : "member",
-    // admin-parity P4 (cinatra#1129): thread the actor's active-org role so the
-    // owner-aware run "admin" visibility tier recognizes an org admin/owner.
-    orgRole: session
-      ? await resolveOrgRoleForSession({ user: { id: session.user.id }, session: session.session })
-      : undefined,
-    actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-  };
+  const { actor: triggerActor, roles: triggerRoles } = await runReaderFromSession(session);
   let run: Awaited<ReturnType<typeof readAgentRunById>> = null;
   if (instanceId !== "new") {
     try {
@@ -4263,7 +4274,7 @@ export async function TriggerScreen({
       */}
       {finishedNotice ? (
         <div
-          className="soft-panel rounded-card mb-4 flex flex-col items-start gap-2 p-4"
+          className="soft-panel rounded-2xl mb-4 flex flex-col items-start gap-2 p-4"
           data-run-finished-notice=""
         >
           <h2 className="text-sm font-semibold text-foreground">

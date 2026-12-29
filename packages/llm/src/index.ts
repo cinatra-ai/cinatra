@@ -167,6 +167,8 @@ export {
   buildMcpTools,
   resolveSkillSummaries,
   resolveStagedSkillFiles,
+  type PinnedSkillRevision,
+  type SkillRevisionFilesReader,
 } from "./tools/skills";
 
 // SkillDeliveryAdapter centralizes provider-specific skill delivery.
@@ -275,7 +277,6 @@ export {
   hasLlmMcpAccess,
   getLlmMcpAccessStatus,
   getPublicMcpServerUrl,
-  buildA2aBearerToken,
   buildLlmMcpServerTool,
   buildLlmMcpServerToolForChat,
   buildLlmMcpServerToolForAgentRun,
@@ -318,7 +319,7 @@ export {
 // runtime — which assembles its own request rather than going through the
 // deterministic entry points — can short-circuit an inline-mechanism provider
 // through the SAME core expansion the entry points use.
-export { deliverInjectedSkillsInline, readPinnedSkillBody } from "./tools/skills";
+export { deliverInjectedSkillsInline, readPinnedSkillRevision, readSkillReferenceFile } from "./tools/skills";
 export type { InlineSkillDeliveryResult } from "./tools/skills";
 // The typed skill-injection contract (cinatra#2091, epic #2086 S4). Re-exported
 // so an orchestration caller has ONE import site; the canonical home stays
@@ -424,7 +425,12 @@ import {
   resolveImplicitGlobalProviderOrder,
   resolveMcpToolsForDeclaredIds,
 } from "./registry";
-import { deliverInjectedSkillsInline, inlineSkillReaderShells, withPinnedSkillRevisions } from "./tools/skills";
+import {
+  deliverInjectedSkillsInline,
+  inlineSkillReaderShells,
+  withPinnedSkillRevisions,
+  type SkillRevisionFilesReader,
+} from "./tools/skills";
 import { selectSkillDeliveryAdapter } from "./tools/skill-delivery";
 import type { SkillSelectionMode } from "./tools/skill-delivery";
 // The typed injection contract (cinatra#2091, epic #2086 S4). Pure leaf — no
@@ -472,6 +478,7 @@ export {
 } from "./usage-metering";
 export type { UsageAttribution } from "./usage-metering";
 import type { ActorContext } from "@/lib/authz/actor-context";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
 import { declaredSkillDeliveryTransport } from "@/lib/llm-provider-surfaces";
 import { withActorContext, getActorContext } from "./actor-context";
 import {
@@ -656,9 +663,26 @@ export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
    * `resolveChatExternalMcpTools` in the host runtime instead).
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
+  /**
+   * For whom a registered outside server that the agent names is used
+   * (cinatra#7169): the person, the organization and the run, as the host read
+   * them. Given by a caller whose actor frame does not name them. Absent ⇒ the
+   * person and the organization of the actor frame.
+   */
+  connectionCall?: ConnectionCall;
 };
 
 export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecutionInput & {
+  /**
+   * cinatra#6978: the model a run keeps for the provider of the adapter that
+   * makes this call, given only for a call that names no model. `read` decides
+   * nothing; `keep` is asked directly before that adapter is called, so a call
+   * that is refused first keeps nothing.
+   */
+  runModel?: {
+    read(provider: LlmProvider): Promise<string | undefined>;
+    keep(provider: LlmProvider, currentDefault: string): Promise<string | undefined>;
+  };
   /**
    * The AUTHORITATIVE injected-skill set for this request (cinatra#2091, epic
    * #2086 S4). This replaces the former `skillIds: string[]` /
@@ -676,6 +700,12 @@ export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecution
    * here.
    */
   injectedSkills: ResolvedInjectedSkillSet;
+  /**
+   * Reads the files core stored with one revision of a skill (cinatra#6966). A
+   * caller whose set can carry a pinned revision passes it: a pinned skill is
+   * delivered with that revision's files, and the step fails without a reader.
+   */
+  readSkillRevisionFiles?: SkillRevisionFilesReader;
   /**
    * Skill-selection policy mode forwarded to the provider's delivery adapter,
    * whose per-provider cap is now a DEFENCE-IN-DEPTH invariant only (the
@@ -866,6 +896,8 @@ export async function injectMcpTools(params: {
    * already present (dedup passthrough above).
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
+  /** See `DeterministicLlmExecutionInput.connectionCall`. */
+  connectionCall?: ConnectionCall;
 }): Promise<LlmTool[] | undefined> {
   // Gemini has no native MCP — pass through.
   if (params.provider === "gemini") return params.tools;
@@ -885,6 +917,7 @@ export async function injectMcpTools(params: {
     skipExternalMcpRegistry: params.skipExternalMcpRegistry,
     cinatraMcpToolOverride: params.cinatraMcpToolOverride,
     context: params.toolboxBuildContext,
+    connectionCall: params.connectionCall,
   });
   if (mcpTools.length === 0) return params.tools;
   // Stream-only function-tool stripping.
@@ -941,6 +974,7 @@ function applyExecutionInjection(params: {
   streaming: boolean;
   requestedMaxSteps: number | undefined;
   outputSchema: unknown;
+  stepToolPolicy: StepToolOfferPolicy | undefined;
 }): {
   injected: boolean;
   tools: LlmTool[] | undefined;
@@ -950,7 +984,8 @@ function applyExecutionInjection(params: {
   const result = injectExecutionCapability({
     tools: params.tools,
     session: params.session,
-    availability: params.availability,
+    // cinatra#6457: a step whose tool list leaves the sandbox out is not told that it has one.
+    availability: stepOffersBuiltinTool(params.stepToolPolicy, "sandbox_execution") ? params.availability : "disabled",
     executor: params.executor,
     ...(params.environment ? { environment: params.environment } : {}),
     task: {
@@ -1009,6 +1044,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     // the exported injectMcpTools) so direct helper callers keep the
     // absent-context fail-closed semantics (cinatra#2019 S4).
     toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
+    connectionCall: input.connectionCall,
   });
   // Execution-capability injection — exactly once, alongside (independent of)
   // MCP injection. Passthrough + byte-identical while the rollout flag is off.
@@ -1022,6 +1058,7 @@ async function runDeterministicLlmTaskImpl(input: DeterministicLlmExecutionInput
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1098,6 +1135,7 @@ export async function runSkillAwareDeterministicLlmTask(input: SkillAwareDetermi
 
 async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterministicLlmExecutionInput) {
   const adapter = await getAdapter(input.provider);
+  const keptModel = await input.runModel?.read(input.provider);
 
   let skillTools: LlmTool[] = [];
   let skillContext = "";
@@ -1160,6 +1198,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
       const inline = await deliverInjectedSkillsInline({
         set: input.injectedSkills,
         budgetBytes: inlineBudgetLeft,
+        readSkillRevisionFiles: input.readSkillRevisionFiles,
       });
       skillContext = inline.systemContext;
       spendInlineBudget(skillContext);
@@ -1185,6 +1224,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
             // Attributable per-skill invocations (OpenAI shell reads) accrue here.
             onSkillRead: (id) => invokedSkillIds.add(id),
           }),
+          input.readSkillRevisionFiles,
         );
         skillTools = result.tools;
         skillContext = result.systemContext;
@@ -1218,20 +1258,24 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     // Agent-plane entry point: default the build context HERE (not inside
     // the exported injectMcpTools) — see runDeterministicLlmTaskImpl.
     toolboxBuildContext: input.toolboxBuildContext ?? { surface: "agent_run" },
+    connectionCall: input.connectionCall,
   })) ?? baseTools;
 
   // Resolve attachments AFTER MCP/skill injection, BEFORE the adapter call.
   // The not-readable manifest is prepended at the TOP of the composed system
   // prompt (highest-priority system note). No-op + byte-identical when no
   // attachments / no ports.
-  const resolved = await resolveEntryAttachments({
-    attachments: input.attachments,
-    ports: input.attachmentResolverPorts,
-    provider: input.provider,
-    model: input.model ?? adapter.defaultModel,
-    system: input.system,
-    declaredAttachmentInput: adapter.attachmentInput,
-  });
+  const resolveAttachmentsFor = async (model: string) =>
+    await resolveEntryAttachments({
+      attachments: input.attachments,
+      ports: input.attachmentResolverPorts,
+      provider: input.provider,
+      model,
+      system: input.system,
+      declaredAttachmentInput: adapter.attachmentInput,
+    });
+  const expectedModel = keptModel ?? input.model ?? adapter.defaultModel;
+  let resolved = await resolveAttachmentsFor(expectedModel);
   // Execution-capability injection — exactly once, alongside (independent of)
   // MCP + skill injection. S1 is byte-identical at the provider boundary (the
   // injection is validated + logged but delivers nothing until S2 translates
@@ -1246,6 +1290,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     streaming: false,
     requestedMaxSteps: input.maxSteps,
     outputSchema: input.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   const offeredTools = exec.tools ?? allTools;
   const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
@@ -1287,16 +1332,20 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     );
   }
 
-  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
-    .filter(Boolean)
-    .join("\n\n");
-
   // The metering proxy emits the usage row; this frame publishes the pieces of
   // attribution it cannot see (the delivered skill, and the requested/effective
   // provider the dispatcher resolved). cinatra#2578.
   // The spending names the first member that was DELIVERED: one dropped by the
   // inline budget never reached the model (cinatra#6800).
   const deliveredSkillIds = new Set(skillExposure.map((e) => e.skillId));
+  // cinatra#6978: every refusal of this function lies above.
+  const runModel = await input.runModel?.keep(input.provider, adapter.defaultModel);
+  // Another call of the run can have decided the model since `read`. Of all that
+  // is prepared above, only the attachments depend on the model.
+  if (runModel && runModel !== expectedModel) resolved = await resolveAttachmentsFor(runModel);
+  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
+    .filter(Boolean)
+    .join("\n\n");
   const response = await withUsageAttribution(
     {
       skillLabel:
@@ -1308,7 +1357,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     () => adapter.generate({
     system,
     prompt: input.user,
-    model: input.model,
+    model: runModel ?? input.model,
     tools: execTools.length > 0 ? execTools : undefined,
     // Injected calls carry the tool-aware budget from applyExecutionInjection
     // (≥1 post-tool step, never lowering a larger request); non-injected calls
@@ -1482,6 +1531,7 @@ async function orchestrateGenerateImpl(input: OrchestrateGenerateInput & StepToo
     streaming: false,
     requestedMaxSteps: adapterInput.maxSteps,
     outputSchema: adapterInput.outputSchema,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Resolve attachments AFTER MCP injection, BEFORE the adapter call. No-op +
   // byte-identical when no attachments / no ports.
@@ -1573,6 +1623,7 @@ async function orchestrateStreamImpl(input: OrchestrateStreamInput & StepToolPol
     streaming: true,
     requestedMaxSteps: undefined,
     outputSchema: undefined,
+    stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   // Strip the resolver inputs so they never reach the adapter; ALSO
   // runtime-strip `resolvedAttachments` (the public type already Omits it, but

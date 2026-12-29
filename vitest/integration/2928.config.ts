@@ -50,10 +50,21 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
+      // cinatra#8240 — a project by its id, in the organization of the call.
+      "src/lib/__tests__/project-by-id-real-database-8240.integration.test.ts",
       // cinatra#3044 — the same tier, one leg further along: the moment the
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
+      // cinatra#8241 — the project skills of a call.
+      "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
+      // cinatra#7455 — the auditor names only skills delivered to the run.
+      "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
+      "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
+      // cinatra#7447: the organizations data of dashboards follows the current memberships.
+      "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",
+      // cinatra#7009: a tool reads the caller's rights for the organization of the call.
+      "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
@@ -64,6 +75,8 @@ export default defineConfig({
       // throw. Escape hatch, for a deliberate no-DB smoke of the config itself:
       //   X2928_ALLOW_SKIP=1 pnpm test:lifecycle-moment
       CINATRA_LIFECYCLE_MOMENT_REALDB: "1",
+      // The two dashboard tests skip themselves without this flag.
+      CINATRA_DB_INTEGRATION_TESTS: "1",
       SUPABASE_SCHEMA: TEST_SCHEMA,
       // The writer half imports the real store primitive, whose module graph
       // reaches the app's auth config and refuses to load unbound. Nothing in

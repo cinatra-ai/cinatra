@@ -16,7 +16,7 @@
  * published-template reader may be treated as run authority.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PKG = join(__dirname, "..");
@@ -193,22 +193,18 @@ describe("layer 2: shared dispatch guard", () => {
     expect(block).toContain("releaseAuthority");
   });
 
-  it("unwinds the DURABLE trigger gate, not just its row, when a trigger arm is refused", () => {
-    // `deleteRunTriggerByRunId` clears only `released_at`. `isTriggerReleased`
-    // reads REDIS first, and that flag outlives the row for up to its 7-day TTL
-    // — so a later re-trigger on the same run would skip its wait and fire
-    // immediately instead of on schedule.
+  it("a refused start now closes the gate it opened, and has written no row", () => {
+    // `isTriggerReleased` reads REDIS first, and that flag lives for up to its 7-day TTL,
+    // so a later schedule on the same run would skip its wait and fire immediately. Since
+    // cinatra#6981 the row is written only after the start was accepted, so the flag is
+    // the one thing a refused start has to take back.
     const gate = read("packages/agents/src/trigger-gate.ts");
     expect(gate).toContain("export async function clearTriggerReleased(");
     const svc = read("packages/agents/src/trigger-service.ts");
-    // cinatra#2523 factored the unwind into ONE helper the immediate dispatch
-    // calls from every refusal arm (the scope denial and the refused enqueue),
-    // so the scan follows it there — the row AND the Redis flag must still be
-    // cleared together, which is the actual invariant.
-    const at0 = at(svc, "const unwindTrigger = async () => {");
-    const unwind = svc.slice(at0, at0 + 1200);
-    expect(unwind).toContain("deleteRunTriggerByRunId(runId)");
-    expect(unwind).toContain("clearTriggerReleased");
+    const at0 = at(svc, "async function dispatchImmediateNow(");
+    const dispatch = svc.slice(at0, at(svc, "async function refusalByRun("));
+    expect(dispatch.indexOf("clearTriggerReleased(runId)")).toBeGreaterThan(dispatch.indexOf("enqueueAgentRun("));
+    expect(dispatch).not.toMatch(/createOrUpdateRunTrigger|writeRow|deleteRunTriggerByRunId/);
   });
 
   it("is NOT relaxed by softPreflight — that flag softens configuration, never authorization", () => {
@@ -265,22 +261,16 @@ describe("layer 2: shared dispatch guard", () => {
     expect(body).toMatch(/return \{ ok: false, error: "Forbidden" \}/);
   });
 
-  it("maps a scope denial to the typed result AND compensates the durable trigger state", () => {
-    // `setRunTriggerForActor` has ALREADY persisted the trigger row and opened
-    // its schedule gate by the time the `→queued` guard runs, so a denial that
-    // merely threw would leave a refused run holding an armed immediate trigger
-    // that no dispatch will ever consume.
+  it("maps a scope denial to the typed result, before anything of the schedule is written", () => {
+    // Since cinatra#6981 the `→queued` guard runs before the trigger row is written, so a
+    // denied start has nothing durable to compensate; it only must not escape as a throw.
     const src = read("packages/agents/src/trigger-service.ts");
     const at0 = at(src, "actingUserId: actor.userId");
     const block = src.slice(at0, at0 + 1600);
-    expect(block).toContain("isScopeDenial(err)");
-    // Compensation BEFORE the return, mirroring the schedule-failure path.
-    // cinatra#2523 named it `unwindTrigger` — the helper asserted above to clear
-    // BOTH the row and the Redis flag.
-    expect(block).toContain("await unwindTrigger()");
-    expect(block.indexOf("await unwindTrigger()")).toBeLessThan(
-      block.indexOf('return { ok: false, error: "forbidden" }'),
-    );
+    expect(block).toContain('if (isScopeDenial(err)) return { error: "forbidden" }');
+    const startNow = src.slice(at(src, "async function startNow("), at(src, "async function recordStartNow("));
+    expect(startNow.indexOf("await dispatchImmediateNow(")).toBeLessThan(startNow.lastIndexOf("await recordStartNow("));
+    expect(startNow).toContain('if (answer !== "started") return { ok: false, error: answer.error }');
   });
 
   it("threads the DISPATCHING admin into the guard on the immediate-trigger arm", () => {
@@ -519,8 +509,6 @@ describe.each([
   ["MCP: published-agent-as-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
   ["A2A: public executor mount", "src/lib/a2a-server.ts"],
   ["A2A: UI action (external + in-process)", "packages/agents/src/a2a-actions.ts"],
-  ["delegation: project / PM worker dispatch", "src/lib/project-dispatch.ts"],
-  ["host content-editor dispatch", "src/lib/host-content-editor-dispatch.ts"],
   ["scheduled + recurring fires", "packages/agents/src/trigger-release-job.ts"],
   ["lifecycle repair dispatch", "packages/agents/src/lifecycle-repair-dispatch-store.ts"],
 ])("enumerated path — %s", (_label, file) => {
@@ -537,13 +525,38 @@ describe.each([
   });
 });
 
+describe("the project dispatch path (cinatra#6285)", () => {
+  it("is gone: none of the three project tools is registered", () => {
+    // The inventory is generated from the tool registrations, and its check
+    // refuses a registration it does not list.
+    const inventory = JSON.parse(read("src/lib/authz/__generated__/inventory.json")) as {
+      primitives: { primitiveName: string }[];
+    };
+    const names = inventory.primitives.map((p) => p.primitiveName);
+    expect(names).toContain("agent_run");
+    expect(
+      names.filter((name) =>
+        ["project_instantiate", "project_tick_context", "project_dispatch_worker"].includes(name),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("the content-edit dispatch path (cinatra#7789)", () => {
+  it("is gone: core has neither the module nor its entry in the launch", () => {
+    expect(existsSync(join(REPO, "src/lib/host-content-editor-dispatch.ts"))).toBe(false);
+    const launch = read("packages/agents/src/lifecycle-coordinator.ts");
+    expect(launch).toContain('key: "chat_or_widget_dispatch"');
+    expect(launch).not.toContain('key: "widget_content_edit"');
+  });
+});
+
 describe("paths that carry an explicit actor thread it into the perimeter", () => {
   it.each([
     ["published-agent-as-MCP-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
     ["public A2A executor", "src/lib/a2a-server.ts"],
     ["UI A2A in-process action", "packages/agents/src/a2a-actions.ts"],
     ["MCP agent_run handler", "packages/agents/src/mcp/handlers.ts"],
-    ["project / PM delegation", "src/lib/project-dispatch.ts"],
   ])("%s passes scopeActor", (_label, file) => {
     expect(read(file)).toMatch(/scopeActor/);
   });
@@ -563,24 +576,6 @@ describe("paths that carry an explicit actor thread it into the perimeter", () =
     const guard = read("packages/agents/src/agent-run-serde.ts");
     expect(guard).toContain("resolveOrgRoleForUser");
     expect(guard).toMatch(/principalType === "HumanUser"[\s\S]{0,120}pushHuman/);
-  });
-
-  it("project delegation carries the ORIGINAL seat-run actor, never a manufactured one", () => {
-    const src = read("src/lib/project-dispatch.ts");
-    expect(src).toMatch(/buildActorContextFromRun\(\{[\s\S]{0,160}parentRun\.id/);
-    expect(src).toMatch(/scopeActor: delegatingActor/);
-  });
-
-  it("the non-BullMQ content-editor carrier run is covered by the CREATION layer", () => {
-    const src = read("src/lib/host-content-editor-dispatch.ts");
-    // Two carrier-creating call sites; the actorOverride one is never enqueued,
-    // which is exactly why an enqueue-only guard would miss it. Since
-    // cinatra#2929 both reach the creation perimeter THROUGH the coordinator's
-    // launch entry — the guard is unmoved (it lives inside the creator the
-    // coordinator calls), only the road to it is.
-    expect((src.match(/await launchAgentRun\(/g) ?? []).length).toBe(2);
-    expect(src).not.toContain("createAgentRun(");
-    expect(src).not.toContain("enqueueAgentRun");
   });
 });
 

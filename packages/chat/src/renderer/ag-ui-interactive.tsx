@@ -34,7 +34,7 @@
 import { isRunStartToolName } from "../run-start-tool-names";
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { CircleAlert } from "lucide-react";
+import { OctagonXIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { renderableViewType, safeUrl } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import {
@@ -43,7 +43,7 @@ import {
   type AssistantMessagePart,
   type AssistantToolCallPart,
 } from "../assistant-parts";
-import { RenderableViewCard, type ApplyIntentRef } from "../renderable-views/index";
+import { RenderableViewCard } from "../renderable-views/index";
 import type { UiCitation, UiThoughtGroup, UiToolCall } from "../types";
 import type {
   ConversationViewState,
@@ -62,12 +62,6 @@ export type InteractiveRenderers = {
   renderRunCard?: (runId: string) => ReactNode;
   /** Mount the real HITL approval form. Default: a read-only field summary. */
   renderInterrupt?: (interrupt: HitlInterruptSlice) => ReactNode;
-  /** §6e (cinatra#1221 S5 Lane B) apply-intent gesture seam. When a surface owns
-   *  an apply flow (the embed), its handler is wired to the apply-eligible
-   *  `content_change_proposal` card's explicit apply gesture (NO auto-emit on
-   *  render). Absent (`/chat`) → the card stays DISPLAY-ONLY. This does NOT change
-   *  which card renders (dispatch stays definitional); it only adds a gesture. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
 };
 
 function defaultRenderText(text: string): ReactNode {
@@ -193,7 +187,7 @@ export function CitationsList({ citations }: { citations: UiCitation[] }) {
 export function RunErrorBanner({ error }: { error: string; errorRaw?: string }) {
   return (
     <Alert variant="destructive" className="max-w-full" data-run-error>
-      <CircleAlert aria-hidden="true" />
+      <OctagonXIcon aria-hidden="true" />
       <AlertDescription>{error}</AlertDescription>
     </Alert>
   );
@@ -272,11 +266,8 @@ export function HitlInterruptFallback({ interrupt }: { interrupt: HitlInterruptS
 
 export function RenderableViewParts({
   dataParts,
-  onApplyIntent,
 }: {
   dataParts: Record<string, unknown>[];
-  /** §6e apply-intent gesture seam (wired to the apply-eligible card only). */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
 }) {
   const views = dataParts.filter((d) => {
     // Classification must not pierce the never-throw boundary: a hostile
@@ -293,7 +284,7 @@ export function RenderableViewParts({
   return (
     <div className="flex flex-col gap-2" data-renderable-views>
       {views.map((view, idx) => (
-        <RenderableViewCard key={`view-${idx}`} data={view} onApplyIntent={onApplyIntent} />
+        <RenderableViewCard key={`view-${idx}`} data={view} />
       ))}
     </div>
   );
@@ -377,7 +368,7 @@ export function ConversationTurn({
         <ThinkingGroup key={g.id} group={g} />
       ))}
 
-      <RenderableViewParts dataParts={state.dataParts} onApplyIntent={renderers.onApplyIntent} />
+      <RenderableViewParts dataParts={state.dataParts} />
 
       {showLiveStatus ? <LiveStatusLine status={message.liveStatus as string} /> : null}
 

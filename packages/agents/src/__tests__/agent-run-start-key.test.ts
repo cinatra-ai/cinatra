@@ -141,6 +141,7 @@ vi.mock("../org-write-run-row", () => runRowMock);
 // auth-policy mock — we let enforceRunAccess's behavior be controlled per-test
 // ---------------------------------------------------------------------------
 const authPolicyMock = vi.hoisted(() => ({
+  OPERATION_PERMISSION: { execute: "run.resume" },
   enforceRunAccess: vi.fn(async () => undefined) as ReturnType<typeof vi.fn>,
   startFailureAnswer: vi.fn((err: unknown) => ({ error: `Run failed: ${err instanceof Error ? err.message : String(err)}` })),
 }));
@@ -408,8 +409,8 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       const first = await run({ idempotencyKey: "task-archived" });
       gateMock.assertAgentPackageRunnable.mockResolvedValue({ error: "The package is archived." });
       expectFirstRunNamed(await run({ idempotencyKey: "task-archived" }), first.runId, "is archived");
-      expect(await run({ idempotencyKey: "task-new" })).toEqual({ error: "The package is archived." });
-      expect(await run({})).toEqual({ error: "The package is archived." });
+      expect(await run({ idempotencyKey: "task-new" })).toEqual({ code: "AGENT_NOT_INSTALLED", error: "The package is archived." });
+      expect(await run({})).toEqual({ code: "AGENT_NOT_INSTALLED", error: "The package is archived." });
       expect(inserts).toBe(1);
       // A first run that already left the queue is answered without a second fact.
       rows[0]!.status = "completed";
@@ -432,7 +433,7 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       new authzMock.AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }),
     );
     const refused = await run({ idempotencyKey: "task-unreadable" });
-    expect(refused).toEqual({ error: "Run access denied." });
+    expect(refused).toEqual({ code: "AGENT_RUN_START_KEY_UNREADABLE", error: "Run access denied." });
     expect(JSON.stringify(refused)).not.toContain(String(first.runId));
     expect(inserts).toBe(1);
     expect(enqueueMock).toHaveBeenCalledTimes(1);
@@ -506,7 +507,7 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
       id: "tpl-2", name: "Other", agentAuthPolicy: null, status: "published", sourceType: "internal", packageName: null, type: "leaf",
     } as never);
     const other = await run({ templateId: "tpl-2", idempotencyKey: "task-1" });
-    expect(other).toEqual({ error: "This idempotencyKey already started a different agent. Nothing was started." });
+    expect(other).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_AGENT", error: "This idempotencyKey already started a different agent. Nothing was started." });
     expect(inserts).toBe(1);
   });
 

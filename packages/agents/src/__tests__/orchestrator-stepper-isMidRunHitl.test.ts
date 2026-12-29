@@ -51,7 +51,8 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     // is a separate audit. Spot-check a representative set so a refactor
     // accidentally dropping them gets caught.
     // :contact-source-selector retired with the lists_* / segment surface.
-    expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(true);
+    // `:list-picker` left with the list picker (cinatra#5291): that ending makes no step mid-run.
+    expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(false);
     expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
     expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end

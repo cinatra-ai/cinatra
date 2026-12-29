@@ -28,9 +28,6 @@ export type GeneratedFieldRendererBinding = {
 
 export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRendererBinding> = [
   { id: "@cinatra-ai/context-selection-agent:context-selector", kind: "context-selector", priority: 90, midRunHitl: true, declaredBy: "@cinatra-ai/context-selection-agent" },
-  { id: "@cinatra-ai/email-recipient-selection-agent:output", kind: "campaign-recipients-review", priority: 80, a2uiTranslator: "recipients-output", declaredBy: "@cinatra-ai/email-recipient-selection-agent" },
-  { id: "@cinatra-ai/list-curator-agent:final-list-review", kind: "final-list-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
-  { id: "@cinatra-ai/list-curator-agent:scrape-schema-review", kind: "scrape-schema-review", priority: 90, declaredBy: "@cinatra-ai/list-curator-agent" },
 ];
 
 // Extension ROLE bindings: role name -> the single claimant package
@@ -45,11 +42,11 @@ export const GENERATED_FIELD_RENDERER_BINDINGS: ReadonlyArray<GeneratedFieldRend
 // state in reduced universes).
 export const GENERATED_AGENT_ROLE_BINDINGS: Readonly<Record<string, string>> = {
   "agent-author": "@cinatra-ai/author-agent",
-  "agent-lint-policy": "@cinatra-ai/lint-policy-agent",
   "artifact-blog-idea-summary": "@cinatra-ai/blog-idea-artifact",
   "artifact-blog-image": "@cinatra-ai/blog-image-artifact",
   "artifact-blog-post-body": "@cinatra-ai/blog-post-artifact",
   "artifact-dashboard-twin": "@cinatra-ai/dashboard-artifact",
+  "new-agent-rule-check": "@cinatra-ai/lint-policy-agent",
 };
 
 // The object type each role's claimant OWNS (cinatra#4849): role name ->

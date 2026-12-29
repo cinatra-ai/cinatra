@@ -1,14 +1,13 @@
 import { NextResponse } from "next/server";
-import { isPlatformAdmin, requireAuthSession } from "@/lib/auth-session";
+import { requireAuthSession } from "@/lib/auth-session";
 import { AuthzError } from "@/lib/authz";
-import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deriveRunHitlContext,
   readAgentRunById,
   readAgentRunMessages,
   readAgentTemplateById,
-  type ActorRoleHints,
 } from "@cinatra-ai/agents";
+import { runReaderFromSession } from "@cinatra-ai/agents/run-reader";
 // The RUN'S OWN REVIEW SLOT (cinatra#2997). A dedicated SUBPATH import, never
 // the barrel: the gate store reaches the host review cores, and this route is
 // the only consumer here — see the barrel's own note on why it is not
@@ -175,7 +174,8 @@ async function seedResponse(
   // It also means a slot read that THREW costs the card the two gate facts (which
   // is the fail-soft this route always had) and none of this one.
   const producedReviewPark = isParkedOnProducedReview(run);
-  const reviewGateRef = reviewSlot.reviewTaskId
+  // After "Allow" the end of the run is drawn, not the review decided before it (cinatra#7954).
+  const reviewGateRef = reviewSlot.reviewTaskId && !("endedAfterAllow" in reviewSlot)
     ? encodeLifecycleGateRef({ runId: run.id, reviewTaskId: reviewSlot.reviewTaskId })
     : null;
 
@@ -321,15 +321,7 @@ export async function GET(request: Request, context: RouteContext) {
     // which the previous hand-rolled guard let through to ALLOW. AuthzError is
     // mapped to 404 (hidden) or 403 (forbidden); messages are fetched only after
     // the access check succeeds so a denied caller never receives them.
-    const actor: PrimitiveActorContext = {
-      actorType: "human",
-      source: "route",
-      userId: actorUserId,
-    };
-    const roles: ActorRoleHints = {
-      platformRole: isPlatformAdmin(session) ? "platform_admin" : "member",
-      actorOrganizationId: session?.session?.activeOrganizationId ?? undefined,
-    };
+    const { actor, roles } = await runReaderFromSession(session, "route");
 
     let run: Awaited<ReturnType<typeof readAgentRunById>>;
     try {

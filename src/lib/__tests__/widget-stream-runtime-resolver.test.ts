@@ -13,17 +13,15 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
       resolution: "guardedOptional",
-      load: async () => ({}),
-      packageName: "@cinatra-ai/wordpress-mcp-connector",
-      factory: "createWordPressWidgetChatTool",
+      packageName: "@example/site-connector",
       label: "WordPress",
       subjectNoun: "post",
       skillCapability: "widget-chat.wordpress-content-editor",
-      relayAgentPackage: "@cinatra-ai/wordpress-agent",
+      relayAgentPackage: "@example/site-editor-agent",
       contextFields: [],
       auth: {
-        tokenConfigKey: "wordpress_widget_auth",
-        instancesConfigKey: "wordpress",
+        tokenConfigKey: "site_widget_auth",
+        instancesConfigKey: "site",
         requiredInstanceFields: [],
       },
     },
@@ -45,12 +43,12 @@ import {
 } from "@/lib/extension-capability-ownership-grants";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
-const PKG = "@cinatra-ai/wordpress-mcp-connector";
-const OTHER = "@cinatra-ai/squatter-connector";
+const PKG = "@example/site-connector";
+const OTHER = "@example/squatter-connector";
 const SLUG = "wordpress-runtime-editor";
 const BUILD_SLUG = "wordpress-content-editor";
-const TOKEN_KEY = "wordpress_widget_auth";
-const RELAY = "@cinatra-ai/wordpress-agent";
+const TOKEN_KEY = "site_widget_auth";
+const RELAY = "@example/site-editor-agent";
 const DIGEST = "a".repeat(64);
 
 // ---------------------------------------------------------------------------
@@ -75,7 +73,7 @@ function makeCanon(overrides?: Partial<WidgetStreamMetadataCanonV2>): WidgetStre
     subjectNoun: "post",
     auth: {
       tokenConfigKey: TOKEN_KEY,
-      instancesConfigKey: "wordpress",
+      instancesConfigKey: "site",
       requiredInstanceFields: ["applicationPassword", "id", "name", "username"],
       requireUserToken: true,
     },
@@ -255,6 +253,44 @@ describe("resolveWidgetStreamAgentUnion — build-time arm", () => {
 });
 
 describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verification)", () => {
+  it("carries the approved site callback and chat path onto the resolved runtime entry", async () => {
+    const relay = "@example/examplesite-agent";
+    const facts = {
+      connectCallback: { path: "/answer", query: { action: "example_connect_callback" } },
+      remoteChatPath: "/",
+    };
+    const claim = makeClaim(makeCanon({
+      packageName: "@example/examplesite-connector",
+      agentSlug: "examplesite-editor",
+      factory: "createExampleWidgetChatTool",
+      relayAgentPackage: relay,
+      skillCapability: "widget-chat.examplesite-editor",
+      label: "Example site",
+      subjectNoun: "page",
+      contextFields: [{ key: "pageId", maxLength: 32 }],
+      auth: {
+        instancesConfigKey: "examplesite",
+        tokenConfigKey: "examplesite_widget_auth",
+        requiredInstanceFields: ["id"],
+        requireUserToken: true,
+      },
+      ...facts,
+    }));
+    const h = makeHarness({
+      claims: [claim],
+      signed: new Set([claim.packageName, relay]),
+      owners: new Map([[claim.canon.auth.tokenConfigKey, claim.packageName]]),
+      rows: [makeRow({
+        package_name: claim.packageName,
+        agent_slug: claim.agentSlug,
+        binding_hash_v2: claim.bindingHashV2,
+        canon_json: claim.canonJson,
+      })],
+    });
+    const resolved = await resolveWidgetStreamAgentUnion(claim.agentSlug, h.deps);
+    expect(resolved?.entry).toMatchObject(facts);
+  });
+
   it("resolves a fully-verified runtime entry and pins the grant descriptor", async () => {
     const h = makeHarness();
     const resolved = await resolveWidgetStreamAgentUnion(SLUG, h.deps);
@@ -270,7 +306,6 @@ describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verificat
       moduleExportKey: "./widget-chat-tool",
     });
     expect(entry.packageName).toBe(PKG);
-    expect(entry.factory).toBe("createWordPressWidgetChatTool");
     expect(entry.relayAgentPackage).toBe(RELAY);
     expect(entry.skillCapability).toBe(`widget-chat.${SLUG}`);
     expect(entry.contextFields).toEqual([
@@ -280,11 +315,12 @@ describe("resolveWidgetStreamAgentUnion — runtime arm (serve-time re-verificat
     ]);
     // The flat pilot rule: a runtime entry ALWAYS enforces the per-user token.
     expect(entry.auth.requireUserToken).toBe(true);
-    // The runtime entry's own load() is a FAIL-CLOSED backstop: the host loads
-    // no runtime widget-chat-tool module, so a bare entry.load() is refused (the
-    // W3 hot-install prohibition, structural).
-    // red-first-expect: to throw error matching /loads no runtime widget-chat-tool
-    await expect(entry.load()).rejects.toThrow(/loads no runtime widget-chat-tool module/);
+    // The runtime entry is declared data only: it carries no loader and no
+    // factory name, so no runtime module can be read through it (the W3
+    // hot-install prohibition, structural).
+    // red-first-expect: to not include 'load'
+    expect(Object.keys(entry)).not.toContain("load");
+    expect(Object.keys(entry)).not.toContain("factory");
   });
 
   it("no approved grant → null (fail closed)", async () => {

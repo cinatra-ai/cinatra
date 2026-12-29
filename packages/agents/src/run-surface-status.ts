@@ -437,33 +437,6 @@ export function runStandsAtScheduleMoment(
   return lifecycleMoment === "schedule";
 }
 
-/**
- * WHERE A WAIT'S NOTIFICATION SHOULD LAND (cinatra#2930, epic #2926 W3).
- *
- * The plan: "When a run waits at a moment, the notification links to the
- * conversation the run was started from — for the review as for a question —
- * and to the run page otherwise."
- *
- * SO THIS IS A SECOND QUESTION, NOT A SECOND ANSWER TO THE FIRST. A review is
- * still an APPROVAL for copy — it is a decision about work the agent already
- * did, and `classifyRunWaitInterrupt` keeps saying so, which is what keeps the
- * badge and the notification wording exactly as they are. What changes is only
- * the destination: a run that reached its review moment in a conversation has
- * its card there, and sending the reader to the run page instead is sending
- * them to a second copy of a decision they are already standing in front of.
- *
- * Fails CLOSED to the run page: a wait with nothing readable keeps the
- * pre-existing destination, exactly as the classifier keeps the pre-existing
- * copy.
- */
-export function waitNotificationLandsInConversation(
-  interrupt: RunWaitInterruptDescriptor | null | undefined,
-): boolean {
-  if (!interrupt) return false;
-  if (interrupt.lifecycleMoment === "review") return true;
-  return classifyRunWaitInterrupt(interrupt) === "input";
-}
-
 /** Badge copy for a setup-field INPUT pause. */
 export const AWAITING_INPUT_BADGE_LABEL = "Awaiting input";
 
@@ -589,10 +562,8 @@ export function reviewTaskIdNamesOneGate(reviewTaskId: unknown): reviewTaskId is
 }
 
 /**
- * Suppress re-showing the same HITL screen after Approve/Reject while the
- * server processes the resume — prevents the "Loading recipients" flash
- * caused by the poll returning pending_approval with the stale context
- * before the graph advances. When a DIFFERENT xRenderer arrives (the next
+ * Hide a gate already answered while the server processes the response.
+ * A poll can still return the previous gate. When a different renderer arrives (the next
  * step's gate), the suppression must be cleared (`clearSuppression`
  * signals the caller to null its ref).
  *

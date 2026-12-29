@@ -1226,7 +1226,7 @@ describe("approveReviewTaskInternal — wayflow-* sourceType guard", () => {
     });
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tpl-external",
-      packageName: "@cinatra-ai/email-outreach-agent",
+      packageName: "@example/outreach-agent",
       sourceType: "external",
     });
 
@@ -1255,7 +1255,7 @@ describe("approveReviewTaskInternal — wayflow-* sourceType guard", () => {
     });
     storeMock.readAgentTemplateById.mockResolvedValue({
       id: "tpl-internal",
-      packageName: "@cinatra-ai/email-outreach-agent",
+      packageName: "@example/outreach-agent",
       sourceType: "internal",
     });
 

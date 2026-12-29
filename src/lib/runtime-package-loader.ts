@@ -36,7 +36,11 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import { discoverStoreRecordsV2, realStoreFs, type PackageStoreRecordV2 } from "@/lib/extension-store-io";
 import { isExtensionStoreKind } from "@/lib/extension-package-store-core";
-import { createExtensionHostContext, createNonDefaultVersionHostContext } from "@/lib/extension-host-context";
+import {
+  createExtensionHostContext,
+  createNonDefaultVersionHostContext,
+  storeCopyRefusal,
+} from "@/lib/extension-host-context";
 import { consumesDeclarationOfStoreRecord } from "@/lib/extension-declared-consumes";
 // TYPE-ONLY (erased): the version-keyed sink handle threaded from makeContext to
 // the per-record settle hook. The VALUE import is dynamic (see the wiring below)
@@ -61,6 +65,8 @@ import {
   // cinatra#3745: the loaded identity of a verified install.
   promoteLoadedExtensionIdentity,
   recordLoadedExtensionIdentity,
+  // cinatra#4893: when a load attempt counts as registered.
+  createRegistrationCommits,
   retireLoadedExtensionIdentity,
   type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
@@ -277,6 +283,13 @@ export async function loadRuntimePackageExtensions(
   const bootstrapTrust = allowMarketplaceBootstrapTrust();
   const refused: string[] = [];
   for (const [packageName, recs] of byName) {
+    // A pinned extension runs from the image only (cinatra#6790): its store copy
+    // is refused here, before any import, so the image copy stays as it registered.
+    const pinned = storeCopyRefusal(packageName, recs.find((r) => r.serverEntry)?.serverEntry);
+    if (pinned) {
+      refused.push(pinned);
+      continue;
+    }
     const anchors = await resolveAnchors(packageName);
     if (anchors.length === 0) {
       refused.push(`${packageName}: no trusted install record`);
@@ -558,6 +571,7 @@ export async function loadRuntimePackageExtensions(
   // outward tool of a half-activated extension therefore never has a current
   // identity, and the boundary refuses its call.
   const stampedIdentities = new Map<object, LoadedExtensionIdentity>();
+  const registrationCommits = createRegistrationCommits();
   // Every default record whose register settled successfully, in settle order,
   // with its stamp (null: an unpinned load). The SDK driver bootstraps exactly
   // these records, one each, in this order, after the register pass, and
@@ -700,6 +714,8 @@ export async function loadRuntimePackageExtensions(
       // records the declaration of the connector this version activates.
       const llmProviderDeclaration =
         (record as { llmProviderDeclaration?: unknown }).llmProviderDeclaration ?? null;
+      // cinatra#4893: for every version, the default one included.
+      const registration = registrationCommits.begin(record);
       if (record.isDefault === false) {
         let sink: VersionKeyedRegistrationSink | undefined;
         if (record.version) {
@@ -718,6 +734,7 @@ export async function loadRuntimePackageExtensions(
             loadedIdentity,
             consumesDeclaration,
             llmProviderDeclaration,
+            registration,
           },
         );
       }
@@ -732,6 +749,7 @@ export async function loadRuntimePackageExtensions(
           loadedIdentity,
           consumesDeclaration,
           llmProviderDeclaration,
+          registration,
         },
       );
     },
@@ -739,6 +757,7 @@ export async function loadRuntimePackageExtensions(
     // non-default register's retention; abort (discard) anything else. A record
     // with no pending sink is a no-op (default versions; versionless records).
     onRegisterSettled: (record, registered) => {
+      registrationCommits.settle(record, registered);
       // Serving provenance, from THIS record (cinatra#2762). Defaults only: the
       // default version is what owns the package's unversioned global names, so
       // it is what a request reaches. This captures the register half of the
