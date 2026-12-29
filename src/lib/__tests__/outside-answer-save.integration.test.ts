@@ -330,6 +330,23 @@ describe.skipIf(!RUN)("a save and the answer of an outside assistant (real Postg
       expect(await numbers()).toEqual([...before, ["one", 3], ["two", 4]]);
     });
 
+    it.each([true, false])("gives no number to a turn that the chat does not show, when its messages have numbers: %s", async (numbered) => {
+      const id = `mixed-${numbered}`;
+      await save(chat(id, [{ ...next, createdAt: "2026-01-01T00:00:00.000Z" }, { ...marked, createdAt: "2026-01-01T00:00:02.000Z" }]));
+      if (!numbered) await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET ordinal = NULL WHERE thread_id = $1`, [id]);
+      // A message that came in over the assistant tools: its turn has no content and no run.
+      const { id: hidden } = store.appendAssistantTurn({ threadId: id, role: "user", status: "completed" });
+      await admin.query(`UPDATE "${SCHEMA}"."assistant_turns" SET created_at = '2026-01-01T00:00:01.000Z' WHERE id = $1`, [hidden]);
+      expect(await answerNow(id, "one")).toBe(true);
+      expect(await answerNow(id, "two", "second")).toBe(true);
+      const { rows } = await admin.query(
+        `SELECT content->>'content' AS text, ordinal FROM "${SCHEMA}"."assistant_turns" WHERE thread_id = $1 ORDER BY ordinal NULLS LAST`, [id],
+      );
+      const order = [next.content, marked.content, "one", "two"];
+      expect(rows.map((row) => [row.text, row.ordinal])).toEqual([...order.map((text, at) => [text, at]), [null, null]]);
+      expect(texts(id)).toEqual(order);
+    });
+
     it("numbers the messages and the answers without a gap", async () => {
       await twoAnswers("numbers");
       await save(chat("numbers", [marked, next]));

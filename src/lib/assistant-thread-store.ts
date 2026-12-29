@@ -3111,11 +3111,13 @@ export type MentionAnswer = {
  *
  * Messages from before the numbers get theirs first, in the order they are shown in, and
  * the answer gets the number after the last message. A reply of a run that only the
- * server has stored is shown by its time, so the answer is later than each of those. A save that does not contain the
- * answer puts it behind its own messages (`buildAssistantTurnMirrorReconcileQueries`).
+ * server has stored is shown by its time, so the answer is later than each of those. A
+ * save that does not contain the answer puts it behind its own messages (`buildAssistantTurnMirrorReconcileQueries`).
  */
 export function answerWaitingMention(answer: MentionAnswer): boolean {
   const schema = schemaIdent();
+  // The messages that the chat shows: the rows that a save of the page wrote, or this one.
+  const isMessage = `run_id IS NULL AND content IS NOT NULL AND id LIKE '${RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX}%'`;
   const message = {
     id: randomUUID(),
     role: "assistant",
@@ -3135,7 +3137,7 @@ export function answerWaitingMention(answer: MentionAnswer): boolean {
       {
         text: `UPDATE "${schema}"."assistant_turns" AS turn SET ordinal = shown.place
 FROM (SELECT id, row_number() OVER (ORDER BY ordinal, created_at, id)::int - 1 AS place, bool_or(ordinal IS NULL) OVER () AS unnumbered
-      FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND run_id IS NULL) AS shown
+      FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND ${isMessage}) AS shown
 WHERE turn.id = shown.id AND shown.unnumbered`,
         values: [answer.threadId],
       },
@@ -3158,8 +3160,7 @@ WHERE turn.id = shown.id AND shown.unnumbered`,
 )
 INSERT INTO "${schema}"."assistant_turns" (id, thread_id, run_id, assistant_user_id, role, status, content, ordinal, created_at, updated_at)
 SELECT $4, asked.thread_id, NULL, $3::text, 'assistant', 'completed', $5::jsonb,
-       (SELECT max(turn.ordinal) + 1 FROM "${schema}"."assistant_turns" AS turn
-         WHERE turn.thread_id = $1 AND turn.run_id IS NULL),
+       (SELECT max(ordinal) + 1 FROM "${schema}"."assistant_turns" WHERE thread_id = $1 AND ${isMessage}),
        shown.at, shown.at
 FROM asked, (SELECT GREATEST($7::timestamptz, date_trunc('milliseconds', max(turn.created_at)) + interval '1 millisecond') AS at
              FROM "${schema}"."assistant_turns" AS turn WHERE turn.thread_id = $1 AND turn.run_id IS NOT NULL) AS shown
