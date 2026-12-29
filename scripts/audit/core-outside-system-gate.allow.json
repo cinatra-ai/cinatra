@@ -90,6 +90,7 @@
     "drizzle-cube": "library",
     "drizzle-orm": "library",
     "elkjs": "library",
+    "entities": "library",
     "fflate": "library",
     "gpt-tokenizer": "library",
     "input-otp": "library",
