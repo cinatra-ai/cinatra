@@ -67,11 +67,15 @@ describe("a tool of core that answers with parts", () => {
     expect((await answerOf({ ...reader(picture) })).answer).toEqual([picture]);
   });
 
-  it.each([["states no forms", undefined], ["states no rule", { rules: [] }]])("gives an adapter that %s a text and never the bytes", async (_which, toolAnswerInput) => {
-    const { tool } = await handedOver(reader(text, picture), { toolAnswerInput });
-    const result = await tool.execute({});
-    const sent = tool.finishAnswer ? tool.finishAnswer(result).answer.map((part) => part.type === "text" && part.text).join("\n") : result;
-    expect(sent).toBe("Read this\nThis model cannot open a.png (image/png).");
+  it("gives an adapter that states no forms one text and never the bytes", async () => {
+    const { tool } = await handedOver(reader(text, picture), { toolAnswerInput: undefined });
+    expect(tool.finishAnswer).toBeUndefined();
+    expect(await tool.execute({})).toBe("Read this\nThis model cannot open a.png (image/png).");
+  });
+
+  it("gives an adapter that states no rule the text and a note, and nothing for the message", async () => {
+    const note = { type: "text", text: "This model cannot open a.png (image/png)." };
+    expect(await answerOf(reader(text, picture), { toolAnswerInput: { rules: [] } })).toEqual({ answer: [text, note], message: [] });
   });
 });
 
@@ -88,8 +92,9 @@ describe("a tool with a plain answer", () => {
   it("gives a text of 40,000 characters whole, and cuts at the common limit", async () => {
     const long = "x".repeat(40_000);
     expect((await answerOf(plain(long))).answer).toEqual([{ type: "text", text: JSON.stringify(long) }]);
-    const [part] = (await answerOf(plain("x".repeat(70_000)))).answer;
-    expect(part).toMatchObject({ type: "text", text: expect.stringContaining("Showing 60000 of 70002 characters.") });
+    // The text is JSON, so it starts with a quotation mark.
+    const cut = `"${"x".repeat(59_999)}\nThe tool answer was cut. Showing 60000 of 70002 characters.`;
+    expect(await answerOf(plain("x".repeat(70_000)))).toEqual({ answer: [{ type: "text", text: cut }], message: [] });
   });
 
   it.each(["generate", "stream"] as const)("reaches %s of an adapter that states no forms as it is, so its own limit holds", async (road) => {
@@ -112,12 +117,41 @@ describe("the shell and the sandbox", () => {
     expect(await given.execute({ commands: [] })).toBe(outputs);
     // The content of a skill file is a text already: it is not put into JSON again.
     expect(given.finishAnswer("# A \"skill\"\n")).toEqual({ answer: [{ type: "text", text: "# A \"skill\"\n" }], message: [] });
-    expect(given.finishAnswer("x".repeat(70_000)).answer[0]).toMatchObject({ text: expect.stringContaining("Showing 60000 of 70000 characters.") });
+    const cut = `${"x".repeat(60_000)}\nThe tool answer was cut. Showing 60000 of 70000 characters.`;
+    expect(given.finishAnswer("x".repeat(70_000))).toEqual({ answer: [{ type: "text", text: cut }], message: [] });
     expect((await handedOver(tool, { toolAnswerInput: undefined })).tool).toBe(tool);
   });
 
   it("gives a tool that the provider runs nothing to finish", async () => {
     const search = { type: "web_search" } as unknown as LlmTool;
     expect((await handedOver(search)).tool).toBe(search);
+  });
+});
+
+describe("a tool that is an object of a class", () => {
+  /** Its `execute` is a method of the class, and it needs the tool itself as `this`. */
+  class Tool {
+    name = "made"; toolName = "sandbox_execute"; description = ""; parameters = PARAMETERS; skills = [];
+    readonly #result: unknown;
+    constructor(readonly type: "function" | "shell" | "sandbox_execution", result: unknown) { this.#result = result; }
+    async execute(args: unknown) { return { args, result: this.#result }; }
+  }
+  const args = { commands: ["ls"] };
+
+  it.each(["function", "shell", "sandbox_execution"] as const)("runs a %s tool with its own method", async (type) => {
+    const { tool } = await handedOver(new Tool(type, "done") as unknown as LlmTool);
+    expect(await tool.execute(args)).toEqual({ args, result: "done" });
+    expect(tool.finishAnswer).toBeTypeOf("function");
+  });
+
+  it.each([["states its forms", FORMS], ["states no forms", undefined]])("runs a tool that answers with parts for an adapter that %s", async (_which, toolAnswerInput) => {
+    class Parts extends Tool {
+      override async execute(given: unknown) { return [text, (await super.execute(given)).result] as never; }
+    }
+    const made = toolThatAnswersWithParts(new Parts("function", picture) as unknown as Parameters<typeof toolThatAnswersWithParts>[0]);
+    const { tool } = await handedOver(made, { toolAnswerInput });
+    const result = await tool.execute(args);
+    if (toolAnswerInput) expect(tool.finishAnswer!(result)).toEqual({ answer: [text, picture], message: [] });
+    else expect(result).toBe("Read this\nThis model cannot open a.png (image/png).");
   });
 });
