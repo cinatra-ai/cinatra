@@ -4279,7 +4279,7 @@ describe("a made-up extension of each kind installs through the run-time road", 
   it.each([["connector", CONNECTOR], ["agent", AGENT], ["artifact", ARTIFACT], ["skill", SKILL]])(
     "the common check passes the installed %s",
     (kind, name) => {
-      const result = runConformanceGate({ packageDir: path.join(workDir, "src", kind, "package"), sdkRoot: REPO_ROOT });
+      const result = runConformanceGate({ packageDir: path.join(workDir, "src", kind, "package"), sdkRoot: REPO_ROOT, baseline: {} });
       expect(result).toMatchObject({ infra: false, packageName: name, kind, blocking: [] });
       expect(installResults.get(name)?.finalized).toBe(true);
     },
