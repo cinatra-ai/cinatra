@@ -348,7 +348,7 @@ type GenerateImageResult = LlmImageResponse | null;
  *
  * A PROXY rather than a spread copy on purpose: `LlmProviderAdapter` has ten
  * OPTIONAL members and core probes their PRESENCE to decide behaviour
- * (`readBatchSupport` reads `submitBatch`/`batchV2`, `resolveDefaultImageAdapter`
+ * (`declaredBatchSurface` reads `batchV2`, `resolveDefaultImageAdapter`
  * reads `generateImage`, `uploadFile`/`deleteFile` are probed before use). A
  * spread would have to enumerate them and would silently drop any member added
  * to the ABI later.

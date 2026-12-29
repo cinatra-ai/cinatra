@@ -9,7 +9,7 @@ Unified LLM orchestration layer for the application. All LLM API calls flow thro
 - `runDeterministicLlmTask` / `runResolvedDeterministicLlmTask` — single-shot deterministic tasks
 - `runSkillAwareDeterministicLlmTask` / `runResolvedSkillAwareDeterministicLlmTask` — tasks with skill delivery
 - `generateWithFileInput` / `uploadFile` / `deleteFile` — file-input and provider file management
-- `orchestrateSubmitBatch` / `orchestrateRetrieveBatch` / `orchestrateDownloadBatchResults` / `orchestrateCancelBatch` — Batch API dispatch
+- `orchestrateSubmitBatchV2` / `orchestrateRetrieveBatchV2` / `orchestrateDownloadBatchOutcomesV2` / `orchestrateCancelBatchV2` — batch dispatch over the neutral surface a connector declares
 - `injectMcpTools` — single MCP tool injection site
 - `resolveConfiguredLlmRuntime` — resolve the configured default runtime
 

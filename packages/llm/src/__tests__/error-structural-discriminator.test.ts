@@ -25,7 +25,9 @@ import {
   NativeMcpCapabilityRequiredError,
   McpApprovalUnsupportedError,
   isAnthropicSkillDeliveryError,
+  isBatchFailedError,
   isBatchNotSupportedError,
+  isBatchResultsNotReadyError,
   isNativeMcpCapabilityRequiredError,
   isMcpApprovalUnsupportedError,
   ANTHROPIC_SKILL_DELIVERY_ERROR_CODES,
@@ -197,5 +199,17 @@ describe("isMcpApprovalUnsupportedError — cross-realm structural discriminator
     expect(isMcpApprovalUnsupportedError(new NativeMcpCapabilityRequiredError("anthropic"))).toBe(false);
     expect(isMcpApprovalUnsupportedError(new Error("plain"))).toBe(false);
     expect(isMcpApprovalUnsupportedError(undefined)).toBe(false);
+  });
+});
+
+describe("the two errors of a batch without results are told apart, also from another realm", () => {
+  const foreign = (code: string) => Object.assign(new Error("foreign realm"), { code });
+  it.each([
+    ["batch_results_not_ready", isBatchResultsNotReadyError, isBatchFailedError],
+    ["batch_failed", isBatchFailedError, isBatchResultsNotReadyError],
+  ] as const)("%s", (code, own, other) => {
+    expect(own(foreign(code))).toBe(true);
+    expect(other(foreign(code))).toBe(false);
+    expect(own(new Error(code))).toBe(false);
   });
 });

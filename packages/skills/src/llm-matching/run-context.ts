@@ -64,9 +64,9 @@ export async function mintSkillMatchRunContext(): Promise<SkillMatchRunContext |
 
 /**
  * Which transport a run on `provider` would take (capability routing): a
- * declared batch surface (v2 or the OpenAI-canonical v1) means the provider
- * batch path; no surface means the chunked synchronous fan-out. Used by the
- * admin dry-run so the confirmation modal describes the run truthfully.
+ * declared neutral batch surface means the provider batch path; no
+ * surface means the chunked synchronous fan-out. Used by the admin dry-run so
+ * the confirmation modal describes the run truthfully.
  */
 export async function probeSkillMatchBatchMode(
   provider: string,
