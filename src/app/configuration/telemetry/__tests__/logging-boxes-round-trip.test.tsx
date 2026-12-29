@@ -91,9 +91,14 @@ async function post(boxesTicked: string[]) {
   await saveDevelopmentLoggingAction(form);
 }
 
-beforeEach(() => {
+/** Empties both stores. */
+function forgetStored() {
   h.stored = {};
   h.config = {};
+}
+
+beforeEach(() => {
+  forgetStored();
   h.absent.clear();
   h.readOnly.clear();
   h.saves = [];
@@ -112,11 +117,25 @@ describe("the logging boxes of Configuration > Telemetry", () => {
     expect(await ticked()).toEqual(names);
   });
 
-  it("saves each box that has a save alone, without a change to the others", async () => {
-    for (const one of await savable()) {
+  it.each([true, false])("changes one box alone to %s, for each box that has a save, and writes no other setting", async (on) => {
+    const all = await savable();
+    for (const one of all) {
+      const others = on ? [] : all.filter((name) => name !== one);
+      forgetStored();
       await boxes();
-      await post([one]);
-      expect(await ticked()).toEqual([one]);
+      if (!on) await post(all);
+      h.saves = [];
+      h.mcpWrites = [];
+      expect(await ticked(), one).toEqual(on ? [] : all);
+
+      await post(on ? [one] : others);
+      expect(await ticked(), one).toEqual(on ? [one] : others);
+      // The two MCP logs share one stored value: the other one of the two is written as it was.
+      const isMcp = one.startsWith("mcp");
+      expect(h.saves, one).toEqual(isMcp ? [] : [one.replace("LoggingEnabled", "")]);
+      expect(h.mcpWrites, one).toEqual(
+        isMcp ? [{ serverLoggingEnabled: (one === "mcpServerLoggingEnabled") === on, clientLoggingEnabled: (one === "mcpClientLoggingEnabled") === on }] : [],
+      );
     }
   });
 
