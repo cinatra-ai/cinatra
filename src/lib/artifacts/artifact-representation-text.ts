@@ -14,23 +14,25 @@ import { createHash } from "node:crypto";
 
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
-import { isJsonDocumentMime } from "./artifact-content-channel";
+import { baseMime, isJsonDocumentMime } from "./artifact-content-channel";
+import { isKeptTextMime } from "./stored-text-mime";
 
 /** "the text of a representation up to a cap" — the cap. */
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
 
-/** The forms a content read is admitted for: text, and nothing else. */
-export const EXTENSION_ARTIFACT_TEXT_MIME_RE =
-  /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml)\b)/i;
+/** Text forms that the store does not keep for a text; a template can declare them. */
+const OTHER_TEXT_MIME_RE = /^application\/(x-ndjson|yaml|x-yaml)\b/;
 
 /**
- * Whether a content read is admitted for this mime: the text forms above, and
- * every JSON document form, `application/<x>+json` included (cinatra#6285
+ * Whether a content read is admitted for this mime: every type that the store
+ * keeps for a text (`./stored-text-mime`), the text forms above, and every JSON
+ * document form, `application/<x>+json` included (cinatra#6285
  * follow-up). An artifact extension that stores JSON declares such a type, and
  * its agents read it here like `application/json`.
  */
 export function isExtensionArtifactTextMime(mime: string): boolean {
-  return EXTENSION_ARTIFACT_TEXT_MIME_RE.test(mime) || isJsonDocumentMime(mime);
+  const base = baseMime(mime);
+  return isKeptTextMime(base) || OTHER_TEXT_MIME_RE.test(base) || isJsonDocumentMime(base);
 }
 
 export class ArtifactContentRefusal extends Error {

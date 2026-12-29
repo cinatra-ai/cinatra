@@ -124,6 +124,13 @@ describe("readStoredFileForRun", () => {
     });
   });
 
+  // red-first-expect: promise resolved
+  it.each(["text/csv", "application/csv", "application/markdown"])("refuses a stored %s, which is a text", async (mime) => {
+    h.resolveVersion.mockReturnValue({ ...VERSION, mime });
+    await expect(read({ ...request(), mimeTypes: [mime] })).rejects.toMatchObject({ code: "not-binary" });
+    expect(h.openRange).not.toHaveBeenCalled();
+  });
+
   it("refuses a run that ended while its package's manifest was fetched", async () => {
     h.runExtension.mockImplementation(async () => {
       h.readRun.mockResolvedValue({ ...RUN, status: "stopped" });
