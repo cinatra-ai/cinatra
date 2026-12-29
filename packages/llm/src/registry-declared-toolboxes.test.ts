@@ -114,7 +114,9 @@ describe("resolveMcpToolsForDeclaredIds — declared ids", () => {
     expect(vi.mocked(loadExternalMcpToolboxBySlug)).not.toHaveBeenCalled();
   });
 
-  it("falls through to the external_mcp_servers resolver for ids without a toolbox entry", async () => {
+  // red-first-expect: "organizationId": "org-1"
+  it("falls through to the external_mcp_servers resolver for ids without a toolbox entry, with the person and the organization of the call", async () => {
+    const connectionCall = { userId: "person-1", organizationId: "org-1", runId: "run-1" };
     const rowTool = tool("external-row-1");
     vi.mocked(loadExternalMcpToolboxBySlug).mockResolvedValueOnce(null);
     vi.mocked(buildSingleExternalMcpTool).mockResolvedValueOnce(rowTool);
@@ -122,9 +124,10 @@ describe("resolveMcpToolsForDeclaredIds — declared ids", () => {
     const tools = await resolveMcpToolsForDeclaredIds({
       provider: "openai",
       declaredToolboxIds: ["row-1"],
+      connectionCall,
     });
 
-    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith("row-1");
+    expect(vi.mocked(buildSingleExternalMcpTool)).toHaveBeenCalledWith("row-1", connectionCall);
     expect(tools).toEqual([rowTool]);
   });
 

@@ -37,6 +37,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { widgetStreamSitePathProblems } from "../../scripts/extensions/lib/widget-stream-site-paths.mjs";
 
 
 const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
@@ -913,6 +914,8 @@ export type WidgetStreamMetadataCanonV2 = {
   moduleExportKey: string;
   factory: string;
   relayAgentPackage: string | null;
+  connectCallback?: { path: string; query?: Record<string, string> };
+  remoteChatPath?: string;
   skillCapability: string;
   contextFields: WidgetStreamMetadataContextField[];
   label: string;
@@ -1044,7 +1047,7 @@ export function ownInstancesNamespace(packageName: string): string | null {
  * Strings must ALREADY be NFC (the claim builder normalizes; a non-NFC canon
  * is rejected so a hash is only ever computed over the normalized form). */
 export function validateWidgetStreamMetadataCanon(canon: WidgetStreamMetadataCanonV2): string[] {
-  const errors: string[] = [];
+  const errors = widgetStreamSitePathProblems(canon);
   const bounded = (value: string, max: number, at: string) => {
     if (!isNfc(value)) errors.push(`${at}: must be NFC-normalized`);
     if (value !== value.trim()) errors.push(`${at}: must not carry surrounding whitespace`);
@@ -1380,6 +1383,7 @@ type RawDeclarationResult =
 const DECLARATION_KEYS = new Set([
   "agentSlug", "label", "subjectNoun", "skillCapability", "relayAgentPackage",
   "factory", "moduleExportKey", "contextFields", "auth",
+  "connectCallback", "remoteChatPath",
 ]);
 const AUTH_KEYS = new Set(["tokenConfigKey", "instancesConfigKey", "requiredInstanceFields", "requireUserToken"]);
 const CONTEXT_FIELD_KEYS = new Set(["key", "maxLength"]);
@@ -1478,6 +1482,11 @@ function buildClaimFromDeclaration(
     moduleExportKey,
     factory,
     relayAgentPackage,
+    // Preserve even invalid values for the shared check immediately below.
+    ...(Object.hasOwn(raw, "connectCallback")
+      ? { connectCallback: raw.connectCallback as WidgetStreamMetadataCanonV2["connectCallback"] }
+      : {}),
+    ...(Object.hasOwn(raw, "remoteChatPath") ? { remoteChatPath: raw.remoteChatPath as string } : {}),
     skillCapability,
     contextFields,
     label,
@@ -2027,6 +2036,32 @@ export async function listApprovedWidgetStreamMetadataGrants(
           [input.orgId],
         );
   return rows.map(wsmRowToGrant);
+}
+
+/**
+ * The relay agent packages that the metadata grants of one organization and the
+ * global ones name, whatever their status (cinatra#8217). It says which agents
+ * have a recorded entry and grants nothing. A failed read throws, and so does a
+ * row whose canon does not pass the check that every recorded canon passed.
+ */
+export async function listRecordedRelayAgentPackages(
+  orgId: string | null,
+  deps?: WidgetStreamMetadataGrantDeps,
+): Promise<ReadonlySet<string>> {
+  const { query, schema } = await wsmResolveDeps(deps);
+  const rows = await query<Pick<MetadataRow, "canon_json">>(
+    `SELECT canon_json FROM ${wsmQualifiedTable(schema)}
+      WHERE org_id IS NULL OR org_id = $1 ORDER BY agent_slug`,
+    [orgId],
+  );
+  const packages = new Set<string>();
+  for (const row of rows) {
+    const canon = parseJsonRejectingDuplicateKeys(row.canon_json) as WidgetStreamMetadataCanonV2;
+    const errors = validateWidgetStreamMetadataCanon(canon);
+    if (errors.length > 0) throw new Error(`a recorded entry is not valid: ${errors.join("; ")}`);
+    if (canon.relayAgentPackage !== null) packages.add(canon.relayAgentPackage);
+  }
+  return packages;
 }
 
 /**

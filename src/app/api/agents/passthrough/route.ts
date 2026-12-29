@@ -36,14 +36,12 @@ import {
   type ShapedArtifactPageCaptureInput,
 } from "@/lib/artifact-page-capture-shaper";
 import {
-  shapeRecipientsReviewResumeInput,
-  isRecipientsReviewFailureResult,
-} from "./recipients-review-seam";
-import {
-  isRunScopedPersistTool,
-  enforceAnsweredGateProvenance,
-} from "./answered-gate-provenance";
-import { shapeObjectsUpdateInput } from "./objects-update-seam";
+  isObjectsVersionConflict,
+  OBJECTS_VERSION_CONFLICT_CODE,
+  OBJECTS_VERSION_CONFLICT_TEXT,
+  shapeObjectsUpdateInput,
+} from "./objects-update-seam";
+import { LATER_START_UNCONFIRMED, laterStartsRefusal, shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -79,9 +77,8 @@ import { passthroughStepRefusalText, RUN_ACTION_REFUSED, runActionRefusalCode } 
  * Request shape:
  *   POST { tool: string, input: object, agent_run_id: string }
  *
- * Allowlist: only deterministic-dispatch primitives are exposed. Anything
- * not on the list returns 403 (defense-in-depth even though the bridge
- * token is required).
+ * The route serves its allowlist and declared connector steps. A declared
+ * step or a later start must match the tool in the verified flow.
  */
 
 const ALLOWED_TOOLS = new Set([
@@ -114,12 +111,6 @@ const ALLOWED_TOOLS = new Set([
   // declaring agent package from the run-bound frame we establish below.
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // Run-scoped campaign-recipients-review PERSIST primitive (cinatra#1960) — the
-  // re-entrant recipients gate's post-resume `apply` node dispatches this to write
-  // the operator's reviewed (kept) recipient set onto the run's own recipients
-  // bundle object. Run + declaring package + actor are derived from the run-bound
-  // frame established below; a runId/campaign in the resume payload is IGNORED.
-  "email_outreach_recipients_update",
   // W7's extension-scoped tools (cinatra#3031, epic #3023; plan (C) 0.25/0.26).
   // NOT MCP primitives: each is dispatched below under a scope DERIVED FROM THE
   // RUN — the extension-data tool to the calling extension's declared tables,
@@ -141,7 +132,7 @@ const ALLOWED_TOOLS = new Set([
   // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
   // does not draft a new agent: it starts the agent that holds the
   // `agent-author` role as a run, and that run's last flow step posts its
-  // draft here. The tool is on the outward-effect list, so the step is a
+  // draft here. The tool's registration states that it acts outward, so the step is a
   // PUBLISHING step: it is served only under the person's released publish
   // decision for it (the run's publish card), with arguments the host rebuilds
   // from the card's released values (any other argument is refused), and the
@@ -151,6 +142,12 @@ const ALLOWED_TOOLS = new Set([
   // administrator's instant grant — the proposal waits at `proposed` and an
   // administrator decides on the approvals screen.
   "agent_creation_request_propose",
+  // LATER RUNS OF OTHER AGENTS (cinatra#6834). A flow step sets up to thirty
+  // starts, each with a time, inputs and a key. Dispatched below to the host's
+  // own `agent_run` handler, once per start, as the PROVEN run's owner and with
+  // that run as the starter. `agent_run` itself, which can start a run now and
+  // without a key, is not admitted.
+  "agent_runs_start_later",
 ]);
 
 // Tools that must execute inside an mcpRequestContextStorage frame carrying the
@@ -165,9 +162,6 @@ const ALLOWED_TOOLS = new Set([
 const RUN_SCOPED_CONTEXT_TOOLS = new Set<string>([
   "agent_run_hitl_prompts_list",
   "agent_run_hitl_prompts_exclude",
-  // #1960 — persists the reviewed recipient set onto the run's own recipients
-  // bundle object; reads verifiedRunScopeId from the frame (never the caller runId).
-  "email_outreach_recipients_update",
 ]);
 
 type RequestBody = {
@@ -216,7 +210,8 @@ const TOOL_INPUT_SHAPERS: Record<string, InputShaper> = {
     // injected (= the run's own id); keep it as a defensive fallback so a
     // future re-introduction of an un-injected source can't regress
     // trigger_config_set's Zod `runId: z.string().min(1)` to `too_small`.
-    const rawRunId = typeof raw.runId === "string" ? raw.runId.trim() : "";
+    const body: { runId?: unknown } & Record<string, unknown> = raw;
+    const rawRunId = typeof body.runId === "string" ? body.runId.trim() : "";
     const runId = rawRunId.length > 0 ? rawRunId : agentRunId.trim();
     const userResponse = typeof raw.userResponse === "string" ? raw.userResponse : "";
     let parsed: Record<string, unknown> = {};
@@ -268,21 +263,14 @@ TOOL_INPUT_SHAPERS.artifact_page_capture = (raw) => shapeArtifactPageCaptureInpu
 // argument preparation below, which then holds it to that preparation's rules.
 TOOL_INPUT_SHAPERS.objects_save_many = (raw) => shapeObjectsSaveManyInput(raw);
 
-// email-outreach campaign-recipients-review persist input shaping (cinatra#1960)
-// — the pure shaper lives in ./recipients-review-seam (zero-dep, unit-tested). It
-// parses the apply ApiNode's `resumePayloadJson`, unwraps the canonical attachment
-// envelope, and projects ONLY the operator's kept `recipients[]` the persist
-// primitive consumes. FAIL-CLOSED: a present-but-unparseable / unrecognized /
-// wrong-typed payload THROWS (→ HTTP 400, the ApiNode fails visibly) rather than
-// degrading to `{ recipients: [] }` and silently deleting every recipient.
-TOOL_INPUT_SHAPERS.email_outreach_recipients_update = (raw) =>
-  shapeRecipientsReviewResumeInput(raw);
-
 // objects_update (cinatra#3564): the publish packs' write_address leaf renders its
 // address patch through tojson, so input.data arrives as JSON text that the pure
 // ./objects-update-seam parses into the record the handler merges, refusing
 // anything but a plain object (the shaper-throw contract answers HTTP 400).
 TOOL_INPUT_SHAPERS.objects_update = (raw) => shapeObjectsUpdateInput(raw);
+
+// Later starts (cinatra#6834): the whole list is read before the first start.
+TOOL_INPUT_SHAPERS.agent_runs_start_later = (raw) => shapeLaterRunStarts(raw);
 
 /** cinatra#4762: a publishing call holds its released decision until its answer is built, whatever it is
  *  (publishCallAllowed), so no output or review of its run is written while its effect runs. The release is awaited
@@ -417,8 +405,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     return publishDecisionInvalid();
   }
 
-  // Such a tool needs the step and the flow it was dispatched with proven; a step id alone proves no flow.
-  if (declaredStep !== null && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
+  // Later starts and declared connector calls need proof of the step in its bound flow.
+  const boundToStep = declaredStep !== null || tool === "agent_runs_start_later";
+  if (boundToStep && !verifiedExecutedSource) return stepRefused("passthrough_step_unverified");
 
   const shaper = declaredStep === null ? TOOL_INPUT_SHAPERS[tool] : undefined;
   let input: Record<string, unknown>;
@@ -514,6 +503,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // confines that role to the agent's anchored scope.
       ...(membershipOrgRole ? { orgRole: membershipOrgRole } : {}),
       ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}),
+      // cinatra#6464: an object this call saves is the run's own agent's, so its
+      // row keeps the origin a save of the run's model step over MCP keeps
+      // (`agent`), and the graph projector takes it. Only a call whose
+      // executing step and source verified above is one; the call's own `source`,
+      // its authority and its audit rows stay as they are.
+      ...(verifiedExecutedSource ? { storedSource: "agent" as const } : {}),
     };
   } catch (err) {
     // cinatra#4223: a fixed sentence for every error, never the exception's
@@ -556,9 +551,11 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     let releaseUsedByRoute = false;
     let releaseRefusal: { error: unknown } | undefined;
     let spendPublishRelease: ((options?: { answeredFromRecord?: () => Promise<boolean> }) => Promise<void>) | undefined;
-    if (publishCallClaim) {
-      const { OUTWARD_EFFECT_TOOL_NAMES } = await import("@/lib/authz/mcp-boundary");
-      if (OUTWARD_EFFECT_TOOL_NAMES.has(tool)) {
+    // Whether the tool sends is what its own registration states (cinatra#6473). A connector's tool that a flow step
+    // calls uses its release on its own road (callDeclaredStepPrimitive below), so it is not read here.
+    if (publishCallClaim && declaredStep === null) {
+      const { readStatesOutward } = await import("@/lib/extension-self-mcp");
+      if (await readStatesOutward(tool)) {
         if (usesPublishReleaseItself((await collectAllPrimitiveHandlers())[tool])) {
           spendPublishRelease = async (options) => {
             const { consumePassthroughOutwardCall } = await import("@/lib/extension-host-context");
@@ -588,9 +585,7 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     }, async () => {
     // Every deterministic branch shares the verified executing-source frame;
     // no materializer, extension-data branch or primitive gets a legacy bypass.
-    // cinatra#3745: before any branch runs, the call must carry the run's
-    // current verified executing source and name a tool the step declares, and
-    // every branch gets the frozen copy of the input.
+    // Preparation checks the current source and freezes the arguments for every branch.
     // cinatra#6322: the author agent's proposal is filed only from a publishing step under the person's released card,
     // and with exactly the text the card showed: its arguments are rebuilt from the released values and any other
     // argument is refused, the binding a connector's declared publishing step gets. The draft's own checks (the run's
@@ -604,8 +599,9 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       );
     }
     if (declaredStep === null) {
+      // "read" checks that this step calls the tool. Later starts need no released decision.
       input = await prepareDeclaredRunToolArguments(tool, input,
-        authorProposal ? { passthroughStep: "publishing" } : undefined) as Record<string, unknown>;
+        authorProposal ? { passthroughStep: "publishing" } : boundToStep ? { passthroughStep: "read" } : undefined) as Record<string, unknown>;
     }
     if (authorProposal) {
       const { checkAuthorRunProposal } = await import("@cinatra-ai/agents");
@@ -867,6 +863,32 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         return NextResponse.json({ error: outcome.error }, { status: outcome.status });
       }
       result = outcome.result;
+    } else if (tool === "agent_runs_start_later") {
+      // cinatra#6834: each start is one call of the host's `agent_run` handler, in the frame of the run PROVEN above,
+      // so that run is the starter, and with its owner's teams and project grants, which the handler asks for a run
+      // in a project, as the MCP transport stamps them.
+      const starts = input.starts as LaterRunStart[];
+      const { readAgentRunInput } = await import("@cinatra-ai/agents");
+      const wrong = laterStartsRefusal(starts, (start) => {
+        const read = readAgentRunInput(start, actor.userId);
+        return "error" in read ? read.error : null;
+      });
+      if (wrong) return NextResponse.json({ error: wrong }, { status: 400 });
+      const handlers = (await collectAllPrimitiveHandlers()) as Record<string, unknown>;
+      const agentRun = handlers.agent_run as (request: object) => Promise<unknown>;
+      const { teamIds, projectGrants, projectIds } = alsActorContext;
+      const starter = { ...actor, teamIds, projectGrants, projectIds } as PrimitiveActorContext;
+      const outcome = await mcpRequestContextStorage.run(
+        { ...mcpRequestContextStorage.getStore(), verifiedRunScopeId: binding.runId },
+        () => withActorContext(alsActorContext, () =>
+          startLaterRuns(
+            starts,
+            (start) => agentRun({ primitiveName: "agent_run", input: start, actor: starter, mode: "agentic" }),
+            (err) => passthroughFixedFailureText(err, { tool, runId: run.id, stage: "a later start" }, LATER_START_UNCONFIRMED),
+          )),
+      );
+      if (!outcome.ok) return NextResponse.json({ error: outcome.error, runs: outcome.runs }, { status: 422 });
+      result = outcome.result;
     } else if (authorProposal) {
       // cinatra#6322: the released text, rebuilt above, used up above. The role check, the draft gate and the filing
       // live with the proposal store's handler in packages/agents.
@@ -967,10 +989,10 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       // each interrupt in execution.ts, BEFORE the interrupt is published), NOT
       // from the racy `agent_runs.a2a_task_id` column which a lost "tuple
       // concurrently updated" race can leave pointing at a PREVIOUS visit's id.
-      // Fresh-guaranteed: a plain Redis SET, never a Postgres CAS. Fails CLOSED —
-      // a null/absent value OR a Redis read error OMITS verifiedSubmissionId and
-      // the send handler then denies (resolveRunScopedSubmissionId). NEVER falls
-      // back to run.a2aTaskId (a surviving stale value would reintroduce the
+      // Fresh-guaranteed: a plain Redis SET, never a Postgres CAS. A handler that
+      // sends keys its record of one submission by it. Fails CLOSED — a
+      // null/absent value OR a Redis read error OMITS verifiedSubmissionId. NEVER
+      // falls back to run.a2aTaskId (a surviving stale value would reintroduce the
       // false-dedup hole that suppresses a legitimate distinct send).
       let verifiedSubmissionId: string | undefined;
       if (RUN_SCOPED_CONTEXT_TOOLS.has(tool)) {
@@ -979,35 +1001,6 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           verifiedSubmissionId = (await resolveLatestWayflowGateTaskId(run.id)) ?? undefined;
         } catch {
           verifiedSubmissionId = undefined; // fail closed on a Redis read error
-        }
-      }
-      // #1987 — ANSWERED-gate-submission provenance binding (the shared-seam
-      // invariant). A run-scoped PERSIST primitive must originate from the
-      // operator's ANSWERED gate submission for its OWN gate + payload: consume
-      // the single-use answered-gate record keyed by the exact gate task id
-      // (`verifiedSubmissionId`, from the trusted frame — never caller input) and
-      // bound to the operator's canonical resume payload (`rawInput.resume-
-      // PayloadJson`, verbatim-forwarded from the answer). A persist that cannot
-      // present valid, unconsumed provenance FAILS CLOSED — this rejects an
-      // in-run OBO synthesized write, a replay, a mutated payload, and a
-      // substrate-error decision, so no member ships an unbound write. The
-      // read/shape run-scoped primitives (list/exclude) are not persists and are
-      // not bound. Runs BEFORE the handler; a deny is a non-2xx so the apply
-      // ApiNode fails the run rather than completing it with an unauthorized write.
-      // Consuming BEFORE the handler is deliberate: it is the atomic single-use
-      // point (two concurrent applies cannot both pass), per AC3. A subsequent
-      // handler failure fails the run anyway (its own error → non-2xx), so the
-      // burned record changes no outcome; a lost-response transport retry then
-      // fails closed (safe — no unauthorized write; the operator re-answers).
-      if (isRunScopedPersistTool(tool)) {
-        const provenance = await enforceAnsweredGateProvenance({
-          tool,
-          runId: binding.runId,
-          verifiedSubmissionId,
-          resumePayloadJson: rawInput.resumePayloadJson,
-        });
-        if (!provenance.ok) {
-          return NextResponse.json({ error: provenance.error }, { status: provenance.status });
         }
       }
       result = RUN_SCOPED_CONTEXT_TOOLS.has(tool)
@@ -1039,9 +1032,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // exact field name expected downstream. The id is read from `id`, then
     // from the declared field itself. objects_save returns the new id as
     // `objectId` (it has no `id`), so for objects_save alone `objectId` comes
-    // last. Other tools keep the declared field: the outreach review persist
-    // primitives return `{ ok, runId, objectId }`, where objectId is the bundle
-    // they wrote, not the id their node declares.
+    // last. Other tools keep the declared field: an `objectId` in their result
+    // can name another object than the one their node declares.
     if (body.result_input_passthrough === true) {
       const idField =
         typeof body.result_id_field === "string" ? body.result_id_field : "id";
@@ -1109,25 +1101,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
       });
     }
 
-    // Fail-closed output extraction for the recipients-review apply node
-    // (cinatra#1960): a handler error / ok:false at HTTP 200 would let the
-    // unconditional apply->End edge complete the run after a KNOWN persist failure
-    // (missing bundle, or a partial-match drop of the operator's kept set). Convert
-    // it to a non-2xx so the apply node FAILS the run. Scoped to this tool.
-    if (
-      tool === "email_outreach_recipients_update" &&
-      isRecipientsReviewFailureResult(result)
-    ) {
-      return NextResponse.json(result, { status: 422 });
-    }
-
     return NextResponse.json(result);
     });
   } catch (err) {
     // cinatra#3745: a refused run tool call is answered 403 with one fixed
     // sentence and the refusal's code, never with exception text.
     const refusal = await runActionRefusalCode(err).catch(() => null);
-    if (refusal && declaredStep !== null) return stepRefused(refusal);
+    if (refusal && boundToStep) return stepRefused(refusal);
     if (refusal) return NextResponse.json({ error: RUN_ACTION_REFUSED, code: refusal }, { status: 403 });
     // cinatra#4762: a writer refused because a publishing call of the run is in
     // flight (lifecycle-emit PublishCallInFlightError, read by its code so the
@@ -1136,6 +1116,16 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     if ((err as { code?: unknown } | null)?.code === "publish_call_in_flight") {
       return NextResponse.json(
         { error: "A publishing call of this run is in flight; try again once it has ended.", code: "publish_call_in_flight" },
+        { status: 409 },
+      );
+    }
+    // cinatra#6392: objects_update refused a stale expectedVersion (the row
+    // changed since the step read it, for example another run claimed it).
+    // Nothing was written. A conflict, answered with a sentence the person
+    // can read, never the primitive's own text.
+    if (isObjectsVersionConflict(err)) {
+      return NextResponse.json(
+        { error: OBJECTS_VERSION_CONFLICT_TEXT, code: OBJECTS_VERSION_CONFLICT_CODE },
         { status: 409 },
       );
     }

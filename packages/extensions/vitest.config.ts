@@ -1,9 +1,14 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
+import "../../tests/vitest.setup.git-env";
 
 export default defineConfig({
   resolve: {
     alias: {
+      "@/lib/extension-install-ops": path.join(__dirname, "../../src/lib/extension-install-ops.ts"),
+      "@/lib/extension-install-anchor": path.join(__dirname, "../../src/lib/extension-install-anchor.ts"),
+      "@cinatra-ai/extensions/canonical-types": path.join(__dirname, "src/canonical-types.ts"),
+      "@cinatra-ai/extensions/static-bundle-anchor": path.join(__dirname, "src/static-bundle-anchor.ts"),
       "server-only": path.join(__dirname, "src/__tests__/__mocks__/server-only.ts"),
       "@cinatra-ai/mcp-client": path.join(
         __dirname,
@@ -44,6 +49,7 @@ export default defineConfig({
       // destination-resolver + license-detection sub-path aliases
       "@cinatra-ai/extensions/destination-resolver": path.join(__dirname, "src/destination-resolver.ts"),
       "@cinatra-ai/extensions/license-detection": path.join(__dirname, "src/license-detection.ts"),
+      "@cinatra-ai/extensions/license-files": path.join(__dirname, "src/license-files.ts"),
       // @/ alias resolution for fixture and deployment-registry-config imports
       "@/lib/__fixtures__/deployment-registry-config.fixture": path.join(
         __dirname,
@@ -118,6 +124,16 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      "@/lib/marketplace-submit-failure": path.join(
+        __dirname,
+        "../../src/lib/marketplace-submit-failure.ts",
+      ),
+      // @/lib/marketplace-submit-notices — the bounded notices of a submission
+      // answer, value-imported by marketplace-submit.ts (cinatra#7122).
+      "@/lib/marketplace-submit-notices": path.join(
+        __dirname,
+        "../../src/lib/marketplace-submit-notices.ts",
+      ),
       // Light zod-only leaf of the auth-policy barrel (the server barrel drags
       // @/lib/authz + enforceResourceAccess + DB init, out of this sandbox's
       // reach). Every extensions consumer imports auth-policy TYPE-ONLY except
@@ -125,6 +141,7 @@ export default defineConfig({
       // isExactlyOwner — both live in auth-policy-types.ts — so this alias is a
       // safe, suite-wide substitution (mirrors the package-contract leaf alias).
       "@cinatra-ai/agents/auth-policy": path.join(__dirname, "../../packages/agents/src/auth-policy-types.ts"),
+      "@cinatra-ai/agents/frame-role-hints": path.join(__dirname, "../../packages/agents/src/frame-role-hints.ts"),
       // permissions-actions.ts value-imports { betterAuthDb, betterAuthUsers };
       // the containment request-level test mocks the module, so it only needs to
       // RESOLVE (aliasing to real source keeps the specifier resolvable without
@@ -137,11 +154,10 @@ export default defineConfig({
       // modules are in the test module graph; the foundation test never executes
       // the skill hook, so the heavy store deps are resolved but not run.
       "@cinatra-ai/skills/store": path.join(__dirname, "../../packages/skills/src/skills-store.ts"),
-      // aliases for promotion-action.test.ts
       "@cinatra-ai/agents/verdaccio/client": path.join(__dirname, "../../packages/agents/src/verdaccio/client.ts"),
       // cinatra#2494: marketplace-card-model.test.ts value-imports the pure
       // carryManifestDisplayName/carryManifestVendor helpers from the REAL
-      // module (not a vi.mock like promotion-action.test.ts above) to prove
+      // module (not a vi.mock) to prove
       // the card renders the EXACT value the fixed publisher rebuild carries.
       // That drags in verdaccio/client.ts's oas-compiler → agent-runtime-mount
       // transitive chain, which needs @/lib/extension-data-root to resolve.
@@ -151,7 +167,6 @@ export default defineConfig({
         __dirname,
         "../../src/lib/extension-data-root.ts",
       ),
-      "@cinatra-ai/agents/verdaccio/publish-metadata": path.join(__dirname, "../../packages/agents/src/verdaccio/publish-metadata.ts"),
       "@cinatra-ai/extensions/actions": path.join(__dirname, "src/actions.ts"),
       "@/lib/authz": path.join(__dirname, "../../src/lib/authz/index.ts"),
       "@/lib/verdaccio-config": path.join(__dirname, "../../src/lib/verdaccio-config.ts"),
@@ -173,6 +188,10 @@ export default defineConfig({
       "@/lib/extension-protection-host": path.join(
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
+      ),
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
       ),
       // aliases for marketplace-listing-card.test.tsx (cinatra#1003 — the §IV
       // ListingCard's CompatMeta plain-row + RatingRow rating-star-token

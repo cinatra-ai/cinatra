@@ -51,9 +51,8 @@ import {
   LifecycleCardSurfaceProvider,
   RenderableViewCard,
   RenderableViewFallback,
-  type ApplyIntentRef,
 } from "./renderable-views";
-import { AppRouteLink } from "./app-route-link";
+import { AppRouteLink, useBrokerCredentialSurface } from "./app-route-link";
 import { buildChartView } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import { FriendlyErrorBody } from "./chat-error-display"; // friendly error card (#534)
 import { InlineAgentRunCard } from "./inline-agent-run-card";
@@ -79,6 +78,7 @@ import {
 // The ONE renderer of `publish_decision` (cinatra#4150), by its own subpath for the same reason.
 import {
   PublishDecisionCard,
+  publishDecisionIsSettled,
   publishGateIsOpen,
   usePublishDecisionCardRead,
   usePublishDecisionDecide,
@@ -123,6 +123,7 @@ import {
   getLiveProgressStatus,
   shouldShowLiveProgressStatus,
   formatToolName,
+  isLifecycleSlotPart,
   lifecycleSlotParts,
   turnCarriesLifecycleItems,
   type AssistantMessagePart,
@@ -299,7 +300,6 @@ function AgentRunTurnSlot({
   onScheduleFiredChange,
   onScheduleFiredRecurringChange,
   onScheduleStandingReadingChange,
-  onApplyIntent,
   children,
 }: {
   runId: string;
@@ -343,11 +343,6 @@ function AgentRunTurnSlot({
    *  on: off this container's own settled reading, up to the parts list that
    *  draws the sibling prose. */
   onScheduleStandingReadingChange?: (runId: string, reading: ScheduleCardReading, slot: number) => void;
-  /** The §6e apply-intent seam, threaded to the settled reading this container
-   *  draws for exactly the reason the ordinary slotted views get it: the card is
-   *  the same card, drawn through the same registry, and the gesture the widget
-   *  owns must not depend on which mount drew it. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
   /** The renderable views this same step produced, drawn under the run card. */
   children?: ReactNode;
 }) {
@@ -829,7 +824,12 @@ function AgentRunTurnSlot({
   // THE DECIDE DOOR (cinatra#4758) for the host's transport: the session action on /chat, the broker answer with the
   // widget's own credential on the site widget.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
-  const publishCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  // In the turn of a settled schedule the open card stands in the screen's own place below; once answered it stands
+  // directly above the run's box, which goes on from it (cinatra#7954).
+  const publishAboveTheRun =
+    turnCarriesSettledSchedule && publishDecisionIsSettled(publishRead) && !panelDrawsReview;
+  const publishDecisionCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  const publishCard = publishAboveTheRun ? null : publishDecisionCard;
   // ONE HELD-RUN CARD PER TURN (cinatra#4150), by the run panels' own rule (`publishGateIsOpen`): a run parked at its
   // publish gate is parked there and nowhere else, so while the shared read POSITIVELY answers `pending` the hitl
   // screen for this run is a stale reading (its own read landed first, or a failed re-read kept its last answer) and
@@ -872,6 +872,9 @@ function AgentRunTurnSlot({
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
+  // Once the person answered the publish card, the run's box shows that the run goes on and how it ended, also in a
+  // turn that stood it down before (cinatra#7954).
+  const showsRunPanel = turnOwesTheReaderAReview || publishDecisionIsSettled(publishRead);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -967,7 +970,7 @@ function AgentRunTurnSlot({
             key={`settled-moment-${String(view.viewType)}-${String(view.ref)}`}
             data-settled-moment-reading={String(view.ref)}
           >
-            <RenderableViewCard data={view} {...(onApplyIntent ? { onApplyIntent } : {})} />
+            <RenderableViewCard data={view} />
           </div>
         ))}
       </ScheduleReadingReport>
@@ -1076,12 +1079,13 @@ function AgentRunTurnSlot({
           reports no result" and is "replaced, in place, by the review", and a
           run's steps and what each did are read on the run page (Agent run &
           review §I). */}
+      {publishAboveTheRun ? publishDecisionCard : null}
       {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
         <div
-          hidden={!turnOwesTheReaderAReview}
-          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
+          hidden={!showsRunPanel}
+          aria-hidden={showsRunPanel ? undefined : true}
           data-inline-run-panel-stood-down={
-            turnOwesTheReaderAReview ? undefined : runId
+            showsRunPanel ? undefined : runId
           }
         >
           {runPanel}
@@ -1326,18 +1330,20 @@ function ProducedViewsSlot({
 
 function OrderedPartsSection({
   parts,
+  lifecycleOnly = false,
   trimContent,
   theme,
   detectWidgets,
   onMarkdownClick,
   onActiveGateChange,
-  onApplyIntent,
   onWaitingRunsChange,
   onFiredRunsChange,
   onFiredRecurringRunsChange,
   onScheduleStandingReadingsChange,
 }: {
   parts: AssistantMessagePart[];
+  /** Keep mounted lifecycle history when an error suppresses the other parts. */
+  lifecycleOnly?: boolean;
   trimContent?: (content: string) => string;
   theme: ThemeName;
   /** Live widget detector from the chat widget runtime (renderMarkdown needs
@@ -1355,10 +1361,6 @@ function OrderedPartsSection({
     gate: ChatGateDescriptor | null,
     instanceId: string,
   ) => void;
-  /** §6e apply-intent gesture seam (cinatra#2683), threaded to the views a part
-   *  produced so a SLOTTED card keeps the one gesture the widget owns. Absent
-   *  (`/chat`) ⇒ display-only, exactly as for the turn-level list. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
   /** cinatra#3044 — the same answer, reported OUT, for the layouts that render
    *  the turn's prose as flat `content` beside this list rather than inside it
    *  (the pinned Slack layout, and any turn that carries no ordered trace). */
@@ -1374,6 +1376,7 @@ function OrderedPartsSection({
    *  sentence is the turn's one line — and only the slots know the answer. */
   onScheduleStandingReadingsChange?: (readings: readonly ScheduleCardReading[]) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   // WHICH RUNS IN THIS TURN ARE WAITING FOR A SCHEDULE (cinatra#3044). Each
   // run's own container reads its row for the card it draws and reports the
   // answer here, because the sentence that has to be corrected is a SIBLING of
@@ -1565,6 +1568,9 @@ function OrderedPartsSection({
     <div className="flex flex-col gap-2" onClick={onMarkdownClick}>
       {drawOrder.map((idx) => {
         const part = parts[idx]!;
+        // Filter in place: keeping the original index and component key retains
+        // the last answered lifecycle state across a terminal stream error.
+        if (lifecycleOnly && !isLifecycleSlotPart(part)) return null;
         if (part.kind === "text") {
           // §VI: the authorized schedule reading owns this turn's one prose
           // sentence. Neither a lead-in nor a follow-up accompanies it; the
@@ -1591,7 +1597,7 @@ function OrderedPartsSection({
               data-embed-content
               data-transcript-slot={idx}
               className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
             />
           );
         }
@@ -1623,7 +1629,6 @@ function OrderedPartsSection({
           <RenderableViewCard
             key={`slot-${idx}-view-${i}`}
             data={view}
-            {...(onApplyIntent ? { onApplyIntent } : {})}
           />
         ));
         // `agent_run` tool_results carry a runId pinned by the tool_result
@@ -1645,7 +1650,6 @@ function OrderedPartsSection({
               onScheduleFiredChange={onScheduleFiredChange}
               onScheduleFiredRecurringChange={onScheduleFiredRecurringChange}
               onScheduleStandingReadingChange={onScheduleStandingReadingChange}
-              {...(onApplyIntent ? { onApplyIntent } : {})}
             >
               {slottedViews}
             </AgentRunTurnSlot>
@@ -1896,7 +1900,8 @@ function UserMessageBubble({
   mentionables = [],
 }: {
   message: UiMessage;
-  onEdit: (messageId: string, newContent: string) => void;
+  /** `false`: the edit was not taken, so the field stays open with its text. */
+  onEdit: (messageId: string, newContent: string) => void | false;
   disabled?: boolean;
   isSlackMode?: boolean;
   editRequested?: boolean;
@@ -1952,8 +1957,7 @@ function UserMessageBubble({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }
             if (e.key === "Escape") {
@@ -1978,8 +1982,7 @@ function UserMessageBubble({
             type="button"
             onClick={() => {
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }}
             className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
@@ -2257,16 +2260,8 @@ function MessageChartEmbeds({
  */
 function MessageRenderableViews({
   message,
-  onApplyIntent,
 }: {
   message: UiMessage;
-  /** §6e (cinatra#1221 S5 Lane B) apply-intent gesture seam, threaded through
-   *  the SHARED list by cinatra#2683. It lived only on the embed's own reduced
-   *  renderer, so mounting this list on the widget would have SILENTLY dropped
-   *  the one gesture that surface owns. Absent (`/chat`) ⇒ the proposal card
-   *  stays display-only, exactly as before — the seam adds a gesture, it never
-   *  changes which card renders. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
 }) {
   const scheduleSentences = useContext(ScheduleWaitContext);
   const reportCarriedStandingReadings = scheduleSentences?.reportCarriedStandingReadings;
@@ -2310,7 +2305,6 @@ function MessageRenderableViews({
     const card = <RenderableViewCard
       key={`view-${message.id}-${i}`}
       data={view}
-      {...(onApplyIntent ? { onApplyIntent } : {})}
     />;
     return view.viewType === "trigger_schedule_proposal" ? (
       <ScheduleReadingReport key={`view-${message.id}-${key}`} onReading={onReading}>
@@ -2514,6 +2508,7 @@ function FlatAssistantContent({
   streaming: boolean;
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   const scheduleSentences = useContext(ScheduleWaitContext);
   // THE TURN'S ONE PROSE LINE IS THE DRAWN SENTENCE, ON THIS ROAD TOO
   // (cinatra#3281). This is the identical decision `OrderedPartsSection` makes
@@ -2574,7 +2569,7 @@ function FlatAssistantContent({
     <div
       data-embed-content
       className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
       /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
     />
@@ -2605,7 +2600,7 @@ function MessageLifecycleSlots({
   const reportStandingReadings = scheduleSentences?.reportStandingReadings;
   // The ordered-parts branch condition, restated: when it ran, it already drew
   // every slot in the trace and this mount must draw nothing.
-  if (message.parts && message.parts.length > 0 && !message.error) return null;
+  if (message.parts && message.parts.length > 0) return null;
   const slots = lifecycleSlotParts(message.parts ?? message.lifecycleParts);
   if (slots.length === 0) return null;
   return (
@@ -2657,6 +2652,8 @@ function MessageCitations({ message }: { message: UiMessage }) {
 
 export type ChatMessagesViewProps = {
   messages: UiMessage[];
+  /** The conversation that `messages` belong to. A row keeps nothing (an open edit) for a message of another one. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -2677,7 +2674,7 @@ export type ChatMessagesViewProps = {
   hasActiveStream: boolean;
   /** True while `messageId` has an in-flight stream (abort-controller registry). */
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: React.RefObject<WidgetSubmitHandle | null>;
@@ -2694,8 +2691,6 @@ export type ChatMessagesViewProps = {
    *  resolved server-side from the generated `cinatra.views` map. Defaults to
    *  empty — the `chart` viewType then renders the never-blank fallback. */
   chatViews: ChatViewComponents;
-  /** §6e apply-intent gesture seam (cinatra#2683) — see MessageRenderableViews. */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
   /** The lifecycle-card host this list declares (cinatra#2683). Omitted ⇒
    *  `/chat`'s own `{ host: "chat_thread" }` — byte-identical to the literal
    *  this module carried before the widget mounted the same list. */
@@ -2709,6 +2704,7 @@ export type ChatMessagesViewComponent = ComponentType<ChatMessagesViewProps>;
 
 export function ChatMessagesView({
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -2735,7 +2731,6 @@ export function ChatMessagesView({
   pendingExternalHandle,
   typingIndicators,
   chatViews,
-  onApplyIntent,
   lifecycleSurface = CHAT_THREAD_LIFECYCLE_SURFACE,
 }: ChatMessagesViewProps) {
   // cinatra#2020 S5 (PR-4): bump the confirmation-cards refresh whenever a
@@ -2820,6 +2815,8 @@ export function ChatMessagesView({
     }
   }, []);
 
+  const rowKey = (messageId: string) => `${messagesOf ?? ""}/${messageId}`;
+
   // The signed-in person's avatar ground (cinatra#4292): their persisted
   // accent, else one derived from their stable id. Assistants keep their own.
   const sessionUserAccent = userAvatarAccent({
@@ -2860,7 +2857,7 @@ export function ChatMessagesView({
           const assistantIcon = !isUser ? getAssistantProviderIcon(messageHandle ?? undefined) : null;
           return (
             <div
-              key={message.id}
+              key={rowKey(message.id)}
               className={cn(
                 "group flex flex-col gap-1",
                 animating && "animate-slack-slide-left",
@@ -2976,15 +2973,33 @@ export function ChatMessagesView({
                         flat thoughtGroups-above-content layout. Old
                         messages without parts fall through to the
                         legacy path below. */}
-                    {message.parts && message.parts.length > 0 && !message.error ? (
+                    {message.error && message.parts && message.parts.length > 0 ? (
+                      // An error turn with a trace keeps the turn's thought-group
+                      // summary above its error card, as the flat layout draws it.
+                      <>
+                        {message.thoughtGroups && message.thoughtGroups.length > 0 && !isStreaming(message.id) && (
+                          <div>
+                            {message.thoughtGroups.map((group) => (
+                              <ThoughtGroupSection
+                                key={group.id}
+                                group={group}
+                                isLive={isStreaming(message.id)}
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                      </>
+                    ) : null}
+                    {message.parts && message.parts.length > 0 ? (
                       <OrderedPartsSection
                         parts={message.parts}
+                        lifecycleOnly={!!message.error}
                         trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                         theme={theme}
                         detectWidgets={widgetRuntime.detectWidgets}
                         onMarkdownClick={handleAssistantMarkdownClick}
                         onActiveGateChange={onActiveGateChange}
-                        onApplyIntent={onApplyIntent}
                       />
                     ) : (
                       <>
@@ -3008,14 +3023,16 @@ export function ChatMessagesView({
                       // the reader by hiding a card they still owe an answer to,
                       // so both are drawn, the error first.
                       <>
-                        <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                        {(!message.parts || message.parts.length === 0) && (
+                          <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                        )}
                         <MessageLifecycleSlots
                           message={message}
                           theme={theme}
                           detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
-                        <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                        <MessageRenderableViews message={message} />
                       </>
                     ) : (message.parts && message.parts.length > 0) ? (
                       // Rich-content adjuncts (mermaid, charts, citations,
@@ -3033,7 +3050,7 @@ export function ChatMessagesView({
                         />
                         <MessageMermaidEmbeds message={message} />
                         <MessageChartEmbeds message={message} chatViews={chatViews} />
-                        <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                        <MessageRenderableViews message={message} />
                         <MessageCitations message={message} />
                         {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
                           <ThinkingIndicator className="mt-2" label={getLiveProgressStatus(message)} />
@@ -3066,7 +3083,7 @@ export function ChatMessagesView({
                           detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
-                        <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                        <MessageRenderableViews message={message} />
                         <MessageCitations message={message} />
                         {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
                           <ThinkingIndicator className="mt-2" label={getLiveProgressStatus(message)} />
@@ -3083,7 +3100,7 @@ export function ChatMessagesView({
                           detectWidgets={widgetRuntime.detectWidgets}
                           onActiveGateChange={onActiveGateChange}
                         />
-                        <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                        <MessageRenderableViews message={message} />
                       </>
                     ) : isStreaming(message.id) && shouldShowLiveProgressStatus(message) ? (
                       <ThinkingIndicator label={getLiveProgressStatus(message)} />
@@ -3110,7 +3127,7 @@ export function ChatMessagesView({
         const nmAssistantIcon = !isUser ? getAssistantProviderIcon(nmHandle ?? undefined) : null;
         const nmInitials = !isUser ? getParticipantInitials(nmHandle ?? undefined) : nmUserInitials;
         return (
-          <div key={message.id} className={cn("flex flex-col gap-1", isUser && "items-end")}>
+          <div key={rowKey(message.id)} className={cn("flex flex-col gap-1", isUser && "items-end")}>
             {showParticipantHeaders && (
               isUser ? (
                 <div className="flex items-center gap-2">
@@ -3153,15 +3170,33 @@ export function ChatMessagesView({
                 {/* Ordered parts — see comment at the first render site
                     above. Same conditional applies here in slack-mode
                     view. */}
-                {message.parts && message.parts.length > 0 && !message.error ? (
+                {message.error && message.parts && message.parts.length > 0 ? (
+                  // Same thought-group summary above the error card as the
+                  // render site above.
+                  <>
+                    {message.thoughtGroups && message.thoughtGroups.length > 0 && !isStreaming(message.id) && (
+                      <div>
+                        {message.thoughtGroups.map((group) => (
+                          <ThoughtGroupSection
+                            key={group.id}
+                            group={group}
+                            isLive={isStreaming(message.id)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                  </>
+                ) : null}
+                {message.parts && message.parts.length > 0 ? (
                   <OrderedPartsSection
                     parts={message.parts}
+                    lifecycleOnly={!!message.error}
                     trimContent={isStreaming(message.id) ? trimIncompleteEmbeds : undefined}
                     theme={theme}
                     detectWidgets={widgetRuntime.detectWidgets}
                     onMarkdownClick={handleAssistantMarkdownClick}
                     onActiveGateChange={onActiveGateChange}
-                    onApplyIntent={onApplyIntent}
                   />
                 ) : (
                   <>
@@ -3183,14 +3218,16 @@ export function ChatMessagesView({
                   // error ends the turn, it does not dismiss the decision the
                   // turn is holding.
                   <>
-                    <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                    {(!message.parts || message.parts.length === 0) && (
+                      <ErrorCard error={message.error} errorRaw={message.errorRaw} />
+                    )}
                     <MessageLifecycleSlots
                       message={message}
                       theme={theme}
                       detectWidgets={widgetRuntime.detectWidgets}
                       onActiveGateChange={onActiveGateChange}
                     />
-                    <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                    <MessageRenderableViews message={message} />
                   </>
                 ) : (message.parts && message.parts.length > 0) ? (
                   // Same rich-content adjuncts treatment as the
@@ -3205,7 +3242,7 @@ export function ChatMessagesView({
                     />
                     <MessageMermaidEmbeds message={message} />
                     <MessageChartEmbeds message={message} chatViews={chatViews} />
-                    <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                    <MessageRenderableViews message={message} />
                     <MessageCitations message={message} />
                     {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
                       <ThinkingIndicator className="mt-2" label={getLiveProgressStatus(message)} />
@@ -3229,7 +3266,7 @@ export function ChatMessagesView({
                     />
                     <MessageMermaidEmbeds message={message} />
                     <MessageChartEmbeds message={message} chatViews={chatViews} />
-                    <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                    <MessageRenderableViews message={message} />
                     {message.role === "assistant" && <MessageCitations message={message} />}
                     {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
                       <ThinkingIndicator className="mt-2" label={getLiveProgressStatus(message)} />
@@ -3267,7 +3304,7 @@ export function ChatMessagesView({
                       detectWidgets={widgetRuntime.detectWidgets}
                       onActiveGateChange={onActiveGateChange}
                     />
-                    <MessageRenderableViews message={message} onApplyIntent={onApplyIntent} />
+                    <MessageRenderableViews message={message} />
                   </>
                 ) : isStreaming(message.id) && shouldShowLiveProgressStatus(message) ? (
                   <ThinkingIndicator label={getLiveProgressStatus(message)} />

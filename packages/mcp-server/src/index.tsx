@@ -57,7 +57,7 @@ import { McpConsentScreen } from "./components/mcp-consent-screen";
 import { writeMcpServerLogFile } from "@/lib/mcp-logging";
 import { betterAuthPool } from "@/lib/better-auth-db";
 import { readServiceAccountByClientId } from "./service-accounts";
-import { resolveOrgRoleFromMembership, composeBearerActorContext } from "./actor-identity";
+import { resolveOrgRoleFromMembership, composeBearerActorContext, resolvedUserIsCaller } from "./actor-identity";
 import {
   unavailableDelegatedChatAdmissionSnapshot,
   type DelegatedChatAdmissionSnapshot,
@@ -679,6 +679,7 @@ export {
   isStandardSchemaWithJson,
   type McpRuntimeToolCallback,
   type McpRuntimeToolServer,
+  type McpToolMarkings,
   type NavigationTarget,
   type ScreenDescriptor,
   type ToolInputSchemaAdmission,
@@ -1064,6 +1065,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       delegatedStepId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedStepId : undefined,
       delegatedExecutedSource: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedExecutedSource : undefined,
       delegatedPublishDecisionId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedPublishDecisionId : undefined,
+      delegatedStepCallId: delegatedActor?.delegation === "agent_run" ? delegatedActor.verifiedStepCallId : undefined,
       delegatedSourceCurrent,
       durable: durableRunContext,
       headerRunId: request.headers.get("x-cinatra-run-id") ?? undefined,
@@ -1095,7 +1097,16 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       verifiedExecutedSource: runContext.verifiedExecutedSource,
       // The publish decision of the call (cinatra#3745), only with the on-behalf-of proof it was signed beside.
       verifiedPublishDecisionId: runContext.publishDecisionId,
+      // The visit of the model step that made the call (cinatra#6469), only with the same proof.
+      verifiedStepCallId: runContext.stepCallId,
       platformRole: resolvedPlatformRole,
+      userIsCaller: resolvedUserIsCaller({
+        resolvedUserId,
+        delegatedUserId: delegatedActor?.userId,
+        sessionUserId: sessionUser?.id,
+        authHeader,
+        bearerSignatureVerified,
+      }),
       orgRole: resolvedOrgRole,
       // delegated-chat allowlist is keyed on the CHAT delegation type only.
       // agent-run delegated tokens are unrestricted at registration time

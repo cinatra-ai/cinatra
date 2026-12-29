@@ -54,6 +54,7 @@ import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { db } from "./db";
 import { createdAtMicrosSql, isHumanDecisionFingerprint } from "./declared-review-pause";
 import type { GuardedRunTx } from "./org-write-run-seam";
+import { readLatestDecisionForRun } from "./publish-decision-store";
 import { dispatchAutoGateResolved } from "./run-wait-notifier";
 // THE PARK'S OWN READING (cinatra#3046), from the module that writes the marker.
 // Re-exported below for the seed route, which reads this module already and must
@@ -591,6 +592,8 @@ export async function listReviewGatesForRun(runId: string, executor: GateStoreEx
 
 /** cinatra#5649 — one review of a revision, as the publish fence reads it (personApproved and the settled outcome). */
 export type ReviewOfRevision = {
+  /** The run whose review it is. */
+  runId: string;
   status: string;
   disposition: string | null;
   fingerprint: string | null;
@@ -617,6 +620,7 @@ export async function listReviewsOfRevisionsInOrg(
     sql`${artifactReviewGates.pinnedTargets} @> ${JSON.stringify([{ artifactId: t.artifactId, representationRevisionId: t.representationRevisionId }])}::jsonb`);
   const rows = await executor
     .select({
+      runId: artifactReviewGates.runId,
       orgId: artifactReviewGates.orgId,
       status: artifactReviewGates.status,
       pinnedTargets: artifactReviewGates.pinnedTargets,
@@ -635,6 +639,7 @@ export async function listReviewsOfRevisionsInOrg(
           (p as PinnedReviewTargetRow).artifactId === t.artifactId &&
           (p as PinnedReviewTargetRow).representationRevisionId === t.representationRevisionId))
       .map((row) => ({
+        runId: row.runId,
         status: row.status,
         disposition: row.disposition ?? null,
         fingerprint: row.fingerprint ?? null,
@@ -706,6 +711,8 @@ export async function readRunReviewSlot(
   runId: string,
 ): Promise<{
   reviewTaskId: string | null;
+  /** The run is completed and its last decision was "Allow", made after this review (cinatra#7954). */
+  endedAfterAllow?: true;
   awaiting: boolean;
   parkedOnProducedReview: boolean;
 }> {
@@ -751,7 +758,16 @@ export async function readRunReviewSlot(
     .limit(1);
   const parkedOnProducedReview = run ? isParkedOnProducedReview(run) : false;
   if (!parkedOnProducedReview) {
+    // A decided review is history once the person allowed the change that followed it: the surfaces then draw how the
+    // run ended (cinatra#7954). The gate stays named here, because the rail keeps its row.
+    const latestDecision =
+      run?.status === "completed" && gate?.status === "resolved"
+        ? await readLatestDecisionForRun(runId).catch(() => null)
+        : null;
+    const endedAfterAllow =
+      latestDecision?.status === "released" && gate !== undefined && gate.createdAt < latestDecision.createdAt;
     return {
+      ...(endedAfterAllow ? { endedAfterAllow: true as const } : {}),
       reviewTaskId: gate?.reviewTaskId ?? null,
       awaiting: Boolean(pendingProduced),
       parkedOnProducedReview: false,
@@ -1278,8 +1294,7 @@ export async function commitReviewDecision(
 /**
  * The DERIVED suggestion-ledger row id (cinatra#2571): the same
  * (snapshot, suggestion) always names the same row. Idempotency without relying
- * on a generated id, matching the `gateSuggestionSnapshotRowId` discipline S6a
- * established one table over.
+ * on a generated id.
  */
 export function suggestionLedgerRowId(snapshotId: string, suggestionId: string): string {
   const material = `${snapshotId}\u0000${suggestionId}`;

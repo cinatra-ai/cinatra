@@ -75,10 +75,6 @@ vi.mock("@cinatra-ai/agents", () => ({
   readAgentTemplateByConnectorAndRemoteId: vi.fn(async () => null),
 }));
 
-vi.mock("@cinatra-ai/gemini-connector", () => ({
-  getConfiguredGeminiAPIKey: vi.fn(async () => null),
-}));
-
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------

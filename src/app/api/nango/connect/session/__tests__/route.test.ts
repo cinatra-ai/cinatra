@@ -11,6 +11,13 @@ vi.mock("server-only", () => ({}));
 const getAuthSession = vi.fn();
 const resolveOrgRoleForSession = vi.fn();
 const isPlatformAdmin = vi.fn();
+// The installed connector that declares the connection key used below (cinatra#5317).
+vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
+  listInstalledExtensions: async () => [
+    { id: "row-code", packageName: "@made-up/code-connector", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["github"] } },
+  ],
+}));
+
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: (...args: unknown[]) => getAuthSession(...args),
   resolveOrgRoleForSession: (...args: unknown[]) => resolveOrgRoleForSession(...args),
@@ -31,7 +38,7 @@ const handleNangoConnectSessionRequest = vi.fn(async () => ({
 
 function registerNangoSurface() {
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@cinatra-ai/nango-connector",
+    packageName: "@example/vault-connector",
     impl: {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),

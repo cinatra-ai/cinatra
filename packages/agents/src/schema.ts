@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgSchema, text, integer, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
+import { pgSchema, text, integer, doublePrecision, bigint, boolean, timestamp, index, uniqueIndex, primaryKey, jsonb, check } from "drizzle-orm/pg-core";
 
 // ---------------------------------------------------------------------------
 // Extension registry origin coordinates.
@@ -337,13 +337,24 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   timeoutSeconds: integer("timeout_seconds"),
   // cinatra#1937 (archive S1): per-dispatch execution bookkeeping, written
   // ATOMICALLY with every queued→running status CAS (store.ts). The deadline
-  // is DB-clock (`now() + COALESCE(timeout_seconds, 24h-max)`); the attempt id
+  // is DB-clock (`now() + COALESCE(timeout_seconds, 24h-max)`), and a person's
+  // answer sets it anew (execution_seconds_left below); the attempt id
   // is minted fresh per dispatch — re-dispatches of the same run get a new
   // one. The archive program's lease math (S4) binds to these; until then
   // they are persisted bookkeeping (the 24h A2A transport abort structurally
   // bounds every dispatch at the default horizon).
   // Migration: see src/lib/drizzle-store.ts (ADD COLUMN IF NOT EXISTS pair).
   executionDeadlineAt: timestamp("execution_deadline_at", { withTimezone: true }),
+  // cinatra#7240: the time a run waits for a person is not working time. The
+  // status CAS saves here how many seconds the attempt has left when it begins
+  // to wait (running→pending_approval, never below 0); the answer
+  // (pending_approval→running) sets execution_deadline_at from them and clears
+  // them. NULL on every other row. An answer with NULL or 0 sets no deadline,
+  // which every reader refuses. While a run waits, its execution_deadline_at
+  // still bounds what the attempt may write, but says nothing about the run's
+  // end: no recovery may end a waiting run by it.
+  // Migration: agentRunExecutionSecondsLeftSchemaQueries (additive, bootstrap).
+  executionSecondsLeft: doublePrecision("execution_seconds_left"),
   executionAttemptId:  text("execution_attempt_id"),
   // cinatra#1938 (archive S2): the DURABLE "paused inside a live attempt"
   // marker for the ONE ambiguous wait state, pending_approval (entered both
@@ -1375,6 +1386,13 @@ export const agentRunOptionalStepFailures = cinatraSchema.table("agent_run_optio
   onceIdx: uniqueIndex("agent_run_optional_step_failures_once_idx").on(t.runId, t.executionAttemptId, t.nodeId),
 }));
 
+/** cinatra#6978: the model a run keeps for each provider it uses, one row per run, by provider. Written by
+ * run-model-store.ts. Removed with the run (ON DELETE CASCADE). DDL: agentRunModelSchemaQueries. */
+export const agentRunModels = cinatraSchema.table("agent_run_models", {
+  runId:             text("run_id").primaryKey().references(() => agentRuns.id, { onDelete: "cascade" }),
+  models:            jsonb("models").$type<Record<string, string>>().notNull(),
+});
+
 /** ROUTED ADDITION — the AC-6 rejected-recommendation efficacy row (S3 computed it
  * transiently in summarizeRecommendationEfficacy and DROPPED it). Mirrors
  * run_selected_skill_revisions (the ACCEPTED half). */
@@ -1473,44 +1491,6 @@ export const agentRunHitlPrompts = cinatraSchema.table("agent_run_hitl_prompts",
   dispatchReceipt: jsonb("dispatch_receipt").$type<Record<string, unknown> | null>(),
 }, (t) => ({
   runIdAgentIdx: index("agent_run_hitl_prompts_run_id_agent_idx").on(t.runId, t.agentId),
-}));
-
-// ---------------------------------------------------------------------------
-// agent_run_test_sends — durable per-action idempotency + crash ledger of the
-// former run-scoped test-delivery send primitive (#1625, DESIGN-V3 contract (4)).
-// The primitive is gone (cinatra#4513): nothing reads or writes the table, which
-// stays, with its rows, until a migration drops it.
-//
-// One row per gate-submission send action. The dedupe identity is
-// (run_id, submission_id) where submission_id is the trusted per-resume WayFlow
-// task id (a transport retry of the SAME resume reuses the row; a genuine second
-// send is a NEW gate re-entry ⇒ new task ⇒ new submission_id ⇒ new row). `seq` is
-// the monotonic-per-run ordinal parse_action reads for the maxGateVisits halt
-// guard. `selected_draft_ids` pins the phase-1 plan BEFORE any outbound send so a
-// crash between claim and update reconciles against a durable expected batch
-// (never rerandomized). NO FK-outliving churn concern here — the run FK cascades.
-// ---------------------------------------------------------------------------
-
-export const agentRunTestSends = cinatraSchema.table("agent_run_test_sends", {
-  id:              text("id").primaryKey(),
-  runId:           text("run_id").notNull().references(() => agentRuns.id, { onDelete: "cascade" }),
-  submissionId:    text("submission_id").notNull(),
-  seq:             integer("seq").notNull(),
-  // 'sending' (claimed, outbound in flight) | 'sent' | 'failed'
-  status:          text("status").notNull().default("sending"),
-  recipientEmail:  text("recipient_email"),
-  // The pinned concrete draft-id set resolved at phase-1 (random_initial resolved
-  // ONCE) — the authoritative expected batch for crash reconciliation.
-  selectedDraftIds: jsonb("selected_draft_ids").$type<string[]>().notNull(),
-  // The typed discriminated send result ({ok,...}); null while 'sending'.
-  resultJson:      jsonb("result_json").$type<Record<string, unknown> | null>(),
-  claimedAt:       timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
-  leaseExpiresAt:  timestamp("lease_expires_at", { withTimezone: true }).notNull(),
-  createdAt:       timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt:       timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  runSubmissionUniq: uniqueIndex("agent_run_test_sends_run_id_submission_id_uniq").on(t.runId, t.submissionId),
-  runIdIdx:          index("agent_run_test_sends_run_id_idx").on(t.runId),
 }));
 
 // ---------------------------------------------------------------------------

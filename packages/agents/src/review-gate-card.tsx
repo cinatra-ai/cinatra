@@ -218,6 +218,7 @@ import {
 // The request-time credential check of a lifecycle request (#3051).
 import { lifecycleRequestCredential } from "./lifecycle-card-runtime";
 import { ReviewDecisionBar, type SubmitReviewDecisionAction } from "./review-decision-bar";
+import { useIslandOpenRecordRoad } from "./review-island-open-record";
 import {
   ReviewGateBlocked,
   ReviewGateLoading,
@@ -1440,6 +1441,8 @@ export function ReviewGateCard({
     targetCount: targetHeaders?.length ?? 0,
     targetDisplay: resolved?.targetDisplay ?? null,
     recordedPrompt: resolved?.recordedPrompt ?? null,
+    targetKindLabel: targetHeaders?.[0]?.typeLabel ?? null,
+    targetDrawnBy: targetHeaders?.[0]?.drawnBy ?? null,
   });
 
   // THE READING'S ANCHOR HOLDS THE WHOLE READING (cinatra#3033). The drawing
@@ -1472,6 +1475,40 @@ export type ReviewStateAnchorId =
   | "review-card-post-with-featured-image";
 
 /**
+ * THE ANCHOR OF A KIND'S CARD IN A CONVERSATION (cinatra#3092): one card per
+ * artifact kind whose display is a pack's own (`app-lifecycle-cards.html`
+ * §XIII.2 to §XIII.7), each named `review-card-` and the kind, as the drawing
+ * names it: `review-card-cms-page` for the kind the pill reads "CMS page".
+ */
+export type ReviewKindAnchorId = `review-card-${string}`;
+
+/** The longest kind word an anchor is made of; a longer label claims none. */
+const REVIEW_KIND_ANCHOR_MAX = 48;
+
+/**
+ * THE KIND'S WORD AS AN ANCHOR (cinatra#3092). The card names no kind: the
+ * word is the pill's own text, which the host read from the pack's declared
+ * display name, lower-cased with every run of other characters as one hyphen
+ * ("CMS page" is `cms-page`). A label that leaves no letter or digit, or one
+ * longer than the bound, makes no anchor, so an anchor is never a guess.
+ *
+ * STATED LIMIT: the anchor is as good as the pack's declared name. A pack whose
+ * name differs from the drawing's word draws a card with a different anchor,
+ * and the grader then counts the drawing's anchor as absent, which is honest.
+ */
+export function reviewKindAnchor(kindLabel: string | null | undefined): ReviewKindAnchorId | null {
+  if (typeof kindLabel !== "string") return null;
+  // Every run of other characters is one hyphen after this replace, so at most
+  // one hyphen leads and one trails: they are cut by a test and a slice, not by
+  // an alternation of repeated hyphens (linear, same result).
+  let word = kindLabel.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  if (word.startsWith("-")) word = word.slice(1);
+  if (word.endsWith("-")) word = word.slice(0, -1);
+  if (word === "" || word.length > REVIEW_KIND_ANCHOR_MAX) return null;
+  return `review-card-${word}`;
+}
+
+/**
  * WHICH DRAWN READING THIS CARD IS (cinatra#3033), for the design grader.
  *
  * `app-artifact-review.html` §I.3 draws the run page's review step twice: on
@@ -1491,7 +1528,9 @@ export type ReviewStateAnchorId =
  * display, any display other than the host's markdown or image display (a
  * pack's own renderer, a floor), a picture with no recorded prompt and a post
  * that carries one all claim NO reading: an absent anchor is honest, a wrong
- * one is not. While the answer is loading, and on a settled or absent gate,
+ * one is not. The one exception is the kind's card inside a conversation
+ * (cinatra#3092): a pack's own display that REALLY DRAWS the target there takes
+ * the anchor its kind's word makes (`reviewKindAnchor`), and nowhere else. While the answer is loading, and on a settled or absent gate,
  * nothing is claimed either: the answer carries the display and the prompt only
  * for a `pending` or `restricted` gate.
  *
@@ -1509,13 +1548,36 @@ export function reviewStateAnchor(input: {
   /** The display that draws the one target, as the answer names it. */
   targetDisplay: LifecycleTargetDisplay | null;
   recordedPrompt: string | null;
-}): ReviewStateAnchorId | null {
+  /** The pill's word of the one target, as its header carries it. Read only
+   *  for a card in a conversation drawn by a pack's own display (cinatra#3092). */
+  targetKindLabel?: string | null;
+  /** The renderer the target's display names itself by, as the answer carries
+   *  it beside the header (cinatra#3092). The server reads it only from a pack
+   *  display it mounted from the build map and loaded, so it is the proof that
+   *  a pack's own display draws the target: a generic floor, a display this
+   *  build lacks or needs rebuilt, and a runtime mount all leave it empty. */
+  targetDrawnBy?: string | null;
+}): ReviewStateAnchorId | ReviewKindAnchorId | null {
   if (input.state !== "pending" && input.state !== "restricted") return null;
   if (input.targetCount !== 1 || input.targetDisplay === null) return null;
   const prompted = input.recordedPrompt !== null && input.recordedPrompt.trim() !== "";
   const picture = input.targetDisplay === "image" && prompted;
   const post = input.targetDisplay === "markdown" && !prompted;
-  if (input.insideConversation) return picture ? "review-card-post-with-featured-image" : null;
+  if (input.insideConversation) {
+    if (picture) return "review-card-post-with-featured-image";
+    // THE KIND'S CARD (cinatra#3092): the one target is drawn by a pack's own
+    // display, which is what §XIII.2 to §XIII.7 draw. `other` alone does not
+    // say so: the host names a generic floor, a display this build lacks and a
+    // display that needs a rebuild `other` too. A pack's display that was
+    // mounted and loaded names its renderer, and nothing else does, so the
+    // renderer's name is the mark. The run page and the other hosts draw no
+    // kind card, so they claim none.
+    const packDraws =
+      input.targetDisplay === "other" &&
+      typeof input.targetDrawnBy === "string" &&
+      input.targetDrawnBy.trim() !== "";
+    return packDraws ? reviewKindAnchor(input.targetKindLabel) : null;
+  }
   if (input.host !== "run_card") return null;
   if (picture) return "run-review-step-picture";
   return post ? "run-review-step-post" : null;
@@ -2304,7 +2366,10 @@ function ReviewTargetIsland({
   inPanel = false,
   onSettledEmpty,
   onLoadState,
+  headers,
 }: {
+  /** The headers over this island: whose record addresses it may open (cinatra#3092). */
+  headers: readonly LifecycleTargetHeader[] | null;
   src: string;
   /** True when this `src` carries a server-minted, expiring credential. */
   credentialed: boolean;
@@ -2528,6 +2593,10 @@ function ReviewTargetIsland({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [identity]);
+
+  // THE OPEN-IN-THE-CMS ROAD (cinatra#3092): the frame names an item, this card
+  // opens the address the server gave for it. The sandbox stays as it is.
+  useIslandOpenRecordRoad(frameRef, headers);
 
   const state: IslandLoadState = refused
     ? "timed-out"
@@ -2927,6 +2996,15 @@ export function ReviewTargetHeader({
       </div>
       <p className="mt-1 font-mono text-badge-xs tracking-tight text-muted-foreground">
         {header.objectType ? <span>{header.objectType} · </span> : null}
+        {/* THE RENDERER, where the display names itself (cinatra#3092,
+            lifecycle-cards §XIII.7): right after the type, as the artifact's
+            own page draws it. A pack's text, drawn as text, and a long name
+            breaks inside the line rather than widening the card. */}
+        {header.drawnBy ? (
+          <span data-review-target-drawn-by={header.drawnBy} className="break-words">
+            drawn by {header.drawnBy} ·{" "}
+          </span>
+        ) : null}
         <span data-review-target-revision={revision.full} title={revision.full}>
           revision {revision.short}
         </span>
@@ -2947,8 +3025,11 @@ export function ReviewTargetHeader({
  */
 export function ReviewTargetHeaders({
   headers,
+  inPanel = false,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
+  /** The headers stand inside one panel over one island (the publish card's items row). */
+  inPanel?: boolean;
 }): ReactElement | null {
   if (!headers || headers.length === 0) return null;
   // Keyed by POSITION as well as by target (cinatra#4129): two pins of
@@ -2961,6 +3042,7 @@ export function ReviewTargetHeaders({
         <ReviewTargetHeader
           key={reviewTargetHeaderKey(index, header)}
           header={header}
+          inPanel={inPanel}
         />
       ))}
     </>
@@ -3022,6 +3104,7 @@ export function ReviewTargetFrame({
   refused = false,
   awaiting = false,
   paired = false,
+  onePanel = false,
   onSettledEmpty,
   onLoadState,
 }: {
@@ -3046,7 +3129,11 @@ export function ReviewTargetFrame({
   /** This panel is one pair of a gate drawn as pairs. The marker names no
    *  target: the pair's header names it. */
   paired?: boolean;
+  /** Several headers and their island stand in ONE panel (the publish card's
+   *  items row, Lifecycle cards XV.1). */
+  onePanel?: boolean;
 }): ReactElement {
+  const boxed = Boolean(headers && (headers.length === 1 || (onePanel && headers.length > 1)));
   const only = headers && headers.length === 1 ? headers[0] : null;
   // NO CONFORMANCE ID OF ITS OWN: the review surfaces render only the drawing's
   // closed anchor set (`review-surface-conformance`), and the drawing's
@@ -3062,7 +3149,7 @@ export function ReviewTargetFrame({
       data-review-target-frame={only ? "" : undefined}
       data-review-target-pair={paired ? "" : undefined}
       className={
-        only
+        boxed
           ? "overflow-hidden rounded-control border border-line bg-surface-strong"
           : "contents"
       }
@@ -3070,15 +3157,16 @@ export function ReviewTargetFrame({
       {only ? (
         <ReviewTargetHeader header={only} inPanel />
       ) : (
-        <ReviewTargetHeaders headers={headers} />
+        <ReviewTargetHeaders headers={headers} inPanel={boxed} />
       )}
       <ReviewTargetIsland
+        headers={headers}
         src={islandSrc}
         credentialed={islandCredentialed}
         refused={refused}
         awaiting={awaiting}
         onRetryResolve={onRetryResolve}
-        inPanel={Boolean(only)}
+        inPanel={boxed}
         onSettledEmpty={onSettledEmpty}
         onLoadState={onLoadState}
       />

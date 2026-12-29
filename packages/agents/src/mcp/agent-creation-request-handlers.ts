@@ -24,7 +24,6 @@ import {
   readMetadataValueFromDatabase,
   readRawMetadataStringFromDatabase,
   writeMetadataValueIfAbsentToDatabase,
-  writeMetadataValueToDatabase,
 } from "@/lib/database";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
@@ -1301,14 +1300,10 @@ async function approveAndPublishCreationRequest(input: {
     if (target) return target;
   }
 
-  // cinatra#6315 — the access this approval states is kept with the request, so
-  // a retry of a failed publish applies exactly it. Written before the CAS: a
-  // failed write decides nothing; a lost CAS leaves an entry the next approval
-  // of this request overwrites.
-  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
-
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
-  // changed since this approval was prepared.
+  // changed since this approval was prepared. The access this approval states
+  // is kept with the request (cinatra#6315), so a retry of a failed publish
+  // applies exactly it: stored with the decision, never without it.
   let after: AgentCreationRequestRow;
   try {
     after = decideAgentCreationRequestCas({
@@ -1317,6 +1312,10 @@ async function approveAndPublishCreationRequest(input: {
       decidedBy,
       decision: "approve",
       expectedSnapshotHash,
+      metadata: {
+        key: approvedAccessTargetKey(orgId, cur.id),
+        value: { level: accessDecision.target.level, id: accessDecision.target.id },
+      },
     });
   } catch (err) {
     if (err instanceof StaleProposalError || err instanceof InvalidStateTransitionError
@@ -1419,10 +1418,6 @@ async function approveAndPublishCreationRequest(input: {
 /** The access target an approval of this request stated (cinatra#6315). */
 function approvedAccessTargetKey(orgId: string, requestId: string): string {
   return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
-}
-
-function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
-  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
 }
 
 function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {
@@ -1916,8 +1911,14 @@ async function buildProposalPackage(input: {
     await writeFile(join(dir, "cinatra", "oas.json"), `${JSON.stringify(oas, null, 2)}\n`, { mode: 0o600 });
     const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
     const license = await detectSpdxLicense(dir);
-    if (license.tier !== "permissive") {
-      return { error: "package.json#license must name one permissive license (for example MIT).", code: "proposal_license_refused" };
+    if (license.tier === "reject" || license.tier === "copyleft") {
+      let why = license.tier === "reject" ? license.message : undefined;
+      if (license.tier === "reject" && license.reason === "no-text") {
+        why =
+          'A proposal cannot carry a license file, so "UNLICENSED" and "SEE LICENSE IN <file>" cannot be used here. ' +
+          'Write the name of the license in package.json instead, for example "Acme Commercial License" or "MIT".';
+      }
+      return { error: why ?? "package.json#license must name a license that needs no copyleft acknowledgement (for example MIT).", code: "proposal_license_refused" };
     }
     const { preflightAgentPublishClaim } = await import("../agent-template-identity");
     const claim = await preflightAgentPublishClaim({ agentDir: dir, publisherOrgId: orgId, registry: config });

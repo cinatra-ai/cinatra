@@ -18,7 +18,16 @@
 //   On `pull_request` it does not wait (cinatra#6863): it reads once, and when
 //   an expected context has not finished or is not registered yet, it ends at
 //   once as PENDING, with the sentence that asks for a re-run, and judges
-//   nothing. The wait described below is the queue's (`merge_group`).
+//   nothing. The same holds when its list of check runs does not have the
+//   number that GitHub reports for the head (cinatra#8336).
+//   The wait described below is the queue's (`merge_group`).
+//
+//   The queue's wait ends early when an expected check has failed
+//   (cinatra#8321): its check run, from the latest run of its workflow,
+//   concluded `failure` or `timed_out` (see failedContexts). The job then ends
+//   red, names that check, and names every other check that is not green yet as
+//   not judged. A check that is missing, skipped, cancelled or not in the
+//   inventory does not end the wait early.
 //
 //   There the changed paths are both names of every listed file (cinatra#6863):
 //   `filename`, and `previous_filename` where present. A context that applies
@@ -41,7 +50,8 @@
 //   neither a failure nor a pass: it is ignored, and its context is pending
 //   until the latest run reports it. A runs listing the job cannot read
 //   completely is a refusal, never a fall back to reading every check run at
-//   the head as current. The log names the run each context was read from.
+//   the head as current; the queue's wait reads it again until its deadline.
+//   The log names the run each context was read from.
 //
 //   It fails on missing, failed, cancelled, duplicate-source or timed-out
 //   checks. The single exception is a `skipped` conclusion on a context the
@@ -286,7 +296,7 @@ export function resolveBaseRef({ eventName, payload }) {
 }
 
 /* Queue authority comes only from the immutable, separately checked-out engine. */
-export const QUEUE_ENGINE_PIN = "b2e09461cb44437e1ea2eb46481582e4e39bd3ce";
+export const QUEUE_ENGINE_PIN = "8f5b5cd906800b6d575a7841b9c4e71f6616a3cc";
 export const QUEUE_ENGINE_DIRECTORY = ".merge-readiness-engine";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -986,6 +996,49 @@ export function isSettled({ inventory, checks, changedPaths, previousPaths, runs
 }
 
 /**
+ * The latest attempt of an expected check in each check suite, among the check
+ * runs from its own source: the app and, once resolveLatestRuns has named it,
+ * the workflow that the inventory records. Those of superseded workflow runs
+ * are left out. A check run of the same name from elsewhere is never among them.
+ */
+function latestFromSource(e, checks) {
+  const latestBySuite = new Map();
+  for (const c of checks) {
+    if (c.name !== e.context || c.app !== e.app || c.superseded === true) continue;
+    if (c.workflowResolved === true && c.workflow !== e.workflow) continue;
+    const seen = latestBySuite.get(c.checkSuiteId);
+    latestBySuite.set(c.checkSuiteId, seen === undefined ? c : latestRun([seen, c]));
+  }
+  return [...latestBySuite.values()];
+}
+
+/** The queue's wait is over: every applicable check has finished in its own source, whatever else reports its name. */
+function allFinished({ inventory, checks, changedPaths, runs }) {
+  return applicableTo({ inventory, changedPaths, runs }).every((e) => {
+    const own = latestFromSource(e, checks);
+    return own.length > 0 && own.every((c) => c.status === "completed");
+  });
+}
+
+/** The conclusions that end the queue's wait. A cancelled run is not among them: another run can replace it. */
+const ENDS_THE_WAIT = ["failure", "timed_out"];
+
+/**
+ * The applicable contexts that have failed for good: what the evaluation would
+ * call failed whatever the other checks still report. The check run has to come
+ * from the check's own source (latestFromSource). A job killed with its run can
+ * end as `failure`, so a check of a cancelled run does not count.
+ * Before resolveLatestRuns the answer is only a reason to read the workflow runs.
+ */
+function failedContexts({ inventory, checks, changedPaths, runs }) {
+  const isFailed = (c) => c.status === "completed" && ENDS_THE_WAIT.includes(c.conclusion)
+    && c.workflowResolved !== false && c.latestRun?.conclusion !== "cancelled";
+  return applicableTo({ inventory, changedPaths, runs })
+    .filter((e) => latestFromSource(e, checks).some(isFailed))
+    .map((e) => e.context);
+}
+
+/**
  * An evaluation of a head whose checks have not all finished, turned into a
  * PENDING one (cinatra#6863): what it would call a failure is named, and not
  * judged until the job is run again.
@@ -997,6 +1050,20 @@ export function withoutVerdict(result) {
     verdict: "PENDING",
     failures: [],
     pending: [...result.pending, ...result.failures.map((f) => `not judged yet: ${f}`)],
+  };
+}
+
+/**
+ * An evaluation the queue's wait ended for on `contexts` (failedContexts): it
+ * stays red on them and on the queue's authority. What it says of another check
+ * is not judged, because that check may still have reported.
+ */
+function judgedOnlyOn(result, contexts) {
+  const stands = (f) => f.startsWith("queue-authority: ") || contexts.some((context) => f.includes(`'${context}'`));
+  return {
+    ...result,
+    failures: result.failures.filter(stands),
+    pending: [...result.pending, ...result.failures.filter((f) => !stands(f)).map((f) => `not judged yet: ${f}`)],
   };
 }
 
@@ -1123,15 +1190,21 @@ const api = async (token, urlPath) => {
   }
 };
 
-/** List the candidate's check runs (filter=latest is the API default). */
+/**
+ * List the candidate's check runs (filter=latest is the API default), with the
+ * number the API counts. The two differ when check runs register between two
+ * pages, and the one left out can be the newest of its name.
+ */
 async function listChecks(token, repo, sha) {
   const out = [];
+  let total = null;
   for (let page = 1; page <= 10; page++) {
     const body = await api(token, `/repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`);
     for (const c of body.check_runs ?? []) out.push(checkRunFromApi(c));
+    total = body.total_count;
     if ((body.check_runs ?? []).length < 100) break;
   }
-  return out;
+  return { listed: out, held: new Set(out.map((c) => c.id)).size, total };
 }
 
 /**
@@ -1228,11 +1301,21 @@ async function main() {
   const intervalMs = Number(process.env.MERGE_READINESS_POLL_MS ?? 30_000);
   // On a pull request the first read is the last one (cinatra#6863).
   const readOnce = eventName === "pull_request";
+  // In the queue a failed check ends the wait: nothing that is still to come changes the answer.
+  const failedIn = (args) => (eventName === "merge_group" ? failedContexts({ inventory, changedPaths, ...args }) : []);
   let checks = [];
   let runs = [];
+  let endedOn = [];
+  let incomplete = null;
   for (;;) {
-    const listed = await listChecks(token, repo, lookupSha);
+    const { listed, held, total } = await listChecks(token, repo, lookupSha);
     const expired = readOnce || Date.now() >= deadline;
+    // Only a complete listing is judged. An incomplete one is read again in the
+    // queue, and is a refusal at the deadline; on a pull request it is pending.
+    incomplete = held === total ? null : `the listing of the check runs of ${lookupSha} holds ${held} of ${total}`;
+    if (incomplete && expired && !readOnce) {
+      throw new Error(`merge-readiness: ${incomplete} — refusing to judge an incomplete listing (failing closed)`);
+    }
     // The wait can end only once every applicable context has a completed
     // check run somewhere at the head; from then on each poll also reads the
     // head's workflow runs, after its check runs so that the run of every
@@ -1240,10 +1323,19 @@ async function main() {
     // never its workflow: each is resolved to its workflow run, and the wait
     // follows the latest run of each workflow (cinatra#3673).
     const completed = listed.filter((c) => c.status === "completed");
-    if (expired || isSettled({ inventory, checks: completed, changedPaths, baseRef })) {
-      runs = await listWorkflowRuns(token, repo, lookupSha);
-      checks = resolveLatestRuns(listed, runs);
-      if (expired || isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef })) break;
+    const canEnd = expired || isSettled({ inventory, checks: completed, changedPaths, baseRef });
+    if ((readOnce || !incomplete) && (canEnd || failedIn({ checks: listed }).length > 0)) {
+      const reading = listWorkflowRuns(token, repo, lookupSha);
+      // Before the deadline a listing that cannot be read is no refusal: only
+      // it can tell whether a newer run is still going, so the wait goes on.
+      const read = expired ? await reading : await reading.catch(() => null);
+      if (read !== null) {
+        runs = read;
+        checks = resolveLatestRuns(listed, runs);
+        if (expired || allFinished({ inventory, checks, changedPaths, runs })) break;
+        endedOn = failedIn({ checks, runs });
+        if (endedOn.length > 0) break;
+      }
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
@@ -1252,8 +1344,9 @@ async function main() {
 
   const waitedMinutes = Math.max(1, Math.round((Date.now() - startedAt) / 60_000));
   const evaluated = evaluateReadiness({ inventory, checks, changedPaths, previousPaths, runs, eventName, queue, waitedMinutes, baseRef });
-  const unfinished = readOnce && !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef });
-  const result = unfinished ? withoutVerdict(evaluated) : evaluated;
+  if (incomplete) evaluated.pending.unshift(`not judged: ${incomplete}`);
+  const unfinished = readOnce && (incomplete || !isSettled({ inventory, checks, changedPaths, previousPaths, runs, baseRef }));
+  const result = unfinished ? withoutVerdict(evaluated) : endedOn.length > 0 ? judgedOnlyOn(evaluated, endedOn) : evaluated;
   const summary = renderSummary({ candidateSha: recordedSha, lookupSha, eventName, result });
   console.log(summary);
   // The log names the run each context was read from (cinatra#3673).

@@ -38,6 +38,13 @@
 /** Schema key that lists the gate keys a run input must not fill. */
 export const GATE_KEYS_NOT_FROM_RUN_INPUTS = "x-gate-keys-not-from-run-inputs";
 
+/**
+ * Schema key, always `true`, on the ordinary gate of a step its agent marked as an
+ * artifact review (cinatra#6437). Only the host writes it: a schema source that holds
+ * it loses it. A gate's values cannot carry this, since a run input can fill them.
+ */
+export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -102,4 +109,46 @@ export function withoutKeys(
 export function withoutGateKeysList(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Object.prototype.hasOwnProperty.call(schema, GATE_KEYS_NOT_FROM_RUN_INPUTS)) return schema;
   return withoutKeys(schema, [GATE_KEYS_NOT_FROM_RUN_INPUTS]);
+}
+
+const FIELD_ORDER = "x-declared-field-order";
+
+// jsonb keeps array order but reorders object keys.
+export function storeGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return mapGateSchema(schema, true);
+}
+
+export function restoreGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return mapGateSchema(schema, false);
+}
+
+function mapGateSchema(schema: Record<string, unknown>, writing: boolean): Record<string, unknown> {
+  const result = { ...schema };
+  delete result[FIELD_ORDER];
+  const visit = (value: unknown): unknown =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? mapGateSchema(value as Record<string, unknown>, writing) : value;
+
+  const properties = schema.properties;
+  if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+    const names = Object.keys(properties);
+    if (writing) result[FIELD_ORDER] = names;
+    const order = writing ? null : readStoredKeyList(schema[FIELD_ORDER]);
+    // Only a list of exactly these fields, each once, gives the order.
+    const fits = order !== null && order.length === names.length && new Set(order).size === names.length
+      && order.every(name => Object.hasOwn(properties, name));
+    const keys = fits ? order : names;
+    const fields: Record<string, unknown> = {};
+    for (const name of keys) {
+      Object.defineProperty(fields, name, {
+        value: visit((properties as Record<string, unknown>)[name]),
+        enumerable: true, writable: true, configurable: true,
+      });
+    }
+    result.properties = fields;
+  }
+  if (Object.hasOwn(schema, "items")) {
+    result.items = Array.isArray(schema.items) ? schema.items.map(visit) : visit(schema.items);
+  }
+  return result;
 }

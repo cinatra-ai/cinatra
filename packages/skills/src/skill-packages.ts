@@ -9,7 +9,7 @@ import type { PersistedSkill, PersistedSkillPackage, SkillLevel } from "./skills
 // No third-party skill packages ship bundled in the monorepo anymore.
 // Operators install skill packages at runtime via the GitHub upload flow at
 // /configuration/extensions/upload, which calls
-// installSkillPackageFromGitHub() and persists rows in cinatra.skill_packages
+// installSkillPackageFromRepository() and persists rows in cinatra.skill_packages
 // with isCustom: true.
 export const installedSkillPackages: SkillPackageDefinition[] = [];
 
@@ -954,20 +954,21 @@ export type SkillCoOwnerRow = {
   grantedAt: Date;
 };
 
-export async function readSkillCoOwners(skillId: string): Promise<SkillCoOwnerRow[]> {
+async function runRows(build: (schema: string) => Array<{ text: string; values: unknown[] }>) {
   const { connectionString, schema, runPostgresQueriesSync } = await rowStore();
-  const [result] = runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `SELECT skill_id, user_id, granted_by, granted_at
+  return runPostgresQueriesSync({ connectionString, queries: build(schema) });
+}
+
+export async function readSkillCoOwners(skillId: string): Promise<SkillCoOwnerRow[]> {
+  const [result] = await runRows((schema) => [
+    {
+      text: `SELECT skill_id, user_id, granted_by, granted_at
                FROM "${schema.replaceAll('"', '""')}"."skill_co_owners"
                WHERE skill_id = $1
                ORDER BY granted_at ASC`,
-        values: [skillId],
-      },
-    ],
-  });
+      values: [skillId],
+    },
+  ]);
   type Row = { skill_id: string; user_id: string; granted_by: string; granted_at: string | Date };
   const rows = (result?.rows ?? []) as Row[];
   return rows.map((r) => ({
@@ -1015,4 +1016,78 @@ export async function removeSkillCoOwner(
     ],
   });
   return { ok: true };
+}
+
+/** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
+export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
+
+export async function runSkillGuard(queries: Array<{ text: string; values: unknown[] }>): Promise<void> {
+  await runRows(() => queries);
+}
+
+/**
+ * Statements a catalog write runs first, under its own lock (cinatra#6807): the
+ * write is aborted unless the skill is still the row that was read (owner,
+ * agent, name, description, text) and is still read by its owner alone (access labels, access
+ * policy of its own or its package's, co-owners). The row lock also holds back a
+ * new co-owner row, which references the skill row, until the write commits.
+ */
+export function buildPrivateSkillUnchangedGuard(
+  schema: string,
+  read: { id: string; ownerUserId: string; agentId: string; name: string; content: string; description: string },
+): Array<{ text: string; values: unknown[] }> {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return [
+    { text: `SELECT id FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [read.id] },
+    {
+      text:
+        `SELECT CASE WHEN EXISTS (` +
+        `SELECT 1 FROM ${s}."skills" k ` +
+        `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
+        `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
+        `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
+        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `AND COALESCE(r.j->>'description', '') = $6 ` +
+        `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
+        `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
+        `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
+        `) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+      values: [read.id, read.ownerUserId, read.agentId, read.name, read.content, read.description ?? ""],
+    },
+  ];
+}
+
+export function buildSkillAbsentGuard(schema: string, id: string): Array<{ text: string; values: unknown[] }> {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return [{
+    text: `SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM ${s}."skills" WHERE id = $1) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+    values: [id],
+  }];
+}
+
+// Override inherited package grants on creation.
+export const OWNER_ONLY_SKILL_ACCESS: { accessPolicy: AgentAuthPolicy } = {
+  accessPolicy: { runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false },
+};
+
+/** The guard for one catalog write. Read the snapshot it is built from AFTER this call. */
+export async function readSkillCatalogUnmovedGuard(): Promise<Array<{ text: string; values: unknown[] }>> {
+  const metadata = await import("@/lib/database-metadata");
+  const { postgresSchema } = await import("@/lib/database");
+  return [metadata.buildSkillCatalogUnmovedGuardQuery(postgresSchema, metadata.readSkillCatalogGenerationTokenInternal())];
+}
+
+/** Runs a guarded catalog write again, from a fresh snapshot, while other writers got there first. */
+export async function retryWhileSkillCatalogMoves<T>(write: () => Promise<T>, attempts = 5): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (err) {
+      const { SKILL_CATALOG_MOVED } = await import("@/lib/database-metadata");
+      if (!(err instanceof Error && err.message.includes(SKILL_CATALOG_MOVED))) throw err;
+      if (attempt >= attempts) {
+        throw new Error("The skill was not saved: other skills kept changing while it was being written. Save it again.", { cause: err });
+      }
+    }
+  }
 }

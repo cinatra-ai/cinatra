@@ -14,8 +14,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,12 +38,11 @@ import { FLOW_REL, forEachPinnedAgentFlow } from "../../../../scripts/audit/outw
 // connector registered the step's tool as a read. No connector is registered in
 // a test, so the answer is given here; the publish gate section at the end of
 // this file, the only one that compiles, does not judge that rule.
-vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read" }));
+vi.mock("@/lib/extension-self-mcp", () => ({ readDeclaredStepOf: async () => "read", readOutwardToolNames: async () => new Set<string>() }));
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // packages/agents/src/__tests__/ → cinatra repo root
 const REPO_ROOT = join(HERE, "..", "..", "..", "..");
-const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 
 /**
  * Agents known to violate runtime invariants. Each entry documents the
@@ -60,18 +58,12 @@ const AGENTS_DIR = join(REPO_ROOT, "extensions", "cinatra-ai");
 // same allowlist is honored by the parity test and blog-*-validates tests too
 // (single source of truth for the documented runtime-backed-agent exception).
 
-async function loadAuthoredOas(): Promise<Array<{ slug: string; oas: Record<string, unknown> }>> {
-  if (!existsSync(AGENTS_DIR)) return [];
-  const slugs = await readdir(AGENTS_DIR, { withFileTypes: true });
-  const out: Array<{ slug: string; oas: Record<string, unknown> }> = [];
-  for (const dirent of slugs) {
-    if (!dirent.isDirectory()) continue;
-    const oasPath = join(AGENTS_DIR, dirent.name, "cinatra", "oas.json");
-    if (!existsSync(oasPath)) continue;
-    const raw = await readFile(oasPath, "utf8");
-    const oas = JSON.parse(raw) as Record<string, unknown>;
-    out.push({ slug: dirent.name, oas });
-  }
+/** Every pinned agent's flow, read at its pinned commit by the shared reader. */
+function loadAuthoredOas(): Array<{ packageName: string; oas: Record<string, unknown> }> {
+  const out: Array<{ packageName: string; oas: Record<string, unknown> }> = [];
+  forEachPinnedAgentFlow(REPO_ROOT, (packageName: string, oas: Record<string, unknown>) => {
+    out.push({ packageName, oas });
+  });
   return out;
 }
 
@@ -85,30 +77,30 @@ describe("pyagentspec runtime invariants", () => {
   // POSITIVE — every shipped OAS must pass.
   // -------------------------------------------------------------------------
   describe("authored OAS files in extensions/cinatra-ai/**/cinatra/oas.json", () => {
-    it("produces zero blocker findings for every authored agent", async () => {
-      const authored = await loadAuthoredOas();
+    it("produces zero blocker findings for every authored agent", () => {
+      const authored = loadAuthoredOas();
       expect(authored.length).toBeGreaterThan(0); // sanity: discovery worked
 
       const breakdown: Array<{
-        slug: string;
+        packageName: string;
         blockers: ReviewFinding[];
       }> = [];
 
       const unexpectedClean: string[] = [];
       const codeDrift: Array<{
-        slug: string;
+        packageName: string;
         expected: string[];
         actual: string[];
       }> = [];
       const countDrift: Array<{
-        slug: string;
+        packageName: string;
         expectedCount: number;
         actualCount: number;
       }> = [];
-      for (const { slug, oas } of authored) {
+      for (const { packageName, oas } of authored) {
         const findings = scanOasForRuntimeInvariantFindings(oas);
         const blockers = findings.filter((f) => f.severity === "blocker");
-        const allowlistEntry = KNOWN_BROKEN_AGENTS[slug];
+        const allowlistEntry = KNOWN_BROKEN_AGENTS[packageName];
         if (blockers.length > 0) {
           if (allowlistEntry) {
             // Tighten: the actual codes must exactly match the allowlist's
@@ -121,7 +113,7 @@ describe("pyagentspec runtime invariants", () => {
               actualCodes.length !== expected.length ||
               actualCodes.some((c, i) => c !== expected[i])
             ) {
-              codeDrift.push({ slug, expected, actual: actualCodes });
+              codeDrift.push({ packageName, expected, actual: actualCodes });
             }
             // Also track count. Set-equality on unique codes hides
             // "3 of 4 blockers disappeared" — useful for catching partial
@@ -129,16 +121,16 @@ describe("pyagentspec runtime invariants", () => {
             // (e.g. 4 A2AAgents = 4 OAS-RUNTIME-008 blockers).
             if (blockers.length !== allowlistEntry.expectedBlockerCount) {
               countDrift.push({
-                slug,
+                packageName,
                 expectedCount: allowlistEntry.expectedBlockerCount,
                 actualCount: blockers.length,
               });
             }
             continue; // intentional, tracked.
           }
-          breakdown.push({ slug, blockers });
+          breakdown.push({ packageName, blockers });
         } else if (allowlistEntry) {
-          unexpectedClean.push(slug);
+          unexpectedClean.push(packageName);
         }
       }
 
@@ -146,7 +138,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = breakdown
           .map(
             (b) =>
-              `${b.slug}:\n${formatFindings(b.blockers)}`,
+              `${b.packageName}:\n${formatFindings(b.blockers)}`,
           )
           .join("\n\n");
         throw new Error(
@@ -175,7 +167,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = codeDrift
           .map(
             (d) =>
-              `${d.slug}: expected codes [${d.expected.join(", ")}], ` +
+              `${d.packageName}: expected codes [${d.expected.join(", ")}], ` +
               `actual codes [${d.actual.join(", ")}].`,
           )
           .join("\n");
@@ -193,7 +185,7 @@ describe("pyagentspec runtime invariants", () => {
         const detail = countDrift
           .map(
             (d) =>
-              `${d.slug}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
+              `${d.packageName}: expectedBlockerCount=${d.expectedCount}, actualBlockerCount=${d.actualCount}.`,
           )
           .join("\n");
         throw new Error(
@@ -949,7 +941,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   }
 
   it("flags A2AAgent targeting {{CINATRA_BASE_URL}} as blocker", () => {
-    const oas = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/lint-policy-agent");
+    const oas = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-lint-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -959,7 +951,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting localhost as blocker", () => {
-    const oas = flowWithA2a("http://localhost:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://localhost:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -967,7 +959,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting 127.0.0.1 as blocker", () => {
-    const oas = flowWithA2a("http://127.0.0.1:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://127.0.0.1:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -979,7 +971,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags A2AAgent targeting IPv6 loopback ([::1]) as blocker", () => {
-    const oas = flowWithA2a("http://[::1]:3000/api/a2a/extensions/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("http://[::1]:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -989,7 +981,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
     // the Cinatra internal WayFlow proxy at src/app/api/a2a/agents/[...slug],
     // not an /api/a2a/extensions/ path (which mirrors the on-disk layout,
     // not a route).
-    const oas = flowWithA2a("https://otherinstance.example.com/api/a2a/agents/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("https://otherinstance.example.com/api/a2a/agents/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     const code008 = findings.filter((f) => f.code === "OAS-RUNTIME-008");
     expect(code008).toHaveLength(1);
@@ -997,7 +989,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("flags relative /api/a2a/agents/ URLs (no scheme) as blocker", () => {
-    const oas = flowWithA2a("/api/a2a/agents/cinatra-ai/planner-agent");
+    const oas = flowWithA2a("/api/a2a/agents/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
     expect(findings.filter((f) => f.code === "OAS-RUNTIME-008" && f.severity === "blocker")).toHaveLength(1);
   });
@@ -1029,7 +1021,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
             component_type: "A2AAgent",
             id: "inline_a2a",
             name: "Inline A2A",
-            agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent",
+            agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent",
           },
         },
       },
@@ -1039,7 +1031,7 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
   });
 
   it("walks nested $referenced_components (subflow-embedded A2AAgent)", () => {
-    const inner = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent");
+    const inner = flowWithA2a("{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent");
     const wrappingFlow = {
       agentspec_version: "26.1.0",
       component_type: "Flow",
@@ -1175,11 +1167,11 @@ const findings014 = (oas: Record<string, unknown>): ReviewFinding[] =>
   );
 
 describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)", () => {
-  // The exact shape @cinatra-ai/author-agent shipped at 0.1.1: three inputs, no
+  // The exact shape an author agent once shipped at 0.1.1: three inputs, no
   // defaults anywhere, `spec` required, `agent_run_id` + `packageSlug` hidden.
   const AUTHOR_AGENT_0_1_1 = () =>
     flowWithStartMeta({
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.1",
       inputs: [
         { title: "agent_run_id", type: "string" },
@@ -1197,7 +1189,7 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
     expect(found[0].message).toContain("packageSlug");
     // The message must name the agent as vendor/package@version so an operator
     // reading a failed gate knows which package to fix.
-    expect(found[0].message).toContain("@cinatra-ai/author-agent@0.1.1");
+    expect(found[0].message).toContain("@example/flow-author-agent@0.1.1");
     expect(found[0].location).toContain("packageSlug");
   });
 
@@ -1209,10 +1201,9 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
   });
 
   it("passes the sibling runtime agents' shape (every hidden input defaulted)", () => {
-    // @cinatra-ai/planner-agent, code-reviewer-agent and security-reviewer-agent
-    // all ship exactly this: oasJson required, the three hidden inputs defaulted.
+    // The planner and the two reviewer agents all ship exactly this: oasJson required, the three hidden inputs defaulted.
     const oas = flowWithStartMeta({
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       packageVersion: "0.1.1",
       inputs: [
         { title: "agent_run_id", type: "string", default: "" },
@@ -1228,7 +1219,7 @@ describe("OAS-RUNTIME-014 — a hidden input nothing can supply (cinatra#3003)",
 
   it("passes the author agent's FIXED shape (0.1.2 — hidden inputs defaulted)", () => {
     const oas = flowWithStartMeta({
-      packageName: "@cinatra-ai/author-agent",
+      packageName: "@example/flow-author-agent",
       packageVersion: "0.1.2",
       inputs: [
         { title: "agent_run_id", type: "string", default: "" },

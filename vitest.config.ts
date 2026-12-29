@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "./vitest.placeholder-db-url";
+import "./tests/vitest.setup.git-env";
 
 // Minimal root-level vitest config for src/** unit tests.
 // Package-scoped tests still live in each workspace package (packages/*)
@@ -42,6 +43,12 @@ export default defineConfig({
       {
         find: "@cinatra-ai/a2a",
         replacement: path.join(__dirname, "tests/__stubs__/cinatra-a2a.ts"),
+      },
+      // The model bridge keeps the model of a run in the database, which this
+      // suite does not have (cinatra#6978).
+      {
+        find: "@cinatra-ai/agents/run-model-store",
+        replacement: path.join(__dirname, "tests/__stubs__/run-model-store.ts"),
       },
       // src/app/settings/agents/actions.ts imports @/lib/agents-store and
       // @cinatra-ai/skills via the refresh/match flows. Those entry points
@@ -395,6 +402,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    setupFiles: [path.join(__dirname, "vitest/setup-focus-scope-timer.ts")],
     // The wholesale `pnpm test:root` runs the entire root include (~4200 tests /
     // ~400 files) in one process. Several guards are repo-wide source scanners
     // (e.g. toast-import-guard) whose filesystem walk gets starved under that
@@ -465,7 +473,7 @@ export default defineConfig({
       // identity, advertised-URL/origin handling). The package HAS a full
       // suite and its own `pnpm test`, but no workflow ran it wholesale:
       // exactly two of its files were pinned anywhere in CI
-      // (`advertised-url-routes.test.ts` in mcp-route-gate.yml,
+      // (`advertised-url-routes.test.ts` in gates.yml,
       // `auth-plugins.test.ts` in build-image.yml), so the other 20 files —
       // including the revision-conformance suites added with the 2.0.0
       // inbound cutover (supported-revisions-inbound, tool-input-schema) —
@@ -525,6 +533,14 @@ export default defineConfig({
     // must run and pass; new `src/**/__tests__` files are gated by default.
     exclude: [
       "**/node_modules/**",
+      // Connector behaviour has its own tier and creates its own database.
+      // Run it with pnpm test:connector-behaviour.
+      "src/lib/__tests__/connector-behaviour*.integration.test.ts",
+      // So has the use of a server for a call: pnpm test:connection-use-for-call.
+      "src/lib/__tests__/external-mcp-server-use.integration.test.ts",
+      // Here "@/lib/database" is a stand-in, and this test needs the real one.
+      // Run it with pnpm test:settings-save-keeps-others.
+      "src/lib/__tests__/settings-save-keeps-others.integration.test.ts",
       // DB-integration file tier (`*.integration.test.ts`): needs a live
       // Postgres, so the default run (and the perpetual-loops-invariants CI
       // job, which has no DB service) excludes it. Lifted by the SAME
@@ -540,7 +556,7 @@ export default defineConfig({
         : ["**/*.integration.test.ts"]),
       // node:test runner files (vitest reports "No test suite found"); each is
       // run via `node --test` by its own dedicated workflow or step
-      // (gatekept-install-no-direct-registry, actions-pin-gate,
+      // (gatekept-install-no-direct-registry, Parser and impact-selection tests,
       // workspace-phantom-deps, workspace-dep-cycles, file-size-ratchet,
       // route-graph-ratchet, crm-pointer-gate, schema-migration-gate,
       // sdk-abi-readme-gate), NOT as vitest tests.
@@ -591,7 +607,10 @@ export default defineConfig({
       // SUPABASE_DB_URL, so the flag alone can never make them fail-vacuous.
       ...(process.env.CINATRA_DB_INTEGRATION_TESTS === "1"
         ? []
-        : ["src/lib/__tests__/integration/**"]),
+        : // Every name there but demote-optional-extension-anchors.test.ts, which
+          // also holds cases that need no database. The name of a new file or
+          // folder must start with one of these, or this suite collects it.
+          ["src/lib/__tests__/integration/{_,a,b,c,da,di,do,dr,du,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z}*"]),
       // QUARANTINE (sandbox gap): brittle `(\w+)\(\)`
       // scanner regex matches `resolveExtensionActorSummary()`; ungated in CI.
       "src/__tests__/mcp-server-tool-count.test.ts",

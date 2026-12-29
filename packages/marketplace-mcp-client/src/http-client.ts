@@ -33,6 +33,7 @@ import {
   MARKETPLACE_CONNECT_FAILURE,
   MarketplaceMcpError,
   type MarketplaceFailureOrigin,
+  type MarketplaceRefusal,
   type MarketplaceMcpClient,
 } from "./client";
 import type {
@@ -68,8 +69,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -655,6 +654,7 @@ async function callMarketplaceTool<TOutput>(
         `Marketplace ${abilityKey} returned an error: ${detail || "unknown"}`,
         httpStatus,
         detail,
+        readRefusal(result._meta?.["ai.cinatra/refusal"]),
       );
     }
 
@@ -688,6 +688,24 @@ function extractText(result: unknown): string | null {
   }
   const textItem = content.find((c) => c.type === "text");
   return textItem && typeof textItem.text === "string" ? textItem.text : null;
+}
+
+function readRefusal(value: unknown): MarketplaceRefusal | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { code, deps } = value as Record<string, unknown>;
+  if (typeof code !== "string" || code.length > 100 || !/^(cinatra\.|ability_)[a-z0-9_]+$/.test(code)) return;
+  if (code !== "cinatra.deps_invalid" || !Array.isArray(deps) || deps.length > 32) return { code };
+
+  const checked: NonNullable<MarketplaceRefusal["deps"]> = [];
+  for (const entry of deps) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const { dep, reason } = entry;
+    if (typeof dep !== "string" || dep.length > 512) continue;
+    if (reason === "malformed_identity" || reason === "self_reference" || reason === "not_published_or_submitted") {
+      checked.push({ dep, reason });
+    }
+  }
+  return { code, deps: checked };
 }
 
 /**
@@ -1157,12 +1175,6 @@ export function createHttpMarketplaceMcpClient(
 
     vendorApply: (input: MarketplaceVendorApplyInput) =>
       callMarketplaceTool<MarketplaceVendorApplyOutput>("vendor_apply", input as unknown as Record<string, unknown>, opts),
-    packageSyncFromRegistry: (input: MarketplacePackageSyncFromRegistryInput) =>
-      callMarketplaceTool<MarketplacePackageSyncFromRegistryOutput>(
-        "registry_sync_package",
-        input as unknown as Record<string, unknown>,
-        opts,
-      ),
 
     vendorRegisterSelf: (input: MarketplaceVendorRegisterSelfInput) =>
       callMarketplaceTool<MarketplaceVendorRegisterSelfOutput>(
@@ -1191,10 +1203,10 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: () =>
+    extensionSubmissionListSelf: (input) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
         "extension_submission_list_self",
-        {},
+        input ?? {},
         opts,
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>

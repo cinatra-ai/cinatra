@@ -26,6 +26,8 @@
 // ---------------------------------------------------------------------------
 import { Marked, type Token, type Tokens } from "marked";
 
+/** The attributes of an app link that opens in a new tab. */
+export const APP_LINK_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
 export const LINK_CLASSES = "text-muted-foreground underline underline-offset-4 hover:text-foreground";
 
 // Markdown rendered here is injected via dangerouslySetInnerHTML, and the source
@@ -90,6 +92,11 @@ export type CoreMarkedHooks = {
    * whose buttons nothing is listening to is a control that lies.
    */
   tablePageSize?: number;
+  /**
+   * Open links to app pages in a new tab. For a conversation in a frame on
+   * somebody else's site, where the app page would replace the conversation.
+   */
+  appLinksInNewTab?: boolean;
 };
 
 /**
@@ -154,8 +161,9 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
         if (/^https?:\/\//i.test(safe)) {
           return `<a href="${safeAttr}" target="_blank" rel="noreferrer" class="${LINK_CLASSES}">${text}</a>`;
         }
-        // mailto: or internal app link.
-        return `<a href="${safeAttr}" class="${LINK_CLASSES}">${text}</a>`;
+        // mailto:, a same-page anchor, or an internal app link.
+        const newTab = hooks.appLinksInNewTab && !/^(#|mailto:)/i.test(safe) ? APP_LINK_NEW_TAB : "";
+        return `<a href="${safeAttr}"${newTab} class="${LINK_CLASSES}">${text}</a>`;
       },
       image({ href, title, text }: Tokens.Image) {
         // marked's `image` renderer is NOT overridden by the other custom

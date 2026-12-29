@@ -73,6 +73,7 @@ const WIDGET_INPUT: WidgetMcpActorTokenInput = {
   jti: "turn-nonce-abc123",
   parentJti: "cwu-row-jti-1",
   turnRunId: "run-of-this-turn",
+  assistant: "assistant-1",
 };
 
 const EXPECTED_ACTOR: WidgetMcpActor = {
@@ -84,6 +85,7 @@ const EXPECTED_ACTOR: WidgetMcpActor = {
   jti: "turn-nonce-abc123",
   parentJti: "cwu-row-jti-1",
   turnRunId: "run-of-this-turn",
+  assistant: "assistant-1",
   platformRole: "member",
   // cinatra#2577 — WIDGET_INPUT mints no `lcr`, so the grant reads false.
   lifecycleRead: false,
@@ -94,6 +96,7 @@ const CHAT_ACTOR: ChatMcpActor = {
   userId: "u-widget",
   orgId: "org-widget",
   platformRole: "member",
+  assistant: "assistant-1",
 };
 
 const AGENT_RUN_ACTOR: AgentRunMcpActor = {
@@ -169,6 +172,7 @@ function baseClaims(overrides: Record<string, unknown> = {}) {
     jti: "turn-nonce-abc123",
     pjti: "cwu-row-jti-1",
     run: "run-of-this-turn",
+    asst: "assistant-1",
     scope: "mcp:connect",
     aud: PUBLIC_MCP_URL,
     iss: PUBLIC_AUTH_URL,
@@ -321,6 +325,13 @@ describe("widget-mcp-actor-token verify — the parent + turn seals (#2687)", ()
     expect(verify(signClaims(baseClaims({ pjti: "" })))).toBeNull();
     expect(verify(signClaims(baseClaims({ pjti: "   " })))).toBeNull();
     expect(verify(signClaims(baseClaims({ pjti: 7 })))).toBeNull();
+  });
+
+  it("rejects a token re-signed without a usable `asst`: a turn names its assistant (cinatra#7915)", () => {
+    expect(verify(signClaims(baseClaims()))?.assistant).toBe("assistant-1");
+    const { asst: _drop, ...noAssistant } = baseClaims();
+    expect(verify(signClaims(noAssistant))).toBeNull();
+    for (const asst of ["", "   ", 7, null]) expect(verify(signClaims(baseClaims({ asst })))).toBeNull();
   });
 
   it("rejects a token re-signed without a `run` — the seal is not optional", () => {

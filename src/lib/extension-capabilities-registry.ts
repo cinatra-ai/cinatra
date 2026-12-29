@@ -2,8 +2,10 @@ import "server-only";
 
 import type {
   KnownCapabilityId,
+  NangoSystemSurface,
   ResolvedCapabilityProvider,
 } from "@cinatra-ai/sdk-extensions";
+import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 // cinatra#5115: the activated `cinatra.llmProvider` declaration of a package
 // lives exactly as long as the package's capability providers (cleared below).
 import { clearActivatedLlmProviderDeclarationForPackage } from "@cinatra-ai/agents/llm-provider-policy";
@@ -84,7 +86,12 @@ export function registerCapabilityProvider(
     byPackage = new Map<string, CapabilityProvider>();
     registry.set(capability, byPackage);
   }
-  byPackage.set(provider.packageName, provider);
+  byPackage.set(
+    provider.packageName,
+    capability === NANGO_SYSTEM_CAPABILITY
+      ? { ...provider, impl: ownershipGuardedGateway(provider.impl) }
+      : provider,
+  );
 }
 
 /**
@@ -111,6 +118,404 @@ export function resolveCapabilityProviders(capability: string): CapabilityProvid
   return [...byPackage.values()];
 }
 
+
+/**
+ * The error of a connection whose identity would conflict (cinatra#952). It
+ * lives here so the ownership decision below needs no module beyond this one;
+ * connection-identity-seam re-exports it.
+ */
+export class ConnectionIdentityConflictError extends Error {}
+
+/**
+ * The two install-record readings the ownership decision takes, installed by
+ * src/lib/register-connection-ownership-readers.ts (at boot, and by every module
+ * that changes a connection). They are not imported here: this registry is on
+ * every route, the sign-in page included, and the stores are not (cinatra#5317).
+ */
+export type ConnectionOwnershipReaders = {
+  /** Every connector install record (any status). */
+  listConnectorRecords(): Promise<
+    readonly { packageName: string; kind: string; status: string; connectorConnectionDeclaration?: unknown }[]
+  >;
+  /** The live identity row of a connection, or null. */
+  readConnectionIdentity(connectorKey: string, connectionId: string): Promise<{ connectorPackageId: string } | null>;
+};
+const OWNERSHIP_READERS = Symbol.for("cinatra.connection-ownership-readers");
+type ReadersHolder = { [OWNERSHIP_READERS]?: ConnectionOwnershipReaders };
+
+export function setConnectionOwnershipReaders(readers: ConnectionOwnershipReaders): void {
+  (globalThis as ReadersHolder)[OWNERSHIP_READERS] = readers;
+}
+
+/** The readers, or a refusal: without them who owns a key is unknown, so nothing is changed. */
+function ownershipReaders(): ConnectionOwnershipReaders {
+  const readers = (globalThis as ReadersHolder)[OWNERSHIP_READERS];
+  if (!readers) {
+    throw new ConnectionKeyOwnershipError(
+      "Who owns the connection key cannot be read in this process, so the connection is not changed.",
+    );
+  }
+  return readers;
+}
+
+/**
+ * The packages that declare a connection key NOW, read from the install records
+ * on every call (cinatra#5317): the live (`active` | `locked`) connector records
+ * whose own manifest declares the key in `cinatra.connectionKeys`.
+ */
+export async function readConnectionKeyDeclarers(connectorKey: string): Promise<string[]> {
+  const declarers = new Set<string>();
+  for (const row of await ownershipReaders().listConnectorRecords()) {
+    if (row.kind !== "connector" || (row.status !== "active" && row.status !== "locked")) continue;
+    const keys = (row.connectorConnectionDeclaration as { connectionKeys?: unknown } | null | undefined)?.connectionKeys;
+    if (Array.isArray(keys) && keys.includes(connectorKey)) declarers.add(row.packageName);
+  }
+  return [...declarers];
+}
+
+/** A change of a connection was refused before anything was sent, stored or changed. */
+export class ConnectionKeyOwnershipError extends ConnectionIdentityConflictError {}
+
+/** A change some road is about to make to a connection. */
+export type ConnectionChange = {
+  /** The connection key, where the road names it. */
+  connectorKey?: string;
+  /** The gateway's integration, where the road names it: its connection key is judged too. */
+  providerConfigKey?: string;
+  /** The connections the road replaces, re-points or deletes. */
+  connectionIds?: readonly (string | undefined)[];
+  /** Set when the road stores a connection: it says which saved ones of the key the new one replaces. */
+  stores?: { multiple: boolean; scope: "app" | "user"; userId?: string };
+};
+
+/** What the decision reads of the connection gateway. */
+type GatewayReadings = {
+  providerConfigKeys?: Readonly<Record<string, string>>;
+  listSavedNangoConnections?(
+    connectorKey: string,
+  ): readonly { connectionId: string; scope?: "app" | "user"; userId?: string }[];
+};
+
+/**
+ * THE OWNERSHIP DECISION of every road that changes a connection (cinatra#5317).
+ * The guard on the gateway's surface (`GATEWAY_MEMBER_RULES`,
+ * extension-capabilities-registry) asks it before anything is sent to the
+ * gateway, stored or changed. It returns, or throws `ConnectionKeyOwnershipError`:
+ *   - the key has exactly one owner now, read from the install records, and a
+ *     connector that calls is that owner;
+ *   - every connection the road touches is recorded for that owner. That includes
+ *     the saved ones a new connection would replace: the connection of an
+ *     archived connector stays as it is until that connector is back.
+ * A connection without an identity row counts as the owner's. The host's own key
+ * and an integration no connection key stands for (external MCP servers, registry
+ * credentials) keep the rule they have.
+ */
+export async function requireConnectionKeyOwner(
+  change: ConnectionChange,
+  gateway: GatewayReadings | null,
+  callerPackage?: string,
+): Promise<void> {
+  const keys = new Set(change.connectorKey ? [change.connectorKey] : []);
+  if (change.providerConfigKey) {
+    for (const [key, value] of Object.entries(gateway?.providerConfigKeys ?? {})) {
+      if (value === change.providerConfigKey) keys.add(key);
+    }
+  }
+  // The host's own key keeps its rule.
+  keys.delete("externalMcp");
+  if (keys.size === 0) return;
+  const { readConnectionIdentity } = ownershipReaders();
+  for (const key of keys) {
+    const [owner, ...others] = await readConnectionKeyDeclarers(key);
+    if (owner === undefined) {
+      throw new ConnectionKeyOwnershipError(
+        `No installed connector owns the connection key "${key}". Install or restore its connector, then try again.`,
+      );
+    }
+    if (others.length > 0) {
+      throw new ConnectionKeyOwnershipError(
+        `More than one installed connector declares the connection key "${key}". An admin must archive all but ` +
+          `one of them before a connection can be changed.`,
+      );
+    }
+    if (callerPackage !== undefined && callerPackage !== owner) {
+      throw new ConnectionKeyOwnershipError(`The connector ${callerPackage} does not own the connection key "${key}".`);
+    }
+    const touched = new Set((change.connectionIds ?? []).filter((id): id is string => !!id));
+    const { stores } = change;
+    if (stores) {
+      for (const saved of gateway?.listSavedNangoConnections?.(key) ?? []) {
+        const samePerson = stores.scope === "user" && saved.scope === "user" && saved.userId === stores.userId;
+        if (!stores.multiple || samePerson) touched.add(saved.connectionId);
+      }
+    }
+    for (const connectionId of touched) {
+      const row = await readConnectionIdentity(key, connectionId);
+      if (row && row.connectorPackageId !== owner) {
+        throw new ConnectionKeyOwnershipError(
+          `A saved "${key}" connection belongs to another connector that is not in use now. An admin can restore ` +
+            `that connector and disconnect it there; until then it stays as it is.`,
+        );
+      }
+    }
+  }
+}
+// ---------------------------------------------------------------------------
+// cinatra#5317 — WHO MAY CHANGE A CONNECTION. Every road by which a connection
+// comes into being, is replaced, re-pointed or deleted ends at a member of the
+// connection gateway's surface. The surface is guarded where it enters this
+// registry, so no caller (a route, a server action, a connector, a dev setup
+// hook, a background job) ever holds an unguarded one. Before a member changes
+// anything, ONE decision (`requireConnectionKeyOwner`, below)
+// reads who owns the connection key and whose connection is touched.
+//
+// `GATEWAY_MEMBER_RULES` names every member of the surface. A member the contract
+// gains without a rule here does not compile; a member the contract does not name
+// is refused when it is called. Co-located here (as the job workers below are) so
+// that no new route-reachable module is added.
+// ---------------------------------------------------------------------------
+
+type GatewayMember = {
+  [K in keyof NangoSystemSurface]-?: NonNullable<NangoSystemSurface[K]> extends (...args: never[]) => unknown
+    ? K
+    : never;
+}[keyof NangoSystemSurface];
+/** Members the gateway has beyond the typed contract. */
+type StructuralGatewayMember = "getNangoSettingsEnvManaged" | "deleteNangoConnectionStrict";
+
+type GuardedCall = {
+  gateway: NangoSystemSurface;
+  args: unknown[];
+  /** The ownership decision; throws `ConnectionKeyOwnershipError` when it refuses. */
+  decide: (change: ConnectionChange) => Promise<void>;
+  proceed: () => Promise<unknown>;
+};
+type GatewayMemberRule =
+  /** Reads, or changes no connection: the gateway's own address and secret, a page's settings. */
+  | "no-connection-change"
+  | ((call: GuardedCall) => Promise<unknown>);
+
+type ScopeFields = { scope?: "app" | "user"; userId?: string };
+
+/** What saving a connection under this key replaces: a key that holds one connection at a time replaces them all. */
+const storedUnder = (gateway: NangoSystemSurface, connectorKey: string, scope: ScopeFields | undefined) => ({
+  multiple: gateway.connectorDefinitions?.[connectorKey]?.multiple ?? false,
+  scope: scope?.scope ?? "app",
+  userId: scope?.userId,
+});
+
+/** A route member answers a refusal as the page's own error (409 with the reason); any other fault stays a fault. */
+async function refusedAsConflict(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof ConnectionKeyOwnershipError) return { status: 409, body: { error: err.message } };
+    throw err;
+  }
+}
+
+async function jsonBody(request: unknown): Promise<Record<string, unknown>> {
+  const body: unknown = await (request as Request).clone().json().catch(() => null);
+  return typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+}
+const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
+
+/** The connection a saved record names: a text that is not empty. Anything else names none. */
+export const savedConnectionId = (record: unknown): string | undefined =>
+  text((record as { connectionId?: unknown } | null | undefined)?.connectionId);
+
+const deletesOne: GatewayMemberRule = async ({ args, decide, proceed }) => {
+  await decide({ providerConfigKey: text(args[0]), connectionIds: [text(args[1])] });
+  return proceed();
+};
+
+const GATEWAY_MEMBER_RULES: Record<GatewayMember | StructuralGatewayMember, GatewayMemberRule> = {
+  listNangoConnectionAddresses: "no-connection-change",
+  readNangoOAuthClientConfigurationPresence: "no-connection-change",
+  isNangoConfigured: "no-connection-change",
+  getNangoStatus: "no-connection-change",
+  getNangoFrontendConfig: "no-connection-change",
+  getNangoSettings: "no-connection-change",
+  getNangoSettingsEnvManaged: "no-connection-change",
+  getNangoOAuthCallbackUrl: "no-connection-change",
+  listSavedNangoConnections: "no-connection-change",
+  getPrimarySavedNangoConnection: "no-connection-change",
+  getPrimarySavedNangoConnections: "no-connection-change",
+  getNangoConnection: "no-connection-change",
+  getNangoCredentials: "no-connection-change",
+  getNangoOAuth2IntegrationCredentials: "no-connection-change",
+  buildBearerAuthHeaderFromNango: "no-connection-change",
+  // The gateway's own address and secret key (the Secrets page); admin-gated by the gateway.
+  saveNangoConnectionAction: "no-connection-change",
+  // An integration holds the provider's client settings, no connection. The
+  // gateway recreates one only while no connection of its key is saved.
+  ensureNangoIntegration: "no-connection-change",
+  ensureNangoConnectorIntegration: "no-connection-change",
+
+  saveNangoConnectionRecord: async ({ args, decide, proceed }) => {
+    const [connectorKey, record, options] = args as Parameters<NangoSystemSurface["saveNangoConnectionRecord"]>;
+    await decide({
+      connectorKey,
+      providerConfigKey: record?.providerConfigKey,
+      connectionIds: [record?.connectionId],
+      stores: {
+        multiple: options?.multiple ?? false,
+        // The gateway spreads the record last, so the record's own scope wins.
+        scope: record?.scope ?? options?.scope ?? "app",
+        userId: record?.userId ?? options?.userId,
+      },
+    });
+    return proceed();
+  },
+  removeNangoConnectionRecord: async ({ args, decide, proceed }) => {
+    await decide({ connectorKey: text(args[0]), connectionIds: [text(args[1])] });
+    return proceed();
+  },
+  clearNangoConnectionRecords: async ({ gateway, args, decide, proceed }) => {
+    const [connectorKey, options] = args as Parameters<NangoSystemSurface["clearNangoConnectionRecords"]>;
+    const cleared = gateway.listSavedNangoConnections(connectorKey, options);
+    await decide({ connectorKey, connectionIds: cleared.map((c) => c.connectionId) });
+    return proceed();
+  },
+  deleteNangoConnection: deletesOne,
+  deleteNangoConnectionStrict: deletesOne,
+  importNangoConnection: async ({ gateway, args, decide, proceed }) => {
+    const [input] = args as Parameters<NangoSystemSurface["importNangoConnection"]>;
+    await decide({
+      connectorKey: input?.connectorKey,
+      providerConfigKey: input?.providerConfigKey,
+      connectionIds: [input?.connectionId],
+      ...(input?.connectorKey ? { stores: storedUnder(gateway, input.connectorKey, undefined) } : {}),
+    });
+    return proceed();
+  },
+  createNangoConnectSession: async ({ gateway, args, decide, proceed }) => {
+    const [input] = args as Parameters<NangoSystemSurface["createNangoConnectSession"]>;
+    await decide({
+      connectorKey: input.connectorKey,
+      connectionIds: [input.reconnectConnectionId],
+      stores: storedUnder(gateway, input.connectorKey, input),
+    });
+    return proceed();
+  },
+  handleNangoConnectSessionRequest: ({ gateway, args, decide, proceed }) =>
+    refusedAsConflict(async () => {
+      const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectSessionRequest"]>;
+      const body = await jsonBody(request);
+      const connectorKey = text(body.connectorKey);
+      // Without a key the gateway refuses the request itself.
+      if (connectorKey) {
+        await decide({
+          connectorKey,
+          connectionIds: [text(body.reconnectConnectionId)],
+          stores: storedUnder(gateway, connectorKey, {
+            scope: body.scope === "user" ? "user" : "app",
+            userId: options?.userId,
+          }),
+        });
+      }
+      return proceed();
+    }),
+  handleNangoConnectionSaveRequest: ({ gateway, args, decide, proceed }) =>
+    refusedAsConflict(async () => {
+      const [request, options] = args as Parameters<NangoSystemSurface["handleNangoConnectionSaveRequest"]>;
+      const body = await jsonBody(request);
+      const connectorKey = text(body.connectorKey);
+      if (connectorKey) {
+        await decide({
+          connectorKey,
+          providerConfigKey: text(body.providerConfigKey),
+          connectionIds: [text(body.connectionId)],
+          stores: storedUnder(gateway, connectorKey, {
+            scope: body.scope === "user" ? "user" : "app",
+            userId: options?.userId,
+          }),
+        });
+      }
+      return proceed();
+    }),
+  // The provider's callback. It saves again only a connection that is saved
+  // already, so only such a connection is judged. The caller is not
+  // authenticated before the gateway has read the signature, so a refusal
+  // answers as an unsigned request does; the reason goes to the log.
+  handleNangoWebhookRequest: async ({ gateway, args, decide, proceed }) => {
+    const body = await jsonBody(args[0]);
+    const providerConfigKey = text(body.providerConfigKey);
+    const connectionId = text(body.connectionId);
+    const connectorKey = Object.entries(gateway.providerConfigKeys).find(([, value]) => value === providerConfigKey)?.[0];
+    const saved = connectorKey
+      ? gateway.listSavedNangoConnections(connectorKey).find((c) => c.connectionId === connectionId)
+      : undefined;
+    if (connectorKey && saved) {
+      try {
+        await decide({ connectorKey, connectionIds: [connectionId], stores: storedUnder(gateway, connectorKey, saved) });
+      } catch (err) {
+        if (!(err instanceof ConnectionKeyOwnershipError)) throw err;
+        console.warn("[connection-gateway] a provider callback was refused:", err.message);
+        return { status: 401, body: { error: "Invalid webhook signature." } };
+      }
+    }
+    return proceed();
+  },
+};
+
+const unguardedGateways = new WeakMap<object, object>();
+
+/** The gateway surface with the ownership decision in front of every member that changes a connection. */
+function ownershipGuardedGateway(impl: unknown, callerPackage?: string): unknown {
+  if (typeof impl !== "object" || impl === null) return impl;
+  const target = unguardedGateways.get(impl) ?? impl;
+  const gateway = target as NangoSystemSurface;
+  // One stable function per member, so a caller may compare or memoize it.
+  const members = new Map<string, { value: unknown; member: unknown }>();
+  const guard = (name: string, value: (...args: unknown[]) => unknown): unknown => {
+    if (!Object.hasOwn(GATEWAY_MEMBER_RULES, name)) {
+      return () => {
+        throw new Error(
+          `The connection gateway member "${name}" has no ownership rule in GATEWAY_MEMBER_RULES, so it cannot be called.`,
+        );
+      };
+    }
+    const rule = GATEWAY_MEMBER_RULES[name as keyof typeof GATEWAY_MEMBER_RULES];
+    if (rule === "no-connection-change") return value.bind(target);
+    return async (...args: unknown[]) =>
+      rule({
+        gateway,
+        args,
+        decide: async (change) => {
+          await requireConnectionKeyOwner(change, gateway, callerPackage);
+        },
+        proceed: async () => value.apply(target, args),
+      });
+  };
+  const guarded = new Proxy(target, {
+    get: (raw, prop) => {
+      const value: unknown = Reflect.get(raw, prop, raw);
+      if (typeof prop === "symbol" || typeof value !== "function") return value;
+      const known = members.get(prop);
+      if (known?.value === value) return known.member;
+      const member = guard(prop, value as (...args: unknown[]) => unknown);
+      members.set(prop, { value, member });
+      return member;
+    },
+  });
+  unguardedGateways.set(guarded, target);
+  return guarded;
+}
+
+/**
+ * The providers as the package that resolved them may use them: through the
+ * connection gateway a connector changes only connections of a key it owns.
+ * Every other capability passes unchanged.
+ */
+export function providersForCaller<P extends { impl: unknown }>(
+  capability: string,
+  providers: readonly P[],
+  callerPackage: string,
+): P[] {
+  if (capability !== NANGO_SYSTEM_CAPABILITY) return [...providers];
+  return providers.map((p) => ({ ...p, impl: ownershipGuardedGateway(p.impl, callerPackage) }));
+}
 /**
  * Remove every provider a package registered, across all capabilities. The host
  * wires this into the extension capability-teardown hook
@@ -204,6 +609,8 @@ export function __resetCapabilityRegistry(): void {
   servingRecords.clear();
   loadedIdentities.current.clear();
   loadedIdentities.latest.clear();
+  loadedIdentities.bundled.clear();
+  loadedIdentities.bundledClosed.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -448,8 +855,12 @@ export function __resetServingRecords(): void {
 // loaded: the package, its version, the canonical install row and the digest
 // of the verified bytes, plus a generation the host assigns. Only the loader
 // stamps one, from a trusted install anchor that carries an install id and a
-// digest, for a record whose bytes were verified against that anchor. A legacy,
-// dev or bundled load has no install id or digest, so it has no loaded identity.
+// digest, for a record whose bytes were verified against that anchor. A legacy
+// or dev load has no install id or digest, so it has no loaded identity.
+//
+// The copy of a package that is part of the image (cinatra#6880) has one of its
+// own, kept apart from those below, and only while the package has had no
+// runtime lifecycle event in this process (`closeBundledExtensionIdentity`).
 //
 // One identity is current per (package, version). Each stamp mints a new frozen
 // object and replaces the current one. The loader stamps PENDING: the stamp
@@ -480,6 +891,10 @@ type LoadedIdentityRegistry = {
   /** The newest stamp per (package, version); only this one may be promoted. */
   latest: Map<string, LoadedExtensionIdentity>;
   minted: WeakSet<LoadedExtensionIdentity>;
+  /** The current identity of each package's image copy (cinatra#6880). */
+  bundled: Map<string, LoadedExtensionIdentity>;
+  /** The packages whose image copy can have no identity any more in this process. */
+  bundledClosed: Set<string>;
 };
 const loadedIdentityHolder = globalThis as unknown as {
   [LOADED_IDENTITIES_KEY]?: LoadedIdentityRegistry;
@@ -489,9 +904,13 @@ const loadedIdentities: LoadedIdentityRegistry = (loadedIdentityHolder[LOADED_ID
   current: new Map<string, LoadedExtensionIdentity>(),
   latest: new Map<string, LoadedExtensionIdentity>(),
   minted: new WeakSet<LoadedExtensionIdentity>(),
+  bundled: new Map<string, LoadedExtensionIdentity>(),
+  bundledClosed: new Set<string>(),
 });
-// A registry from an older module copy on the same global has no `latest`.
+// A registry from an older module copy on the same global lacks the later fields.
 loadedIdentities.latest ??= new Map<string, LoadedExtensionIdentity>();
+loadedIdentities.bundled ??= new Map<string, LoadedExtensionIdentity>();
+loadedIdentities.bundledClosed ??= new Set<string>();
 
 function loadedIdentityKey(packageName: string, version: string): string {
   return `${packageName}\u0000${version}`;
@@ -509,14 +928,26 @@ function loadedIdentityFieldValid(value: unknown): value is string {
  * identity and its own is not current until `promoteLoadedExtensionIdentity`.
  */
 export function recordLoadedExtensionIdentity(
-  input: {
-    packageName: unknown;
-    version: unknown;
-    installId: unknown;
-    digest: unknown;
-  },
+  input: LoadedIdentityInput,
   opts: { pending?: boolean } = {},
 ): LoadedExtensionIdentity {
+  const identity = mintLoadedExtensionIdentity(input);
+  const { packageName, version } = identity;
+  const key = loadedIdentityKey(packageName, version);
+  if (opts.pending) {
+    retireLoadedExtensionIdentity(packageName, version);
+  } else {
+    loadedIdentities.current.set(key, identity);
+  }
+  loadedIdentities.latest.set(key, identity);
+  return identity;
+}
+
+type LoadedIdentityInput = { packageName: unknown; version: unknown; installId: unknown; digest: unknown };
+
+/** A new frozen identity, current nowhere yet. Host loaders only. Throws
+ * `action_loaded_identity_invalid` when a field is missing or malformed. */
+export function mintLoadedExtensionIdentity(input: LoadedIdentityInput): LoadedExtensionIdentity {
   const { packageName, version, installId, digest } = input;
   if (
     !loadedIdentityFieldValid(packageName) ||
@@ -534,14 +965,29 @@ export function recordLoadedExtensionIdentity(
     generation: ++loadedIdentities.next,
   });
   loadedIdentities.minted.add(identity);
-  const key = loadedIdentityKey(packageName, version);
-  if (opts.pending) {
-    retireLoadedExtensionIdentity(packageName, version);
-  } else {
-    loadedIdentities.current.set(key, identity);
-  }
-  loadedIdentities.latest.set(key, identity);
   return identity;
+}
+
+/**
+ * Make the identity of a package's image copy current (cinatra#6880), after the
+ * copy fully activated. Does nothing once the package is closed. The check and
+ * the write are one synchronous step.
+ */
+export function promoteBundledExtensionIdentity(identity: LoadedExtensionIdentity): void {
+  if (!isLoadedExtensionIdentityMinted(identity) || loadedIdentities.bundledClosed.has(identity.packageName)) return;
+  loadedIdentities.bundled.set(identity.packageName, identity);
+}
+
+/**
+ * A runtime lifecycle event of the package began: an attempt to load an install
+ * of it, or a teardown (archive, uninstall, purge, update, reactivation). From
+ * here on its image copy has no current identity in this process, whatever the
+ * event's outcome, so its outward tools are refused in agent runs. Never undone;
+ * a restart starts afresh. It touches no identity of an install.
+ */
+export function closeBundledExtensionIdentity(packageName: string): void {
+  loadedIdentities.bundledClosed.add(packageName);
+  loadedIdentities.bundled.delete(packageName);
 }
 
 /**
@@ -572,13 +1018,15 @@ export function isLoadedExtensionIdentityMinted(value: unknown): value is Loaded
 
 /**
  * Whether a value is the very object the loader minted and still the current
- * loaded identity of its (package, version). Object identity, never field
- * equality: a copy with equal fields is false, as is a retired or replaced
- * identity. A minted identity is frozen, so its fields are its own.
+ * loaded identity of its (package, version), or of its package's image copy.
+ * Object identity, never field equality: a copy with equal fields is false, as
+ * is a retired or replaced identity. A minted identity is frozen, so its fields
+ * are its own.
  */
 export function isLoadedExtensionIdentityCurrent(value: unknown): boolean {
   if (!isLoadedExtensionIdentityMinted(value)) return false;
-  return loadedIdentities.current.get(loadedIdentityKey(value.packageName, value.version)) === value;
+  return loadedIdentities.current.get(loadedIdentityKey(value.packageName, value.version)) === value ||
+    loadedIdentities.bundled.get(value.packageName) === value;
 }
 
 /**
@@ -601,6 +1049,7 @@ export function retireLoadedExtensionIdentity(
 }
 
 function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
+  closeBundledExtensionIdentity(packageName);
   const versions = new Set<string>();
   for (const map of [loadedIdentities.current, loadedIdentities.latest]) {
     for (const identity of map.values()) {
@@ -608,4 +1057,35 @@ function retireLoadedExtensionIdentitiesForPackage(packageName: string): void {
     }
   }
   for (const version of versions) retireLoadedExtensionIdentity(packageName, version);
+}
+
+// ---------------------------------------------------------------------------
+// Registration commits (cinatra#4893).
+// ---------------------------------------------------------------------------
+
+/** Whether one load attempt's `register(ctx)` succeeded. It starts as no. */
+export type RegistrationCommit = { isCommitted(): boolean };
+
+/**
+ * The commits of one activation pass (cinatra#4893). Both loaders use it: `begin`
+ * where the ctx of a record is made, `settle` in the driver's per-record settle
+ * hook. An attempt that fails, or never settles, stays uncommitted.
+ */
+export function createRegistrationCommits(): {
+  begin(record: object): RegistrationCommit;
+  settle(record: object, registered: boolean): void;
+} {
+  const attempts = new WeakMap<object, { committed: boolean }>();
+  return {
+    begin(record) {
+      const attempt = { committed: false };
+      attempts.set(record, attempt);
+      return { isCommitted: () => attempt.committed };
+    },
+    settle(record, registered) {
+      const attempt = attempts.get(record);
+      if (attempt) attempt.committed = registered;
+      attempts.delete(record);
+    },
+  };
 }

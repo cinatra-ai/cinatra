@@ -45,7 +45,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
-import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
+import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 import {
@@ -90,6 +90,7 @@ export type ScheduleProposalRefusalStage =
   | "ref_refused"
   | "unknown_agent"
   | "cross_org"
+  | "assistant_refused"
   | "past_time"
   | "mint_failed"
   | "envelope_refused"
@@ -98,11 +99,14 @@ export type ScheduleProposalRefusalStage =
 /** The one prefix the record is written under, so it can be found by grep. */
 export const SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX = "[schedule-proposal] refused";
 
-function refusal(stage: ScheduleProposalRefusalStage): McpToolResult {
+function refusal(
+  stage: ScheduleProposalRefusalStage,
+  sentence: string = LIFECYCLE_REFUSAL_RESULT,
+): McpToolResult {
   console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${stage}`);
   return {
-    content: [{ type: "text", text: LIFECYCLE_REFUSAL_RESULT }],
-    structuredContent: { result: LIFECYCLE_REFUSAL_RESULT },
+    content: [{ type: "text", text: sentence }],
+    structuredContent: { result: sentence },
   };
 }
 
@@ -215,7 +219,7 @@ export const SCHEDULE_PROPOSAL_TOOL_META = {
   description:
     "PROPOSE a schedule for an agent and show it in the conversation as its scheduling card. " +
     SCHEDULE_PROPOSAL_SAY_NOTHING_OVER_THE_CARD +
-    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made.",
+    " Name the agent the way the person did — pass `packageName` (the canonical scoped form looks like '@cinatra-ai/<slug>'), or `templateId` when a prior tool result returned one; pass exactly one. Creates NOTHING: no run, no schedule, no server record — the card asks the person to Confirm or Adjust, and only their Confirm arms anything. Use it whenever the person asks for an agent to run later or on a repeating schedule. Give the schedule the way the scheduling form expresses it (immediate / a local date-time / a recurrence), never as a cron expression. Answers a fixed 'not available to you' when the proposal cannot be made, or a sentence about this assistant when it cannot run that agent; pass that sentence on as it is written.",
   inputSchema,
 } as const;
 
@@ -279,7 +283,13 @@ export async function handleScheduleProposalRender(
       orgId: proposer.orgId,
       schedule: parsed.data.schedule,
     });
-    if (!proposed.ok) return refusal(proposed.reason);
+    if (!proposed.ok) {
+      // This one refusal is about the assistant, not about the agent or the
+      // reader (cinatra#7915), so it says so and the assistant passes it on.
+      return proposed.reason === "assistant_refused"
+        ? refusal(proposed.reason, proposed.sentence)
+        : refusal(proposed.reason);
+    }
 
     // The ref IS the proposal token — see the module header of
     // `trigger-schedule-proposal-token`. `buildLifecycleViewEnvelope` re-checks
@@ -310,7 +320,11 @@ export function registerScheduleProposalPrimitive(server: McpRuntimeToolServer):
   // two are pinned equal by a test.
   server.registerTool(
     "schedule_proposal_render",
-    { title: SCHEDULE_PROPOSAL_TOOL_NAME, ...SCHEDULE_PROPOSAL_TOOL_META },
+    {
+      title: SCHEDULE_PROPOSAL_TOOL_NAME,
+      ...SCHEDULE_PROPOSAL_TOOL_META,
+      annotations: { title: "Propose a schedule", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
+    },
     (async (input: unknown) => handleScheduleProposalRender(input)) as never,
   );
 }

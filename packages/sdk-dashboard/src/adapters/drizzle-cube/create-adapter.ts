@@ -127,11 +127,12 @@ function toDcSecurityContext(ctx: SecurityContext): DCSecurityContext {
     // back to active-org-only at the cube layer (`readAccessibleOrgIds`
     // defensively returns `[organizationId]` when the field is missing).
     accessibleOrgIds: ctx.accessibleOrgIds,
-    // Visibility-id lists for the projects/teams/artifacts cubes.
+    // Visibility-id lists for the runs, projects, teams and artifacts cubes.
     // Each cube fails closed when its list is undefined or empty (no rows
     // visible) — never widens the surface. The host's
     // `buildSecurityContextWithVisibility` helper computes these before
     // query execution so cubes stay synchronous.
+    readableRunIds: ctx.readableRunIds,
     visibleProjectIds: ctx.visibleProjectIds,
     visibleTeamIds: ctx.visibleTeamIds,
     visibleArtifactIds: ctx.visibleArtifactIds,

@@ -21,6 +21,7 @@ import {
   policyProblems,
   stripComments,
 } from "../retention-policy-gate.mjs";
+import { listRetentionDeclarations } from "../../../src/lib/object-history/retention-policy";
 
 describe("retention-policy-gate — discovery excludes tests (recurrence guard)", () => {
   let synthRoot;
@@ -298,26 +299,15 @@ describe("retention-policy-gate — core's own table", () => {
     expect(declared).toContain("@cinatra-ai/objects:cms-content-snapshot");
     expect(declared).toContain("@cinatra-ai/objects:cms-preview-capture");
   });
-});
 
-describe("retention-policy-gate — namespaced declarations present", () => {
-  const REQUIRED_NAMESPACED = [
-    "@cinatra-ai/entity-contacts:contact",
-    "@cinatra-ai/entity-accounts:account",
-    "@cinatra-ai/agent-builder:agent-template",
-    "@cinatra-ai/lists:list",
-    "@cinatra-ai/assets:blog-project",
-    "@cinatra-ai/assets:blog-idea",
-    "@cinatra-ai/assets:blog-post",
-    "@cinatra-ai/artifacts:artifact-ref",
-    "@cinatra-ai/artifact:object",
-  ];
-
-  it("keeps the entries that are still declared", async () => {
-    const declared = await loadDeclaredTypes();
-    for (const t of REQUIRED_NAMESPACED) {
-      expect(declared, `RETENTION_POLICIES is missing "${t}"`).toContain(t);
-    }
+  it("declares only the two indefinite CMS retention policies", () => {
+    const declarations = [...listRetentionDeclarations()].sort((a, b) =>
+      a.objectType.localeCompare(b.objectType),
+    );
+    expect(declarations).toEqual([
+      { objectType: "@cinatra-ai/objects:cms-content-snapshot", policy: { kind: "indefinite" } },
+      { objectType: "@cinatra-ai/objects:cms-preview-capture", policy: { kind: "indefinite" } },
+    ]);
   });
 });
 

@@ -43,7 +43,7 @@ app: each answer rebuilds the waiting flow from its stored text, and a step of
 the rebuilt flow calls the host as the mounted step does, but only with the url
 its flow was mounted with.
 
-The last test (cinatra#5560) runs a made-up flow, start -> model step -> a second
+The model chain test (cinatra#5560) runs a made-up flow, start -> model step -> a second
 step that uses the model step's answer -> end, through the same mounted app. It is
 the flow-runtime half of "the run goes on with the tool's result", and it starts
 from exact bytes, `{"answer":"vellith:hello"}`, which are also (1) the text the
@@ -57,6 +57,11 @@ the halves meet: the core test ends at the model's answer and the run's stored r
 writes the flow runtime's last answer by hand; the route test turns the text into the
 response; this test takes the response and runs the flow runtime from it. Not proven by
 any of them: one single run through all of it, and the run token over HTTP.
+
+The MapNode cases (cinatra#5571) mount a made-up flow that claims or saves each
+row through passthrough and collects every answer, including a missed claim.
+After it, a flow with a MapNode saves each contact of a list with one objects_save call
+(cinatra#6464): one call per contact, three tries for a failing one, then a failed run.
 """
 
 from __future__ import annotations
@@ -64,6 +69,7 @@ from __future__ import annotations
 import asyncio
 import json
 import warnings
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import pytest
@@ -203,11 +209,70 @@ def _run_step(
     base_url: str = APP_BASE_URL,
     **step_kwargs: Any,
 ) -> Any:
-    step = _make_step(api_call_step, path, base_url, **step_kwargs)
+    return _visit(_make_step(api_call_step, path, base_url, **step_kwargs))
+
+
+def _visit(step: Any) -> Any:
+    """One visit of the step object: a flow that comes back to a step runs the same object again."""
     with warnings.catch_warnings():
         # WayFlow warns about allow_insecure_http; the test host is plain http.
         warnings.simplefilter("ignore")
         return asyncio.run(step._invoke_step_async({}, None))
+
+
+WRITTEN_PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough"
+FILLED_PASSTHROUGH = APP_BASE_URL + "/api/agents/passthrough"
+
+STEP_CODE = "passthrough_step_arguments_invalid"
+STEP_ERROR = "The tool does not accept the arguments of this call."
+STEP_REFUSAL = json.dumps({"error": STEP_ERROR, "code": STEP_CODE})
+OTHER_PASSTHROUGH = "https://other.test/api/agents/passthrough"
+
+
+@pytest.mark.parametrize(
+    "body, method, status, written, token, expected_url",
+    [
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, WRITTEN_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_CODE, "unknown"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(STEP_ERROR, "The run's tool call was refused."), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL[:-1] + ',"extra":true}', "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        ("{broken}", "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL.replace(",", ",\n"), "POST", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "GET", 403, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 404, WRITTEN_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, OTHER_PASSTHROUGH, BRIDGE_TOKEN, OTHER_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, FILLED_PASSTHROUGH, BRIDGE_TOKEN, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, WRITTEN_PASSTHROUGH, None, FILLED_PASSTHROUGH),
+        (STEP_REFUSAL, "POST", 403, "{{CINATRA_BASE_URL}}/api/llm-bridge", BRIDGE_TOKEN, APP_BASE_URL + "/api/llm-bridge"),
+    ],
+)
+def test_only_internal_passthrough_refusal_names_the_written_url(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge,
+    body: str, method: str, status: int, written: str, token: Optional[str], expected_url: str,
+) -> None:
+    import agent_loader
+
+    bridge.status = status
+    bridge.body = body.encode()
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, token)
+    step = step_class(
+        url=written.replace("{{CINATRA_BASE_URL}}", APP_BASE_URL),
+        method=method, allow_insecure_http=True,
+    )
+    agent_loader._record_written_url(step, written)
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(step._invoke_step_async({}, None))
+    assert str(raised.value) == f"error executing {method} request to {expected_url}: {status}, {body}"
+
+
+def test_passthrough_step_can_take_its_own_403(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    bridge.status = 403
+    bridge.body = STEP_REFUSAL.encode()
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+    _run_step(step_class, path="/api/agents/passthrough", ignore_bad_http_requests=True)
+    assert bridge.requests
 
 
 def test_declared_failure_is_requested_once_and_ends_with_the_bridge_sentence(
@@ -251,9 +316,43 @@ def test_declared_failure_without_a_message_names_the_step_code(
 
 
 @pytest.mark.parametrize(
+    ("message", "said"),
+    [
+        (
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+            'The step stopped: its answer does not fit the declared output "items": items[0] is an entry without any field.',
+        ),
+        ("one\nline \x1b[31m\u00e9" + "x" * 2000, ("one?line ?[31m?" + "x" * 2000)[:1000]),
+        (None, "The step's answer does not hold the outputs the step declares."),
+    ],
+    ids=["the bridge's sentence", "one bounded line", "no sentence"],
+)
+@pytest.mark.parametrize("takes_bad_answers", [False, True])
+def test_an_answer_without_the_declared_outputs_is_requested_once_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: _CountingBridge,
+    message: Optional[str],
+    said: str,
+    takes_bad_answers: bool,
+) -> None:
+    """cinatra#7092: without its own stop the model would be asked three times,
+    and the run would end with the raw ``error executing POST request`` text."""
+    bridge.status = 422
+    bridge.body = {"error": "x", "code": "STEP_OUTPUT_MISMATCH", "message": message}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL)
+
+    with pytest.raises(RuntimeError) as raised:
+        _run_step(step_class, ignore_bad_http_requests=takes_bad_answers)
+
+    assert len(bridge.requests) == 1
+    assert str(raised.value) == said
+
+
+@pytest.mark.parametrize(
     ("status", "body"),
     [
         (422, {"error": "Invalid request body"}),
+        (500, {"code": "STEP_OUTPUT_MISMATCH", "message": "wrong status"}),
         (422, {"code": "SOMETHING_ELSE", "message": "not a step failure"}),
         (500, {"error": "Internal error"}),
         (503, {"code": "STEP_DECLARED_FAILURE", "message": "wrong status"}),
@@ -274,6 +373,45 @@ def test_every_other_failed_answer_keeps_three_tries(
 
     assert len(bridge.requests) == 3
     assert str(raised.value).startswith("error executing POST request to ")
+
+
+def test_wayflows_own_retries_carry_one_step_call_id_and_the_next_visit_another(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    """cinatra#6469: the real step's three tries of one visit send one signed id;
+    a second visit of the same step sends another one."""
+    from types import MappingProxyType
+
+    import agent_loader
+
+    bridge.status = 500
+    bridge.body = {"error": "busy"}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, attest_key="step-call-test-key")
+    source = {name: "a" * 64 for name in ("sourceSha256", "executedSourceSha256", "declarationSourceSha256")}
+    resets = [
+        (var, var.set(value))
+        for var, value in (
+            (agent_loader._WAYFLOW_CONTEXT_ID, "ctx-step-call"),
+            (agent_loader._WAYFLOW_EXECUTION_ATTEMPT, "attempt-step-call"),
+            (agent_loader._WAYFLOW_EXECUTED_SOURCE, MappingProxyType(source)),
+        )
+    ]
+    step = _make_step(step_class)
+    try:
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                _visit(step)
+    finally:
+        for var, token in resets:
+            var.reset(token)
+    sent = [
+        (r.headers.get("x-cinatra-step-call"), r.headers.get("x-cinatra-step-call-attestation"))
+        for r in bridge.requests
+    ]
+    assert len(sent) == 6 and all(call and signed for call, signed in sent)
+    assert len(set(sent[:3])) == 1, "the tries of one visit are one step call"
+    assert len(set(sent[3:])) == 1
+    assert sent[0][0] != sent[3][0], "another visit is another step call"
 
 
 def test_the_stop_covers_a_bridge_call_to_any_host(
@@ -1128,10 +1266,12 @@ STEP_HEADERS = [
     "x-cinatra-step-attestation",
     "x-cinatra-step-node",
 ]
+# cinatra#6469: the signed id of one visit of a model step, on the model bridge only.
+STEP_CALL_HEADERS = ["x-cinatra-step-call", "x-cinatra-step-call-attestation"]
 CONTEXT_HEADERS = ["x-cinatra-context-attestation", "x-cinatra-context-node"]
 HEADERS_OF = {
     PASSTHROUGH: sorted(ROUTE_HEADERS + STEP_HEADERS),
-    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + ["x-cinatra-run-token"]),
+    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + STEP_CALL_HEADERS + ["x-cinatra-run-token"]),
     CONTEXT_FINALIZE: sorted(ROUTE_HEADERS + CONTEXT_HEADERS + ["x-cinatra-run-token"]),
 }
 
@@ -1441,19 +1581,43 @@ def _model_step_chain_flow(cut_edge: bool = False) -> Dict[str, Any]:
     }
 
 
-def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+def _end_data(result: Dict[str, Any]) -> Dict[str, Any]:
     """The end-node outputs the runtime handed the host with a finished task: the one data
     part of the task's history under the sentinel key."""
     import agent_loader
 
     found = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        part["data"]
         for message in result.get("history", [])
         for part in message.get("parts", [])
         if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
     ]
     assert len(found) == 1, result
     return found[0]
+
+
+def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+    import agent_loader
+
+    data = _end_data(result)
+    outputs = data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == sorted(outputs)
+    return outputs
+
+
+def test_finished_task_omits_unknown_output_names(
+    bridge: _CountingBridge, mounted: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_loader
+
+    bridge.script = [(200, ROUTE_RESPONSE), (200, {"reply": SECOND_ANSWER})]
+    run = mounted(_model_step_chain_flow())
+    monkeypatch.setattr(agent_loader, "_endnode_output_names", lambda *_: None)
+    assert run.send("start") == "completed"
+
+    data = _end_data(run.result)
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL] == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+    assert agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES not in data
 
 
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
@@ -1477,3 +1641,272 @@ def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(
     assert json.loads(second.content)["user"] == MODEL_ANSWER
     # The end of the run holds the model step's answer, and the second step's reply.
     assert _end_outputs(run.result) == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+
+
+# The install compiler reads the same document in made-up-agent-map.test.ts.
+# The list contains row ids. MapNode infers both iterated_ ports from the
+# subflow, but only the array edge iterates. The run id stays scalar.
+@pytest.mark.parametrize(
+    ("tool", "answers"),
+    [
+        ("extension_data", [{"updated": 1}, {"updated": 1}, {"updated": 1}]),
+        ("extension_data", [{"updated": 1}, {"updated": 0}, {"updated": 1}]),
+        ("objects_save", [{"objectId": "note-b"}, {"objectId": "note-a"}, {"objectId": "note-c"}]),
+    ],
+    ids=["claim", "miss-middle-claim", "save"],
+)
+def test_a_map_calls_passthrough_once_per_row_and_collects_each_answer(
+    bridge: _CountingBridge, mounted: Any, tool: str, answers: List[Dict[str, Any]]
+) -> None:
+    from pathlib import Path
+
+    doc = json.loads(Path(__file__).with_name("vellith-map.json").read_text(encoding="utf-8"))
+    note = "@example-org/vellith-notes:note"
+    if tool == "objects_save":
+        inner = doc["$referenced_components"]["each"]["subflow"]
+        inner["$referenced_components"]["vellith-call"]["data"] = {
+            "tool": "objects_save",
+            "agent_run_id": "{{ agent_run_id }}",
+            "input": {"typeHint": note, "rawData": {"key": "{{ row_id }}", "text": "Note {{ row_id }}"}},
+        }
+
+    rows = ["stem", "leaf", "twig"]
+    run_id = "vellith-run"
+    bridge.script = [(200, answer) for answer in answers]
+    run = mounted(doc)
+    assert run.send(json.dumps({"rows": rows, "agent_run_id": run_id})) == "completed", run.result
+
+    assert len(bridge.requests) == len(rows)
+    for row, sent in zip(rows, bridge.requests):
+        assert sent.method == "POST"
+        assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+        assert _cinatra_headers(sent) == HEADERS_OF[PASSTHROUGH]
+        assert sent.headers["X-Cinatra-Bridge-Token"] == BRIDGE_TOKEN
+        assert sent.headers["X-Cinatra-A2A-Context-Id"] == run.context_id
+        assert sent.headers["X-Cinatra-Step-Node"] == "vellith-call"
+        assert sent.headers["X-Cinatra-Execution-Attempt"] == "attempt-1"
+        expected = (
+            {
+                "operation": "updateWhere", "table": "work", "where": {"id": row},
+                "expect": {"state": "open", "deadline": {"beforeOrAtNow": True}},
+                "set": {"holder": run_id, "deadline": {"boundNow": {"plusMs": 1000}}},
+            }
+            if tool == "extension_data"
+            else {"typeHint": note, "rawData": {"key": row, "text": f"Note {row}"}}
+        )
+        assert json.loads(sent.content) == {"tool": tool, "agent_run_id": run_id, "input": expected}
+
+    # ApiNode's http_response is the complete response text for one call.
+    assert [json.loads(value) for value in _end_outputs(run.result)["answers"]] == answers
+
+
+# ---------------------------------------------------------------------------
+# One objects_save call for each item of a list (cinatra#6464)
+#
+# The made-up flow of fixtures/map_node_save_each_contact.json: a model step answers a list of
+# contacts, and a MapNode runs a subflow with one passthrough step, objects_save, for each of
+# them. THE OTHER HALF is packages/agents/src/__tests__/flow-step-save-origin-6464.integration.test.ts:
+# it posts the bodies this test reads here (it renders them from the same fixture) to the real
+# passthrough route on a real Postgres. REAL here: the mount, the pinned runtime library and the
+# loader's patches. STOOD IN: the host's answers.
+# ---------------------------------------------------------------------------
+
+EXAMPLE_CONTACTS = [{"id": f"crm-{n}", "name": f"Contact \"{n}\""} for n in (1, 2, 3)]
+
+
+def _save_each_flow() -> Dict[str, Any]:
+    path = Path(__file__).resolve().parent / "fixtures" / "map_node_save_each_contact.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _saved(contact: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    return (200, {"objectId": f"object-of-{contact['id']}", "isNew": True})
+
+
+def _save_bodies(bridge: _CountingBridge) -> List[Dict[str, Any]]:
+    saves = [sent for sent in bridge.requests if sent.url.path == "/api/agents/passthrough"]
+    assert all(_cinatra_headers(sent) == HEADERS_OF[PASSTHROUGH] for sent in saves)
+    # The signed step is the one inside the subflow, which the host finds in the bound flow.
+    assert {sent.headers["X-Cinatra-Step-Node"] for sent in saves} <= {"save_pointer"}
+    return [json.loads(sent.content) for sent in saves]
+
+
+def _save_body(contact: Dict[str, str]) -> Dict[str, Any]:
+    return {
+        "tool": "objects_save",
+        "agent_run_id": "run-under-test",
+        "input": {
+            "typeHint": "@example-org/example-crm:contact",
+            "rawData": {"type": "contact", "external_id": contact["id"], "name": contact["name"]},
+        },
+    }
+
+
+def test_a_map_node_sends_one_save_for_each_contact(bridge: _CountingBridge, mounted: Any) -> None:
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), *map(_saved, EXAMPLE_CONTACTS)]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "completed"
+
+    assert _save_bodies(bridge) == [_save_body(contact) for contact in EXAMPLE_CONTACTS]
+    assert _end_outputs(run.result) == {"pointerIds": [f"object-of-{c['id']}" for c in EXAMPLE_CONTACTS]}
+
+
+def test_a_failed_save_of_one_contact_is_sent_again_and_the_run_goes_on(
+    bridge: _CountingBridge, mounted: Any
+) -> None:
+    one, two, three = EXAMPLE_CONTACTS
+    failed = (500, {"error": "The tool call failed."})
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), _saved(one), failed, failed, _saved(two), _saved(three)]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "completed"
+
+    assert _save_bodies(bridge) == [_save_body(c) for c in (one, two, two, two, three)]
+
+
+def test_a_save_that_keeps_failing_ends_the_run_failed(
+    bridge: _CountingBridge, mounted: Any
+) -> None:
+    """Three tries, then the run is failed. The contacts before the failing one were saved.
+
+    STATED LIMITS: a MapNode goes through its list in order and stops at the first step that
+    fails, so the contacts AFTER the failing one are not tried in that run (pinned here). The
+    failed task carries no text, so the run shows that it failed, not which contact or why; the
+    host answer is in the log of the flow service.
+    """
+    one, two, _three = EXAMPLE_CONTACTS
+    bridge.script = [(200, {"contacts": EXAMPLE_CONTACTS}), _saved(one), (500, {"error": "The tool call failed."})]
+    run = mounted(_save_each_flow())
+
+    assert run.send(json.dumps({"cinatra_run_id": "run-under-test"})) == "failed"
+
+    assert _save_bodies(bridge) == [_save_body(c) for c in (one, two, two, two)]
+
+
+VELLITH_NOTE = "@quorvane/vellith-artifact:note"
+
+
+def test_a_context_pick_reaches_the_typed_content_read(bridge: _CountingBridge, mounted: Any) -> None:
+    pick = [{"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a1",
+             "semanticAssertionId": "vellith-assert-a"}]
+    refs = {"title": "selectedRefs", "type": "array", "items": {"type": "object"}}
+    call = _api_node(PASSTHROUGH, [refs])
+    call["data"] = {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        # The comment names the port: a step's inputs are read from the plain
+        # `{{ name }}` form only, as the pinned flows' steps write it.
+        "input": {
+            "objectType": VELLITH_NOTE,
+            "references": "{# pyagentspec-input-hint (do not remove): {{ selectedRefs }} #}{{ selectedRefs | tojson }}",
+        },
+    }
+    doc = _resumed_flow({"call": call}, ["selectedRefs"])
+    doc["inputs"] = doc["$referenced_components"]["resumed-step-s"]["inputs"] = [refs]
+    bridge.script = [(200, {"contents": []})]
+    run = mounted(doc)
+    assert run.send(json.dumps({"selectedRefs": pick})) == "completed", run.result
+
+    (sent,) = bridge.requests
+    assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+    body = json.loads(sent.content)
+    assert body == {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "references": json.dumps(pick)},
+    }
+    assert json.loads(body["input"]["references"]) == pick
+
+
+def _vellith_review_flow() -> Dict[str, Any]:
+    def text(title: str) -> Dict[str, str]:
+        return {"title": title, "type": "string"}
+
+    def carry(source: str, output: str, destination: str, port: str) -> Dict[str, Any]:
+        return {"component_type": "DataFlowEdge", "name": f"{source}.{output}>{destination}.{port}",
+                "source_node": {"$component_ref": source}, "source_output": output,
+                "destination_node": {"$component_ref": destination}, "destination_input": port}
+
+    pair = [text("artifactId"), text("representationRevisionId")]
+    gate = dict(_question("review"), message="Approve this note?", inputs=pair)
+    gate["metadata"] = {"cinatra": {"surfaceGateInputs": True}}
+    plugin = {"component_plugin_name": "NodesPlugin", "component_plugin_version": "26.1.0",
+              "branches": ["next"], "input_mapping": {}, "output_mapping": {}}
+    # Keep even a malformed answer intact until jq parses it.
+    wrap = {
+        **plugin, "component_type": "PluginTemplateNode", "id": "wrap", "name": "Wrap",
+        "inputs": [text("answer"), text("expected")], "outputs": [text("output")],
+        "template": '{"answer": {{ answer | tojson }}, "expected": {{ expected | tojson }}}',
+    }
+    parse = '(.answer | try fromjson catch null) as $a | $a.review.targets[0] as $t | '
+    check = {
+        **plugin, "component_type": "PluginExtractNode", "id": "review_answer_check", "name": "Check",
+        "inputs": [text("text")], "outputs": [text("verdict"), *pair], "retry": False,
+        "output_values": {
+            "verdict": parse + 'if $a.approved == true and $a.review.decision == "approved" '
+                       'and $t.artifactId == .expected then "approved" else "stop" end',
+            "artifactId": parse + '($t.artifactId // "")',
+            "representationRevisionId": parse + '($t.representationRevisionId // "")',
+        },
+    }
+    branch = {
+        "component_type": "BranchingNode", "id": "route", "name": "Route",
+        "inputs": [text("verdict")], "outputs": [], "branches": ["approved", "default"],
+        "mapping": {"approved": "approved"},
+    }
+    call = _api_node(PASSTHROUGH, pair)
+    call["data"] = {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "artifactId": "{{ artifactId }}",
+                  "representationRevisionId": "{{ representationRevisionId }}"},
+    }
+    doc = _resumed_flow(
+        {"review": gate, "wrap": wrap, "review_answer_check": check, "route": branch, "call": call},
+        ["artifactId", "representationRevisionId"],
+    )
+    start, end = "resumed-step-s", "resumed-step-e"
+    finish = doc["$referenced_components"][end]
+    doc["outputs"] = finish["inputs"] = finish["outputs"] = [text("verdict")]
+    edges = doc["control_flow_connections"]
+    edges[-2]["from_branch"] = "approved"
+    edges.append({"component_type": "ControlFlowEdge", "name": "stop", "from_branch": "default",
+                  "from_node": {"$component_ref": "route"}, "to_node": {"$component_ref": end}})
+    doc["data_flow_connections"] = [
+        carry(start, "artifactId", "review", "artifactId"),
+        carry(start, "representationRevisionId", "review", "representationRevisionId"),
+        carry(start, "artifactId", "wrap", "expected"),
+        carry("review", "review_answer", "wrap", "answer"),
+        carry("wrap", "output", "review_answer_check", "text"),
+        carry("review_answer_check", "verdict", "route", "verdict"),
+        carry("review_answer_check", "verdict", end, "verdict"),
+        carry("review_answer_check", "artifactId", "call", "artifactId"),
+        carry("review_answer_check", "representationRevisionId", "call", "representationRevisionId"),
+    ]
+    return doc
+
+
+@pytest.mark.parametrize("case", ["approved", "rejected", "malformed", "other"])
+def test_only_the_approved_revision_reaches_the_read(bridge: _CountingBridge, mounted: Any, case: str) -> None:
+    from pathlib import Path
+
+    answers = json.loads(Path(__file__).with_name("vellith-review-answers.json").read_text(encoding="utf-8"))
+    bridge.script = [(200, {"text": "the second text of note a"})]
+    run = mounted(_vellith_review_flow())
+    start = {"artifactId": "vellith-note-a", "representationRevisionId": "vellith-rev-a1"}
+    assert run.send(json.dumps(start)) == "input-required", run.result
+    assert bridge.requests == []
+
+    answer = "not JSON" if case == "malformed" else json.dumps(answers[case])
+    assert run.send(answer) == "completed", run.result
+    if case != "approved":
+        assert bridge.requests == []
+        assert _end_outputs(run.result) == {"verdict": "stop"}
+        return
+
+    assert _end_outputs(run.result) == {"verdict": "approved"}
+    (sent,) = bridge.requests
+    assert str(sent.url) == APP_BASE_URL + "/api/agents/passthrough"
+    assert json.loads(sent.content) == {
+        "tool": "artifact_content_read", "agent_run_id": "vellith-run",
+        "input": {"objectType": VELLITH_NOTE, "artifactId": "vellith-note-a",
+                  "representationRevisionId": "vellith-rev-a2"},
+    }
