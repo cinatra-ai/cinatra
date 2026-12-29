@@ -2,15 +2,17 @@
 // connection service's own save (cinatra#7378), with core and the pinned
 // extensions loaded and everything outside them stood in.
 // A save is requested once per kind of credential until one succeeds. What is due
-// for a key is read from the product: the keys the save request takes, and the
-// connector whose manifest owns the key. Nothing here depends on whether a
+// for a key is read from the product: the save request takes a key unless it answers
+// as it does for a key that does not exist, and the connector whose manifest lists
+// the key owns it. Nothing here depends on whether a
 // connector has a save handler of its own.
 // In the run with only the required extensions on disk, the keys of the connectors
 // that are there are judged; everywhere else a missing one fails the test, or
 // skips it where the extensions are not required.
 // Not checked here: who registers a handler, and whether a save that needs one
 // reaches it; a change that no handler call made, or that is made after the answer
-// or by a statement of its own; what a failed save leaves; what a row holds.
+// or by a statement of its own; a connector's row that is not named by its key; what
+// a failed save leaves; what a row holds.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -18,6 +20,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NangoConnectionMaterializer } from "@cinatra-ai/sdk-extensions";
 import { HOST_CONNECTOR_SERVICE_CAPABILITIES, NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
+import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import type { CapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../scripts/audit/lib/assert-extensions-cloned.mjs";
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
@@ -30,7 +33,7 @@ type Change = { key: string; prefix?: boolean; by?: Call };
 /** What one request does: its rows, each as the text that is stored, its handler calls and every change of a row. */
 type Work = { rows: Map<string, string>; calls: Call[]; changes: Change[] };
 
-// The request, and in it the handler call, on whose behalf the code runs. What belongs to none goes to `outside`, which nothing reads.
+// The request, and in it the handler call, on whose behalf the code runs. What belongs to none goes to `outside`, which nothing judges.
 const current = await vi.hoisted(async () => {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   const running = new AsyncLocalStorage<{ work: Work; call?: Call }>();
@@ -44,26 +47,37 @@ const current = await vi.hoisted(async () => {
 // The tests get a stub in place of this module, with a store of its own that nothing here would see.
 vi.mock("@/lib/database", () => import("../database"));
 // These roads to a connector's row end in these functions: the host's service, the SDK's accessor, an extension's own
-// settings and secrets, and core's own functions that write, update or delete a row, or delete by prefix.
+// settings and secrets, the host's OpenAI service, and core's own functions that write, update or delete a row, or delete by prefix.
 vi.mock("@/lib/database-metadata", async (importOriginal) => {
+  const openAi = await import("@/lib/connector-config-secret-fields");
   const write = (key: string, text: string) => {
     current.changed(key);
     current.work().rows.set(key, text);
     return true;
   };
   const read = (key: string) => current.work().rows.get(key) ?? null;
+  const readValue = <T>(key: string, fallback: T): T => {
+    const text = read(key);
+    return text === null ? fallback : JSON.parse(text);
+  };
+  const insertIfAbsent = (key: string, value: unknown) => void (read(key) !== null || write(key, JSON.stringify(value)));
+  const compareAndSwap = (key: string, next: string, expected: string) => read(key) === expected && write(key, next);
+  // The module's own OpenAI functions call the real ones beside them, so they are bound to these rows again.
+  const port = { readValue, readRaw: read, insertIfAbsent, compareAndSwap };
   return {
     ...(await importOriginal<Record<string, unknown>>()),
-    readMetadataValueInternal: (key: string, fallback: unknown) => {
-      const text = read(key);
-      return text === null ? fallback : JSON.parse(text);
-    },
+    readUnsealedOpenAIConnectionRow: () => openAi.readUnsealedOpenAIConnectionRowVia(port),
+    readRawOpenAIConnectionRow: () => openAi.readRawOpenAIConnectionRowVia(port),
+    writeSealedOpenAIConnectionRow: (next: unknown, options?: { preserveExistingSecret?: boolean }) =>
+      openAi.writeSealedOpenAIConnectionRowVia(port, next, options),
+    upgradeLegacyOpenAIConnectionRow: () => openAi.upgradeLegacyOpenAIConnectionRowVia(port),
+    readMetadataValueInternal: readValue,
     readRawMetadataStringInternal: read,
     writeMetadataValueInternal: (key: string, value: unknown) => void write(key, JSON.stringify(value)),
-    writeMetadataValueIfAbsentInternal: (key: string, value: unknown) => void (read(key) !== null || write(key, JSON.stringify(value))),
+    writeMetadataValueIfAbsentInternal: insertIfAbsent,
     writeMetadataValueIfGuardTokenHeldInternal: (key: string, value: unknown, guard: string, token: string) =>
       JSON.parse(read(guard) ?? "{}").token === token && write(key, JSON.stringify(value)),
-    compareAndSwapMetadataValueInternal: (key: string, next: string, expected: string) => read(key) === expected && write(key, next),
+    compareAndSwapMetadataValueInternal: compareAndSwap,
     deleteMetadataValueInternal: (key: string) => {
       current.changed(key);
       current.work().rows.delete(key);
@@ -113,6 +127,11 @@ vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => {
     },
   };
 });
+// The framework refuses to refresh a page outside a request of its own.
+vi.mock("next/cache", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  revalidatePath: () => undefined,
+}));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -134,6 +153,8 @@ type Save = {
   providerConfigKey: string;
   /** The connectors whose manifest owns the key. */
   owners: string[];
+  /** Whether the save request takes the key. */
+  taken: boolean;
   attempts: Attempt[];
 };
 
@@ -152,7 +173,7 @@ const siteUrl = "https://site.example";
 const isSuccess = (status: number) => status >= 200 && status < 300;
 const succeeded = (attempt: Attempt) => isSuccess(attempt.status) && attempt.body.success === true;
 
-type Manifest = { kind?: string; serverEntry?: string };
+type Manifest = { kind?: string; serverEntry?: string; connectionKeys?: string[] };
 /** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
 function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | undefined {
   const { dir, rel } = packCheckout(root, name, sha);
@@ -161,13 +182,9 @@ function manifestOf({ name, sha }: { name: string; sha: string }): Manifest | un
   return readPinnedJson(dir, sha, entry, `${name} ${file}`).cinatra;
 }
 
-type Handle = (request: Request, options?: { userId?: string }) => Promise<{ body: Record<string, unknown> }>;
-/** The keys the save request takes, as its refusal of an unknown key names them. */
-async function keysOf(handle: Handle): Promise<string[]> {
-  const { body } = await handle(new Request("https://app.example", { method: "POST", body: JSON.stringify({ connectorKey: "" }) }));
-  const issues = JSON.parse(String(body.error)) as Array<{ path: unknown[]; values?: string[] }>;
-  return issues.find((issue) => issue.path[0] === "connectorKey")?.values ?? [];
-}
+/** What a request was answered, without the key it named. */
+const answerTo = (key: string, { status, body }: Pick<Attempt, "status" | "body">) =>
+  JSON.stringify([status, body]).replaceAll(key, "");
 
 async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) {
   // Core's own registrations, as the server's start imports them.
@@ -188,8 +205,8 @@ async function register(manifests: Array<{ name: string; cinatra?: Manifest }>) 
 
 describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("pinned connection saves", () => {
   const saves: Save[] = [];
-  /** The keys the save request takes. */
-  let saveKeys: string[] = [];
+  /** The owners of every connection key that a connector lists, whether its connection is made in the connect flow or not. */
+  const ownersOf = new Map<string, string[]>();
   let kind = "";
   // Stands in for the connection service: a real client asks it over HTTP.
   const service = createServer((_request, response) => {
@@ -202,7 +219,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
     vi.stubGlobal("fetch", async () =>
       Response.json({ sub: "member", name: "Probe", title: "Site", elements: [] }));
-    vi.spyOn(await import("@/lib/extension-host-actor"), "resolveExtensionActorSummary").mockResolvedValue(null);
+    // The signed-in user who saves, with an active organization.
+    vi.spyOn(await import("@/lib/auth-session"), "getActorContext").mockResolvedValue(
+      { principalType: "HumanUser", principalId: "probe", organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
     await new Promise<void>((done) => service.listen(0, "localhost", done));
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
@@ -211,6 +230,9 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     // A save asks which installed connector owns the key. The pinned manifests stand in for the install records.
     const records = manifests.map(({ name, cinatra }) =>
       ({ kind: cinatra?.kind, status: "active", packageName: name, connectorConnectionDeclaration: cinatra }));
+    // One more connector owns a key that does not exist, so that the save request itself answers for that key.
+    const noKey = "no-such-key";
+    records.push({ kind: "connector", status: "active", packageName: "no-such-connector", connectorConnectionDeclaration: { connectionKeys: [noKey] } });
     setConnectionOwnershipReaders({
       listConnectorRecords: async () => records as never,
       readConnectionIdentity: async () => null,
@@ -228,35 +250,41 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     const system = requireNangoSystem();
-    saveKeys = await keysOf(system.handleNangoConnectionSaveRequest);
+    for (const key of new Set(manifests.flatMap(({ cinatra }) => cinatra?.connectionKeys ?? []))) {
+      // The product's own reading: a declaration counts only in a connector.
+      ownersOf.set(key, await readConnectionKeyDeclarers(key));
+    }
+    const save = async (key: string, providerConfigKey: string, scope: Save["scope"]): Promise<Attempt> => {
+      const work: Work = { rows: new Map(), calls: [], changes: [] };
+      const request = new Request("https://app.example/api/nango/connections/save", {
+        method: "POST",
+        body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
+      });
+      return current.running.run({ work }, async () => {
+        const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+        return {
+          // The route answers with this status, and with 200 where there is none.
+          status: result.status ?? 200,
+          body: result.body as Attempt["body"],
+          // A copy: what is written from here on is not seen, and is not booked on another request.
+          ...structuredClone({ calls: work.calls, changes: work.changes }),
+          records: system.listSavedNangoConnections(key as Parameters<typeof system.listSavedNangoConnections>[0]),
+        };
+      });
+    };
+    const unknown = answerTo(noKey, await save(noKey, noKey, "app"));
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
       if (!usesConnectUI) continue;
-      // The product's own reading: a declaration counts only in a connector.
-      const owners = await readConnectionKeyDeclarers(key);
       for (const scope of ["app", "user"] as const) {
         const attempts: Attempt[] = [];
         // A key's handler reads one kind of credential; which one is not this test's to know.
         for (const offered of ["BASIC", "OAUTH2", "API_KEY"]) {
           kind = offered;
-          const work: Work = { rows: new Map(), calls: [], changes: [] };
-          const request = new Request("https://app.example/api/nango/connections/save", {
-            method: "POST",
-            body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
-          });
-          attempts.push(await current.running.run({ work }, async () => {
-            const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
-            return {
-              // The route answers with this status, and with 200 where there is none.
-              status: result.status ?? 200,
-              body: result.body as Attempt["body"],
-              // A copy: what is written from here on is not seen, and is not booked on another request.
-              ...structuredClone({ calls: work.calls, changes: work.changes }),
-              records: system.listSavedNangoConnections(key),
-            };
-          }));
+          attempts.push(await save(key, providerConfigKey, scope));
           if (succeeded(attempts.at(-1)!)) break;
         }
-        saves.push({ key, scope, providerConfigKey, owners, attempts });
+        const taken = attempts.some((attempt) => answerTo(key, attempt) !== unknown);
+        saves.push({ key, scope, providerConfigKey, owners: ownersOf.get(key) ?? [], taken, attempts });
       }
     }
   }, 300_000);
@@ -270,7 +298,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   const label = (save: Save) => `${save.key} ${save.scope}`;
   /** A key without an owner is a finding, but with only the required extensions on disk its connector is not there. */
   const ownerHere = (save: Save) => !requiredOnly || save.owners.length > 0;
-  const accepted = () => saves.filter((save) => saveKeys.includes(save.key) && ownerHere(save));
+  const accepted = () => saves.filter((save) => save.taken && ownerHere(save));
   const each = (list: Save[]) => list.flatMap((save) =>
     save.attempts.map((attempt, index) => ({ save, attempt, name: `${label(save)}, attempt ${index + 1}` })));
 
@@ -286,7 +314,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   });
 
   it("calls no handler before it refuses a key that the save request does not take", () => {
-    const refused = each(saves.filter((save) => !saveKeys.includes(save.key)));
+    const refused = each(saves.filter((save) => !save.taken));
     for (const { attempt, name } of refused) {
       expect.soft(succeeded(attempt), name).toBe(false);
       expect.soft(attempt.calls, name).toEqual([]);
@@ -322,7 +350,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
 
   it("has a handler call change no row of a key of another connector, and of the saved key only when it says that it took the save", () => {
     for (const { save, attempt } of done()) {
-      const others = saves.filter(({ owners }) => !owners.some((owner) => save.owners.includes(owner))).map(({ key }) => key);
+      const others = [...ownersOf].filter(([, owners]) => owners.length > 0 && !owners.some((owner) => save.owners.includes(owner)))
+        .map(([key]) => key);
       for (const { key, prefix, by } of attempt.changes.filter((change) => change.by)) {
         const hits = (row: string) => (prefix ? row.startsWith(key) : row === key);
         const name = `${label(save)}: ${by!.packageName} changes ${key}${prefix ? "*" : ""}`;
