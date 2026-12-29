@@ -111,7 +111,7 @@
  *           · The four connector-setup surfaces the artifact carries are §II
  *             and belong to sdk-ui's own suites, not this file.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 
@@ -124,8 +124,6 @@ const SRC = readFileSync(
 // setup AI provider step. The self-declared-logo locks below read the logo's
 // markup in the tile's source (`TILE_SRC`) and the card's use of the tile in
 // `SRC`: the markup moved out of this file, the rules stayed.
-const TILE_PATH = join(__dirname, "..", "..", "..", "sdk-ui", "src", "connector-logo-tile.tsx");
-const TILE_SRC = existsSync(TILE_PATH) ? readFileSync(TILE_PATH, "utf8") : "";
 
 // The connection-status badge was EXTRACTED into the shared
 // `connector-badge.tsx` (consumed by both the card grid here and the
@@ -696,20 +694,19 @@ describe("ConnectorsClient design-system contract", () => {
       // the aspect-ratio contract cannot rest on the asset's own viewBox /
       // preserveAspectRatio: `fill` is the CSS initial value, and a non-square
       // mark under it is stretched to the box. `object-contain` letterboxes it.
-      // red-first-expect: expected null not to be null
-      const img = TILE_SRC.match(/<img\s+src=\{logo\}[\s\S]*?\/>/);
+      const component = readFileSync(
+        new URL("../../../sdk-ui/src/connector-logo-picture.tsx", import.meta.url),
+        "utf8",
+      );
+      const img = component.match(/<img\s+key=\{src\}[\s\S]*?\/>/);
       expect(img).not.toBeNull();
       expect(img![0]).toMatch(/className="size-5 object-contain"/);
     });
 
-    it("hands the host icon map's mark to the logo tile as its child", () => {
-      // The wiring only. That the tile draws this child for a connector with no
-      // cinatra.logo, and never beside a declared one, is proven by rendering:
-      // connector-logo-tile-shared-4517 and connectors-logo-tile-anchors-5714.
-      // red-first-expect: to match
-      expect(SRC).toMatch(
-        /<ConnectorLogoTile[^>]*\blogo=\{connector\.logo\}[^>]*>\s*\{iconForSlug\(connector\.slug\)\}\s*<\/ConnectorLogoTile>/,
-      );
+    it("hands the declared logo and the name to the shared tile, with no host table behind them", () => {
+      // cinatra#4517: a connector that declares no logo shows the first letter.
+      expect(SRC).toMatch(/<ConnectorLogoTile[^>]*\blogo=\{connector\.logo\}\s+name=\{connector\.name\}/);
+      expect(SRC).not.toContain("iconForSlug");
     });
   });
 });

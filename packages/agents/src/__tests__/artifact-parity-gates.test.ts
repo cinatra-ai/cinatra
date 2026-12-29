@@ -20,7 +20,7 @@ import {
   agentProducesSchema,
 } from "../verdaccio/package-contract";
 
-const ARTIFACT = "@cinatra-ai/blog-post-artifact";
+const ARTIFACT = "@example/field-note-artifact";
 
 // A valid EndNode output binding (the #923 grammar) targeting ARTIFACT.
 function validBindingOas(extension = ARTIFACT): Record<string, unknown> {
@@ -337,8 +337,8 @@ describe("evaluateProducesMaterializationContract — Layer 2 publish contract",
 // cinatra#1788 (epic #1785) — Layer 3 typed-production closure contract.
 // ---------------------------------------------------------------------------
 
-const TYPE = "@cinatra-ai/blog-post-artifact:post";
-const OTHER = "@cinatra-ai/blog-post-artifact:comment";
+const TYPE = "@example/field-note-artifact:post";
+const OTHER = "@example/field-note-artifact:comment";
 
 const requiredArtifactEdge = (packageName: string) => ({
   packageName,

@@ -12,8 +12,7 @@ export type OwnerLevel = "user" | "team" | "organization" | "workspace";
  *
  * `accessibleOrgIds` lists every organization the user is a member of
  * (including the active `organizationId`). Cube SQL predicates use this for
- * multi-org row visibility: a user who belongs to multiple orgs sees runs across
- * all of them, not just the active org. Always non-empty; minimum value is
+ * multi-org row visibility alongside each cube's access settings. Defaults to
  * `[organizationId]` when no membership query has been run.
  */
 export type SecurityContext = {
@@ -23,6 +22,8 @@ export type SecurityContext = {
   readonly teamIds: readonly string[];
   readonly ownerLevel: OwnerLevel;
   readonly accessibleOrgIds: readonly string[];
+  /** Runs the caller may read under the run and agent access settings. */
+  readonly readableRunIds?: readonly string[];
   /**
    * Pre-computed visibility-id lists used by the projects / teams /
    * artifacts cubes to filter rows at the SQL predicate layer via
@@ -32,9 +33,7 @@ export type SecurityContext = {
    * never re-implements sealed-room / project_access / ownership-tier
    * authz inside the cube.
    *
-   * Optional because the agent_runs cube + legacy MCP cube paths don't
-   * read them. Cubes that DO read these fields fail closed when the list
-   * is undefined or empty — no rows visible, never widened.
+   * An undefined or empty list yields no rows for its cube.
    */
   readonly visibleProjectIds?: readonly string[];
   readonly visibleTeamIds?: readonly string[];

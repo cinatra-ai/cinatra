@@ -52,7 +52,7 @@ function flowNode(id: string, name: string, subflowRef: string, pkg: string) {
       cinatra: {
         packageName: pkg,
         gateSteps: [
-          { name, description: name, renderer: "@cinatra-ai/web-research-agent:output", hitlOwnedBy: "self", gateCount: 1 },
+          { name, description: name, renderer: "@example/desk-research-agent:output", hitlOwnedBy: "self", gateCount: 1 },
         ],
       },
     },
@@ -66,7 +66,7 @@ function contextStep(slotId: string, node: ReturnType<typeof flowNode>) {
 }
 
 function buildAgentJson(): Record<string, unknown> {
-  const CTX = "@cinatra-ai/context-selection-agent:context-selector";
+  const CTX = "@example/made-up-context-agent:context-selector";
   return {
     agentspec_version: "26.1.0",
     component_type: "Flow",
@@ -108,10 +108,10 @@ function buildAgentJson(): Record<string, unknown> {
         metadata: {
           cinatra: {
             requiresApproval: true,
-            renderer: "@cinatra-ai/web-research-agent:output",
+            renderer: "@example/desk-research-agent:output",
             inputMessageSchema: {
               type: "object",
-              "x-renderer": "@cinatra-ai/web-research-agent:output",
+              "x-renderer": "@example/desk-research-agent:output",
               properties: { selectedIdeaJson: { type: "string" } },
               required: ["selectedIdeaJson"],
             },

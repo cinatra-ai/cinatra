@@ -13,11 +13,8 @@ import "server-only";
 // ./install-target-authz.ts (parity locked by
 // src/__tests__/install-targets-parity.test.ts).
 //
-// NOTE: Production today does NOT load teamRoles from any canonical store
-// (Better Auth's teamMember table has no role column). Team and
-// team-owned-project rows are DISABLED for non-platform_admin actors until
-// team_admin role loading exists. The picker reflects this naturally — no
-// special branch here.
+// NOTE: the picker does not pass the stored team roles on, so team and
+// team-owned-project rows are DISABLED for non-platform_admin actors.
 //
 // Project visibility is intentionally narrower than "all projects in the
 // org": only projects owned by the actor (user-owned) or owned by a team the

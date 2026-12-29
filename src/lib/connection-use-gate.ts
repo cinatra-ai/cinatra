@@ -43,6 +43,7 @@ import { AuthzError } from "@/lib/authz";
 import type { ActorContext } from "@/lib/authz";
 import {
   logAuditEvent,
+  logAuditEventStrict,
   logDeniedAuditEventStrictWithCooldown,
 } from "@/lib/authz/audit";
 import type {
@@ -496,8 +497,23 @@ export async function enforceConnectionUse(input: {
   /** Attribution tag for the audit row (e.g. "resolver", "github-api"). */
   source?: string;
 }): Promise<ConnectionUseDecision> {
-  const { identity, actor, subjectUserId, runId, source } = input;
+  const { identity, actor, subjectUserId } = input;
   const decision = await decideConnectionUse({ identity, actor, subjectUserId });
+  return settleConnectionUse({ ...input, decision });
+}
+
+/** Record a decision, then return it or throw the refusal. */
+async function settleConnectionUse(input: {
+  identity: NangoConnectionIdentity;
+  actor: ActorContext | undefined | null;
+  subjectUserId: string | undefined;
+  runId?: string;
+  source?: string;
+  decision: ConnectionUseDecision;
+  /** For a decision about one call: its organization, and who can give access (read only on a refusal). */
+  forCall?: { organizationId: string; whoCanGiveAccess: () => Promise<string> };
+}): Promise<ConnectionUseDecision> {
+  const { identity, actor, subjectUserId, runId, source, decision, forCall } = input;
 
   const delegatedBy =
     decision.allowed && !decision.asOwner ? identity.ownerUserId : undefined;
@@ -521,17 +537,25 @@ export async function enforceConnectionUse(input: {
         : {}),
       ...(decision.keyConflict ? { keyConflict: true } : {}),
       ...(decision.allowed === false ? { reason: decision.reason } : {}),
+      // The row belongs to the connection's organization; a call from another one is named here.
+      ...(forCall && forCall.organizationId !== identity.organizationId
+        ? { callOrganizationId: forCall.organizationId }
+        : {}),
     },
   };
 
   if (decision.allowed) {
-    await logAuditEvent({ ...auditBase, decision: "allowed" });
+    // The use for one call goes on only with its record: a failed write throws.
+    await (forCall ? logAuditEventStrict : logAuditEvent)({ ...auditBase, decision: "allowed" });
     return decision;
   }
 
   // DENY is durable + flood-controlled and AWAITED before the throw — nothing
   // can fetch after a deny that wasn't audited first.
-  await logDeniedAuditEventStrictWithCooldown(auditBase);
+  await logDeniedAuditEventStrictWithCooldown({
+    ...auditBase,
+    ...(forCall ? { deniedCooldown: refusalCooldown(identity.id, decision.reason, forCall.organizationId) } : {}),
+  });
 
   if (decision.reason === "no_actor") {
     throw new ConnectionUseDeniedError({
@@ -540,11 +564,12 @@ export async function enforceConnectionUse(input: {
       message: "Using a connection requires an authenticated actor.",
     });
   }
+  const whoCanGiveAccess = await forCall?.whoCanGiveAccess();
   if (decision.reason === "cross_org") {
     throw new ConnectionUseDeniedError({
       statusCode: 404,
       reason: "hidden",
-      message: "Connection not found.",
+      message: whoCanGiveAccess ?? "Connection not found.",
     });
   }
   if (decision.keyConflict) {
@@ -563,8 +588,140 @@ export async function enforceConnectionUse(input: {
   throw new ConnectionUseDeniedError({
     statusCode: 403,
     reason: "forbidden",
-    message: `You are not authorized to use this ${identity.connectorKey} connection.${clampNote}`,
+    message:
+      `You are not authorized to use this ${identity.connectorKey} connection.` +
+      `${whoCanGiveAccess ? ` ${whoCanGiveAccess}` : ""}${clampNote}`,
   });
+}
+
+// ---------------------------------------------------------------------------
+// The CALL decides (cinatra#7169): a saved connection is judged for the person
+// and the organization of the call that asks for it, never for a worker that
+// takes its organization from the connection itself.
+// ---------------------------------------------------------------------------
+
+/** Who asks for a connection. Null: the call names none, and gets no connection. */
+export type ConnectionCall = {
+  userId: string | null;
+  organizationId: string | null;
+  runId?: string;
+  /** Where the call came from, for the record only. */
+  authSource?: ActorContext["authSource"];
+};
+
+/**
+ * One process records the same refusal again only after a minute. Refusals at
+ * the same moment can each leave a record.
+ */
+function refusalCooldown(...parts: Array<string | null>) {
+  return { discriminator: JSON.stringify(parts) };
+}
+
+/**
+ * Decide, record and enforce the use of one saved connection for one call. The
+ * connection was made in the organization of the call; one without an
+ * organization serves its owner only. Its own setting allows the person: teams
+ * and projects are read now, and the platform administrator role adds nothing.
+ * `orgRole` is the role the person has in that organization, as just read.
+ */
+export async function enforceConnectionUseForCall(input: {
+  identity: NangoConnectionIdentity;
+  call: ConnectionCall;
+  orgRole: NonNullable<ActorContext["orgRole"]>;
+  source: string;
+}): Promise<ConnectionUseDecision> {
+  const { identity, call, orgRole, source } = input;
+  const { userId, organizationId } = call;
+  if (!userId || !organizationId) throw connectionCallMissing();
+
+  const sameOrganization = identity.organizationId === organizationId;
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const grants = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
+  const actor: ActorContext = {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId,
+    orgRole,
+    teamIds: grants.teamIds,
+    projectGrants: grants.projectGrants,
+    projectIds: grants.projectGrants.map((grant) => grant.projectId),
+    authSource: call.authSource ?? "worker",
+    policyVersion: POLICY_VERSION,
+  };
+
+  let decision: ConnectionUseDecision;
+  if (identity.organizationId !== null && !sameOrganization) {
+    decision = { allowed: false, reason: "cross_org" };
+  } else if (identity.organizationId === null && identity.ownerUserId !== userId) {
+    decision = { allowed: false, reason: "not_visible" };
+  } else {
+    decision = await decideConnectionUse({ identity, actor, subjectUserId: userId });
+  }
+
+  return settleConnectionUse({
+    identity,
+    actor,
+    subjectUserId: userId,
+    runId: call.runId,
+    source,
+    decision,
+    forCall: {
+      organizationId,
+      whoCanGiveAccess: () => connectionAccessGivers(sameOrganization ? identity.ownerUserId : null),
+    },
+  });
+}
+
+/** Record why something that hands out a connection cannot be used, and refuse the call. */
+export async function refuseConnectionForCall(input: {
+  connectorKey: string;
+  /** Null when no registration has the id that was asked for. */
+  registrationId: string | null;
+  /** Null when the registration names no connection. */
+  connectionId: string | null;
+  reason: string;
+  call: ConnectionCall;
+  source: string;
+  message: string;
+}): Promise<never> {
+  const { connectorKey, registrationId, connectionId, reason, call, source, message } = input;
+  await logDeniedAuditEventStrictWithCooldown({
+    organizationId: call.organizationId ?? undefined,
+    actorPrincipalId: call.userId ?? undefined,
+    actorPrincipalType: call.userId ? "human" : undefined,
+    authSource: call.authSource ?? "worker",
+    resourceType: "connection",
+    resourceId: `connector:${connectorKey}`,
+    operation: "use",
+    runId: call.runId,
+    metadata: { connectorKey, source, registrationId, connectionId, reason },
+    deniedCooldown: refusalCooldown(connectorKey, registrationId, connectionId, reason, call.organizationId),
+  });
+  if (!call.userId || !call.organizationId) throw connectionCallMissing();
+  throw new ConnectionUseDeniedError({ statusCode: 403, reason: "forbidden", message });
+}
+
+function connectionCallMissing(): ConnectionUseDeniedError {
+  return new ConnectionUseDeniedError({
+    statusCode: 401,
+    reason: "no_session",
+    message:
+      "A saved connection is used only for a person in an organization, and this call names none. " +
+      "Start it as a signed-in member of the organization that has the connection.",
+  });
+}
+
+/** The owner of a connection is named only to a member of the connection's own organization. */
+async function connectionAccessGivers(ownerUserId: string | null): Promise<string> {
+  if (ownerUserId === null) {
+    return "No such connection is open to you in this organization. An administrator of the organization can give access.";
+  }
+  const { readUsersByIds } = await import("@/lib/better-auth-db");
+  const owner = (await readUsersByIds([ownerUserId]).catch(() => []))[0]?.name?.trim();
+  return `${owner || "Its owner"} or an administrator of the organization can give access.`;
 }
 
 // Shared run-start presence and legacy-resolver identity/audit contracts.
@@ -666,14 +823,23 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
         const { resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
         const owners = resolveCapabilityProviders("connection-configuration-presence")
           .filter(provider => provider.packageName === ownerPackageId);
-        if (owners.length !== 1) throw new ConnectionAvailabilityUnknownError();
+        if (owners.length === 0) {
+          // An active owner may have failed to start or omitted its reader.
+          const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+          const statuses = await readEffectiveStatusByPackageNames([ownerPackageId]);
+          if (statuses.get(ownerPackageId) === "active") {
+            throw new ConnectionAvailabilityUnknownError();
+          }
+          return await missing();
+        }
+        if (owners.length > 1) throw new ConnectionAvailabilityUnknownError();
         const impl = owners[0].impl;
         if (!impl || typeof impl !== "object" ||
             typeof (impl as { readPresence?: unknown }).readPresence !== "function") {
           throw new ConnectionAvailabilityUnknownError();
         }
         // Resolve the live owning reader on each call. Never import its vendor
-        // implementation or treat an unwired/invalid provider as a known miss.
+        // implementation or treat an invalid reader as a known miss.
         const result: unknown = await (impl as { readPresence(): Promise<unknown> }).readPresence();
         const observed = readConfigurationPresenceState(result);
         if (observed === "unknown") {

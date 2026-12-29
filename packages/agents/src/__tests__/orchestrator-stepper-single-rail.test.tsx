@@ -128,7 +128,7 @@ afterEach(() => {
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 type RailEntry = import("../run-step-rail").RunStepRailEntry;
 
-const REVIEW_HREF_BASE = "/agents/cinatra-ai%2Femail-outreach-agent/run-2739/review";
+const REVIEW_HREF_BASE = "/agents/example%2Foutreach-agent/run-2739/review";
 
 /** The email-outreach shape from the E12 evidence: five policy steps, the ⓘ
  *  description on the gated ones. */
@@ -194,10 +194,10 @@ function baseProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "completed",
     initialError: null,
     agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/email-outreach-agent",
+    agentPackageName: "@example/outreach-agent",
     inputParams: {},
     stepperSteps: EMAIL_OUTREACH_STEPS,
-    agentId: "cinatra-ai/email-outreach-agent",
+    agentId: "example/outreach-agent",
     lgThreadId: null,
     templateId: "tmpl-2739",
     templateName: "Email Outreach Agent",

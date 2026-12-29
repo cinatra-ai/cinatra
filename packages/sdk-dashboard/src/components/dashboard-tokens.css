@@ -207,17 +207,34 @@
  * wins. The colours of the SERIES are not touched: a chart keeps the palette the
  * library or the dashboard gives it. */
 [data-cinatra-read-only-composition] .recharts-cartesian-axis-tick-label text,
+[data-cinatra-read-only-composition]
+  :is(.recharts-polar-angle-axis-tick-value, .recharts-polar-radius-axis-tick-value),
 [data-cinatra-read-only-composition] .recharts-label:not(.recharts-label-list *) {
   fill: var(--dc-text-muted);
 }
 
-[data-cinatra-read-only-composition] :is(.recharts-cartesian-axis, .recharts-cartesian-grid) line {
+[data-cinatra-read-only-composition] :is(.recharts-cartesian-axis, .recharts-cartesian-grid) line,
+[data-cinatra-read-only-composition] .recharts-polar-grid :is(path, line, circle),
+[data-cinatra-read-only-composition] .recharts-polar-radius-axis > line {
   stroke: var(--dc-border);
 }
 
-/* Colours the library writes INLINE, so `!important` is needed. The white
- * tooltip, which also has a shadow: a chart draws none. */
-[data-cinatra-read-only-composition] .recharts-default-tooltip {
+/* The bubble chart and the heat map write the same colours INLINE, hence
+ * `!important`. The bubble chart's axes are d3's; the axis line of its GRID is
+ * switched off inline and stays so. A heat map's tick line has no class: it is
+ * the line beside a label, whose colour the library takes from a token; the
+ * axis line beside the axis title is transparent and stays so. */
+[data-cinatra-read-only-composition] .tick > line,
+[data-cinatra-read-only-composition] .domain:not([style*="stroke: none"]),
+[data-cinatra-read-only-composition] line:not([style*="transparent"]):has(+ text[style*="--dc-text"]) {
+  stroke: var(--dc-border) !important;
+}
+
+/* The colours the library writes INLINE need `!important`. The white tooltip:
+ * the default one, and the scatter chart's own, which has no class and is known
+ * by its inline ground. A chart draws no shadow. */
+[data-cinatra-read-only-composition]
+  :is(.recharts-default-tooltip, .recharts-tooltip-wrapper > [style*="background-color"]) {
   background-color: var(--popover) !important;
   border-color: var(--border) !important;
   color: var(--popover-foreground) !important;
@@ -226,37 +243,39 @@
 
 /* The library's two filled buttons, Retry of a failed query and Try Again of a
  * chart that failed to draw: the default Button (src/components/ui/button.tsx).
- * The library writes a white label, which cannot be read on a light primary. */
+ * The library writes a white label, which cannot be read on a light primary.
+ * What differs per theme is a value, set below with the frame of a portlet. */
 [data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
   height: 2rem;
-  padding: 0 0.75rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius-2xl);
+  padding: 0 var(--cinatra-button-padding);
+  border: 1px solid var(--cinatra-button-stroke);
+  border-radius: var(--cinatra-button-radius);
   background-color: var(--primary) !important;
   background-clip: padding-box;
   color: var(--primary-foreground);
+  font-family: var(--cinatra-button-face, inherit);
   font-size: 0.875rem;
   font-weight: 500;
 }
 
 [data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button:hover {
-  background-color: color-mix(in oklab, var(--primary) 80%, transparent) !important;
+  background-color: var(--cinatra-button-hover) !important;
   opacity: 1;
 }
 
 [data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) button:focus-visible {
   border-color: var(--ring);
   outline: none;
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 30%, transparent);
+  box-shadow: 0 0 0 3px var(--cinatra-button-focus);
 }
 
 /* The two notices those buttons stand in have the corner of the Alert. */
 [data-cinatra-read-only-composition] :is(.dc\:p-4.dc\:border.dc\:rounded-sm, .dc\:h-full.dc\:border-dashed) {
-  border-radius: var(--radius-2xl);
+  border-radius: var(--cinatra-notice-radius);
 }
 
 /* The query in the second one stands on a fixed pale green, inline, which hides
@@ -268,8 +287,26 @@
 /* The placeholder of a portlet that loads is the Skeleton: the library gives it
  * the colour of the card, on which it cannot be seen. */
 [data-cinatra-read-only-composition] .dc\:animate-pulse {
-  border-radius: var(--radius-2xl);
+  border-radius: var(--cinatra-skeleton-radius);
   background-color: var(--muted);
+}
+
+/* The time line in the scatter chart's tooltip, a fixed grey. */
+[data-cinatra-read-only-composition]
+  .recharts-tooltip-wrapper
+  > [style*="background-color"]:not(.recharts-default-tooltip)
+  > [style*="color"] {
+  color: var(--muted-foreground) !important;
+}
+
+/* The bubble chart and the activity grid put a black tooltip into the body of
+ * the page, outside the view, with nothing that names its chart. It shows only
+ * while the pointer is on a mark of that chart, so it is this view's while the
+ * pointer is in this view; an editable dashboard beside it keeps its own. */
+body:has([data-cinatra-read-only-composition]:hover) > :is(.bubble-chart-tooltip, .activity-grid-tooltip) {
+  background-color: var(--popover) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--popover-foreground) !important;
 }
 
 /* And the value of a KPI card, near-black when no palette is given, which cannot
@@ -321,23 +358,51 @@
  * small shadow, no border. drizzle-cube writes its border and shadow INLINE, so
  * `!important` is needed. The ring is an outline drawn INSIDE the edge: the grid
  * has no padding and its container clips, so a ring around the outside would be
- * cut off at every outer edge. The shadow is Tailwind's `--shadow-sm`, named by a
- * class in read-only-composition.tsx, which says why.
+ * cut off at every outer edge.
+ *
+ * The card's corner, ring and shadow differ per theme, and so do some parts of
+ * the button, the notice and the skeleton above. No shared token holds them: the
+ * default values are classes of the components, the retro ones rules of
+ * packages/design/src/retro.css. They are repeated here as values, and
+ * read-only-dashboard-view.test.tsx compares them with both sources. The default
+ * shadow is a class on the composition's root (read-only-composition.tsx).
  *
  * `bg-dc-surface` is the class the library gives the CARD of a portlet that has
  * a frame, in every layout. The id alone is not the card: the rows layout puts it
  * on the column around the card too, and a transparent portlet has no frame. */
 [data-cinatra-read-only-composition] {
+  --cinatra-portlet-radius: min(var(--radius-4xl), 24px);
   --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 5%, transparent);
+  --cinatra-button-radius: var(--radius-2xl);
+  --cinatra-button-padding: 0.75rem;
+  --cinatra-button-stroke: transparent;
+  --cinatra-button-hover: color-mix(in oklab, var(--primary) 80%, transparent);
+  --cinatra-button-focus: color-mix(in oklab, var(--ring) 30%, transparent);
+  --cinatra-notice-radius: var(--radius-2xl);
+  --cinatra-skeleton-radius: var(--radius-2xl);
 }
 
 :is(.dark, [data-mode="dark"]) [data-cinatra-read-only-composition] {
   --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 
+[data-theme="retro"] [data-cinatra-read-only-composition] {
+  --cinatra-portlet-radius: calc(var(--radius) + 2px);
+  --cinatra-portlet-shadow: 0 0 transparent;
+  --cinatra-portlet-ring: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --cinatra-button-radius: var(--radius-lg);
+  --cinatra-button-padding: calc(var(--spacing) * 2.5);
+  --cinatra-button-stroke: var(--line-strong);
+  --cinatra-button-hover: var(--primary);
+  --cinatra-button-focus: color-mix(in oklab, var(--ring) 50%, transparent);
+  --cinatra-button-face: var(--font-display);
+  --cinatra-notice-radius: var(--radius-lg);
+  --cinatra-skeleton-radius: 4px;
+}
+
 [data-cinatra-read-only-composition] [data-portlet-id].bg-dc-surface {
   border-width: 0 !important;
-  border-radius: min(var(--radius-4xl, 24px), 24px) !important;
+  border-radius: var(--cinatra-portlet-radius) !important;
   outline: 1px solid var(--cinatra-portlet-ring);
   outline-offset: -1px;
   box-shadow: var(--cinatra-portlet-shadow) !important;

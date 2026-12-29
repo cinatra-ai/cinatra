@@ -102,8 +102,8 @@ describe("the kind of a dev extension comes from its declaration or its manifest
 
 describe("destDirForExtension", () => {
   it("maps @scope/name → <root>/extensions/<scope>/<name>", () => {
-    expect(destDirForExtension("@cinatra-ai/resend-connector", {}, "/repo")).toBe(
-      path.resolve("/repo/extensions/cinatra-ai/resend-connector"),
+    expect(destDirForExtension("@example/mail-sender-connector", {}, "/repo")).toBe(
+      path.resolve("/repo/extensions/example/mail-sender-connector"),
     );
     expect(destDirForExtension("@example-vendor/blog-connector", {}, "/repo")).toBe(
       path.resolve("/repo/extensions/example-vendor/blog-connector"),
@@ -133,31 +133,31 @@ describe("destDirForExtension", () => {
 
 describe("extensionEnvOverrideVarFor", () => {
   it("maps to CINATRA_<NAME>_REPO_URL", () => {
-    expect(extensionEnvOverrideVarFor("@cinatra-ai/resend-connector")).toBe("CINATRA_RESEND_CONNECTOR_REPO_URL");
+    expect(extensionEnvOverrideVarFor("@example/mail-sender-connector")).toBe("CINATRA_MAIL_SENDER_CONNECTOR_REPO_URL");
   });
 });
 
 describe("parseDevExtensionFlags + selectEntries", () => {
   const config = {
-    "@cinatra-ai/resend-connector": { url: "u1" },
-    "@cinatra-ai/email-outreach-agent": { url: "u2" },
+    "@example/mail-sender-connector": { url: "u1" },
+    "@example/outreach-agent": { url: "u2" },
     "@cinatra-ai/default-artifact": { url: "u3" },
   };
   it("--kind filters by derived kind", () => {
     const flags = parseDevExtensionFlags(["--kind", "connector,artifact"]);
-    const kinds = { "resend-connector": "connector", "email-outreach-agent": "agent", "default-artifact": "artifact" };
+    const kinds = { "mail-sender-connector": "connector", "outreach-agent": "agent", "default-artifact": "artifact" };
     const readFile = (p) => JSON.stringify({ cinatra: { kind: kinds[path.basename(path.dirname(p))] } });
     const sel = selectEntries(config, flags, { targetRoot: "/repo", readFile }).map((e) => e.pkgName);
-    expect(sel.sort()).toEqual(["@cinatra-ai/default-artifact", "@cinatra-ai/resend-connector"]);
+    expect(sel.sort()).toEqual(["@cinatra-ai/default-artifact", "@example/mail-sender-connector"]);
   });
   it("--select matches full OR short name", () => {
-    const flags = parseDevExtensionFlags(["--select", "resend-connector"]);
-    expect(selectEntries(config, flags).map((e) => e.pkgName)).toEqual(["@cinatra-ai/resend-connector"]);
+    const flags = parseDevExtensionFlags(["--select", "mail-sender-connector"]);
+    expect(selectEntries(config, flags).map((e) => e.pkgName)).toEqual(["@example/mail-sender-connector"]);
   });
   it("--exclude drops matches", () => {
-    const flags = parseDevExtensionFlags(["--exclude", "@cinatra-ai/email-outreach-agent"]);
+    const flags = parseDevExtensionFlags(["--exclude", "@example/outreach-agent"]);
     const sel = selectEntries(config, flags).map((e) => e.pkgName);
-    expect(sel).not.toContain("@cinatra-ai/email-outreach-agent");
+    expect(sel).not.toContain("@example/outreach-agent");
     expect(sel).toHaveLength(2);
   });
   it("--jobs parses to a positive int (default 1)", () => {
@@ -182,19 +182,19 @@ describe("readDevExtensionsConfig", () => {
 
 describe("dirty-tree remediation points at the extension force flag", () => {
   it("a dirty extension checkout is told to use --force (not --force-dev-apps)", async () => {
-    const dest = path.resolve("/repo/extensions/cinatra-ai/resend-connector");
+    const dest = path.resolve("/repo/extensions/example/mail-sender-connector");
     const logs = [];
     const deps = {
       readFile: (p) =>
         p === path.join(dest, "package.json")
           ? JSON.stringify({ cinatra: { kind: "connector" } })
-          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "https://github.com/cinatra-ai/resend-connector.git", branch: "main" } } } }),
+          : JSON.stringify({ cinatra: { devExtensions: { "@example/mail-sender-connector": { url: "https://github.com/example/mail-sender-connector.git", branch: "main" } } } }),
       exists: (p) => p === dest || p === path.join(dest, ".git"),
       readdir: () => ["x"],
       mkdirp: () => {},
       git: (args) => {
         const j = args.join(" ");
-        if (j === "remote get-url origin") return "https://github.com/cinatra-ai/resend-connector.git";
+        if (j === "remote get-url origin") return "https://github.com/example/mail-sender-connector.git";
         if (j === "rev-parse --abbrev-ref HEAD") return "main";
         if (j === "status --porcelain") return " M file\n"; // dirty
         return "";
@@ -220,9 +220,9 @@ describe("partial deps injection merges with defaultRepoSyncDeps (regression)", 
     const gitCalls = [];
     const deps = {
       readFile: (p) =>
-        p.endsWith(path.join("extensions", "cinatra-ai", "resend-connector", "package.json"))
+        p.endsWith(path.join("extensions", "example", "mail-sender-connector", "package.json"))
           ? JSON.stringify({ cinatra: { kind: "connector" } })
-          : JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
+          : JSON.stringify({ cinatra: { devExtensions: { "@example/mail-sender-connector": { url: "/nonexistent/repo.git", branch: "main" } } } }),
       git: (args) => {
         gitCalls.push(args.join(" "));
         return "";
@@ -251,7 +251,7 @@ describe("syncCinatraDevExtensions — real bare-git clone + ff-only pull", () =
     git(["init", "-q", "-b", "main"], upstream);
     git(["config", "user.email", "t@t"], upstream);
     git(["config", "user.name", "t"], upstream);
-    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@cinatra-ai/resend-connector", cinatra: { kind: "connector" } }));
+    writeFileSync(path.join(upstream, "package.json"), JSON.stringify({ name: "@example/mail-sender-connector", cinatra: { kind: "connector" } }));
     git(["add", "-A"], upstream);
     git(["commit", "-q", "-m", "v0.1.0"], upstream);
     const bare = path.join(tmp, "origin.git");
@@ -264,10 +264,10 @@ describe("syncCinatraDevExtensions — real bare-git clone + ff-only pull", () =
     mkdirSync(repoRoot, { recursive: true });
     writeFileSync(
       path.join(repoRoot, "package.json"),
-      JSON.stringify({ cinatra: { devExtensions: { "@cinatra-ai/resend-connector": { url: bare, branch: "main" } } } }),
+      JSON.stringify({ cinatra: { devExtensions: { "@example/mail-sender-connector": { url: bare, branch: "main" } } } }),
     );
 
-    const dest = path.join(repoRoot, "extensions/cinatra-ai/resend-connector");
+    const dest = path.join(repoRoot, "extensions/example/mail-sender-connector");
 
     // first run → clone
     const logs = [];
@@ -297,8 +297,8 @@ describe("syncCinatraDevExtensions — real bare-git clone + ff-only pull", () =
 describe("loadDevExtensionPins — fail-closed lock partition", () => {
   const SHA_A = "a".repeat(40);
   const SHA_B = "b".repeat(40);
-  const REQ_URL = "https://github.com/cinatra-ai/nango-connector.git";
-  const DEV_URL = "https://github.com/cinatra-ai/resend-connector.git";
+  const REQ_URL = "https://github.com/example/vault-connector.git";
+  const DEV_URL = "https://github.com/example/mail-sender-connector.git";
 
   /** readFile double serving package.json + the two locks from plain objects. */
   const makeReadFile = ({ config, required, dev }) => (p) => {
@@ -314,20 +314,20 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
   };
 
   const baseConfig = {
-    "@cinatra-ai/nango-connector": { url: REQ_URL },
-    "@cinatra-ai/resend-connector": { url: DEV_URL },
+    "@example/vault-connector": { url: REQ_URL },
+    "@example/mail-sender-connector": { url: DEV_URL },
   };
   const baseRequired = {
-    packages: [{ packageName: "@cinatra-ai/nango-connector", repo: "cinatra-ai/nango-connector", resolvedSha: SHA_A }],
+    packages: [{ packageName: "@example/vault-connector", repo: "example/vault-connector", resolvedSha: SHA_A }],
   };
   const baseDev = {
-    packages: [{ packageName: "@cinatra-ai/resend-connector", repo: "cinatra-ai/resend-connector", resolvedSha: SHA_B }],
+    packages: [{ packageName: "@example/mail-sender-connector", repo: "example/mail-sender-connector", resolvedSha: SHA_B }],
   };
 
   it("merges both locks; each pin remembers its source lock", () => {
     const pins = loadDevExtensionPins("/repo", makeReadFile({ config: baseConfig, required: baseRequired, dev: baseDev }));
-    expect(pins.get("@cinatra-ai/nango-connector")).toMatchObject({ sha: SHA_A, source: "cinatra-required-extensions.lock.json" });
-    expect(pins.get("@cinatra-ai/resend-connector")).toMatchObject({ sha: SHA_B, source: "cinatra-dev-extensions.lock.json" });
+    expect(pins.get("@example/vault-connector")).toMatchObject({ sha: SHA_A, source: "cinatra-required-extensions.lock.json" });
+    expect(pins.get("@example/mail-sender-connector")).toMatchObject({ sha: SHA_B, source: "cinatra-dev-extensions.lock.json" });
   });
 
   it("a missing dev lock is a hard error (never degrades to tip-tracking)", () => {
@@ -337,7 +337,7 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
   });
 
   it("a package pinned in BOTH locks is refused (single authority for the required set)", () => {
-    const dev = { packages: [...baseDev.packages, { packageName: "@cinatra-ai/nango-connector", repo: "cinatra-ai/nango-connector", resolvedSha: SHA_B }] };
+    const dev = { packages: [...baseDev.packages, { packageName: "@example/vault-connector", repo: "example/vault-connector", resolvedSha: SHA_B }] };
     expect(() => loadDevExtensionPins("/repo", makeReadFile({ config: baseConfig, required: baseRequired, dev }))).toThrow(
       /BOTH locks/,
     );
@@ -358,16 +358,16 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
   });
 
   it("a lock repo slug contradicting the COMMITTED config URL is refused (retarget without re-pin)", () => {
-    const dev = { packages: [{ packageName: "@cinatra-ai/resend-connector", repo: "cinatra-ai/other-repo", resolvedSha: SHA_B }] };
+    const dev = { packages: [{ packageName: "@example/mail-sender-connector", repo: "example/other-repo", resolvedSha: SHA_B }] };
     expect(() => loadDevExtensionPins("/repo", makeReadFile({ config: baseConfig, required: baseRequired, dev }))).toThrow(
       /retargeted/,
     );
   });
 
   it("a local (file://) config URL skips the slug cross-check (test fixtures)", () => {
-    const config = { ...baseConfig, "@cinatra-ai/resend-connector": { url: "file:///tmp/fixture.git" } };
+    const config = { ...baseConfig, "@example/mail-sender-connector": { url: "file:///tmp/fixture.git" } };
     const pins = loadDevExtensionPins("/repo", makeReadFile({ config, required: baseRequired, dev: baseDev }));
-    expect(pins.get("@cinatra-ai/resend-connector").sha).toBe(SHA_B);
+    expect(pins.get("@example/mail-sender-connector").sha).toBe(SHA_B);
   });
 
   it("a DUPLICATE pin within one lock is refused (the merge must never be order-dependent)", () => {
@@ -378,14 +378,14 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
   });
 
   it("a malformed resolvedSha is refused at lock-read time", () => {
-    const dev = { packages: [{ packageName: "@cinatra-ai/resend-connector", repo: "cinatra-ai/resend-connector", resolvedSha: "deadbeef" }] };
+    const dev = { packages: [{ packageName: "@example/mail-sender-connector", repo: "example/mail-sender-connector", resolvedSha: "deadbeef" }] };
     expect(() => loadDevExtensionPins("/repo", makeReadFile({ config: baseConfig, required: baseRequired, dev }))).toThrow(
       /40-hex/,
     );
   });
 
   it("an EMPTY dev lock is legal when the required lock covers the whole universe", () => {
-    const config = { "@cinatra-ai/nango-connector": { url: REQ_URL } };
+    const config = { "@example/vault-connector": { url: REQ_URL } };
     const pins = loadDevExtensionPins("/repo", makeReadFile({ config, required: baseRequired, dev: { packages: [] } }));
     expect(pins.size).toBe(1);
   });
@@ -398,13 +398,13 @@ describe("loadDevExtensionPins — fail-closed lock partition", () => {
 
 describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantics", () => {
   const SHA_B = "b".repeat(40);
-  const DEV_URL = "https://github.com/example-vendor/resend-connector.git";
-  const config = { "@example-vendor/resend-connector": { url: DEV_URL } };
+  const DEV_URL = "https://github.com/example-vendor/mail-sender-connector.git";
+  const config = { "@example-vendor/mail-sender-connector": { url: DEV_URL } };
   const required = {
-    packages: [{ packageName: "@cinatra-ai/anthropic-connector", repo: "cinatra-ai/anthropic-connector", resolvedSha: "a".repeat(40) }],
+    packages: [{ packageName: "@example/second-model-connector", repo: "example/second-model-connector", resolvedSha: "a".repeat(40) }],
   };
   const dev = {
-    packages: [{ packageName: "@example-vendor/resend-connector", repo: "example-vendor/resend-connector", resolvedSha: SHA_B }],
+    packages: [{ packageName: "@example-vendor/mail-sender-connector", repo: "example-vendor/mail-sender-connector", resolvedSha: SHA_B }],
   };
   // Required-lock packages need not be cinatra.devExtensions entries (prod-only
   // packages are simply not cloned back), so `required` above referencing a
@@ -413,7 +413,7 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     readFile: (p) => {
       if (p.endsWith("cinatra-required-extensions.lock.json")) return JSON.stringify(required);
       if (p.endsWith("cinatra-dev-extensions.lock.json")) return JSON.stringify(dev);
-      if (p.endsWith(path.join("extensions", "example-vendor", "resend-connector", "package.json"))) {
+      if (p.endsWith(path.join("extensions", "example-vendor", "mail-sender-connector", "package.json"))) {
         return JSON.stringify({ cinatra: { kind: "connector" } });
       }
       return JSON.stringify({ cinatra: { devExtensions: config } });
@@ -445,12 +445,12 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
 
   it("a CINATRA_*_REPO_URL override is only an ALTERNATE REMOTE — the pin still applies", async () => {
     const gitCalls = [];
-    const override = "https://github.com/somefork/resend-connector.git";
+    const override = "https://github.com/somefork/mail-sender-connector.git";
     const r = await syncCinatraDevExtensions({
       repoRoot: "/repo",
       targetRoot: "/repo",
       argv: ["--pinned"],
-      env: { CINATRA_RESEND_CONNECTOR_REPO_URL: override },
+      env: { CINATRA_MAIL_SENDER_CONNECTOR_REPO_URL: override },
       log: () => {},
       deps: makeDeps(gitCalls),
     });
@@ -482,7 +482,7 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
     });
     // The tree is pruned to the declared checkouts once, before any git call.
     expect(prunes).toEqual([
-      { extRoot: "/repo/extensions", declaredDests: ["/repo/extensions/example-vendor/resend-connector"], gitCallsBefore: 0 },
+      { extRoot: "/repo/extensions", declaredDests: ["/repo/extensions/example-vendor/mail-sender-connector"], gitCallsBefore: 0 },
     ]);
     expect(r.results[0]).toMatchObject({ action: "cloned", pinnedSha: SHA_B });
     expect(gitCalls).toContain(`fetch --quiet --depth 1 --no-tags origin ${SHA_B}`);
@@ -492,7 +492,7 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
 
   it("--pinned --shallow refuses --select, --kind and --exclude before any prune or git call: every declared checkout is rebuilt (cinatra#4484)", async () => {
     for (const filter of [
-      ["--select", "resend-connector"],
+      ["--select", "mail-sender-connector"],
       ["--select", "no-such-extension"],
       ["--kind", "connector"],
       ["--exclude", "no-such-extension"],
@@ -528,7 +528,7 @@ describe("syncCinatraDevExtensions --pinned — sha plumbing + override semantic
         deps: { ...makeDeps(gitCalls), pruneToDeclaredCheckouts: (a) => prunes.push(a) },
       });
       expect(prunes.length, filter.join(" ")).toBe(1);
-      expect(r.results.map((x) => x.pkgName), filter.join(" ")).toEqual(["@example-vendor/resend-connector"]);
+      expect(r.results.map((x) => x.pkgName), filter.join(" ")).toEqual(["@example-vendor/mail-sender-connector"]);
       expect(gitCalls, filter.join(" ")).toContain(`fetch --quiet --depth 1 --no-tags origin ${SHA_B}`);
     }
   });
