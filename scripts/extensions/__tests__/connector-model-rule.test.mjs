@@ -433,14 +433,22 @@ describe("the pinned extensions", () => {
     }
   });
 
-  it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
-    const packages = pinnedExtensions();
+  /** What the rule says of packages that stand together: what each declared provider names is refused without its declaration, and the findings. */
+  const judge = (packages) => {
     const providers = packages.filter(({ pkg }) => pkg.cinatra?.kind === "connector" && pkg.cinatra.llmProvider);
-    const named = providers.map(namedBy);
-    // One provider may name nothing. When all of them do, or none is there, the rule compares with nothing.
-    expect(named.flatMap(({ libraries, hosts }) => [...libraries, ...hosts]), "What the pinned providers name").not.toEqual([]);
-    // The same code in a connector that does not declare itself is refused.
-    named.forEach(({ passing }, index) => expect(passing, providers[index].pkg.name).toEqual([]));
-    expect(rules.connectorModelFindingsTogether(packages)).toEqual([]);
+    return { passing: providers.flatMap((provider) => namedBy(provider).passing), findings: rules.connectorModelFindingsTogether(packages).map((f) => [f.package, f.file, f.item]) };
+  };
+  const ACCEPTED = { passing: [], findings: [] };
+
+  it.each([
+    ["no provider names a library or a host", [connector(NONE, { block: { llmProvider } }), connector(REQUEST)]],
+    ["no connector declares a model provider", [connector(REQUEST)]],
+  ])("a tree is fine in which %s, and the host's services are still refused in it", (_what, tree) => {
+    expect(judge(tree.map(asPackage))).toEqual(ACCEPTED);
+    expect(judge([...tree, connector(SERVICE)].map(asPackage)).findings).toEqual([["@example-org/report-connector", "src/index.ts", "service llm-provider-adapter"]]);
+  });
+
+  it("no connector asks a model but the declared providers, and what these name is refused in any other connector", () => {
+    expect(judge(pinnedExtensions())).toEqual(ACCEPTED);
   });
 });
