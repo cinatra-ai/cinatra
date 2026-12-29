@@ -1071,6 +1071,7 @@ export function createSkillsPrimitiveHandlers() {
           ownerUserId: existing.ownerUserId,
           authorUserId,
           agentId: existing.agentId,
+          packageId: existing.packageId,
           packageName: existing.packageName,
           name: existing.name,
           description: description ?? existing.description,

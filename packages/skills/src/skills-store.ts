@@ -1094,7 +1094,7 @@ export function getSkillAnthropicUploadFlag(skillId: string): boolean {
  */
 export async function upsertSkill(input: {
   type: SkillLevel;
-  packageName: string;
+  packageName: string; packageId?: string; // packageId: the package an existing skill stays in; omitted, it is built from the name
   name: string;
   description?: string;
   content: string;
@@ -1140,7 +1140,7 @@ export async function upsertSkill(input: {
   const packageSlug = isPersonal
     ? (slugify(DEFAULT_CUSTOM_SKILL_PACKAGE_NAME) || "custom-skills")
     : (slugify(input.packageName) || "custom-skills");
-  const packageId = isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`;
+  const packageId = input.packageId ?? (isPersonal ? DEFAULT_CUSTOM_SKILL_PACKAGE_ID : `custom:${packageSlug}`);
 
   // Derive a stable slug base for ID generation.
   const requestedSlugBase =

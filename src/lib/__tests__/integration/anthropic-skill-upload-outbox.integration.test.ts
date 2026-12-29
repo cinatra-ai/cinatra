@@ -1188,6 +1188,27 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     expect(access()).toMatchObject({ ...kept, content: "Use lists." });
   }, 120_000);
 
+  it.each([
+    ["verdaccio:@vendor/notes", "@vendor/notes:outline", "workspace", undefined],
+    ["github:vendor/notes", "github:vendor/notes:outline", "organization", "org"],
+  ])("an edit of a skill of the installed package %s keeps the package and its access policy", async (packageId, id, level, scope) => {
+    const pkg = { id: packageId, packageId, name: "@vendor/notes", slug: "vendor-notes", description: "Notes.", isCustom: true, level, accessPolicy: policy("team:group") };
+    const catalog = db.readSkillCatalogFromDatabase();
+    db.replaceSkillCatalogInDatabase({
+      skillPackages: [...(catalog.skillPackages as Array<{ id: string }>), pkg],
+      skills: [...(catalog.skills as Array<{ id: string }>), {
+        id, slug: "outline", name: "outline", description: "Write outlines", content: "Use short headings.",
+        packageId, packageName: pkg.name, packageSlug: pkg.slug, isCustom: true, level, scope,
+      }],
+    });
+    expect(await callSkillTool("skills_installed_upsert", { skillId: id }, { userId: "draft-admin", admin: true })).toMatchObject({ content });
+    expect(stored(id)).toMatchObject({ content, packageId, slug: "outline", level });
+    expect(stored(id).scope).toBe(scope);
+    const { skills, skillPackages: packages } = await skillPackages.readSkillsCatalogSnapshot();
+    const edited = skills.find((skill) => skill.id === id);
+    expect(edited && skillPackages.resolveEffectiveSkillAccessPolicy(edited, packages)).toMatchObject({ runListVisibility: ["team:group"] });
+  }, 120_000);
+
   it("an edit of a team's own skill without an access policy keeps the team", async () => {
     const { createSkillFromTemplate } = await import("../../../../packages/skills/src/skills-store");
     const { id, packageId } = await createSkillFromTemplate({ name: "Team draft", packageName: "Team drafts", content: "Use short headings." });
