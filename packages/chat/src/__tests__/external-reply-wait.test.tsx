@@ -559,8 +559,7 @@ describe("the wait for an assistant behind an outside service", () => {
 
   it.each([["its load before its save", false], ["its save before its load", true]] as const)(
     "the wait of a page that was built anew ends when it gets %s, and draws after both", async (_order, saveFirst) => {
-      // red-first-pin: the wait of a page that was built anew ends when it gets its load before its save
-      // red-first-pin: the wait of a page that was built anew ends when it gets its save before its load
+      // red-first-expect: to deeply equal { 'id-acme': 'pending' }
       const asked = Promise.withResolvers<unknown>();
       const load = Promise.withResolvers<void>();
       const save = Promise.withResolvers<void>();
