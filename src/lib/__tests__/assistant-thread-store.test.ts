@@ -26,6 +26,8 @@ import {
   appendAssistantTurn,
   updateAssistantTurn,
   listPausedParticipants,
+  renameAssistantThread,
+  setAssistantThreadPauseParticipant,
   listAssistantThreadIdsWithDurableContent,
   assembleThreadPayloadFromParts,
   reconstructThreadPayload,
@@ -1920,5 +1922,27 @@ describe("readAssistantTurnActivityByRunId (#2687)", () => {
     expect(call.queries[0].text).toContain("LIMIT 1");
     // A read-only predicate: it must never appear in a write path.
     expect(call.queries[0].text).not.toMatch(/\b(UPDATE|DELETE|INSERT)\b/);
+  });
+});
+
+// cinatra#7807; the statements run against a real database in
+// chat-thread-container-binding.integration.test.ts.
+describe("a write on a chat holds only while it is still whose it was when it was checked", () => {
+  const checked = { ownerUserId: "user-1", teamId: null };
+  it.each([
+    ["a rename", () => renameAssistantThread("t1", "after", checked), "after"],
+    ["a pause", () => setAssistantThreadPauseParticipant("t1", "cinatra", true, checked), "cinatra"],
+    ["a resume", () => setAssistantThreadPauseParticipant("t1", "cinatra", false, checked), "cinatra"],
+  ])("%s asks for the owner and the team in its own statement", (_what, write, value) => {
+    // red-first-expect: is not a function
+    renameAssistantThread("t0", "x", checked);
+    runPostgresQueriesSync.mockClear();
+    write();
+    const { queries } = runPostgresQueriesSync.mock.calls[0][0] as { queries: { text: string; values: unknown[] }[] };
+    expect(queries).toHaveLength(1);
+    expect(queries[0].text).toContain(
+      "id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text",
+    );
+    expect(queries[0].values).toEqual(["t1", "user-1", null, value]);
   });
 });

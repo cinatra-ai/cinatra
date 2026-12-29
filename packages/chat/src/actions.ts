@@ -12,15 +12,16 @@ import {
   resolveOrgRoleForUser,
   isPlatformAdmin,
 } from "@/lib/auth-session";
-import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { canDo } from "@/lib/authz/enforce";
-import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
+import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
+  renameAssistantThread,
   setAssistantThreadPauseParticipant,
   listAssistantThreadSummariesForOwnerInOrg,
-  reconstructThreadPayload,
+  type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
@@ -59,22 +60,18 @@ type ThreadSummary = {
 export type TeamSummary = { id: string; name: string; orgName: string };
 
 /**
- * Whether the signed-in person may use exactly this chat, by the rule of the turn
- * route. False for a chat that does not exist too, so both get the same answer.
- * An action on a chat asks this before it reads or writes; deleting has a rule of
- * its own (cinatra#7807).
+ * The owner and the team of a stored chat that the signed-in person may use, by the
+ * rule of the route that reads a chat; null for every other chat and for one that is
+ * not stored, so both get the same answer. An action on a chat asks this first, and
+ * its write counts only while the chat still has this owner and this team. Deleting
+ * has a rule of its own (cinatra#7807).
  */
-async function mayUseChat(threadId: string): Promise<boolean> {
+async function chatOfThisPerson(threadId: string): Promise<ThreadOwnership | null> {
   const session = await requireAuthSession();
-  const access = authorizeThreadForTurn({
-    threadId,
-    callerId: session.user.id,
-    isAdmin: isPlatformAdmin(session),
-    sessionOrgId:
-      (session.session as { activeOrganizationId?: string | null } | undefined)
-        ?.activeOrganizationId ?? null,
-  });
-  return access.ok && getAssistantThread(threadId) !== null;
+  const actor = { actorUserId: session.user.id, isPlatformAdmin: isPlatformAdmin(session) };
+  const chat = loadChatThreadForActorAccess({ threadId, ...actor });
+  if (!chat || !evaluateChatThreadAccess({ ...chat, ...actor })) return null;
+  return { ownerUserId: chat.ownerUserId, teamId: chat.teamId };
 }
 
 export async function fetchChatThreads(): Promise<ThreadSummary[]> {
@@ -242,21 +239,10 @@ export async function deleteAllChatThreads(): Promise<void> {
 }
 
 export async function renameChatThread(threadId: string, newTitle: string): Promise<void> {
-  if (!(await mayUseChat(threadId))) return;
-  // PR2 CUTOVER (cinatra#1037 P5.6): reconstruct the thread from the structured
-  // store, re-title, and re-persist through the promoted structured writer
-  // (chat_threads is no longer read or written).
-  const thread = reconstructThreadPayload(threadId);
-  if (!thread) return;
-  // A title-only rename is not conversational activity — preserve the existing
-  // updatedAt (carried in the reconstructed payload) so renaming does NOT bump
-  // the thread to the top of the activity-sorted sidebar (#283). createdAt is
-  // likewise preserved.
-  upsertChatThreadInDatabase({
-    ...thread,
-    id: threadId,
-    title: newTitle,
-  });
+  const checked = await chatOfThisPerson(threadId);
+  // The title alone is written. A rename is not conversational activity, so the chat
+  // keeps its place in the activity-sorted sidebar (#283).
+  if (checked) renameAssistantThread(threadId, newTitle, checked);
 }
 
 /**
@@ -331,6 +317,6 @@ export async function setAssistantPauseState(
   // read-chat_threads + whole-payload re-upsert (which last-writer-wins under
   // concurrency). An absent thread is an idempotent no-op. The store op
   // deliberately does not bump updated_at (#283).
-  if (!(await mayUseChat(threadId))) return;
-  setAssistantThreadPauseParticipant(threadId, assistantId, paused);
+  const checked = await chatOfThisPerson(threadId);
+  if (checked) setAssistantThreadPauseParticipant(threadId, assistantId, paused, checked);
 }

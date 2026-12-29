@@ -630,3 +630,46 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     expect((await row(id)).assistant_package).toBe(OTHER_PACKAGE);
   });
 });
+
+describeDb("cinatra#7807 — a write on a chat counts while it is still whose it was (real Postgres)", () => {
+  const mine = { ownerUserId: OWNER.userId, teamId: null };
+  const team = { ownerUserId: null, teamId: "team-1" };
+  async function chatOf(whose: { ownerUserId: string | null; teamId: string | null }) {
+    const id = randomUUID();
+    await mirrorSave({ id, title: "before", messages: [], ...(whose.ownerUserId ? { ownerUserId: whose.ownerUserId } : {}), ...(whose.teamId ? { teamId: whose.teamId } : {}) });
+    return id;
+  }
+  const titleOf = async (id: string) =>
+    (await admin.query(`SELECT title, updated_at FROM "${SCHEMA}"."assistant_threads" WHERE id = $1`, [id])).rows[0];
+
+  it("changes a personal chat and a team chat, one row each, and keeps updated_at", async () => {
+    for (const whose of [mine, team]) {
+      const [id, other] = [await chatOf(whose), await chatOf(whose)];
+      const before = await titleOf(id);
+      store.renameAssistantThread(id, "after", whose);
+      expect(await titleOf(id)).toEqual({ title: "after", updated_at: before.updated_at });
+      expect((await titleOf(other)).title).toBe("before");
+      store.setAssistantThreadPauseParticipant(id, "cinatra", true, whose);
+      store.setAssistantThreadPauseParticipant(id, "cinatra", true, whose);
+      expect(store.listPausedParticipants(id)).toEqual(["cinatra"]);
+      expect(store.listPausedParticipants(other)).toEqual([]);
+      store.setAssistantThreadPauseParticipant(id, "cinatra", false, whose);
+      expect(store.listPausedParticipants(id)).toEqual([]);
+    }
+  });
+
+  it("changes nothing when the chat has another owner or team than the one checked, or is absent", async () => {
+    for (const [stored, checked] of [[mine, { ...mine, ownerUserId: STRANGER.userId }], [mine, team], [team, { ...team, teamId: "team-2" }], [team, mine]]) {
+      const id = await chatOf(stored);
+      store.setAssistantThreadPauseParticipant(id, "held", true, stored);
+      store.renameAssistantThread(id, "after", checked);
+      store.setAssistantThreadPauseParticipant(id, "cinatra", true, checked);
+      store.setAssistantThreadPauseParticipant(id, "held", false, checked);
+      expect((await titleOf(id)).title).toBe("before");
+      expect(store.listPausedParticipants(id)).toEqual(["held"]);
+    }
+    const absent = randomUUID();
+    store.setAssistantThreadPauseParticipant(absent, "cinatra", true, mine);
+    expect(store.listPausedParticipants(absent)).toEqual([]);
+  });
+});
