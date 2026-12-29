@@ -13,7 +13,9 @@
 // test, or skips it where the extensions are not required.
 // Not checked here: what a row holds after the save, or whether it is still
 // there, so also whether an entry saved before is still whole; a handler that
-// goes together with the call that hands its key on; whether a verdict or a list kept about a site is
+// goes together with the call that hands its key on; a handler that stores its
+// row under another name than its key; a change made through a database client
+// that a package, or core, uses directly; whether a verdict or a list kept about a site is
 // fresh after it; whether a personal save reaches its owner's handler; the
 // service's records of other keys, keys saved without this request, webhooks
 // and the hooks that run after a save.
@@ -28,6 +30,52 @@ import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "../../../s
 import { pinnedExtensionsNotOnDisk } from "../../../scripts/audit/lib/tool-names-stale-entries.mjs";
 import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs";
 
+/** The table that holds the connector rows, each as the text that is stored, and who is told of a change. */
+const table = vi.hoisted(() => ({ rows: new Map<string, string>(), changed: undefined as ((change: string) => void) | undefined }));
+// The tests get a stub in place of this module, with a store of its own that nothing here would see.
+vi.mock("@/lib/database", () => import("../database"));
+// These roads to a connector's row end in these functions: the host's service, the SDK's accessor, an extension's own
+// settings and secrets, and core's own functions that write, update or delete a row, or delete by prefix.
+vi.mock("@/lib/database-metadata", async (importOriginal) => {
+  const { rows } = table;
+  const write = (key: string, text: string) => {
+    table.changed?.(`write ${key}`);
+    rows.set(key, text);
+    return true;
+  };
+  const read = (key: string) => rows.get(key) ?? null;
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    readMetadataValueInternal: (key: string, fallback: unknown) => (rows.has(key) ? JSON.parse(rows.get(key)!) : fallback),
+    readRawMetadataStringInternal: read,
+    writeMetadataValueInternal: (key: string, value: unknown) => void write(key, JSON.stringify(value)),
+    writeMetadataValueIfAbsentInternal: (key: string, value: unknown) => void (rows.has(key) || write(key, JSON.stringify(value))),
+    writeMetadataValueIfGuardTokenHeldInternal: (key: string, value: unknown, guard: string, token: string) =>
+      JSON.parse(read(guard) ?? "{}").token === token && write(key, JSON.stringify(value)),
+    compareAndSwapMetadataValueInternal: (key: string, next: string, expected: string) => read(key) === expected && write(key, next),
+    deleteMetadataValueInternal: (key: string) => {
+      table.changed?.(`delete ${key}`);
+      rows.delete(key);
+    },
+    deleteMetadataByPrefixInternal: (prefix: string) => {
+      table.changed?.(`delete ${prefix}*`);
+      for (const key of [...rows.keys()].filter((row) => row.startsWith(prefix))) rows.delete(key);
+    },
+  };
+});
+// A statement that core's two query functions are given counts as a change too.
+const refuseStatements = vi.hoisted(() => ({ queries }: { queries: Array<{ text: string }> }): never => {
+  for (const { text } of queries) table.changed?.(`statement ${text}`);
+  throw new Error("There is no database in this test.");
+});
+vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runPostgresQueriesSync: refuseStatements,
+}));
+vi.mock("@/lib/db/pooled", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runPostgresQueriesAsync: async (input: { queries: Array<{ text: string }> }) => refuseStatements(input),
+}));
 vi.mock("@/lib/static-bundle-lifecycle", () => ({ ensureStaticBundleLifecycleAnchors: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -71,9 +119,6 @@ const siteUrl = "https://site.example";
 /** A status by which the client takes the save as done. */
 const isSuccess = (status: number) => status >= 200 && status < 300;
 const succeeded = (attempt: Attempt) => isSuccess(attempt.status) && attempt.body.success === true;
-
-/** What a store gives back: the value as it was written, never the writer's own object. */
-const stored = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 
 type Manifest = { kind?: string; serverEntry?: string; connectionKeys?: string[] };
 /** The `cinatra` block of a pinned pack's package.json, read at its pinned commit. */
@@ -151,24 +196,16 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
       readConnectionIdentity: async () => null,
     });
 
-    const rows = new Map<string, unknown>();
     const [provider] = resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig).filter((p) => p.packageName === "@cinatra-ai/host");
     const host = provider!.impl as Record<string, (...args: unknown[]) => unknown>;
     vi.spyOn(host, "resolveEnvOverrides").mockReturnValue({ secretKey: "probe", serverUrl });
+    // A connector that has no row yet would write a log file.
+    const read = host.read!;
     vi.spyOn(host, "read").mockImplementation((id, fallback) =>
-      stored(rows.get(String(id))) ?? (fallback && typeof fallback === "object"
-        ? { ...stored(fallback), loggingEnabled: false } : fallback));
+      read(id, fallback && typeof fallback === "object" ? { ...fallback, loggingEnabled: false } : fallback));
     let changes: Change[] = [];
     const inCall = new AsyncLocalStorage<Call>();
-    const changed = (change: string) => changes.push({ change, by: inCall.getStore() });
-    vi.spyOn(host, "write").mockImplementation((id, row) => {
-      changed(`write ${String(id)}`);
-      return rows.set(String(id), stored(row));
-    });
-    vi.spyOn(host, "delete").mockImplementation((id) => {
-      changed(`delete ${String(id)}`);
-      return rows.delete(String(id));
-    });
+    table.changed = (change) => void changes.push({ change: change.replace(" connector_config:", " "), by: inCall.getStore() });
 
     let calls: Call[] = [];
     for (const { packageName, impl } of resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY)) {
@@ -196,7 +233,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
         // A key's handler reads one kind of credential; which one is not this test's to know.
         for (const offered of ["BASIC", "OAUTH2"]) {
           kind = offered;
-          rows.clear();
+          table.rows.clear();
+          globalThis.__cinatraConnectorConfigCache?.clear();
           calls = [];
           changes = [];
           const request = new Request("https://app.example/api/nango/connections/save", {
@@ -204,6 +242,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
             body: JSON.stringify({ connectorKey: key, providerConfigKey, connectionId, scope, siteUrl }),
           });
           const result = await system.handleNangoConnectionSaveRequest(request, { userId: "probe" });
+          // A handler may still be at work when the request is answered.
+          await new Promise((done) => setImmediate(done));
           attempts.push({
             // The route answers with this status, and with 200 where there is none.
             status: result.status ?? 200,
@@ -239,6 +279,16 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     expect(sessionKeys.length).toBeGreaterThan(0);
     expect(saveKeys).toEqual(expect.arrayContaining(sessionKeys));
     expect(saves.map((save) => save.key)).toEqual(expect.arrayContaining(sessionKeys));
+  });
+
+  it("leaves no record of a failed request, except where the owner's handler refused the save", () => {
+    for (const { save, attempt, name } of each(saves).filter(({ attempt: made }) => !succeeded(made))) {
+      // The service writes its record before it calls the handler, and today it keeps the record of a refused save.
+      // That is allowed there and not required.
+      const refusedByHandler = attempt.calls.length > 0;
+      const kept = expect.objectContaining({ connectorKey: save.key, connectionId, scope: save.scope });
+      expect.soft(refusedByHandler ? [[], [kept]] : [[]], name).toContainEqual(attempt.records);
+    }
   });
 
   it("answers every request with a status that agrees with its body", () => {
