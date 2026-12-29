@@ -22,6 +22,11 @@ const RESERVED_NAMES: readonly RegExp[] = [
   /^\.gitignore$/i, // renamed at the installation from a registry
 ];
 
+/** Is this one of the names a license text normally has, in any letter case? */
+export function isUsualLicenseName(name: string): boolean {
+  return TEXT_FILES.includes(name.toLowerCase());
+}
+
 export function isReservedName(name: string): boolean {
   return RESERVED_NAMES.some((reserved) => reserved.test(name));
 }
