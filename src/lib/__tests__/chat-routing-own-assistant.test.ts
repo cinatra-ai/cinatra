@@ -22,11 +22,16 @@ vi.mock("@/lib/auth-session", () => ({
   isPlatformAdmin: () => false,
 }));
 vi.mock("@/lib/authz/enforce", () => ({ canDo: vi.fn() }));
-vi.mock("@/lib/chat-thread-store", () => ({ readChatThreadOwnershipById: vi.fn() }));
+vi.mock("@/lib/chat-thread-store", () => ({
+  readChatThreadOwnershipById: (id: string) => getAssistantThread(id),
+  isActorTeamMemberForChat: (teamId: string) => teamId === "team-1",
+}));
+vi.mock("@cinatra-ai/a2a", () => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
+vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ subscribeToAgUiEventsWithId: vi.fn() }));
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {}, resolveAssistantHandles: vi.fn() }));
 vi.mock("@/lib/assistant-selector-audience", () => ({}));
 vi.mock("@/lib/chat-route-resolver", () => ({
-  resolveChatContainerForCurrentActor: async (container: unknown) => 
+  resolveChatContainerForCurrentActor: async (container: unknown) =>
     mayUse(container) ? { ok: true, container: container ?? { assistantPackage: "@cinatra-ai/cinatra-assistant", instanceId: null } } : { ok: false },
 }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
@@ -134,5 +139,22 @@ describe("when the assistant that the page names as the home of the chat is clos
     delivery = "webhook";
     getAssistantThread.mockReturnValue({ ...stored(OWN.packageName), ownerUserId: null, teamId: "team-1" });
     expect(await resolveMessageRouting("hi", "th-1", undefined, tagged)).toEqual({ shouldCallLlm: true });
+  });
+});
+
+describe("a chat that this person may not read", () => {
+  it.each([
+    ["another person", { ownerUserId: "user-2" }],
+    ["a team this person is not in", { ownerUserId: null, teamId: "team-2" }],
+  ])("of %s gets the same answer as a chat that does not exist", async (_whose, over) => {
+    // red-first-expect: to deeply equal
+    mayUse.mockImplementation((home: { assistantPackage: string } | null) => home?.assistantPackage !== OTHER.packageName);
+    for (const home of [undefined, asserted(OWN)]) {
+      getAssistantThread.mockReturnValue(null);
+      const absent = await resolveMessageRouting("hi", "th-1", undefined, undefined, home);
+      expect(absent).toHaveProperty(home ? "hostRuntimeMention" : "hostAssistantUserId");
+      getAssistantThread.mockReturnValue({ ...stored(OTHER.packageName), ...over });
+      expect(await resolveMessageRouting("hi", "th-1", undefined, undefined, home)).toEqual(absent);
+    }
   });
 });

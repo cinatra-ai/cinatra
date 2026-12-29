@@ -15,6 +15,7 @@ import {
 import { canDo } from "@/lib/authz/enforce";
 import { readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import { homeOfChat } from "@/lib/assistant-for-turn";
+import { authorizeThreadForTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 import { ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import {
   getAssistantThread,
@@ -359,7 +360,6 @@ async function readOwnAssistant(
   resolver: AudienceScopedAssistantResolver,
 ): Promise<ChatOwnAssistant | null> {
   const session = await requireAuthSession();
-  const thread = threadId ? getAssistantThread(threadId) : null;
   const actor = {
     userId: session.user.id,
     orgId:
@@ -367,6 +367,11 @@ async function readOwnAssistant(
         ?.activeOrganizationId ?? null,
     isAdmin: isPlatformAdmin(session),
   };
+  // Only a chat that this person may read counts, by the rule of the turn route.
+  const readable =
+    threadId !== null &&
+    authorizeThreadForTurn({ threadId, callerId: actor.userId, isAdmin: actor.isAdmin, sessionOrgId: actor.orgId }).ok;
+  const thread = readable ? getAssistantThread(threadId) : null;
   // The home first, as the turn route does it: a chat whose home is closed goes nowhere else.
   const { stored, open } = await homeOfChat(thread, asserted, actor);
   if (!open) {
