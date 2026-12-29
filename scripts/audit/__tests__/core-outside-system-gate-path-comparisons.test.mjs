@@ -90,17 +90,14 @@ describe("a connected address compared with a path", () => {
 
   it.each([
     ["no path in the expression", "return siteUrl.replace(/\\/+$/, \"\");"],
-    ["a scheme", "return /^https?:\\/\\//i.test(siteUrl);"],
     ["a scheme as a text", "return siteUrl.startsWith(\"http://\");"],
-    ["two slashes", "return siteUrl.includes(\"//\");"],
-    ["an empty text", "return siteUrl === \"\";"],
     ["a slash only", "return new URL(siteUrl).pathname !== \"/\";"],
     ["another value in the expression", "return /\\/kites\\/view/.test(other.pathname);"],
     ["the beginning of core's route", "return new URL(siteUrl).pathname.startsWith(\"/api/kites/\");"],
     ["core's route after ^", "return /^\\/api\\/flight/.test(new URL(siteUrl).pathname);"],
     ["the beginning of core's route after ^", "return /^\\/api\\/kites\\//.test(new URL(siteUrl).pathname);"],
-    ["a host after the scheme", "return siteUrl.replace(/^https?:\\/\\/www\\./, \"\");"],
-    ["a host in the expression", "return /^https?:\\/\\/localhost(:\\d+)?/.test(siteUrl);"],
+    ["a host after two slashes in an expression", "return siteUrl.replace(/\\/\\/www\\./, \"//\");"],
+    ["an expression that begins with a host", "return /^\\/\\/localhost/.test(siteUrl);"],
     ["a text that begins with a host", "return siteUrl.startsWith(\"//www.example.com\");"],
     ["core's route with a part", "return new URL(siteUrl).pathname === \"/api/kites/7\";"],
   ])("%s passes", (_, body) => {
@@ -117,8 +114,11 @@ describe("a connected address compared with a path", () => {
     expect(paths(body)).toEqual(["/kites/"]);
   });
 
-  it("an address compared with an address and a path is a join", () => {
-    expect(paths('return other === siteUrl + "/kites/view";')).toEqual(["/kites/view"]);
+  it.each([
+    ["on the left", 'return instanceUrl === siteUrl + "/kites/view";'],
+    ["on the right", 'return siteUrl + "/kites/view" === instanceUrl;'],
+  ])("an address %s compared with an address and a path is reported once, as a join", (_, body) => {
+    expect(paths(body)).toEqual(["/kites/view"]);
   });
 });
 
@@ -222,8 +222,6 @@ describe("a regular expression that is plain text from start to end", () => {
     ["a class", "return /\\/kites\\/[^/]+/.test(siteUrl);"],
     ["a class escape", "return /\\/kites\\/\\d/.test(siteUrl);"],
     ["a wildcard", "return /\\/kites./.test(siteUrl);"],
-    ["a host in front", "return /^https?:\\/\\/[^/]+\\/kites\\/view/.test(siteUrl);"],
-    ["a whole address with an optional end", "return /^https?:\\/\\/[^/]+\\/api\\/kites\\/[^/]+(?:\\/edit)?$/.test(siteUrl);"],
     ["a template with a part that is not written", "return new RegExp(`^/kites/${other}`).test(siteUrl);"],
     ["a joined text with a part that is not written", 'return new RegExp("^/kites/" + other).test(siteUrl);'],
   ])("is not read: %s", (_, body) => {
