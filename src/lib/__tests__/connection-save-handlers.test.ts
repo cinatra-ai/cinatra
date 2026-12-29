@@ -48,7 +48,9 @@ const current = await vi.hoisted(async () => {
   const changed = (change: string) => {
     work().changes.push({ change, by: running.getStore()?.call });
   };
-  return { running, outside, work, changed };
+  /** Every package that a save handler was registered for, also one whose entry was replaced. */
+  const registrations: string[] = [];
+  return { running, outside, registrations, work, changed };
 });
 // The tests get a stub in place of this module, with a store of its own that nothing here would see.
 vi.mock("@/lib/database", () => import("../database"));
@@ -116,6 +118,7 @@ vi.mock("@/lib/extension-capabilities-registry", async (importOriginal) => {
   return {
     ...registry,
     registerCapabilityProvider: (capability: string, provider: CapabilityProvider) => {
+      if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) current.registrations.push(provider?.packageName);
       const handler = provider?.impl as Partial<NangoConnectionMaterializer> | undefined;
       const isHandler = capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY && typeof handler?.materialize === "function";
       registry.registerCapabilityProvider(capability, isHandler
@@ -212,6 +215,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   const saves: Save[] = [];
   /** The packages that register a handler, and the keys the two requests take. */
   const registered = new Set<string>();
+  let connectors: string[] = [];
   let saveKeys: string[] = [];
   let sessionKeys: string[] = [];
   let kind = "";
@@ -230,6 +234,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
     await new Promise<void>((done) => service.listen(0, "localhost", done));
     const serverUrl = `http://localhost:${(service.address() as AddressInfo).port}`;
     const manifests = packs.map((pack) => ({ name: pack.name, cinatra: manifestOf(pack) }));
+    connectors = manifests.filter(({ cinatra }) => cinatra?.kind === "connector").map(({ name }) => name);
     await register(manifests);
     const { readConnectionKeyDeclarers, resolveCapabilityProviders, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
     // A save asks which installed connector owns the key. The pinned manifests stand in for the install records.
@@ -302,6 +307,11 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("p
   const shared = () => accepted().filter((save) => ownerHandles(save) && save.scope === "app");
   const each = (list: Save[]) => list.flatMap((save) =>
     save.attempts.map((attempt, index) => ({ save, attempt, name: `${label(save)}, attempt ${index + 1}` })));
+
+  it("has save handlers of connectors only, and none of core", () => {
+    expect(current.registrations.length > 0 || requiredOnly).toBe(true);
+    expect(current.registrations.filter((name) => !connectors.includes(name))).toEqual([]);
+  });
 
   it("finds one owner for every connect-flow key, and every key the session request takes is one the save request takes", () => {
     for (const save of saves.filter(ownerHere)) expect.soft(save.owners, label(save)).toHaveLength(1);
