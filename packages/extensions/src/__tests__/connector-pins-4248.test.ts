@@ -32,8 +32,9 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
     // cinatra#4526: and it never deletes an integration to create it again.
     // cinatra#5114: and a late save does not overwrite a newer change.
     // cinatra#7324: and a new A2A server connection can be saved.
+    // cinatra#7395: and it declares its secret settings field.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "d2ccbf0d99df5c08385a36d80a56cacb8dac6855",
+      "ba23bd8737645aa3ba39525befaeb2a92ca466d7",
     );
   });
 

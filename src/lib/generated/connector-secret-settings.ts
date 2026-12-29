@@ -4,6 +4,7 @@ export const GENERATED_SECRET_SETTINGS: Record<string, readonly string[]> = {
   ["github_oauth"]: ["personalAccessToken"],
   ["google_oauth"]: ["clientSecret"],
   ["linkedin"]: ["clientSecret"],
+  ["nango"]: ["secretKey"],
   ["wordpress"]: ["instances[].applicationPassword"],
   ["wordpress_widget_auth"]: ["apiKey","webhookSecret"],
 };
