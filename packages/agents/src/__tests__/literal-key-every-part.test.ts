@@ -93,13 +93,46 @@ describe("a placeholder excuses only itself", () => {
     expect(detectCredentialPattern(`**${aws}**`)).toBe("aws-access-key");
   });
 
+  // A library, a style or a region may be spelled like the start of a key.
+  it.each([
+    "https://blog.example.com/posts/sk-learn-pipelines-explained",
+    "docs/guides/sk-learn-pipelines-explained/index.md",
+    "https://lantern.example/sk-bratislava-stare-mesto?x=1",
+    "npm install @lantern/sk-icons-outline-rounded",
+    "class=sk-loading-indicator-wrapper",
+    ".sk-text-repr-fallback { display: none }",
+    "var(--sk-color-background-default)",
+    "docs/sk-chart-2024-q3-report/index.md",
+    "region=ASIAPACIFICREGION",
+    "https://lantern.example/en/ASIAPACIFICREGION/offices",
+  ])("does not read a name inside a longer value as a key: %s", (text) => {
+    expect(detectCredentialPattern(text)).toBeNull();
+  });
+
+  // A `$` inside a value begins no setting name.
+  it.each([
+    "q7Xk2mZr9L#$PT4&vBn8WcY1sD",
+    "password=LK56wEp47q5lP&$5%7SZbbcM",
+    "password=s7Z6Gch33^Nl#$P!p%UK!R#6pyv0HQa3",
+    "q7Xk2mZr9L?$QT4*vBn8WcY1sD",
+  ])("finds a random-looking value that holds a dollar sign: %s", (text) => {
+    expect(detectCredentialPattern(text)).toBe("high-entropy-token");
+  });
+
+  it.each(["$HOME/files/$NAME/run.sh", "postgres://$USER:$PASS@$HOST/db", "--out=$OUT_DIR"])(
+    "accepts the settings of %s",
+    (text) => {
+      expect(detectCredentialPattern(text)).toBeNull();
+    },
+  );
+
   it("takes a long run of full stops in its stride", () => {
     const started = Date.now();
     expect(detectCredentialPattern(`${".".repeat(200_000)}x`)).toBeNull();
     expect(Date.now() - started).toBeLessThan(2_000);
   }, 60_000);
 
-  it.each([["*", "x"], ["$A", "x"], ["{{ ", "x"], ["<A", ">"], ["example/", "x"], ["a?b=", ""], ["=-", "x"], ["-_.", "x"], ["{{a|", "x"]])(
+  it.each([["*", "x"], ["$A", "x"], ["{{ ", "x"], ["<A", ">"], ["example/", "x"], ["a?b=", ""], ["=-", "x"], ["-_.", "x"], ["{{a|", "x"], ["?", "$A"], ["$A?", "x"], ["AB_", "?$A"]])(
     "takes a long run of %j in its stride",
     (piece, end) => {
       const started = Date.now();

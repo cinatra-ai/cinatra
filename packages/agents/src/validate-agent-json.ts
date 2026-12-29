@@ -193,11 +193,12 @@ function matchJwtShape(value: string): [string] | null {
 }
 
 // Well-formed placeholders: a name in double braces, in `${…}` or in angle
-// brackets, and a bare `$NAME` that stands between marks. Each is taken out of a
-// value as one whole unit before what is left is judged, so that its name is
-// never scored as a value.
+// brackets, and a bare `$NAME` that stands on its own, after a `/`, `=` or `@`,
+// or after a `?`, `&`, `#` or `*` that follows no value of its own. Each is taken
+// out of a value as one whole unit before what is left is judged, so that its
+// name is never scored as a value.
 const PLACEHOLDER_UNITS =
-  /\{\{\s*\$?[A-Za-z_][\w.:\-[\]]*(?:\s*\|\s*[A-Za-z_]\w*)*\s*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?:(?<![^\s,;:|()[\]<>{}"'`/?=&#@*\\])|(?<=\\[bfnrtv]))(?:\$[A-Z0-9_]+)+(?![A-Za-z0-9_])/g;
+  /\{\{\s*\$?[A-Za-z_][\w.:\-[\]]*(?:\s*\|\s*[A-Za-z_]\w*)*\s*\}\}|\$\{[A-Z0-9_]+\}|<[A-Z0-9_]+>|(?=\$)(?:(?<![^\s,;:|()[\]<>{}"'`/=@\\])|(?<=(?:^|[\s"'`(}>*]|\$[A-Z_][A-Z0-9_]*|[Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Rr][Ee][Dd][Aa][Cc][Tt][Ee][Dd]|[Pp][Ll][Aa][Cc][Ee][Hh][Oo][Ll][Dd][Ee][Rr])[?&#*]{1,3})|(?<=\\[bfnrtv]))(?:\$[A-Z_][A-Z0-9_]*)+(?![A-Za-z0-9_])/g;
 
 // A `${NAME}` or `<NAME>` of capital letters alone is a setting, not a key that
 // happens to begin like one.
@@ -299,16 +300,26 @@ function withoutJoiningMarks(part: string): string {
   return part.slice(start, end);
 }
 
+// A key inside a longer value needs the shape of a key as well, so that a
+// library, a style or a region that is spelled like the start of one is not read
+// as one: an access key id has its full length, and a secret key has a long run
+// that holds a digit.
+function hasKeyShape(name: string, form: string): boolean {
+  if (name === "aws-access-key") return form.length === 20;
+  if (name === "openai-sk") return form.split(/[-_]/).some((run) => run.length >= 12 && /\d/.test(run));
+  return true;
+}
+
 // A known key is told by its own form. It is looked for as it stands before the
 // end of a sentence, and again without the marks and the placeholder word that
 // join it to a text.
-function detectKnownKey(part: string): string | null {
+function detectKnownKey(part: string, token: string): string | null {
   let end = part.length;
   while (end > 0 && (part[end - 1] === "." || part[end - 1] === "!")) end--;
   const joined = withoutJoiningMarks(part).replace(WORD_PREFIX_RE, "$1").replace(WORD_SUFFIX_RE, "");
   const forms = [part.slice(0, end), joined];
   for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-    if (forms.some((form) => re.test(form))) return name;
+    if (forms.some((form) => re.test(form) && (form === token || hasKeyShape(name, form)))) return name;
   }
   const jwt = matchJwtShape(part);
   return jwt && !isPlaceholderPart(jwt[0]) ? "jwt" : null;
@@ -388,7 +399,7 @@ export function detectCredentialPattern(value: string): string | null {
     // they contain the substring "EXAMPLE", because the AKIA prefix +
     // length is high-signal enough on its own.
     for (const part of partsOf(token)) {
-      const found = detectKnownKey(part);
+      const found = detectKnownKey(part, token);
       if (found) return found;
     }
   }
