@@ -1764,11 +1764,6 @@
     },
     {
       "rule": "unbounded-host-service-object-member",
-      "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostContentEditorDispatchService: dispatch ( input : { agentUrl : string ; payload : unknown ; timeoutMs : number ; packageName ? : string ; actorOverride ? : WidgetActorOverride ; preCreateAuthorize ? : ( ) => Promise < boolean > ; } ) : Promise < string >",
-      "reason": "The content editor dispatch takes one input object that holds a free agent address and an untyped payload. It stood in the SDK when cinatra#7627 started to read object parameters."
-    },
-    {
-      "rule": "unbounded-host-service-object-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostGoogleOAuthService: apiFetch < T = unknown > ( input : { url : string ; method ? : string ; body ? : unknown } , options ? : Record < string , unknown > & { signal ? : AbortSignal } , ) : Promise < T >",
       "reason": "The Google sign-in service takes one request object that holds a free address and an untyped body. It stood in the SDK when cinatra#7627 started to read object parameters."
     },
