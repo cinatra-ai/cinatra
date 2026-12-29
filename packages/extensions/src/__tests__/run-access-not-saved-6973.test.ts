@@ -20,6 +20,7 @@ let loseReply = false;
 let failReadBack = false;
 let writeAttempted = false;
 let runGone = false;
+let isLastOwner = false;
 let runPolicy: AgentAuthPolicy | null = null;
 type Account = { id: string; userType: string | null };
 let accounts: Account[] = [];
@@ -89,13 +90,15 @@ vi.mock("@/lib/postgres-sync", () => ({
           return { rows: stored.has(key) ? [{ user_id: friend, granted_by: owner, granted_at: new Date() }] : [] };
         }
         if (kind === "agent_template" || kind === "agent_run") checkWrite();
+        const kept = text.startsWith("DELETE") && isLastOwner;
+        if (kept) return { rows: [] };
         if (text.startsWith("DELETE")) stored.delete(`${id}:${value}`);
         else {
           if (kind === "agent_run" && runGone) return { rows: [] };
           stored.set(`${id}:${value}`, true);
         }
         if (loseReply) throw new Error(cause);
-        if (kind === "agent_run" && !text.startsWith("DELETE")) return { rows: [{ id }] };
+        if (kind === "agent_run") return { rows: [text.startsWith("DELETE") ? { user_id: value } : { id }] };
       }
       return { rows: [] };
     }),
@@ -107,7 +110,7 @@ const remove = () => removeExtensionCoOwner("agent_run", "run", friend);
 beforeEach(() => {
   actor = owner;
   fail = outcomeOpen = false;
-  loseReply = failReadBack = writeAttempted = runGone = false;
+  loseReply = failReadBack = writeAttempted = runGone = isLastOwner = false;
   runPolicy = null;
   accounts = [{ id: friend, userType: "human" }, { id: "someone", userType: "human" }];
   stored.clear();
@@ -208,6 +211,13 @@ it.each([
   runPolicy = own;
   stored.set("template", ofAgent);
   expect(await add()).toEqual({ ok: true });
+  expect(stored.has(membership)).toBe(true);
+});
+
+it("the last owner of a run is not removed, and the answer says so", async () => {
+  stored.set(membership, true);
+  isLastOwner = true;
+  expect(await remove()).toEqual({ ok: false, error: "last_owner" });
   expect(stored.has(membership)).toBe(true);
 });
 

@@ -816,7 +816,9 @@ export async function removeExtensionCoOwner(
   }
 
   try {
-    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+    if (!(await removeExtensionCoOwnerStore(kind, resourceId, targetUserId))) {
+      return { ok: false, error: "last_owner" };
+    }
   } catch (err) {
     const result = await coOwnerWriteFailed("removeExtensionCoOwner", kind, resourceId, err, async () =>
       !(await readExtensionCoOwners(kind, resourceId, true)).some((row) => row.userId === targetUserId),

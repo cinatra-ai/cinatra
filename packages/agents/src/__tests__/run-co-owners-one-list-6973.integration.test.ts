@@ -26,6 +26,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth-session", async (original) => ({
   ...(await original<typeof import("@/lib/auth-session")>()),
   getActorContext: async () => ({ principalType: "HumanUser", principalId: owner, platformRole: "member" }),
+  requireAuthSession: async () => ({ user: { id: owner } }),
 }));
 
 vi.mock("@/lib/database", async (original) => ({
@@ -62,10 +63,10 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     await client.connect();
     await client.query(`CREATE SCHEMA "${schema}"`);
     await startStore();
-    // For a session that holds a run: waits up to 10 seconds until a grant waits for it,
-    // keeps the run for some more seconds, and answers the sessions of the grants
+    // For a session that holds a run: waits up to 10 seconds until a grant or a removal
+    // waits for it, keeps the run for some more seconds, and answers the sessions
     // that wait for it at the end. Only the database can see this, because the
-    // caller of a grant is blocked until its answer or its timeout.
+    // caller is blocked until its answer or its timeout.
     await client.query(`CREATE FUNCTION "${schema}".hold_for_grants(more_seconds int) RETURNS int[] LANGUAGE plpgsql AS $$
       DECLARE
         waiting int[];
@@ -76,7 +77,8 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
           PERFORM pg_sleep(0.05);
           PERFORM pg_stat_clear_snapshot();
           SELECT coalesce(array_agg(pid), '{}') INTO waiting FROM pg_stat_activity
-            WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)) AND query ILIKE '%insert into%extension_co_owners%';
+            WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))
+              AND (query ILIKE '%insert into%extension_co_owners%' OR query ILIKE '%for no key update%');
           IF ends IS NULL AND cardinality(waiting) > 0 THEN
             ends := clock_timestamp() + make_interval(secs => more_seconds);
           END IF;
@@ -327,6 +329,65 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("one list of run co-owners", ()
     expect(await owners()).toEqual([first]);
     await remove();
     expect(await owners()).toEqual([]);
+  });
+
+  describe("a run keeps an owner", () => {
+    const starter = async () => (await store.readAgentRunById(id))?.runBy ?? null;
+    const removeStarter = async () => (await import("../run-sharing-actions")).removeRunOwner(id);
+    const withoutStarter = () => client.query(`UPDATE "${schema}".agent_runs SET run_by = NULL WHERE id = $1`, [id]);
+    const removal = (user: string) => `WITH run AS (
+      SELECT id FROM "${schema}".agent_runs WHERE id = '${id}' FOR NO KEY UPDATE
+    ) DELETE FROM "${schema}".extension_co_owners USING run
+      WHERE resource_kind = 'agent_run' AND resource_id = run.id AND user_id = '${user}'`;
+
+    it("the last co-owner of a run without its starter stays", async () => {
+      await add(first);
+      await add(second);
+      await withoutStarter();
+      expect(await remove(first)).toBe(true);
+      expect(await remove(first)).toBe(true);
+      expect(await remove(second)).toBe(false);
+      expect(await owners()).toEqual([second]);
+    });
+
+    it("the starter goes only when a co-owner remains", async () => {
+      expect(await removeStarter()).toEqual({ ok: false, error: "last_owner" });
+      expect(await starter()).toBe(owner);
+      await add();
+      expect(await removeStarter()).toEqual({ ok: true });
+      expect(await starter()).toBeNull();
+    });
+
+    it("of two last co-owners who go at once, one stays", async () => {
+      await add(first);
+      await add(second);
+      await withoutStarter();
+      const waiting = await holdRun(removal(second), 0, async () => {
+        expect(await remove(first)).toBe(false);
+      });
+      expect(waiting).toHaveLength(1);
+      expect(await owners()).toEqual([first]);
+    }, 20_000);
+
+    it("the last co-owner stays when the starter goes at once", async () => {
+      await add();
+      const leaves = `UPDATE "${schema}".agent_runs SET run_by = NULL WHERE id = '${id}'`;
+      const waiting = await holdRun(leaves, 0, async () => {
+        expect(await remove()).toBe(false);
+      });
+      expect(waiting).toHaveLength(1);
+      expect(await owners()).toEqual([first]);
+    }, 20_000);
+
+    it("the starter stays when the last co-owner goes at once", async () => {
+      await add();
+      const waiting = await holdRun(removal(first), 0, async () => {
+        expect(await removeStarter()).toEqual({ ok: false, error: "last_owner" });
+      });
+      expect(waiting).toHaveLength(1);
+      expect(await starter()).toBe(owner);
+      expect(await owners()).toEqual([]);
+    }, 20_000);
   });
 
   it("a rejected grant leaves the list empty", async () => {

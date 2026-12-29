@@ -3,7 +3,7 @@ import "server-only";
 // Extracted from store.ts to keep it within its size limit (cinatra#2569).
 // The store re-exports these helpers. Run grants live in extension_co_owners.
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, exists } from "drizzle-orm";
 
 import { db } from "./db";
 import { agentRuns, extensionCoOwners } from "./schema";
@@ -54,12 +54,22 @@ export async function resolveRunCoOwnerUserIds(runId: string): Promise<string[]>
 
 /**
  * Clear the original run owner. Used when the owner removes themselves from
- * the ownership list (only allowed if at least one co-owner remains, enforced
- * by the server action).
+ * the ownership list. Answers false, and changes nothing, when no co-owner
+ * remains. The run is locked first, as in the removal of a co-owner: of two
+ * removals at once, the second sees what the first did.
  */
-export async function clearRunRunBy(runId: string): Promise<void> {
-  await db
-    .update(agentRuns)
-    .set({ runBy: null })
-    .where(eq(agentRuns.id, runId));
+export async function clearRunRunBy(runId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, runId)).for("no key update");
+    const coOwners = tx
+      .select({ userId: extensionCoOwners.userId })
+      .from(extensionCoOwners)
+      .where(and(eq(extensionCoOwners.resourceKind, "agent_run"), eq(extensionCoOwners.resourceId, runId)));
+    const cleared = await tx
+      .update(agentRuns)
+      .set({ runBy: null })
+      .where(and(eq(agentRuns.id, runId), exists(coOwners)))
+      .returning({ id: agentRuns.id });
+    return cleared.length > 0;
+  });
 }

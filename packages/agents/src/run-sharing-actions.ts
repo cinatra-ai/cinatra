@@ -183,11 +183,5 @@ export async function removeRunOwner(
     return { ok: true };
   }
 
-  const coOwners = await readRunCoOwners(runId);
-  if (coOwners.length < 1) {
-    return { ok: false, error: "last_owner" };
-  }
-
-  await clearRunRunByStore(runId);
-  return { ok: true };
+  return (await clearRunRunByStore(runId)) ? { ok: true } : { ok: false, error: "last_owner" };
 }

@@ -363,24 +363,43 @@ export async function addExtensionCoOwner(
   return resourceKind !== "agent_run" || result.rows.length > 0;
 }
 
+/** Answers false when the person stays because a run would have no owner without them. */
 export async function removeExtensionCoOwner(
   resourceKind: ExtensionKind,
   resourceId: string,
   userId: string,
-): Promise<void> {
+): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  runPostgresQueriesSync({
+  const schema = `"${postgresSchema.replaceAll('"', '""')}"`;
+  const grants = `${schema}."extension_co_owners"`;
+  const values = [resourceKind, resourceId, userId];
+  const grant = "resource_kind = $1 AND resource_id = $2 AND user_id = $3";
+  if (resourceKind !== "agent_run") {
+    runPostgresQueriesSync({
+      connectionString,
+      transaction: true,
+      queries: [{ text: `DELETE FROM ${grants} WHERE ${grant}`, values }],
+    });
+    return true;
+  }
+  // The run is locked first, as in `clearRunRunBy`: of two removals at once, the second sees what the first did.
+  const [, before, removed] = runPostgresQueriesSync({
     connectionString,
     transaction: true,
     queries: [
+      { text: `SELECT id FROM ${schema}."agent_runs" WHERE id = $1 FOR NO KEY UPDATE`, values: [resourceId] },
+      { text: `SELECT user_id FROM ${grants} WHERE ${grant}`, values },
       {
-        text: `DELETE FROM "${schema.replaceAll('"', '""')}"."extension_co_owners"
-               WHERE resource_kind = $1 AND resource_id = $2 AND user_id = $3`,
-        values: [resourceKind, resourceId, userId],
+        text: `DELETE FROM ${grants} WHERE ${grant}
+                 AND (NOT EXISTS (SELECT 1 FROM ${schema}."agent_runs" WHERE id = $2::text AND run_by IS NULL)
+                   OR EXISTS (SELECT 1 FROM ${grants} other
+                              WHERE other.resource_kind = $1 AND other.resource_id = $2 AND other.user_id <> $3))
+               RETURNING user_id`,
+        values,
       },
     ],
   });
+  return before.rows.length === 0 || removed.rows.length > 0;
 }
 
 /**
