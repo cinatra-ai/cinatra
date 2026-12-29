@@ -548,9 +548,13 @@ describe.skipIf(!hasDb)("cinatra#2597 — approve resolves the PUBLISHED templat
        SELECT gen_random_uuid()::text, $1, $2, 'many-' || n, '@many/a' || n, '0.1.0', 'rejected', '{}'::jsonb,
               jsonb_build_object('reviewRuns', (
                 SELECT jsonb_agg(to_char(to_timestamp(($3::bigint + (n * 2000 + i) * 10) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-                FROM generate_series(0, 1999) AS i) || '["not a time", 7, null]'::jsonb), 'h', now(), now()
+                FROM generate_series(0, 1999) AS i) || $4::jsonb), 'h', now(), now()
        FROM generate_series(0, 99) AS n`,
-      [ORG_ID, author, base],
+      [
+        ORG_ID, author, base,
+        // The last three have the form of a time and are none; each would sort before every run.
+        JSON.stringify(["not a time", 7, null, "9999-99-99T99:99:99.000Z", "9999-02-30T00:00:00.000Z", "9999-12-31T23:59:60.000Z"]),
+      ],
     );
     // A request without a list of runs counts once, at its creation: the newest of all.
     await pg(

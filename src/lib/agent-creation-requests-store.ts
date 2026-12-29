@@ -266,7 +266,9 @@ LIMIT ${limitParam}`,
  *  and at most `limit`: the times each request keeps in its review report, or
  *  its creation time when it keeps none. Every request of the author is read,
  *  in the database. Both kinds of time have the one form of `toISOString()`,
- *  so they are compared as text; anything else in the list is no run. */
+ *  so they are compared as text. Anything else in the list is no run, also a
+ *  text of that form that names no real time: this is decided here, before
+ *  `limit`, so the caller counts every time it gets. */
 export function listNewestAgentCreationReviewRuns(input: {
   orgId: string;
   authorId: string;
@@ -291,7 +293,8 @@ CROSS JOIN LATERAL (
   WHERE jsonb_typeof(request.review_report->'reviewRuns') IS DISTINCT FROM 'array'
 ) AS run
 WHERE request.org_id = $1 AND request.author_id = $2
-  AND run.at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+  AND run.at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{3}Z$'
+  AND pg_input_is_valid(run.at, 'timestamptz')
   AND run.at COLLATE "C" > $3
 ORDER BY run.at COLLATE "C" DESC
 LIMIT $4`,

@@ -895,6 +895,10 @@ function checkAgentCreationLimits(input: {
   const windowMs = limits.reviewWindowMinutes * 60_000;
   const since = now.getTime() - windowMs;
   const max = limits.maxReviewsPerAuthorPerWindow;
+  const refusedOrRunning = blockedReviewRunsOf(input.orgId, input.authorId)
+    .map((r) => Date.parse(r))
+    .concat(ownHeld.map((p) => p.at))
+    .filter((t) => t > since);
   // Newest first. The limit is reached when `max` runs are in the window, and a
   // place is free again when the last of these `max` leaves it.
   const lastCounted = listNewestAgentCreationReviewRuns({
@@ -903,10 +907,8 @@ function checkAgentCreationLimits(input: {
     since: new Date(since).toISOString(),
     limit: max,
   })
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
     .map((r) => Date.parse(r))
-    .concat(ownHeld.map((p) => p.at))
-    .filter((t) => Number.isFinite(t) && t > since)
+    .concat(refusedOrRunning)
     .sort((a, b) => b - a)[max - 1];
   if (lastCounted !== undefined) {
     const retryAfter = new Date(lastCounted + windowMs).toISOString();
