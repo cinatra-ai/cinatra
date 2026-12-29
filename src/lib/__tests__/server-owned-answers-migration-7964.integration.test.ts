@@ -54,6 +54,11 @@ const migrate = (direction: "up" | "down" = "up") =>
     log: () => {},
   });
 
+/** What the application does with its tables when it starts. */
+async function start(schema = SCHEMA): Promise<void> {
+  for (const q of assistantThreadSchemaQueries(schema)) await db.query(q.text);
+}
+
 /** Both tables as they are on a database that has not run the migration. */
 async function buildTheShapeBefore(): Promise<void> {
   await db.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
@@ -90,17 +95,18 @@ async function addRows(): Promise<void> {
     ('legacy:5:t-old:m2', 't-old', 'assistant', 'completed', '{"id":"m2","role":"assistant","content":"four"}', 1)`);
 }
 
-/** Every column, index and constraint of the two tables, and what the ledger holds. */
+/** Every column, index and constraint of every table of the conversations. */
 async function shape(schema = SCHEMA) {
   const rows = async (text: string) => (await db.query(text, [schema])).rows.map((r) => Object.values(r).join(" "));
   const clean = (lines: string[]) => lines.map((l) => l.replaceAll(`"${schema}".`, "").replaceAll(`${schema}.`, ""));
   return {
     columns: await rows(`SELECT table_name, column_name, data_type, is_nullable, COALESCE(column_default, '-') AS d
-      FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('assistant_threads', 'assistant_turns') ORDER BY 1, 2`),
+      FROM information_schema.columns WHERE table_schema = $1 AND table_name <> 'pgmigrations' ORDER BY 1, 2`),
     indexes: clean(await rows(`SELECT indexdef FROM pg_indexes
-      WHERE schemaname = $1 AND tablename IN ('assistant_threads', 'assistant_turns') ORDER BY 1`)),
-    checks: await rows(`SELECT c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c
-      JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = $1 AND c.contype = 'c' ORDER BY 1`),
+      WHERE schemaname = $1 AND tablename <> 'pgmigrations' ORDER BY 1`)),
+    constraints: clean(await rows(`SELECT t.relname, c.conname, pg_get_constraintdef(c.oid) AS def FROM pg_constraint c
+      JOIN pg_namespace n ON n.oid = c.connamespace JOIN pg_class t ON t.oid = c.conrelid
+      WHERE n.nspname = $1 AND t.relname <> 'pgmigrations' ORDER BY 1, 2`)),
   };
 }
 
@@ -163,7 +169,7 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     const before = await conversations();
     await migrate();
     expect(await conversations()).toEqual(before);
-    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    await start();
     expect(await conversations()).toEqual(before);
   });
 
@@ -214,23 +220,34 @@ describe.skipIf(!RUN)("the migration for the server-owned answer", () => {
     await migrate();
     await db.query(`DROP SCHEMA IF EXISTS "${FRESH}" CASCADE`);
     await db.query(`CREATE SCHEMA "${FRESH}"`);
-    for (const q of assistantThreadSchemaQueries(FRESH)) await db.query(q.text);
+    await start(FRESH);
     const isNew = (line: string) =>
       [...NEW_TURN_COLUMNS, ONE_RUNNING, ONE_PER_MESSAGE, BY_MESSAGE].some((name) => line.includes(name));
     const only = (s: Awaited<ReturnType<typeof shape>>) => ({
-      columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), checks: s.checks.filter(isNew),
+      columns: s.columns.filter(isNew), indexes: s.indexes.filter(isNew), constraints: s.constraints.filter(isNew),
     });
     const upgraded = only(await shape());
     expect(upgraded.columns).toHaveLength(NEW_TURN_COLUMNS.length);
     expect(upgraded.indexes).toHaveLength(3);
-    expect(upgraded.checks).toHaveLength(1);
-    expect(upgraded.checks[0]).not.toContain("NOT VALID");
+    expect(upgraded.constraints).toHaveLength(1);
+    expect(upgraded.constraints[0]).not.toContain("NOT VALID");
     expect(only(await shape(FRESH))).toEqual(upgraded);
+  });
+
+  it.each([
+    ["the migration runs before the start", [() => migrate(), () => start()]],
+    ["the migration runs after the start", [() => start(), () => migrate()]],
+  ])("gives an old database the whole schema of a new installation: %s", async (_name, upgrade) => {
+    for (const step of upgrade) await step();
+    await db.query(`DROP SCHEMA IF EXISTS "${FRESH}" CASCADE`);
+    await db.query(`CREATE SCHEMA "${FRESH}"`);
+    await start(FRESH);
+    expect(await shape()).toEqual(await shape(FRESH));
   });
 
   it("changes nothing when the start of the application already added the same", async () => {
     // The application adds the columns at its start, before or after the migration.
-    for (const q of assistantThreadSchemaQueries(SCHEMA)) await db.query(q.text);
+    await start();
     const booted = await shape();
     expect(await newColumns()).toEqual(NEW_TURN_COLUMNS);
     await migrate();
