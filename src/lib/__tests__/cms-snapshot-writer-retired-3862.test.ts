@@ -9,9 +9,10 @@
  * entries leave.
  *
  * What stays (the issue's "What stays"): the registration of the
- * application-owned snapshot type, its retention policy and the produced-event
- * emitter in the closed enumeration and the database constraint. Leg 8 removes
- * the picture road. The snapshot target table, which only the writer filled,
+ * application-owned snapshot type and its retention policy, and the writer's
+ * produced-event emitter in the database constraint, for older rows; it left the
+ * closed enumeration with cinatra#4847. Leg 8 removes the picture road. The
+ * snapshot target table, which only the writer filled,
  * left core in cinatra#4854 (migration core__0136 drops it).
  *
  * Source text, not behaviour: the invariant is the absence of the module and
@@ -20,6 +21,9 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+
+import { lifecycleInterceptionsSchemaQueries } from "@/lib/artifacts/artifact-review-gate-schema";
+import { PRODUCED_EVENT_EMITTERS } from "@/lib/lifecycle/lifecycle-produced-event";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 const SELF = path.resolve(__filename);
@@ -105,6 +109,14 @@ describe("cinatra#3862 leg 7 S4 — the page snapshot writer is gone", () => {
     expect(read("packages/agents/src/schema.ts")).not.toContain(table);
     expect(read("src/lib/artifacts/artifact-review-gate-schema.ts")).not.toContain(table);
     expect(read("migrations/core/core__0136_drop-cms-snapshot-targets.mjs")).toContain(`DROP TABLE IF EXISTS ${table}`);
+  });
+
+  it("cinatra#4847: no new event can bear the writer's emitter, and the table still admits its older rows", () => {
+    const retired = "object_cms_snapshot_capture";
+    expect(PRODUCED_EVENT_EMITTERS).not.toContain(retired);
+    const table = lifecycleInterceptionsSchemaQueries("cinatra").map((query) => query.text).join("\n");
+    const admitted = [...(/CHECK \(emitter IN \(([^)]*)\)\)/.exec(table)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(admitted.sort()).toEqual([...PRODUCED_EVENT_EMITTERS, retired].sort());
   });
 
   it("the application-owned snapshot type stays registered with its retention policy", () => {

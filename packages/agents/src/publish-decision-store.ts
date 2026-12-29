@@ -18,6 +18,7 @@ import { pgSchema, text } from "drizzle-orm/pg-core";
 import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 import { db } from "./db";
+import { publishRowTargets } from "./declared-review-pause";
 import {
   isPublishRowDeclaration,
   isPublishRowInput,
@@ -847,7 +848,6 @@ const REVISION_ID_MAX = 256;
 const ITEMS_ID_MAX = 128;
 const boundedId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= ITEMS_ID_MAX;
-const ownKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** A reader of the revision rows: the pool, or a transaction (the release action reads in its run-row lock). */
 type RevisionReader = Pick<typeof db, "select">;
@@ -897,11 +897,6 @@ function decisionTargets({ declaredRows, surfacedValues }: DecisionArtifacts) {
     return null;
   });
   return { targets, valid };
-}
-
-/** cinatra#7468: the recorded items of a decision's card that stand at a person's later revision. */
-export function movedPublishItems(decision: DecisionArtifacts, versions: PublishItemVersions): ArtifactReviewTarget[] {
-  return decisionTargets(decision).targets.filter((t) => Object.prototype.hasOwnProperty.call(versions, t.representationRevisionId));
 }
 
 /** cinatra#7468: the artifact page's own record of a person's save (artifact-edit-audit.ts). A later revision counts
@@ -1088,9 +1083,8 @@ export async function publishRowItemsRecorded(args: PublishRowItemsInput & { inp
   const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
-  const surfaced = decision.surfacedValues;
-  if (!surfaced || typeof surfaced !== "object" || !ownKey(surfaced, input)) return { shown: false, reason: "value_missing" };
-  const targets = normalizeReviewTargets(surfaced[input]);
+  const targets = publishRowTargets(decision.surfacedValues, input);
+  if (!targets) return { shown: false, reason: "value_missing" };
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
   if (made === true) return { shown: true, targets: targets.targets };

@@ -44,7 +44,7 @@ import type { ResolvedRendererMount } from "@/lib/artifacts/artifact-review-prep
 import { artifactReviewGateSchemaQueries } from "@/lib/artifacts/artifact-review-gate-schema";
 import { provenanceFromResolvedMount } from "../review-gate-ports";
 
-const MARKDOWN_PACKAGE = "@cinatra-ai/markdown-artifact";
+const MARKDOWN_PACKAGE = "@example/plain-note-artifact";
 
 /** The mount the review road resolves for a markdown draft today: the markdown
  *  extension's own `detail` display, from the build map. */
@@ -68,7 +68,7 @@ const RUNTIME_MOUNT = {
   },
 } as unknown as ResolvedRendererMount;
 
-describe("cinatra#2926 row 25 — provenanceFromResolvedMount, the markdown-artifact build-map mount", () => {
+describe("cinatra#2926 row 25 — provenanceFromResolvedMount, the plain-note-artifact build-map mount", () => {
   it("records a markdown draft's display as build-map, naming the package, with no digest", () => {
     expect(provenanceFromResolvedMount(MARKDOWN_MOUNT)).toStrictEqual({
       kind: "build-map",

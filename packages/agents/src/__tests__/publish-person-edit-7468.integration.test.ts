@@ -201,9 +201,12 @@ beforeAll(async () => {
   context = await import("@cinatra-ai/mcp-server");
   const plan = await import("@cinatra-ai/mcp-server/capability-plan");
   OWNER = { kind: "host", packageName: plan.HOST_PRIMITIVE_OWNER_PACKAGE, version: plan.HOST_PRIMITIVE_RELEASE_VERSION } as never;
-  // The attempt has one review a person approved; no produced output waits.
+  // The attempt has one review a person approved; no produced output waits. The read of the items is the real one.
+  const { releaserMayReadArtifacts } = await import("../artifact-review-gate-seam");
   (globalThis as { __cinatraArtifactReviewGateSeam?: unknown }).__cinatraArtifactReviewGateSeam = {
     hasPendingProducedReview: async () => false,
+    listReviewsOfRevisions: async () => [],
+    releaserMayReadArtifacts,
     listReviews: async () => [{ id: "review", status: "resolved", disposition: "approve", runGeneration: 0,
       fingerprint: "e".repeat(64), resolvedBy: "reviewer", successorGateId: null, createdAt: new Date() }],
   };
