@@ -633,14 +633,16 @@ async function executeConfirmedCall(
 type Settled<T> = { ok: true; result: T } | { ok: false; err: unknown };
 
 /** Run one confirmed tool call inside its single-use release, under the executor's deadline. Null when the deadline
- * passed first: `onTimeout` has then written the open end, and `onLate` gets the real one when the call settles. */
+ * passed first: `onTimeout` has then written the open end, and `onLate` gets the real one when the call settles.
+ * `run` gets `mayStart`, which is false from the moment the deadline passed: what has not started by then may not. */
 async function runReleasedOnce<T>(
   d: ResolvedExecutorDeps,
   release: Parameters<typeof runWithOutwardHoldRelease>[0],
-  run: () => Promise<T>,
+  run: (mayStart: () => boolean) => Promise<T>,
   on: { onTimeout: () => Promise<unknown>; onLate: (late: Settled<T>) => Promise<unknown> },
 ): Promise<Settled<T> | null> {
-  const settled = runWithOutwardHoldRelease(release, run).then(
+  let deadlinePassed = false;
+  const settled = runWithOutwardHoldRelease(release, () => run(() => !deadlinePassed)).then(
     (result): Settled<T> => ({ ok: true, result }),
     (err: unknown): Settled<T> => ({ ok: false, err }),
   );
@@ -648,7 +650,10 @@ async function runReleasedOnce<T>(
   const raced = await Promise.race([
     settled,
     new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), d.executeTimeoutMs);
+      timer = setTimeout(() => {
+        deadlinePassed = true;
+        resolve(null);
+      }, d.executeTimeoutMs);
     }),
   ]);
   if (timer) clearTimeout(timer);
@@ -817,7 +822,8 @@ async function invokeHeldToolCall(
 export type RunToolCallRelease =
   /** The tool ran once with the held arguments; this is its whole answer. */
   | { outcome: "executed"; result: unknown }
-  /** The call is used up. `refused`: the tool was not reached. Otherwise the tool failed, or did not answer in time. */
+  /** The call is used up. `refused`: the tool was not reached. Otherwise the tool failed or did not answer in time, or an error on
+   * the way to it leaves that open. */
   | { outcome: "failed"; failureCode: string; refused: boolean; error?: unknown }
   /** Somebody decided this call before; nothing ran now. */
   | { outcome: "already_decided"; status: PendingCallStatus; failureCode: string | null }
@@ -895,12 +901,12 @@ export async function releaseRunToolCall(
   }
   const runFrame = current;
   const ran = await runReleasedOnce(d, { pendingCallId: taken.id, toolName: taken.toolName, args, runId: input.runId },
-    () => mcpRequestContextStorage.run(runFrame, () => call(taken.toolName, args, (current) => {
+    (mayStart) => mcpRequestContextStorage.run(runFrame, () => call(taken.toolName, args, (current) => {
       const { kind, packageName, version, name } = current.owner;
       if (computeOutwardTargetFingerprint({ kind, packageName, version, name }) !== taken.targetFingerprint) return "target_changed";
       return computeRunToolFingerprint({ name: taken.toolName, inputSchema: current.inputSchema, markings: current.markings,
         declaredOutward: current.declaredOutward }) === taken.toolFingerprint ? null : "tool_changed";
-    })), {
+    }, mayStart)), {
       onTimeout: () => record("failed", { failureCode: "execution_interrupted" }),
       onLate: (late) => !late.ok ? record("failed", { failureCode: "error" })
         : late.result.outcome === "refused" ? record("failed", { failureCode: late.result.code, toctou: true })

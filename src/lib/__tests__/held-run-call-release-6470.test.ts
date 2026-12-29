@@ -5,7 +5,7 @@
  * The real executor, the real door of the host's tools, the real `enforceMcpBoundary`, the real guarded outward run
  * action and the real single-use release run. Doubles: the map of the registered tools, the audit writer, the
  * classification reader, the run's bound policy, and the record of the held calls, which keeps one row and takes it
- * with the same condition as the store's SQL (the SQL itself: `held-run-call-release-6470.integration.test.ts`).
+ * with the same condition as the store's SQL (the SQL itself: `run-held-call-release-6470.integration.test.ts`).
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -26,8 +26,8 @@ const h = vi.hoisted(() => {
     RunStepToolPolicyRefusal,
     tools: new Map<string, unknown>(),
     sourceIsCurrent: true,
-    onSourceRead: null as null | (() => void),
-    onRunRead: null as null | (() => void),
+    onSourceRead: null as null | (() => unknown),
+    onRunRead: null as null | (() => unknown),
     limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
     consumeDecision: vi.fn(),
   };
@@ -35,7 +35,7 @@ const h = vi.hoisted(() => {
 vi.mock("@/lib/mcp-server", () => ({ buildHostSelfPrimitiveHandlers: async () => new Map(h.tools) }));
 vi.mock("@cinatra-ai/agents/store", () => ({
   readCurrentRunStepToolPolicy: async () => {
-    h.onSourceRead?.();
+    await h.onSourceRead?.();
     if (!h.sourceIsCurrent) throw new h.RunStepToolPolicyRefusal("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
   },
@@ -47,7 +47,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
 // The run is bound to no version of an extension: the default one serves it.
 vi.mock("@cinatra-ai/agents", () => ({
   readAgentRunById: async (id: string) => {
-    h.onRunRead?.();
+    await h.onRunRead?.();
     return { id, orgId: "org-1", templateId: "t-1", dependentInstallId: null };
   },
   readAgentTemplateById: async () => null,
@@ -160,7 +160,19 @@ beforeEach(async () => {
   register(SEND);
   await hold();
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+/** The time limit passes when the test says so: `reached` is the point the release has to be at by then. */
+async function whenTheLimitPasses<T>(start: () => Promise<T>, reached: Promise<void>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const outcome = start().then((value) => ({ value }), (err: unknown) => ({ err }));
+  await reached;
+  vi.advanceTimersByTime(120_000);
+  vi.useRealTimers();
+  const settled = await outcome;
+  if ("err" in settled) throw settled.err;
+  return settled.value;
+}
 afterAll(() => {
   __resetHostSelfPrimitiveHandlers();
   vi.doUnmock("@/lib/mcp-server");
@@ -300,6 +312,8 @@ describe("a held call whose tool changed after the hold is refused", () => {
   });
 });
 
+const IN_PROJECT = (id: string): Partial<McpRequestContext> => ({ oboCeiling: [{ tier: "organization", id: "org-1" }, { tier: "project", id }] });
+
 describe("a call that may not be released now", () => {
   it.each<[string, Partial<ConnectorInstancePendingCallRecord>, Partial<Parameters<typeof releaseRunToolCall>[0]>]>([
     ["of another run", {}, { runId: "run-2" }],
@@ -323,12 +337,18 @@ describe("a call that may not be released now", () => {
     ["the run or the person's place in the organization ended", null],
     ["the person has another role in the organization", frame({ orgRole: "member" })],
     ["the person has another role on the instance", frame({ platformRole: "platform_admin" })],
-    ["the run has another scope", frame({ oboCeiling: [{ level: "project", id: "p-2" }] as never })],
+    ["the run has another project as its scope", frame(IN_PROJECT("p-2"))],
+    ["the run has a wider scope", frame({ ...IN_PROJECT("p-1"), oboCeiling: [{ tier: "organization", id: "org-1" }] })],
   ])("is refused when %s while the call was taken", async (_name, second) => {
-    const buildRunFrame = vi.fn().mockResolvedValueOnce(frame()).mockResolvedValueOnce(second);
+    const first = frame(second?.oboCeiling ? IN_PROJECT("p-1") : {});
+    const buildRunFrame = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     expect(await release({ buildRunFrame })).toEqual({ outcome: "failed", failureCode: "run_frame_changed", refused: true });
     expect(row).toMatchObject({ status: "failed", failureCode: "run_frame_changed" });
     expect(calls).toEqual([]);
+  });
+
+  it("runs when the scope of the run is the same after the call was taken", async () => {
+    expect((await release({ buildRunFrame: async () => frame(IN_PROJECT("p-1")) })).outcome).toBe("executed");
   });
 
   it("is refused when the frame cannot be read again", async () => {
@@ -402,11 +422,14 @@ describe("a released call that does not end well is used up", () => {
 
   it("the tool answers after the time limit: the late answer is written, and it is not run again", async () => {
     let answer!: (value: unknown) => void;
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
     register(SEND, { handler: (input) => {
       calls.push({ input, frame: undefined });
+      started();
       return new Promise((resolve) => { answer = resolve; });
     } });
-    expect(await release({ executeTimeoutMs: 5 })).toEqual({ outcome: "failed", failureCode: "execution_interrupted", refused: false });
+    expect(await whenTheLimitPasses(() => release(), running)).toEqual({ outcome: "failed", failureCode: "execution_interrupted", refused: false });
     expect(row).toMatchObject({ status: "failed", failureCode: "execution_interrupted" });
     answer({ structuredContent: { sent: true } });
     await vi.waitFor(() => expect(row).toMatchObject({ status: "executed", failureCode: null }));
@@ -414,11 +437,38 @@ describe("a released call that does not end well is used up", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it.each<[string, () => Promise<Partial<PendingCallExecutorDeps>>, "onSourceRead" | "onRunRead"]>([
+    ["a tool of the host, held up at its checks", async () => ({}), "onSourceRead"],
+    ["an extension's tool, held up at its checks", async () => { registerExtensionTool({ sent: true }); await hold(); return {}; }, "onSourceRead"],
+    ["an extension's tool, held up at the last lookup before its handler", async () => {
+      registerExtensionTool({ sent: true });
+      await hold();
+      return { buildRunFrame: async () => frame({ delegatedActor: { delegation: "agent_run", runId: "run-1" } as never }) };
+    }, "onRunRead"],
+  ])("the time limit passes before the tool started: it does not start afterwards (%s)", async (_name, prepare, at) => {
+    const over = await prepare();
+    let goOn!: () => void;
+    let heldUp!: () => void;
+    const waiting = new Promise<void>((resolve) => { heldUp = resolve; });
+    const stalled = vi.fn(() => new Promise<void>((resolve) => { goOn = resolve; heldUp(); }));
+    if (at === "onSourceRead") h.onSourceRead = stalled;
+    // The run is read before the checks as well: only the reading after them is the last lookup.
+    else h.onSourceRead = () => { h.onRunRead = stalled; };
+    expect(await whenTheLimitPasses(() => release(over), waiting)).toEqual({ outcome: "failed", failureCode: "execution_interrupted", refused: false });
+    expect(stalled).toHaveBeenCalledTimes(1);
+    goOn();
+    await vi.waitFor(() => expect(row).toMatchObject({ status: "failed", failureCode: "execution_not_started" }));
+    expect(calls).toEqual([]);
+    expect((await release()).outcome).toBe("already_decided");
+  });
+
   it("the time limit cannot be written: a late answer still is", async () => {
     let answer!: (value: unknown) => void;
-    register(SEND, { handler: () => new Promise((resolve) => { answer = resolve; }) });
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    register(SEND, { handler: () => new Promise((resolve) => { answer = resolve; started(); }) });
     const recordOutcome = vi.fn(store.recordOutcome).mockRejectedValueOnce(new Error("database down"));
-    await expect(release({ executeTimeoutMs: 5, recordOutcome } as never)).rejects.toThrow("database down");
+    await expect(whenTheLimitPasses(() => release({ recordOutcome }), running)).rejects.toThrow("database down");
     answer({ structuredContent: { sent: true } });
     await vi.waitFor(() => expect(row).toMatchObject({ status: "executed" }));
   });
@@ -455,6 +505,11 @@ describe("the single-use release names its run", () => {
       expect(takeOutwardHoldRelease(SEND, ARGS)).toBe("cipc_1");
     });
   });
+});
+
+it("a registration whose schema converts to a list is no registration, as at the tool server", async () => {
+  register(SEND, { schema: { "~standard": { jsonSchema: { input: () => [] } } } });
+  expect(await mcpRequestContextStorage.run(frame(), () => readRunToolRegistration(SEND))).toBeNull();
 });
 
 describe("the markings of a registration", () => {

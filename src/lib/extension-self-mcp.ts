@@ -546,7 +546,7 @@ async function registrationForRun(captured: CapturedHostPrimitive): Promise<RunT
     } catch {
       return null;
     }
-    if (inputSchema === null || typeof inputSchema !== "object") return null;
+    if (inputSchema === null || typeof inputSchema !== "object" || Array.isArray(inputSchema)) return null;
   }
   return { owner, inputSchema, markings: captured.markings ?? null, declaredOutward: captured.planned.declaredOutward };
 }
@@ -561,12 +561,15 @@ async function registrationForRun(captured: CapturedHostPrimitive): Promise<RunT
  *   3. the MCP boundary, which lets the call through on its single-use release only. A held call is always decided
  *      there as one that acts outward, also when its registration does not say so: that way the proof of an
  *      extension's loaded files is asked of every held call.
+ *   4. `mayStart`, asked right before the handler starts: the time limit of the release covers the checks above too, and
+ *      a caller that was told of it must not have the tool start afterwards. A handler that runs already goes on.
  * An error after that, of the tool or of its dispatch, is thrown.
  */
 export async function callHeldRunPrimitive(
   primitiveName: string,
   args: Record<string, unknown>,
   changedSinceHold: (current: RunToolRegistration) => string | null,
+  mayStart: () => boolean,
 ): Promise<{ outcome: "refused"; code: string } | { outcome: "answered"; result: unknown }> {
   const refused = (code: string) => ({ outcome: "refused" as const, code });
   const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
@@ -596,10 +599,22 @@ export async function callHeldRunPrimitive(
     const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
     return refused(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "tool_not_authorized");
   }
-  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
-    ? captured.handler(prepared, makeMinimalExtra())
-    : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, prepared),
-  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  const notStarted = new Error("execution_not_started");
+  const beforeHandler = () => { if (!mayStart()) throw notStarted; };
+  let result: Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  try {
+    result = await mcpRequestContextStorage.run(ctx, async () => {
+      if (owner.kind !== "host") {
+        const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+        return dispatchAuthorizedExtensionPrimitive(owner, prepared, beforeHandler);
+      }
+      beforeHandler();
+      return captured.handler(prepared, makeMinimalExtra());
+    }) as typeof result;
+  } catch (err) {
+    if (err === notStarted) return refused(notStarted.message);
+    throw err;
+  }
   // An extension's error without a readable text has no mark of its own: `wrapExtensionToolResult` puts the whole answer
   // into the structured part.
   const inner = owner.kind === "host" ? null : result?.structuredContent as { isError?: unknown } | null | undefined;
