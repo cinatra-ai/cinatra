@@ -138,15 +138,20 @@ it("lets a start step wait longer than a person's change", async () => {
   expect(step).toHaveBeenCalledOnce();
 });
 
-it("gives work that outlives an operation no turn while the lock is given back", async () => {
+it("gives work that outlives an operation a turn of its own, after the lock is given back", async () => {
   const { withGlobalExtensionLifecycleLock } = await import("../materialize-agent-package");
   const { Client } = await import("pg");
   const closing = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  vi.spyOn(Client.prototype, "end").mockImplementationOnce(() => { closing.resolve(); return closed.promise; });
-  const late = vi.fn(async () => {});
+  const late = vi.fn(async () => { db.calls.push("late"); });
   let leftover: Promise<void> | undefined;
   const operation = withGlobalExtensionLifecycleLock(async () => {
+    // The check of the second connection is closed by now, so the next close is the lock's.
+    vi.spyOn(Client.prototype, "end").mockImplementationOnce(async () => {
+      closing.resolve();
+      await closed.promise;
+      db.calls.push("lock given back");
+    });
     leftover = closing.promise.then(() => withGlobalExtensionLifecycleLock(late));
   });
   await closing.promise;
@@ -155,6 +160,8 @@ it("gives work that outlives an operation no turn while the lock is given back",
   closed.resolve();
   await operation;
   await leftover;
-  expect(late).toHaveBeenCalledOnce();
-  expect(db.calls.filter((call) => call === "connect")).toHaveLength(2);
+  expect(db.calls.filter((call) => ["connect", "end", "late", "lock given back"].includes(call))).toEqual([
+    "connect", "connect", "end", "lock given back",
+    "connect", "connect", "end", "late", "end",
+  ]);
 });
