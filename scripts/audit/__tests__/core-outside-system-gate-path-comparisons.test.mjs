@@ -195,6 +195,35 @@ it.each([
   expect(paths(body, outside)).toEqual([]);
 });
 
+describe("a comparison of origins passes on from an address only", () => {
+  const app = "const app = new URL(process.env.APP_BASE_URL);";
+  const rpc = 'function rpc() { return new URL("/exec/v1/rpc", app); }';
+  const list = 'const MARKET = process.env.MARKET_URL;\nfunction list() { return MARKET + "/vendor/list"; }';
+
+  it.each([
+    ["a URL that only a comparison makes an address", [app, rpc,
+      "function back(raw, siteUrl) { const to = new URL(raw); " +
+      "if (to.origin !== app.origin && to.origin !== new URL(siteUrl).origin) return null; return to.href; }"]],
+    ["a parameter that takes an address from a call", [app, rpc,
+      "function isOwn(url) { return new URL(url).origin === app.origin; }",
+      "function open(siteUrl) { return isOwn(siteUrl); }"]],
+    ["the fallback of a compared name", [list,
+      "function open(row, input) { let base = MARKET; if (row) base = row.siteUrl; " +
+      "if (new URL(input).origin !== new URL(base).origin) return null; return input; }"]],
+    ["the fallback of a name compared with the address", [list,
+      "function open(row, siteUrl) { let base = MARKET; if (row) base = row.base; " +
+      "if (new URL(base).origin !== new URL(siteUrl).origin) return null; return base; }"]],
+    ["the default of a compared parameter", [list,
+      "function open(siteUrl, base = MARKET) { if (new URL(base).origin !== new URL(siteUrl).origin) return null; return base; }"]],
+    // Next stage: a chain of comparisons.
+    ["a URL compared with one that a comparison makes an address", [
+      "function open(x, y, siteUrl) { const a = new URL(x); const b = new URL(y); if (a.origin !== b.origin) return null; " +
+      'if (b.origin !== new URL(siteUrl).origin) return null; return a.pathname.startsWith("/kites/"); }']],
+  ])("nothing through %s", (_, source) => {
+    expect(found(check(source.join("\n")))).toEqual([]);
+  });
+});
+
 it("a comparison in a function counts for the names written there, a parameter among them", () => {
   const source = "function open(pasted, siteUrl) { if (pasted.origin !== new URL(siteUrl).origin) return null; " +
     "return pasted.pathname.startsWith(\"/kites/\"); }";

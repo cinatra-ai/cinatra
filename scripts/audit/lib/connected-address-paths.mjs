@@ -139,6 +139,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   let given;
   const known = new Set();
   let seen = new Set();
+  // Set while the sides of the origin comparisons are judged: no parameter takes the arguments of its calls then.
+  let inPlace = false;
   const symbolOf = (id) => checker.getSymbolAtLocation(id);
   /** The values a template of values only, or a `+` chain, holds. An empty text adds nothing. */
   const summed = (e) => (addition(e) ? [e.left, e.right] : e.templateSpans.map((s) => s.expression))
@@ -180,9 +182,20 @@ function addressReader(sf, unwrap, keeping = joined) {
       }
     });
     // `if (pasted.origin !== site.origin)`: what follows reads `pasted` as of the same system.
-    // Read after the walk, so that a name has every value the file gives to it.
-    for (const sides of compared) {
+    // Read after the walk, so that a name has every value the file gives to it. Every side is judged before the
+    // first name takes anything, so that one comparison adds nothing to another: a side passes on what it is
+    // without any comparison of origins.
+    const outer = seen;
+    inPlace = true;
+    const own = compared.map((sides) => sides.map((side) => {
+      seen = new Set();
+      return isAddress(side);
+    }));
+    inPlace = false;
+    seen = outer;
+    for (const [at, sides] of compared.entries()) {
       for (const [i, side] of sides.entries()) {
+        if (!own[at][1 - i]) continue;
         for (const url of originSources(side, new Set())) add(given.sameOrigin, symbolOf(url), sides[1 - i]);
       }
     }
@@ -194,11 +207,15 @@ function addressReader(sf, unwrap, keeping = joined) {
     return ts.isIdentifier(made) && made.text === "URL" ? e.arguments[0] : undefined;
   };
 
-  // A comparison of origins counts for what is written in place. A parameter is not followed to the arguments of
-  // its calls: one call's comparison says nothing about what another call passes.
-  const writtenHere = (symbol, decl) => ts.isParameter(decl)
-    ? [decl.initializer, ...(given.assigned.get(symbol) ?? [])]
-    : valuesOf(symbol, decl, []);
+  // A comparison of origins counts for what is written in place. A parameter is followed neither to the arguments
+  // of its calls nor to its default: one call's comparison says nothing about what another call passes.
+  const writtenHere = (symbol, decl) => ts.isParameter(decl) ? given.assigned.get(symbol) ?? [] : valuesOf(symbol, decl, []);
+  /** The one value a name holds, `null` and an empty text aside. A name with several holds none of them for sure. */
+  const onlyValue = (symbol, decl) => {
+    const values = writtenHere(symbol, decl).filter((value) => value && value.kind !== K.NullKeyword &&
+      !(ts.isIdentifier(value) && value.text === "undefined") && literal(value) !== "");
+    return values.length === 1 ? values : [];
+  };
 
   /** The names that hold a URL: `url`, and what the file makes it from, as in `new URL(raw)`. */
   function* holders(expr, names) {
@@ -213,7 +230,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     names.add(decl);
     yield e;
     if (!ts.isVariableDeclaration(decl) && !ts.isParameter(decl)) return;
-    for (const value of writtenHere(symbol, decl)) yield* holders(value, names);
+    for (const value of onlyValue(symbol, decl)) yield* holders(value, names);
   }
 
   /** The names whose origin a value is: `url.origin`, also under the names and forms that keep an origin. */
@@ -243,7 +260,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     const decl = symbol?.valueDeclaration;
     if (!decl || names.has(decl)) return;
     names.add(decl);
-    for (const value of writtenHere(symbol, decl)) yield* originSources(value, names);
+    for (const value of onlyValue(symbol, decl)) yield* originSources(value, names);
   }
 
   /** The arguments that calls in this file pass to a parameter. */
@@ -285,7 +302,8 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (known.has(decl)) return true;
     if (seen.has(decl)) return false; // Stop cycles.
     seen.add(decl);
-    if (!valuesOf(symbol, decl).some(isAddress)) return false;
+    const values = inPlace && ts.isParameter(decl) ? writtenHere(symbol, decl) : valuesOf(symbol, decl);
+    if (!values.some(isAddress)) return false;
     known.add(decl);
     return true;
   }

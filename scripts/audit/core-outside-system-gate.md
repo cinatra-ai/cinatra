@@ -240,8 +240,12 @@ saved address in every rule of this section. When the two origins are compared t
 `toString()`, `toLowerCase()` or `toUpperCase()`, comparisons read it so and joins do not. The compared origin can stand under a
 name of the file, as in `const incoming = pasted.origin` or
 `const { origin } = pasted`, and `raw` of `new URL(raw)` is read the same way.
-Only what is written in place counts: a comparison inside a function says nothing
-about the arguments of its calls (next stage).
+Only a side that is an address without any such comparison passes this on, and
+only what is written in place counts: here a parameter takes neither the
+arguments of its calls nor its default, and a URL is followed back through a name
+only when the name holds one value. So a chain of comparisons is not read (next
+stage). A comparison of the origin of an address with the origin of the product's
+own base URL, as a guard against a connection to itself, makes that base count.
 
 Not read yet: a part of a path compared without its `/` (such as
 `segments[0] === "kites"`), a text without a leading `/`, a comparison that a function of
