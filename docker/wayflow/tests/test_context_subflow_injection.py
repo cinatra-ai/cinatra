@@ -448,6 +448,94 @@ def test_malformed_declaration_fails_the_mount(mutate) -> None:
         inject_context_subflows(doc, "t")
 
 
+_ENTRIES = json.loads(
+    (Path(__file__).resolve().parent / "fixtures" / "context_slot_entries.json").read_text()
+)
+
+
+def _listed_slot(**fields: Any) -> Dict[str, Any]:
+    """A slot for a row of the list: the required fields, and what the row says.
+
+    Unlike ``_slot`` it adds no ``minItems`` and no ``maxItems``, so a row
+    without one is tested without one.
+    """
+    return {
+        "slotId": "ideaContext",
+        "acceptedArtifactExtensions": ["@example/voice-artifact"],
+        "selectionMode": "interactive",
+        "resolutionMode": "override",
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("entries", _ENTRIES["accepted"], ids=json.dumps)
+def test_slot_entries_the_loader_accepts_7743(entries) -> None:
+    doc = _slim_spec([_listed_slot(acceptedArtifactExtensions=entries)])
+    _, report = inject_context_subflows(doc, "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("entries", _ENTRIES["refused"], ids=json.dumps)
+def test_slot_entries_the_loader_refuses_7743(entries) -> None:
+    doc = _slim_spec([_listed_slot(acceptedArtifactExtensions=entries)])
+    with pytest.raises(ContextInjectionError, match="'ideaContext'.*acceptedArtifactExtensions"):
+        inject_context_subflows(doc, "t")
+
+
+@pytest.mark.parametrize("bounds", _ENTRIES["acceptedBounds"], ids=json.dumps)
+def test_slot_bounds_the_loader_accepts_7743(bounds) -> None:
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(**bounds)]), "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("bounds", _ENTRIES["refusedBounds"], ids=json.dumps)
+def test_slot_bounds_the_loader_refuses_7743(bounds) -> None:
+    with pytest.raises(ContextInjectionError, match="minItems must be "):
+        inject_context_subflows(_slim_spec([_listed_slot(**bounds)]), "t")
+
+
+@pytest.mark.parametrize("field, value", _ENTRIES["acceptedValues"], ids=json.dumps)
+def test_slot_values_the_loader_accepts_7743(field, value) -> None:
+    _, report = inject_context_subflows(_slim_spec([_listed_slot(**{field: value})]), "t")
+    assert [r["slot"] for r in report] == ["ideaContext"]
+
+
+@pytest.mark.parametrize("field", _ENTRIES["requiredFields"])
+def test_a_slot_without_a_required_field_is_refused_7743(field) -> None:
+    slot = _listed_slot()
+    del slot[field]
+    with pytest.raises(ContextInjectionError, match=field):
+        inject_context_subflows(_slim_spec([slot]), "t")
+
+
+@pytest.mark.parametrize("field, value", _ENTRIES["refusedValues"], ids=json.dumps)
+def test_slot_values_the_loader_refuses_7743(field, value) -> None:
+    with pytest.raises(ContextInjectionError, match=f"invalid {field}"):
+        inject_context_subflows(_slim_spec([_listed_slot(**{field: value})]), "t")
+
+
+@pytest.mark.parametrize("slot_id", _ENTRIES["refusedSlotIds"], ids=json.dumps)
+def test_a_slot_id_that_is_no_text_is_refused_7743(slot_id) -> None:
+    with pytest.raises(ContextInjectionError, match="missing/empty slotId"):
+        inject_context_subflows(_slim_spec([_listed_slot(slotId=slot_id)]), "t")
+
+
+@pytest.mark.parametrize(
+    "node, flow",
+    [(n, True) for n in _ENTRIES["flows"]] + [(n, False) for n in _ENTRIES["noFlows"]],
+    ids=json.dumps,
+)
+def test_a_wrong_list_counts_only_in_a_flow_7743(node, flow) -> None:
+    # A list that is wrong, once in a flow inside the flow and once in plain data.
+    doc = _slim_spec([_listed_slot()])
+    doc["$referenced_components"]["inside"] = {**node, "metadata": {"cinatra": {"contextSlots": 7}}}
+    if flow:
+        with pytest.raises(ContextInjectionError, match="must be an array"):
+            inject_context_subflows(doc, "t")
+    else:
+        inject_context_subflows(doc, "t")
+
+
 def test_integral_float_bounds_are_accepted_like_the_zod_schema() -> None:
     """JSON numeric-literal parity (Codex round-1): the canonical zod schema
     accepts `1.0` / `1e0` (Number.isInteger is true); json.loads surfaces

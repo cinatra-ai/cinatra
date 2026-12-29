@@ -15,12 +15,13 @@ The check runs in the root suite through `scripts/audit/__tests__/core-outward-w
 
 ## What it judges
 
-Files, by the module they import, by two written-out ids and by four table names. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
+Files, by the module they import, by two written-out ids, by four table names and by two members of a
+client. It reads the tracked `.ts`, `.tsx` and `.d.ts` files under
 `src/` and `packages/`, without tests, and without `packages/sdk-extensions`, which declares the
 contracts. TypeScript resolves each import with the paths of `tsconfig.json` and the installed
 workspace packages.
 
-- **Writers** (`WRITERS`): fifteen functions of core that write outside or queue such a
+- **Writers** (`WRITERS`): twelve functions of core that write outside or queue such a
   write, the finished publishing functions of the blog among them. They count by value.
   A type-only import or export is no use, wherever on its way the name became a type.
 - **Contracts** (`CONTRACTS`): the connector contracts that can write, with their types, their
@@ -30,6 +31,12 @@ workspace packages.
   SDK's five contract files for them, the two capability ids, and the function that reads a task
   back. They count like contracts, but an entry can only stand under `recorded`, never `allowed`.
   The same holds for the whole file that declares one of them.
+- **Members that change a connected site** (`MEMBERS`): `webhookSubscriptions.register` and
+  `webhookSubscriptions.remove`, reached through the client that manages the connection of a WordPress
+  site (`WordPressInstanceAdminClient`) or through the service core offers to connectors
+  (`HostWordPressMcpService`). They put a webhook on the site or take it away. The other members of that
+  client, and all members of the client of a Drupal site, change only what core keeps about the
+  connection, so a file may use them freely. See below.
 - **Written-out ids** (`PROJECT_IDS`): a string that is exactly `pm-provider` or `pm-work-store`, the
   capability ids of the project tools, wherever it stands in the code. A comment is not read. The list
   holds the id in its quotes, and only under `recorded`.
@@ -53,12 +60,20 @@ A file must be on the list when it takes one of them in one of these ways:
   a file that needs a harmless function takes it by name. The list says `* from <file>`.
 - **`export * from`** the file that declares it: each writer and contract of that file counts.
 
-A watched name that its file no longer declares, or a contract file that is gone, fails the check. So
+A member of `MEMBERS` counts at each place that takes it out of its object: `a.b`, `a?.b`, `a["b"]`,
+`a?.["b"]` and `const { b } = a`, also under another name, in a parameter or in a nested pattern, whether it is called there
+or handed on. TypeScript says which declaration the member has, so it makes no difference where the file got
+the client from, and a `register` of another object does not count. Neither does a use as a type. The list
+holds the member once for each place: the second one in a file is `webhookSubscriptions.register #2`. So the
+one file that passes the connector's own call on is listed, and a call that core adds to that file fails.
+
+A watched name or member that its file no longer declares, or a contract file that is gone, fails the check. So
 does a source file that git tracks and the working tree does not hold: the failure names it.
 
 ## The list
 
-`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and its imports.
+`scripts/audit/core-outward-write-gate.recorded.json`. An entry names a file and what it takes: its
+imports, and its uses of a member of `MEMBERS`.
 
 - `allowed`: the file may hold the import. Each entry has a reason and a kind: `agent call`,
   `core function`, `administrator`, `account mail`, `hands out a client`, `reads only`.
@@ -90,6 +105,10 @@ Each row is one test with the same number.
 | 14 | against the base branch: a table record for a declaration the base holds / does not hold | passes / fails |
 | 15 | a second declaration of a table in one file / a second record with one declaration / both recorded against a base that declares one, two | fails / fails / fails, passes |
 | 16 | the base's list records a table that the base's source does not declare, and the change declares it | fails |
+| 17 | core registers or removes a webhook of a connected site by itself, in each form in which the member is taken | fails |
+| 18 | the other members of the client, those of a Drupal site, a use as a type, a function of core's own with the same name | passes |
+| 19 | the listed file that passes the connector's call on / a further call in that file / a listed one that is gone | passes / fails / fails |
+| 20 | a contract no longer declares a watched member | fails |
 
 ## Next stage
 
@@ -103,7 +122,8 @@ Each row is one test with the same number.
   `export * from`). A name taken from it is.
 - A writer imported by value counts also when the file uses it only as a type; `import type` does not.
 - A recorded file that is renamed counts as new. Its write is removed first, by the issue it names.
-- A listed file can add a further write without a change of the list. The check does not read calls.
+- A listed file can add a further write without a change of the list. The check does not
+  read calls of writers and contracts. A further use of a member of `MEMBERS` is seen.
 - A client or a module that a listed file hands to another file is not followed.
 - A job put on the queue directly, not through a function of `WRITERS`, is seen at the worker, not
   where it is queued.
@@ -115,7 +135,12 @@ Each row is one test with the same number.
   from the result.
 - A module path that is put together at run time is not read, and neither is a `require` under
   another name, made with `createRequire`.
-- The admin client of a connected WordPress or Drupal site is not in the sets. It manages the
-  connection. It can also register a webhook on the site; core passes that on for the connector.
+- A member of `MEMBERS` is not seen when the check does not know the type of the object: a client that is
+  `any`, that is cast to a type written out in the file, that is given to a function whose parameter has a
+  type of its own, or that comes back from a function of an outside package. Neither is one taken by an assignment to a
+  pattern (`({ register } = a)`), by a rest element or by a name that is put together at run time.
+- In the listed file the check counts the uses of a member. It does not judge whether that one call still
+  carries what the connector gave.
+- A new member that changes the site has to be added to `MEMBERS` by hand.
 - Agent-to-agent calls, installs from the marketplace and the traffic to a model provider are not
   read. The skill upload to a model provider is cinatra#5117.

@@ -38,7 +38,7 @@ Where the code holds it today:
 - The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The blog
   system (`src/lib/blog-system-provider.ts`), the social media system
   (`src/lib/social-media-system-provider.ts`), the email system facade
-  (`src/lib/email-transport-provider.ts`) and the CRM list reader and pointer writer
+  (`src/lib/email-transport-provider.ts`) and the CRM pointer writer
   (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
   chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
   can send system mail; with no assignment, the only such provider. An assignment that is not
@@ -49,12 +49,11 @@ Where the code holds it today:
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
   (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
   CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
-- `src/lib/__tests__/made-up-extension-border-proof.test.ts` proves the blog system, the social
-  media system, the email system and the CRM list reader each with a made-up second provider; none
-  of them is on its expected-failure list.
+- `src/lib/__tests__/made-up-extension-border-proof.test.ts` tests the blog, social media and
+  email systems with a made-up second provider each. None is on its expected-failure list.
 - No check of the core/extension border enumerates families: the word list that found family
   modules was removed (cinatra#5060), and the application border floor no longer holds them. The
-  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists three
+  check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists
   family contract modules by name.
 
 Not done yet:
@@ -239,9 +238,8 @@ untracked plan the design selection job writes). Not read, by exact JSON Pointer
 `/cinatra/extensions`, `/cinatra/systemExtensions` and `/cinatra/devExtensions` (the declared pack
 lists) and `tsconfig.json`'s `/compilerOptions/paths` (written by
 `scripts/config/generate-build-config.mjs`); the rest of both files is read. A root `.json` file with
-comments, other than a tsconfig/jsconfig, does not parse and is a finding. It landed with twelve
-entries in `package.json`: eleven root dependency edges on artifact packs and the vendored
-skill-creator bundle's `matchWhen.agent_id`.
+comments, other than a tsconfig/jsconfig, does not parse and is a finding. The baseline has no remaining
+entries for `package.json` after cinatra#5318 and cinatra#5320.
 
 Stage 6 reads core's own JSON files under the root directory `config/`, at any depth, under its own
 rule id, `pack-slug-in-core-config-json`, with stage 4's reading, name filter and directory walk.
@@ -321,9 +319,8 @@ names a pinned pack today (the compose service names are short names without a k
 cinatra#5356). `package.json` needs no new reading: stage 5 reads every place of it except the three
 declared lists, which the lock tests hold equal to the locks (`cinatra.extensions` is a bijection with
 the required lock, `cinatra.systemExtensions` the same set, and every key of `cinatra.devExtensions` is
-pinned in one of the two locks, and the dev lock pins nothing else); the vendored skill bundle's agent
-id stands on the list already (the root dependency edges on artifact packs left with cinatra#5318:
-their renderers resolve through generated path aliases). Stated limits: YAML
+pinned in one of the two locks, and the dev lock pins nothing else).
+Artifact renderers resolve through generated path aliases (cinatra#5318). Stated limits: YAML
 outside the root and `docker/` (under `.github/`, where workflows and actions are run by CI and 16
 leaves stand in three workflows today, and under `scripts/`) is not read, nor a symbolic link, a
 number, a boolean, a leaf joined to other characters or a short name without a kind suffix.
@@ -704,6 +701,13 @@ also a member of a union, through parentheses) at one of four positions:
   signature, a class property, a parameter, a variable or a type alias, when every member of the
   type other than `null` and `undefined` is a short name (`provider: "<name>"`).
 
+A fifth position (cinatra#7325) is a type argument that is one string, wherever a type argument can
+stand: `ConnectionRow<"<name>">`, `Record<"<name>", V>`, `connectionFor<"<name>">()`, `new Row<"<name>">()`,
+an `extends` clause or an element of a screen. A union there belongs to `vendor-name-in-type-union`. For an
+outside system whose name is an ordinary word, the argument is not read beside a tag of core's own
+(`RowOf<RowKind, "<name>">`, also `rows.RowKind` or an imported type) or on a type or call named for one
+(`RowOfKind<"<name>">`), unless one of them names a connector or a connection.
+
 In a JavaScript file the types are JSDoc type expressions, read at the same positions: the three picks
 anywhere in a JSDoc type, and the identity position on `@param`, `@property`, `@typedef` and on `@type`
 over a declaration of one name. A JSDoc comment in a TypeScript file declares no type and is not read.
@@ -728,8 +732,8 @@ value type of the index signature that matches the member's key kind (a number k
 signature, any other key the `string` one), so the inner table of `Record<string, Record<string, V>>`
 is read too. Nothing new on main.
 
-Stated limits of stage 9: a type argument of any other generic type or of a call (`port<"<name>">()`),
-a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
+Stated limits of stage 9: a name inside an object or tuple type that is a type argument, the default of a
+type parameter, a type predicate (`x is "<name>"`), a mapped type over a literal key, a template literal type with a
 substitution, a literal type reached through another type name, a table type name imported from
 another file, and names outside the vendor set are not read. An identity value declared under a name that does
 not end like one takes a disguise.
@@ -2168,10 +2172,7 @@ including any occurrence number in the detail.
 
 Not read: whatever the reading in use does not read, as its stage above states. Among them are:
 
-- a name passed to a call other than `.includes`, `.has` and `.indexOf`, such as `.get`;
 - a name held in a named list or set that is asked with a variable (`NAMES.includes(id)`);
-- a literal key in the type arguments of a generic type other than `Pick`, `Omit`, `Extract` and
-  `Exclude`;
 - a longer key that carries a host or provider name, as an object key without quotes
   (`{ quillLogin: 1 }`).
 

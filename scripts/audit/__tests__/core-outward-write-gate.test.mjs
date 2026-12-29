@@ -102,8 +102,11 @@ function coreFiles(extra = {}, list = {}) {
     // A harmless function beside the writer; the writer itself is added below.
     "packages/webhooks/src/outbound.ts": `export const describe = 1;\n`,
     "packages/skills/src/index.ts": `export * from "./github";\nexport const skillName = 1;\n`,
+    // The admin client of a connected site: two of its members change the site.
+    [`${SDK}/host-connector-services-contract.ts`]: `type Site = { siteUrl: string };\nexport type HostWordPressMcpService = {\n  readInstanceById(id: string): Site | null;\n  webhookSubscriptions: {\n    list(site: Site): Promise<string[]>;\n    register(site: Site, subscription: { target_url: string }): Promise<string>;\n    remove(site: Site, id: string): Promise<void>;\n  };\n};\n`,
+    "src/lib/connector-client-providers.ts": `import type { HostWordPressMcpService } from "@cinatra-ai/sdk-extensions";\ntype Site = { siteUrl: string };\nexport type WordPressInstanceAdminClient = {\n  readInstanceById(id: string): Site | null;\n  saveWordPressInstance(site: Site): Promise<Site>;\n  deleteInstance(id: string): Promise<void>;\n  webhookSubscriptions: HostWordPressMcpService["webhookSubscriptions"];\n};\nexport type DrupalInstanceAdminClient = { saveInstance(site: Site): Promise<Site>; deleteInstance(id: string): Promise<void> };\nexport declare function resolveWordPressInstanceAdmin(): WordPressInstanceAdminClient | null;\nexport declare function requireWordPressInstanceAdmin(): WordPressInstanceAdminClient;\nexport declare function requireDrupalInstanceAdmin(): DrupalInstanceAdminClient;\n`,
     // The package keeps its capability ids to itself; it passes the types on.
-    "packages/sdk-extensions/src/index.ts": `export type { PmWorkItem, PmWorkStore } from "./pm-work-store-contract";\nexport type { HostConnectorInstanceInvokerService } from "./connector-instance-invoker-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
+    "packages/sdk-extensions/src/index.ts": `export type { HostWordPressMcpService } from "./host-connector-services-contract";\nexport type { PmWorkItem, PmWorkStore } from "./pm-work-store-contract";\nexport type { HostConnectorInstanceInvokerService } from "./connector-instance-invoker-contract";\nexport { lookupCrmProvider } from "./crm-provider-registry-contract";\n`,
   };
   for (const rel of PROJECT_FILES) files[rel] = `${PROJECT_TYPES[rel.split("/").pop()]?.map((name) => `export type ${name} = number;\n`).join("") ?? ""}export const read${rel.length} = 1;\n`;
   for (const [name, rel] of Object.entries({ ...WRITERS, ...CONTRACTS, ...PROJECT_NAMES })) files[rel] = `${files[rel] ?? ""}export const ${name} = (_: unknown) => 1;\nexport type ${name} = number;\n`;
@@ -483,4 +486,69 @@ it("16 a record on the base whose declaration the base no longer has does not co
   const back = gate.runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
   expect(back.ok, text(back)).toBe(false);
   expect(text(back)).toContain("GREW");
+}, 120_000);
+
+const ADMIN = `import { requireWordPressInstanceAdmin, resolveWordPressInstanceAdmin } from "@/lib/connector-client-providers";\n`;
+const SITE = `{ siteUrl: "https://example.com" }`;
+const REGISTER = "webhookSubscriptions.register";
+const REMOVE = "webhookSubscriptions.remove";
+// Core decides by itself that a connected site gets or loses a webhook.
+const CHANGES_THE_SITE = {
+  "a call on the client": [`${ADMIN}export const f = () => requireWordPressInstanceAdmin().webhookSubscriptions.register(${SITE}, { target_url: "x" });\n`, REGISTER],
+  "the removal, on the client that may be absent": [`${ADMIN}export const f = () => resolveWordPressInstanceAdmin()?.webhookSubscriptions.remove(${SITE}, "1");\n`, REMOVE],
+  "a client kept in a variable": [`${ADMIN}export async function f() {\n  const { webhookSubscriptions: hooks } = requireWordPressInstanceAdmin();\n  await hooks.register(${SITE}, { target_url: "x" });\n}\n`, REGISTER],
+  "the member taken out of the client": [`${ADMIN}export async function f() {\n  const { webhookSubscriptions: { remove: drop } } = requireWordPressInstanceAdmin();\n  await drop(${SITE}, "1");\n}\n`, REMOVE],
+  "the member by its written-out name": [`${ADMIN}export const f = () => requireWordPressInstanceAdmin().webhookSubscriptions["register"](${SITE}, { target_url: "x" });\n`, REGISTER],
+  "its written-out name on the client that may be absent": [`${ADMIN}export const f = () => resolveWordPressInstanceAdmin()?.webhookSubscriptions["register"](${SITE}, { target_url: "x" });\n`, REGISTER],
+  "its written-out name on a variable that may be absent": [`${ADMIN}export async function f() {\n  const hooks = resolveWordPressInstanceAdmin()?.webhookSubscriptions;\n  await hooks?.["remove"](${SITE}, "1");\n}\n`, REMOVE],
+  "the member taken in a parameter": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ register: add }: WordPressInstanceAdminClient["webhookSubscriptions"]) => add(${SITE}, { target_url: "x" });\n`, REGISTER],
+  "the member taken in a parameter that may be absent": [`${ADMIN}import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = ({ remove }: WordPressInstanceAdminClient["webhookSubscriptions"] | undefined = requireWordPressInstanceAdmin().webhookSubscriptions) => remove(${SITE}, "1");\n`, REMOVE],
+  "the member given to another function": [`${ADMIN}export const f = (each: (send: unknown) => void) => each(requireWordPressInstanceAdmin().webhookSubscriptions.register);\n`, REGISTER],
+  "a client that another file hands over": [`import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport const f = (client: WordPressInstanceAdminClient) => client.webhookSubscriptions.remove(${SITE}, "1");\n`, REMOVE],
+  "the service core offers to connectors": [`import type { HostWordPressMcpService } from "@cinatra-ai/sdk-extensions";\nexport const f = (site: Pick<HostWordPressMcpService, "webhookSubscriptions">) => site.webhookSubscriptions.register(${SITE}, { target_url: "x" });\n`, REGISTER],
+};
+
+it.each(Object.entries(CHANGES_THE_SITE))("17 core changes the webhooks of a connected site by itself: %s", (_form, [source, name]) => {
+  const r = check({ [FILE]: source });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain(`+ ${FILE} ${name}`);
+}, 120_000);
+
+it("18 what manages the connection passes, and so does a function of core's own with the same name", () => {
+  expect(found({
+    "src/lib/a.ts": `${ADMIN}export async function f() {\n  const admin = requireWordPressInstanceAdmin();\n  await admin.webhookSubscriptions.list(${SITE});\n  await admin.saveWordPressInstance(${SITE});\n  await admin.deleteInstance("1");\n  return resolveWordPressInstanceAdmin()?.readInstanceById("1");\n}\n`,
+    "src/lib/b.ts": `import { requireDrupalInstanceAdmin } from "@/lib/connector-client-providers";\nexport async function f() {\n  await requireDrupalInstanceAdmin().saveInstance(${SITE});\n  await requireDrupalInstanceAdmin().deleteInstance("1");\n}\n`,
+    "src/lib/c.ts": `const own = { webhookSubscriptions: { register: (id: string) => id, remove: (id: string) => id } };\nconst { register } = own.webhookSubscriptions;\nexport const f = () => [register("1"), own.webhookSubscriptions.remove("1")];\n`,
+    "src/lib/d.ts": `import type { WordPressInstanceAdminClient } from "@/lib/connector-client-providers";\nexport type Register = WordPressInstanceAdminClient["webhookSubscriptions"]["register"];\n`,
+  })).toEqual([]);
+}, 120_000);
+
+// As core does it for the connector: the service it offers calls the client with what the connector gave.
+const PASSES_ON_CALL = `${ADMIN}import type { HostWordPressMcpService } from "@cinatra-ai/sdk-extensions";
+export const service = {
+  readInstanceById: (id) => requireWordPressInstanceAdmin().readInstanceById(id),
+  webhookSubscriptions: {
+    list: (site) => requireWordPressInstanceAdmin().webhookSubscriptions.list(site),
+    register: (site, subscription) => requireWordPressInstanceAdmin().webhookSubscriptions.register(site, subscription),
+    remove: (site, id) => requireWordPressInstanceAdmin().webhookSubscriptions.remove(site, id),
+  },
+} satisfies HostWordPressMcpService;
+`;
+const WEBHOOKS = { file: FILE, imports: [REGISTER, REMOVE], kind: "hands out a client", reason: "Passes the connector's own call on." };
+
+it("19 the file that passes the connector's call on is listed; a further use in it fails, and so does a listed use that is gone", () => {
+  const passed = check({ [FILE]: PASSES_ON_CALL }, { allowed: [WEBHOOKS] });
+  expect(passed.ok, text(passed)).toBe(true);
+  const further = check({ [FILE]: `${PASSES_ON_CALL}export const start = () => requireWordPressInstanceAdmin().webhookSubscriptions.register(${SITE}, { target_url: "x" });\n` }, { allowed: [WEBHOOKS] });
+  expect(further.ok, text(further)).toBe(false);
+  expect(text(further)).toContain(`+ ${FILE} ${REGISTER} #2`);
+  const gone = check({ [FILE]: `export const f = 1;\n` }, { allowed: [WEBHOOKS] });
+  expect(gone.ok, text(gone)).toBe(false);
+  expect(text(gone)).toContain(`- ${FILE} ${REMOVE}`);
+}, 120_000);
+
+it("20 a contract that no longer declares a watched member fails", () => {
+  const r = check({ "src/lib/connector-client-providers.ts": `${Object.entries(CONTRACTS).filter(([, rel]) => rel === "src/lib/connector-client-providers.ts").map(([name]) => `export const ${name} = 1;\n`).join("")}export type WordPressInstanceAdminClient = { listInstances(): string[] };\n` });
+  expect(r.ok, text(r)).toBe(false);
+  expect(text(r)).toContain("no longer declares `WordPressInstanceAdminClient.webhookSubscriptions.register`");
 }, 120_000);

@@ -288,7 +288,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   crm_list_search:           { resourceType: "connector_instance", action: "list",    status: "enforced" },
 
   // ───── drupal (connector_instance) ─────
-  drupal_content_editor_run:          { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_instances_list:              { resourceType: "connector_instance", action: "list",    status: "enforced" },
   drupal_node_create_draft_revision:  { resourceType: "connector_instance", action: "execute", status: "enforced" },
   drupal_node_get:                    { resourceType: "connector_instance", action: "execute", status: "enforced" },
