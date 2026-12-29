@@ -495,6 +495,7 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a destructured constant that hides an outer one", "const request = { id: 1 };\nexport const own = request;\nexport function w(p, input) {\n  const { request } = input;\n  return p.saveObject(request);\n}\n"],
     ["a request that gets its typeHint later", 'export const w = (p, rawData) => {\n  const request = { rawData };\n  request.typeHint = "t";\n  return p.saveObject(request);\n};\n'],
     ["a spread request", "export const w = (p, base) => p.saveObject({ ...base });\n"],
+    ["a typeHint written from a parameter default beside a var of the body", 'export function w(p: any) {\n  const row = { id: 1 };\n  function fill(v = (row.typeHint = "t")) { var row; return [v, row]; }\n  fill();\n  return p.saveObject(row);\n}\n'],
   ])("U-o: %s is read as a write", (_label, source) => {
     const r = gate(connector({ register: TYPES_REGISTER, extra: { "src/write.ts": source } }));
     expect(writes(r).map((f) => f.file)).toEqual(["src/write.ts"]);
@@ -536,6 +537,9 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["a constant whose typeHint is only read", "export function b(client: any) { const row = { id: 1 }; log(row.typeHint, (row as any)[\"typeHint\"]); return client.saveObject(row); }\n"],
     ["a constant beside a same name that gets a typeHint in another function", "export function a(other: any) { const row = other; row.typeHint = \"t\"; return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
     ["a constant beside a same name that Object.assign completes elsewhere", "export function a(extra: any) { const row = {}; Object.assign(row, extra); return row; }\nexport function b(client: any) { const row = { id: 1 }; return client.saveObject(row); }\n"],
+    ["a constant beside a class expression of the same name", "export function b(client: any) { const row = { id: 1 }; const C = class row { static { (row as any).typeHint = \"t\"; } }; log(C); return client.saveObject(row); }\n"],
+    ["a constant beside a function expression of the same name", "export function b(client: any) { const row = { id: 1 }; const f = function row() { (row as any).typeHint = \"t\"; }; log(f); return client.saveObject(row); }\n"],
+    ["a request given to a call through a type", "export function b(client: any) { return (client.saveObject as any)({ id: 1 }); }\n"],
     ["a constant whose typeHint is compared", "export function b(client: any) { const row = { id: 1 }; if (row.typeHint === \"t\") return; return client.saveObject(row); }\n"],
     ["a constant written under a variable named typeHint", "const typeHint = \"label\";\nexport function b(client: any) { const row: any = { id: 1 }; row[typeHint] = \"t\"; return client.saveObject(row); }\n"],
     ["a constant whose typeHint is read into another literal", "export function b(client: any) { const row = { id: 1 }; log({ kind: row.typeHint }, [row.typeHint]); return client.saveObject(row); }\n"],
@@ -552,6 +556,8 @@ describe("class 5 — a connector that writes an object through the objects prov
     ["by Object.assign", "Object.assign(request, rawData);"],
     ["by an assignment with parentheses around it", "(request.typeHint) = \"t\";"],
     ["by an assignment with a type around it", "(request.typeHint as any) = \"t\";"],
+    ["by an assignment through a chain of types", "(request as unknown as Req).typeHint = \"t\";"],
+    ["by an assignment through a type in angle brackets", "(<any>request).typeHint = \"t\";"],
     ["by a destructuring into a list", "[request.typeHint] = [\"t\"];"],
     ["by a destructuring into a member", "({ kind: request.typeHint } = rawData);"],
     ["by a destructuring with a default", "[request.typeHint = \"t\"] = rawData;"],

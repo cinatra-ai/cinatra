@@ -540,7 +540,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      and `objects`, declares no `cinatra.views` and no renderer component, and
      makes no call `x.registerProvider("chat-user-context", ...)`, with the id
      written whole or behind a name the file declares once: a `const` that holds
-     it (also with `as`), or the SDK's `CHAT_USER_CONTEXT_CAPABILITY_ID` imported by name. Any
+     it (also with a type assertion, `satisfies`, `!` or parentheses around the id, the name or the call), or the SDK's `CHAT_USER_CONTEXT_CAPABILITY_ID` imported by name. Any
      other form of the call, and everything else, passes. The lists with their
      reasons and the limits stand at the rule. It runs in CI and at the
      installation; no pinned package breaks it.

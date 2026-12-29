@@ -1288,6 +1288,13 @@ export function namesObjectsProvider(text) {
   return OBJECTS_PROVIDER_NAMES.test(text);
 }
 
+/** The expression inside every wrapper that leaves its value as it is: parentheses, a type assertion of either spelling, `satisfies` and `!`. */
+function unwrapValue(ts, node) {
+  let n = node;
+  while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
+  return n;
+}
+
 /** The scope of a declaration list: its block (one for all cases of a switch) or its loop; for `var`, the function or the file. */
 function scopeOfList(ts, list) {
   let scope = ts.isVariableStatement(list.parent) ? list.parent.parent : list.parent;
@@ -1305,21 +1312,29 @@ function localBindings(ts) {
     declared.get(scope).set(name, value);
   };
   const scopeOf = (node) => ts.isParameter(node) || ts.isCatchClause(node.parent) ? node.parent : scopeOfList(ts, node.parent);
+  // The names a `var` of a function's body declares: its parameter defaults do not see them.
+  const bodyVars = new Map();
   const collect = (node) => {
     if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
       const scope = scopeOf(node);
       const isConst = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
       const bind = (name) => {
-        if (ts.isIdentifier(name)) declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
-        else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
+        if (ts.isIdentifier(name)) {
+          declare(scope, name.text, name === node.name && isConst ? node.initializer : null);
+          if (ts.isVariableDeclaration(node) && ts.isFunctionLike(scope)) bodyVars.set(scope, (bodyVars.get(scope) ?? new Set()).add(name.text));
+        } else for (const element of name.elements) if (ts.isBindingElement(element)) bind(element.name);
       };
       bind(node.name);
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       declare(node.parent, node.name.text, null);
+    } else if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
+      // The name of an expression is visible inside it only.
+      declare(node, node.name.text, null);
     }
   };
   const lookup = (identifier) => {
-    for (let scope = identifier.parent; scope; scope = scope.parent) {
+    for (let child = identifier, scope = identifier.parent; scope; child = scope, scope = scope.parent) {
+      if (ts.isParameter(child) && bodyVars.get(scope)?.has(identifier.text) && !scope.parameters.some((p) => p.name.text === identifier.text)) continue;
       const names = declared.get(scope);
       if (names?.has(identifier.text)) return names.get(identifier.text);
     }
@@ -1346,11 +1361,7 @@ export function objectWriteLines(rel, text, label = rel) {
   if (!text.includes(OBJECTS_PROVIDER_WRITE_METHOD)) return [];
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, label);
-  const unwrap = (node) => {
-    let n = node;
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n))) n = n.expression;
-    return n;
-  };
+  const unwrap = (node) => unwrapValue(ts, node);
   const nameOf = (n) => {
     const key = n && ts.isComputedPropertyName(n) ? unwrap(n.expression) : n;
     if (!key || (key !== n && ts.isIdentifier(key))) return null;
@@ -1399,7 +1410,7 @@ export function objectWriteLines(rel, text, label = rel) {
       if (ts.isBinaryExpression(p)) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === node;
       if (ts.isForOfStatement(p) || ts.isForInStatement(p)) return p.initializer === node;
       const passes =
-        ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) ||
+        unwrap(p) !== p ||
         ts.isArrayLiteralExpression(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isObjectLiteralExpression(p) ||
         (ts.isPropertyAssignment(p) && p.initializer === node);
       if (!passes) return false;
@@ -1434,7 +1445,7 @@ export function objectWriteLines(rel, text, label = rel) {
       const receiver = unwrap(node.expression);
       const own = receiver.kind === ts.SyntaxKind.ThisKeyword || receiver.kind === ts.SyntaxKind.SuperKeyword;
       let outer = node;
-      while (ts.isParenthesizedExpression(outer.parent) || ts.isNonNullExpression(outer.parent)) outer = outer.parent;
+      while (unwrap(outer.parent) !== outer.parent) outer = outer.parent;
       const call = ts.isCallExpression(outer.parent) && outer.parent.expression === outer ? outer.parent : null;
       if (!own && !(call && carriesNoTypeHint(call.arguments[0]))) add(member);
     } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && nameOf(node.propertyName ?? node.name) === OBJECTS_PROVIDER_WRITE_METHOD) {
@@ -2316,7 +2327,7 @@ function textBehind(ts, sf, use) {
   let around = use;
   while (around && around !== scope) around = around.parent;
   const held = declaration.initializer;
-  const value = around && (ts.isAsExpression(held) ? held.expression : held);
+  const value = around && unwrapValue(ts, held);
   return value && ts.isStringLiteralLike(value) ? value.text : undefined;
 }
 
@@ -2344,11 +2355,12 @@ function refusedRegistrations(rel, text) {
   const sf = parseCodeFile(ts, rel, text, rel);
   const found = [];
   const visit = (node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "registerProvider") {
-      const [argument] = node.arguments;
+    const callee = ts.isCallExpression(node) ? unwrapValue(ts, node.expression) : undefined;
+    if (callee && ts.isPropertyAccessExpression(callee) && callee.name.text === "registerProvider") {
+      const argument = unwrapValue(ts, node.arguments[0]);
       const id = argument && (ts.isStringLiteralLike(argument) ? argument.text : ts.isIdentifier(argument) ? textBehind(ts, sf, argument) : undefined);
       if (id !== undefined && hasOwn(ASSISTANT_REFUSED_PROVIDERS, id)) {
-        found.push({ id, line: sf.getLineAndCharacterOfPosition(node.expression.name.getStart(sf)).line + 1 });
+        found.push({ id, line: sf.getLineAndCharacterOfPosition(callee.name.getStart(sf)).line + 1 });
       }
     }
     ts.forEachChild(node, visit);
