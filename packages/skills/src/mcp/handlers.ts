@@ -985,7 +985,8 @@ export function createSkillsPrimitiveHandlers() {
 
     "skills_installed_upsert": async (request: PrimitiveInvocationRequest<unknown>) => {
       const { skillId, content, description } = upsertInstalledSkillSchema.parse(request.input);
-      const existing = await getInstalledSkillById(skillId);
+      // The pure read: a syncing one would replace the catalog before the guarded write starts.
+      const existing = await getInstalledSkillById(skillId, { snapshot: true });
       if (!existing) {
         return { error: `Skill '${skillId}' not found. Only existing installed skills can be updated via this tool.` };
       }

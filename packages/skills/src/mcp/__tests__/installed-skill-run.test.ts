@@ -3,16 +3,17 @@
  * red-first-expect: a run must refuse the shared skill
  * red-first-expect: a run must not edit a package's skill
  * red-first-expect: the save must keep the owner and the agent
+ * red-first-expect: the skill must be looked up without a write
  */
 import { beforeEach, expect, it, vi } from "vitest";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { createSkillsPrimitiveHandlers } from "../handlers";
 
-type Write = { content: string; guardWrite: (catalog: unknown) => Promise<Array<{ values: unknown[] }>> };
+type Write = { content: string; guardWrite?: (catalog: unknown) => Promise<Array<{ values: unknown[] }>> };
 const catalog = vi.hoisted(() => ({ skills: [] as object[], skillPackages: [] as object[] }));
 /** Runs the check of the write on the catalog; the last value of its statement says whether the owner alone reads the skill. */
 const save = vi.hoisted(() => vi.fn(async ({ content, guardWrite }: Write) => {
-  const statements = await guardWrite(catalog);
+  const statements = (await guardWrite?.(catalog)) ?? [];
   if (statements.length > 0 && statements.at(-1)!.values.at(-1) !== true) throw new Error("cinatra.private_skill_changed_shared");
   return { content };
 }));
@@ -77,9 +78,10 @@ it.each(signals)("a call with only %s changes a skill that its owner alone reads
   expect(await call(context, actorCeiling).catch(() => "no answer"), "a run must refuse the shared skill").toEqual(refused);
 });
 
-it("a call without a run changes a shared skill", async () => {
+it("a call without a run changes a shared skill, and looks it up without a write", async () => {
   catalog.skills = [{ ...draft, accessPolicy: everyone }];
   expect(await call({})).toMatchObject({ content: "Updated" });
+  expect(read, "the skill must be looked up without a write").toHaveBeenCalledWith("draft", { snapshot: true });
 });
 
 it("tells a concurrent change apart from sharing", async () => {
