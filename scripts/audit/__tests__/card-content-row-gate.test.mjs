@@ -72,11 +72,21 @@ const BODY = [{ label: "Body", input: "body" }];
 const TEXTS = [{ kind: "list", label: "Texts", input: "body", columns: [{ label: "Shown", field: "text" }] }];
 
 const ref = (id) => ({ $component_ref: id });
-/** A flow of `nodes`; each edge is "from.output > to.input". A step declares the inputs and outputs its edges use. */
+/** What a step has of its own, whether an edge uses it or not: its inputs and its outputs. */
+function ownEnds({ component_type: type, data, template, output_values, metadata }) {
+  const named = [...JSON.stringify([data, template]).matchAll(/\{\{\s*(\w+)/g)].map(([, name]) => name);
+  const rows = (metadata?.cinatra?.publishRows ?? []).map(({ input }) => input);
+  const outputs = { InputMessageNode: ["answer"], PluginTemplateNode: ["output"], ApiNode: rows.length ? [] : ["text", "contents", "artifactId"] }[type] ?? [];
+  return { inputs: [...named, ...rows, ...(type === "PluginExtractNode" ? ["text"] : [])], outputs: [...outputs, ...Object.keys(output_values ?? {})] };
+}
+/** A flow of `nodes`; each edge is "from.output > to.input". A step declares all it has and all its edges use. */
 function flow(nodes, edges) {
   const ends = edges.map((edge) => edge.split(" > "));
-  const declared = (id, side) => [...new Set(ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title))].map((title) => ({ title, type: "string" }));
-  const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")].map((step) => ({ ...step, inputs: declared(step.id, 1), outputs: declared(step.id, 0) }));
+  const declared = (own, id, side) => [...new Set([...own, ...ends.map((pair) => pair[side].split(".")).filter(([step]) => step === id).map(([, title]) => title)])].map((title) => ({ title, type: "string" }));
+  const all = [node("StartNode", "start"), ...nodes, node("EndNode", "end")].map((step) => {
+    const { inputs, outputs } = ownEnds(step);
+    return { ...step, inputs: declared(inputs, step.id, 1), outputs: declared(outputs, step.id, 0) };
+  });
   return {
     agentspec_version: "26.1.0",
     component_type: "Flow",
@@ -102,6 +112,8 @@ const toCheck = (step) => [`review.answer > wrap.${step.answer}`, ...othersOf(st
 const TO_CHECK = toCheck(STEP);
 const ADDRESS = [...TO_CHECK, "check.artifactId > read.artifactId"];
 const SHOWN = "read.text > send.body";
+/** A query that is on no list. */
+const OWN_QUERY = "(.answer | fromjson) | .review.targets[0].artifactId";
 /** review > wrap > check > read > send: the read at the approved address, and what its row shows. */
 const notice = ({ nodes = [], template, query = REVIEWED, outputs = {}, read = readOf(), rows = BODY, publishes = true, edges = [...ADDRESS, SHOWN] } = {}) =>
   flow([review, wrap(template), extract("check", { artifactId: query, ...outputs }), read, ...nodes, send(rows, publishes)], edges);
@@ -135,7 +147,11 @@ describe("a row that repeats the approved item", () => {
     ["the text in a row without a kind", notice()],
     ["the text in a row of kind text", notice({ rows: [{ kind: "text", ...BODY[0] }] })],
     ...STEPS.map((step, n) => [`the step ${n + 1} of the list`, notice({ query: step.query, template: step.template, edges: [...toCheck(step), "check.artifactId > read.artifactId", SHOWN] })]),
-    ["one of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
+    ["the last of two ways into the row", notice({ edges: [...ADDRESS, "start.body > send.body", SHOWN] })],
+    ["the first of two ways into the row", notice({ edges: [...ADDRESS, SHOWN, "start.body > send.body"] })],
+    ["the second row of the step", notice({ rows: [{ label: "To", input: "to" }, ...BODY], edges: [...ADDRESS, "start.to > send.to", SHOWN] })],
+    ["an address from an output with a name of its own", notice({ query: OWN_QUERY, outputs: { picked: REVIEWED }, edges: [...TO_CHECK, "check.picked > read.artifactId", SHOWN] })],
+    ["an address in an input with a name of its own, with other spaces around it", notice({ read: readOf({ ...ONE, artifactId: " {{item}} " }), edges: [...TO_CHECK, "check.artifactId > read.item", "start.id > read.artifactId", SHOWN] })],
   ])("is refused: %s", async (_what, oas) => {
     const r = await check(makeRoot({ oas }));
     expect([...r.found.keys()], text(r)).toEqual([ITEM]);
@@ -152,6 +168,8 @@ describe("a row that does not repeat it", () => {
     ["the address the read answers beside the text", notice({ edges: [...ADDRESS, "read.artifactId > send.body"] }), saw],
     ["a row of kind artifacts", notice({ rows: [{ kind: "artifacts", label: "Items", input: "body" }] }), { approvedReads: 1, rowsRead: 0 }],
     ["a step that does not publish", notice({ publishes: false }), { approvedReads: 1, rowsRead: 0 }],
+    ["a step that does not say that it publishes", notice({ publishes: null }), { approvedReads: 1, rowsRead: 0 }],
+    ["the output of a step that is no request", notice({ read: { ...readOf(), component_type: "PluginTemplateNode" } }), { approvedReads: 0, rowsRead: 1 }],
     ["the answer of another tool", notice({ read: call("read", "example_lookup") }), { approvedReads: 0, rowsRead: 1 }],
     ["the answer of a step that calls another address", notice({ read: { ...readOf(), url: "https://example.invalid/read" } }), { approvedReads: 0, rowsRead: 1 }],
     // The tool is the value of the key `tool` at the top of `data`, as the product takes it.
@@ -185,12 +203,14 @@ describe("a row that does not repeat it", () => {
 describe("a content read in another form", () => {
   const BESIDE = '[{"artifactId": {{ other | tojson }}, "representationRevisionId": {{ revision | tojson }}}]';
   it.each([
-    ["an address from a start value", notice({ edges: ["start.id > read.artifactId", SHOWN] })],
+    ["an address from a start value", notice({ edges: [...TO_CHECK, "start.id > read.artifactId", SHOWN] })],
+    ["an address from a start value, in an input with a name of its own", notice({ read: readOf({ ...ONE, artifactId: "{{ item }}" }), edges: [...ADDRESS, "start.id > read.item", SHOWN] })],
+    ["the text of another read beside the approved one", notice({ nodes: [call("again", "artifact_content_read")], edges: [...ADDRESS, "start.id > again.artifactId", "read.text > send.other", "again.text > send.body"] }), 1],
     // The output `revision` has the listed query, so nothing but the input it goes to tells it from the address.
     ["the revision alone from the answer", notice({ outputs: { revision: REVIEWED }, edges: [...TO_CHECK, "start.id > read.artifactId", "check.revision > read.revision", SHOWN] })],
     ["a query with another space", notice({ query: ` ${REVIEWED}` })],
     ["a query that goes on behind the address", notice({ query: `${REVIEWED} | .[0:8]` })],
-    ["a query of its own", notice({ query: "(.answer | fromjson) | .review.targets[0].artifactId" })],
+    ["a query of its own", notice({ query: OWN_QUERY })],
     ["an answer to a question that is no review", notice({ nodes: [question], edges: [`question.answer > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     ["a template with another space", notice({ template: `${STEP.template} ` })],
     ["a template that writes the answer in a way of its own", notice({ template: `{"answer": {{ ${STEP.answer} | tojson }}, "artifactId": {{ ${OTHER} | tojson }}}` })],
@@ -199,10 +219,12 @@ describe("a content read in another form", () => {
     ["the answer in another input that the template names", notice({ edges: [`review.answer > wrap.${OTHER}`, `start.note > wrap.${STEP.answer}`, "wrap.output > check.text", "check.artifactId > read.artifactId", SHOWN] })],
     // The input `text` is filled too, by a start value, so nothing but the input it goes to tells the template from the text of the step.
     ["the answer in another input of the extract step", notice({ edges: [...TO_CHECK.slice(0, -1), "wrap.output > check.other", "start.note > check.text", "check.artifactId > read.artifactId", SHOWN] })],
-    ["the answer without a template", notice({ edges: ["review.answer > check.text", "check.artifactId > read.artifactId", SHOWN] })],
-    ["another output of the extract step, with a query of its own", notice({ outputs: { other: "(.answer | fromjson) | .review.targets[0].artifactId" }, edges: [...TO_CHECK, "check.other > read.artifactId", SHOWN] })],
+    ["the answer without a template", notice({ edges: [...TO_CHECK.slice(0, -1), "wrap.output > check.other", "review.answer > check.text", "check.artifactId > read.artifactId", SHOWN] })],
+    ["another output of the extract step, with a query of its own", notice({ outputs: { other: OWN_QUERY }, edges: [...TO_CHECK, "check.other > read.artifactId", SHOWN] })],
     ["an address that another step gives", notice({ nodes: [node("PluginTemplateNode", "again", { output_values: { artifactId: REVIEWED } })], edges: [...TO_CHECK, "wrap.output > again.text", "again.artifactId > read.artifactId", SHOWN] })],
     ["an address that is written with more than the placeholder", notice({ read: readOf({ artifactId: "{{ artifactId | trim }}" }) })],
+    ["an address with a text before the placeholder", notice({ read: readOf({ artifactId: "item-{{ artifactId }}" }) })],
+    ["an address with a text behind the placeholder", notice({ read: readOf({ artifactId: "{{ artifactId }}-draft" }) })],
     ["an address that is written out", notice({ read: readOf({ artifactId: "made-up-id" }) })],
     ["data that is written as text", notice({ read: readOf(ONE, true) })],
     ["data that is a text before rendering", notice({ read: { ...readOf(), data: '{"tool": "artifact_content_read", "input": {{ input | tojson }}}' } })],
