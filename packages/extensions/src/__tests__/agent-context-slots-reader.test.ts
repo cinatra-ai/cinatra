@@ -1,8 +1,7 @@
 /**
  * agent-context-slots-reader unit tests.
  *
- * Mirrors the produces-reader test structure: same fail-quiet posture;
- * same standalone shape; same hostile-manifest defensiveness.
+ * An absent or empty list has no slots; a wrong one throws and names the slot.
  *
  *   pnpm --filter @cinatra-ai/extensions exec vitest run \
  *     src/__tests__/agent-context-slots-reader.test.ts
@@ -10,7 +9,6 @@
 import { describe, expect, it } from "vitest";
 import {
   readAgentContextSlotsFromOas,
-  __test,
   type AgentContextSlot,
 } from "../agent-context-slots-reader";
 
@@ -81,7 +79,7 @@ describe("readAgentContextSlotsFromOas — happy path", () => {
   });
 });
 
-describe("readAgentContextSlotsFromOas — fail-quiet contract", () => {
+describe("readAgentContextSlotsFromOas — nothing declared is [], a wrong list is refused", () => {
   it.each([
     ["null", null],
     ["undefined", undefined],
@@ -106,58 +104,33 @@ describe("readAgentContextSlotsFromOas — fail-quiet contract", () => {
     ).toEqual([]);
   });
 
-  it("returns [] when `contextSlots` is not an array", () => {
-    expect(readAgentContextSlotsFromOas(oasWithSlots({}))).toEqual([]);
-    expect(readAgentContextSlotsFromOas(oasWithSlots("bad"))).toEqual([]);
-  });
-
-  it("returns [] on any malformed slot (one bad slot poisons the array)", () => {
-    expect(
-      readAgentContextSlotsFromOas(
-        oasWithSlots([
-          VALID_SLOT,
-          { slotId: "broken" /* missing required fields */ },
-        ]),
-      ),
-    ).toEqual([]);
-  });
-
-  it("returns [] on unknown extra keys (strict()) — drift-guard against typos", () => {
-    const withTypo = {
-      ...VALID_SLOT,
-      selecMode: "interactive", // typo
-    };
-    expect(readAgentContextSlotsFromOas(oasWithSlots([withTypo]))).toEqual([]);
-  });
-
-  it("returns [] when minItems > maxItems (cross-field guard)", () => {
-    const bad: AgentContextSlot = {
-      ...VALID_SLOT,
-      minItems: 5,
-      maxItems: 2,
-    };
-    expect(readAgentContextSlotsFromOas(oasWithSlots([bad]))).toEqual([]);
-  });
-
-  it("returns [] when acceptedArtifactExtensions is empty", () => {
-    const bad: AgentContextSlot = {
-      ...VALID_SLOT,
-      acceptedArtifactExtensions: [],
-    };
-    expect(readAgentContextSlotsFromOas(oasWithSlots([bad]))).toEqual([]);
-  });
-
-  it("never throws on hostile getters", () => {
-    // The reader's `try/catch` wrapper handles throwing property
-    // descriptors so hostile manifests fail quietly.
-    const oas = {};
-    Object.defineProperty(oas, "metadata", {
-      get() {
-        throw new Error("hostile getter");
-      },
-    });
-    expect(() => readAgentContextSlotsFromOas(oas)).not.toThrow();
-    expect(readAgentContextSlotsFromOas(oas)).toEqual([]);
+  it.each<[string, unknown, string]>([
+    ["the list is an object", {}, "contextSlots must be a list"],
+    ["the list is a text", "bad", "contextSlots must be a list"],
+    ["a slot is no object", [VALID_SLOT, null], "context slot number 2: must be an object"],
+    ["a slot has no id", [{ ...VALID_SLOT, slotId: "" }], "context slot number 1: slotId must be a text"],
+    ["one of two slots is incomplete", [VALID_SLOT, { slotId: "broken" }],
+      'context slot "broken": acceptedArtifactExtensions must be a list with at least one entry'],
+    ["a key is misspelled", [{ ...VALID_SLOT, selecMode: "interactive" }],
+      'context slot "offeringContext": has the unknown key selecMode'],
+    ["minItems is above maxItems", [{ ...VALID_SLOT, minItems: 5, maxItems: 2 }],
+      'context slot "offeringContext": minItems must be ≤ maxItems'],
+    ["no entry is given", [{ ...VALID_SLOT, acceptedArtifactExtensions: [] }],
+      'context slot "offeringContext": acceptedArtifactExtensions must be a list with at least one entry'],
+    ["selectionMode is unknown", [{ ...VALID_SLOT, selectionMode: "AI-decides" }],
+      'context slot "offeringContext": selectionMode must be interactive or autonomous'],
+    ["resolutionMode is unknown", [{ ...VALID_SLOT, resolutionMode: "all" }],
+      'context slot "offeringContext": resolutionMode must be override or accumulate'],
+    ["minItems is negative", [{ ...VALID_SLOT, minItems: -1 }],
+      'context slot "offeringContext": minItems must be a whole number from 0'],
+    ["maxItems is 0", [{ ...VALID_SLOT, maxItems: 0 }],
+      'context slot "offeringContext": maxItems must be a whole number from 1'],
+    ["readableOnly is a text", [{ ...VALID_SLOT, readableOnly: "yes" }],
+      'context slot "offeringContext": readableOnly must be true or false'],
+    ["an entry is empty", [{ ...VALID_SLOT, acceptedArtifactExtensions: ["@example/buyer-profile-artifact", ""] }],
+      'context slot "offeringContext": acceptedArtifactExtensions[1] must be a package name'],
+  ])("refuses the list and names the slot when %s", (_label, slots, message) => {
+    expect(() => readAgentContextSlotsFromOas(oasWithSlots(slots as never))).toThrow(new Error(message));
   });
 });
 
@@ -169,39 +142,5 @@ describe("readAgentContextSlotsFromOas — defensive copy semantics", () => {
     expect(first.acceptedArtifactExtensions).not.toBe(
       VALID_SLOT.acceptedArtifactExtensions,
     );
-  });
-});
-
-describe("schema-level invariants", () => {
-  it("selectionMode is enum-restricted (anything else → fail)", () => {
-    const parsed = __test.contextSlotSchema.safeParse({
-      ...VALID_SLOT,
-      selectionMode: "AI-decides",
-    });
-    expect(parsed.success).toBe(false);
-  });
-
-  it("resolutionMode is enum-restricted (anything else → fail)", () => {
-    const parsed = __test.contextSlotSchema.safeParse({
-      ...VALID_SLOT,
-      resolutionMode: "all",
-    });
-    expect(parsed.success).toBe(false);
-  });
-
-  it("maxItems must be positive integer", () => {
-    const parsed = __test.contextSlotSchema.safeParse({
-      ...VALID_SLOT,
-      maxItems: 0,
-    });
-    expect(parsed.success).toBe(false);
-  });
-
-  it("acceptedArtifactExtensions strings must be non-empty", () => {
-    const parsed = __test.contextSlotSchema.safeParse({
-      ...VALID_SLOT,
-      acceptedArtifactExtensions: ["@example/buyer-profile-artifact", ""],
-    });
-    expect(parsed.success).toBe(false);
   });
 });
