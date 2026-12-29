@@ -255,6 +255,20 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     }
   });
 
+  it("the profile leaves out a chat that was saved first without a team and then with one", async () => {
+    await db.query(`DELETE FROM "${schema}".assistant_threads`);
+    const id = randomUUID();
+    await write(id, "original", ownedBy("personal"));
+    signIn("owner");
+    expect(await take("profile", id, "owner")).toContain("original");
+    await write(id, "original", ownedBy("personal, with a team"));
+    const { rows } = await db.query(`SELECT org_id, team_id FROM "${schema}".assistant_threads WHERE id = $1`, [id]);
+    expect(rows).toEqual([{ org_id: org, team_id: team }]);
+    expect(await take("profile", id, "owner")).not.toContain("original");
+    // The owner's own list still has it.
+    expect(await take("list", id, "owner")).toContain("original");
+  });
+
   it("the list action takes no person from its caller", async () => {
     const { fetchChatThreads } = await import("../../../packages/chat/src/actions");
     const id = randomUUID();

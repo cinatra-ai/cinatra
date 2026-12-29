@@ -1769,9 +1769,10 @@ export type AssistantThreadSummary = {
  *  audience seam (handleListAssistantThreads / users/[userId] / fetchChatThreads).
  *  Scoped in BOTH axes via the structured mirror's `org_id` + `owner_user_id`
  *  anchors (chat_threads carries neither): only rows the caller OWNS AND anchored
- *  to the acting org. A person's own thread that names a team carries no org
- *  anchor: with `forOwner` it is listed where the team's organization is the
- *  acting org (cinatra#7807). Only the owner's own list asks for that. Excludes
+ *  to the acting org. A person's own thread that names a team is listed with
+ *  `forOwner` only (cinatra#7807): where its org anchor is the acting org, or,
+ *  without an anchor, where the team's organization is. Only the owner's own list
+ *  asks for that. Excludes
  *  PRE-CUTOVER threads — a thread is listable iff it
  *  has >=1 legacy-mirror content turn (the SAME durable-content predicate as
  *  listAssistantThreadIdsWithDurableContent, applied as a correlated EXISTS so the
@@ -1794,7 +1795,7 @@ export function listAssistantThreadSummariesForOwnerInOrg(
         text: `SELECT at.id, at.owner_user_id, at.team_id, at.origin, at.title, at.assistant_package, at.instance_id, at.title_slug, at.created_at, at.updated_at
                FROM "${schema}"."assistant_threads" at
                WHERE at.owner_user_id = $2
-                 AND (at.org_id = $1
+                 AND ((at.org_id = $1 AND ($4::boolean OR at.team_id IS NULL))
                       OR ($4::boolean AND at.org_id IS NULL AND at.team_id IN
                           (SELECT t.id FROM public."team" t WHERE t."organizationId" = $1)))
                  AND EXISTS (
