@@ -618,6 +618,36 @@ function refusalCooldown(runId: string | undefined, ...parts: Array<string | nul
 }
 
 /**
+ * The person a connection is judged for: the role in the organization, the teams
+ * and the projects, read now on the database itself, so that nothing comes from
+ * the cache of the request. Without a role the person is not in the organization
+ * and stands in none.
+ */
+export async function connectionPerson(input: {
+  userId: string;
+  organizationId: string | null;
+  orgRole?: ActorContext["orgRole"];
+  authSource: ActorContext["authSource"];
+}): Promise<ActorContext> {
+  const { userId, organizationId, authSource } = input;
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
+  const grants = organizationId ? await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb) : null;
+  const orgRole = input.orgRole ?? grants?.orgRole;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    ...(organizationId && orgRole ? { organizationId, orgRole } : {}),
+    teamIds: grants?.teamIds ?? [],
+    projectGrants: grants?.projectGrants ?? [],
+    projectIds: (grants?.projectGrants ?? []).map((grant) => grant.projectId),
+    authSource,
+    policyVersion: POLICY_VERSION,
+  };
+}
+
+/**
  * Decide, record and enforce the use of one saved connection for one call. The
  * connection was made in the organization of the call; one without an
  * organization serves its owner only. Its own setting allows the person: teams
@@ -635,22 +665,7 @@ export async function enforceConnectionUseForCall(input: {
   if (!userId || !organizationId) throw connectionCallMissing();
 
   const sameOrganization = identity.organizationId === organizationId;
-  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-  const { betterAuthDb } = await import("@/lib/better-auth-db");
-  const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
-  // Read on the database itself, so that nothing comes from the cache of the request.
-  const grants = await resolveActorGrantsForUserInOrg(userId, organizationId, betterAuthDb);
-  const actor: ActorContext = {
-    principalType: "HumanUser",
-    principalId: userId,
-    organizationId,
-    orgRole,
-    teamIds: grants.teamIds,
-    projectGrants: grants.projectGrants,
-    projectIds: grants.projectGrants.map((grant) => grant.projectId),
-    authSource: call.authSource ?? "worker",
-    policyVersion: POLICY_VERSION,
-  };
+  const actor = await connectionPerson({ userId, organizationId, orgRole, authSource: call.authSource ?? "worker" });
 
   let decision: ConnectionUseDecision;
   if (identity.organizationId !== null && !sameOrganization) {

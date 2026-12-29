@@ -32,7 +32,7 @@ import {
   buildConnectorInventory,
   DEFAULT_CONNECTOR_INVENTORY_DEPS,
 } from "@/lib/connector-inventory.server";
-import { connectionSubjectUserId } from "@/lib/connection-use-gate";
+import { connectionPerson, connectionSubjectUserId } from "@/lib/connection-use-gate";
 
 import type { ChatMcpCatalogState, ServableChatPrimitive } from "@cinatra-ai/llm";
 import { createDeterministicSkillsClient } from "@cinatra-ai/skills/mcp-client";
@@ -718,12 +718,13 @@ async function resolveChatMcpCatalog(
       ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
       // The turn already holds a verified actor. The default resolver reads an
       // MCP request frame, which does not exist on a chat turn, so the turn's
-      // own actor is supplied instead.
-      resolveActor: async () => ({
-        actor: input.actorContext,
-        subjectUserId: connectionSubjectUserId(input.actorContext) ?? input.userId,
-        organizationId: input.sessionOrgId,
-      }),
+      // own person is supplied instead.
+      resolveActor: async () => {
+        const subjectUserId = connectionSubjectUserId(input.actorContext) ?? input.userId;
+        const organizationId = input.sessionOrgId;
+        const { authSource } = input.actorContext;
+        return { actor: await connectionPerson({ userId: subjectUserId, organizationId, authSource }), subjectUserId, organizationId };
+      },
     });
 
     const authorizedKeys = new Set(
