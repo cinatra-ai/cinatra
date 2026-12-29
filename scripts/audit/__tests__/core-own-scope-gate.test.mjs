@@ -146,6 +146,19 @@ describe("the uses of a constant that holds the scope", () => {
     ["an open name before a value and a fixed end", `use(${T}\${SCOPE}\${rest}/host${T});`, [`${T}\${SCOPE}\${rest}/host${T}`]],
     ["an open name that is stored, once", 'const name = SCOPE + "/" + slug; use(name);', ['SCOPE + "/" + slug']],
     ["the constant inside another value of a template", `use(${T}a \${on ? SCOPE : ""} b${T});`, ["SCOPE"]],
+    // A tag gets each value on its own, apart from the text around it.
+    ["a value of a tagged template", `rows.where(sql${T}\${slugExpr} = \${SCOPE}${T});`, ["SCOPE"]],
+    ["a value of a tagged template with a text behind it", `sql${T}\${SCOPE}/host = \${name}${T};`, ["SCOPE"]],
+    ["an open name as a value of a tagged template", `sql${T}\${name} = \${SCOPE + "/"}${T};`, ['SCOPE + "/"']],
+    ["a tagged template inside another one", `sql${T}a and \${on ? sql${T}b = \${SCOPE}${T} : sql${T}true${T}}${T};`, ["SCOPE"]],
+    ["a tagged template inside a template", `use(${T}a \${sql${T}b = \${SCOPE}${T}} c${T});`, ["SCOPE"]],
+    ["a tagged template behind a plus", `use("a " + sql${T}b = \${SCOPE}${T});`, ["SCOPE"]],
+    ["both values of one tagged template", `sql${T}\${SCOPE} = any(\${[SCOPE, name]})${T};`, ["SCOPE", "SCOPE"]],
+    // The other places where core has a constant today.
+    ["an argument, a list and a joined list", 'use(SCOPE, [SCOPE], [SCOPE, slug].join("/"));', ["SCOPE", "SCOPE", "SCOPE"]],
+    ["a key of a map and a computed key", "use(map[SCOPE], { [SCOPE]: 1 });", ["SCOPE", "SCOPE"]],
+    ["a property and a result", "function f() { use({ scope: SCOPE }); return SCOPE; }", ["SCOPE", "SCOPE"]],
+    ["a case", "switch (scope) { case SCOPE: go(); }", ["SCOPE"]],
   ])("reports %s", async (_what, code, uses) => {
     expect(await inFile(code)).toEqual(uses);
   });
@@ -169,6 +182,7 @@ describe("the uses of a constant that holds the scope", () => {
   it.each([
     ["a full package name in a template", `use(${T}\${SCOPE}/host${T}, ${T}\${SCOPE}/host/\${path}${T});`],
     ["a full package name with a plus", 'use(SCOPE + "/host");'],
+    ["a full package name as a value of a tagged template", `sql${T}\${name} = \${SCOPE + "/host"} or \${name} = \${${T}\${SCOPE}/host${T}}${T};`],
     ["a full package name of two constants", `const HOST = "host"; use(${T}\${SCOPE}/\${HOST}${T});`],
     ["a constant that is a full package name", `const HOST = ${T}\${SCOPE}/host${T}; use(HOST);`],
     ["the scope in the middle of a longer text", `use(${T}a package of \${SCOPE} is meant${T});`],

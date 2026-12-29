@@ -69,7 +69,8 @@ alone. Its uses are read in
   `export const` and whose text ends in the scope. The module is not looked up.
   It counts as core when its path begins with `.`, `@/` or `@cinatra-ai/`.
 
-A template or a `+` is read as one text with the constants filled in. With
+A template or a `+` is read as one text with the constants filled in. Each value
+of a tagged template is read on its own. With
 `const SCOPE = "@cinatra-ai"`:
 
 | Use | Result |
@@ -78,6 +79,7 @@ A template or a `+` is read as one text with the constants filled in. With
 | an open name: `` `${SCOPE}/` ``, `` `${SCOPE}/${slug}` ``, `SCOPE + "/"` | reported |
 | a full package name: `` `${SCOPE}/host` ``, `SCOPE + "/host"` | passes |
 | the scope in the middle of a longer text: `` `a package of ${SCOPE} is meant` `` | passes |
+| a value of a tagged template, which the tag gets on its own: ``sql`${column} = ${SCOPE}` `` | reported |
 | the constant in an import, an export list or a type: `typeof SCOPE` | passes |
 
 An entry of a use is the file and the expression as it is written, with the count

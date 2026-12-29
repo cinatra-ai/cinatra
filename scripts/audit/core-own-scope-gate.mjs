@@ -282,7 +282,8 @@ function constantsOf(rel, text, imported) {
         // A type is no use. A call or a class with types behind it is a value, but not behind `implements`.
         if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) return;
         if (ts.isExpressionWithTypeArguments(node) ? node.parent.token === ts.SyntaxKind.ImplementsKeyword : ts.isTypeNode(node)) return;
-        const joins = ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
+        // A tag gets each value of its template on its own: nothing is joined, the values are visited one by one.
+        const joins = (ts.isTemplateExpression(node) && !ts.isTaggedTemplateExpression(node.parent)) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
         if (!done.has(node) && (joins || ts.isIdentifier(node))) {
           if (runs(node, new Set(), done).some((one) => one.constant && OWN_SCOPE.test(one.text))) uses.push(node.getText(source));
         }
