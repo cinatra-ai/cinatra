@@ -15,6 +15,7 @@ import "server-only";
 // creates fragile import-order coupling and tighter architectural coupling.
 
 import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants, promises as fsPromises } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -25,7 +26,8 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { detectSpdxLicense, licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import { isUsualLicenseName, LicenseFileUnreadableError } from "@cinatra-ai/extensions/license-files";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
 /**
@@ -53,7 +55,7 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = Omit<BuildAgentPackageInput, "license">;
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -442,6 +444,103 @@ export async function isVersionPublished(
   }
 }
 
+/**
+ * Reads a source file of at most `limit` bytes. The file is opened once, then
+ * checked and read through that open file. A link and a pipe are refused.
+ * Null when the file is not there.
+ */
+async function readSourceFile(file: string, limit: number, unreadable: () => Error): Promise<Buffer | null> {
+  const name = path.basename(file);
+  const irregular = () => new Error(`${name} is not a regular file.`);
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const handle = await fsPromises.open(/* turbopackIgnore: true */ file, flags).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error.code === "ELOOP" ? irregular() : unreadable();
+  });
+  if (!handle) return null;
+  try {
+    const info = await handle.stat().catch(() => { throw unreadable(); });
+    if (!info.isFile()) throw irregular();
+    // One byte more than the limit shows that a file is too large, also one that grows.
+    const bytes = Buffer.alloc(limit + 1);
+    let length = 0;
+    while (info.size <= limit && length < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length).catch(() => { throw unreadable(); });
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (info.size > limit || length > limit) throw new Error(`${name} is too large to scan for credentials.`);
+    return bytes.subarray(0, length);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function stageTemplateLicense(
+  input: PublishAgentPackageInput,
+  config: VerdaccioConfig,
+  tempDir: string,
+  publishedName: string,
+) {
+  const name = input.template.packageName;
+  // A license goes out only under the name of the package that declares it.
+  if (name !== publishedName) return;
+  const { resolveAgentRootDirForRead } = await import("../mcp/agent-source-paths");
+  const dir = resolveAgentRootDirForRead(name.slice(name.lastIndexOf("/") + 1));
+  if (!dir) return;
+
+  const { MAX_SCAN_BYTES, scanPackageSiblingFilesForLiteralSecrets } = await import("../scan-package-siblings");
+  const unreadable =
+    "The license file of this package cannot be read. Correct the file or its permissions, then try again.";
+  const badSource = () => new LicenseFileUnreadableError("package.json");
+  const sourceBytes = await readSourceFile(path.join(dir, "package.json"), MAX_SCAN_BYTES, badSource);
+  if (!sourceBytes) return;
+  let source: { name?: unknown; license?: unknown } | null;
+  try {
+    source = JSON.parse(sourceBytes.toString("utf8"));
+  } catch {
+    throw badSource();
+  }
+  if (source?.name !== name) return;
+  const entry = source.license;
+  if (entry === undefined || entry === null || entry === "") return;
+
+  const built = buildAgentPackageFiles({ ...input, license: entry }, config);
+  const manifest = built.files["package.json"];
+  if (Buffer.byteLength(manifest) > MAX_SCAN_BYTES) throw new Error("package.json is too large to scan for credentials.");
+  await writeFile(path.join(tempDir, "package.json"), manifest);
+
+  // Only the usual license file names are taken: no name from package.json is opened or packed.
+  const listed = await readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(unreadable); });
+  for (const file of listed.filter((f) => !f.isDirectory() && isUsualLicenseName(f.name)).map((f) => f.name).sort()) {
+    const bytes = await readSourceFile(path.join(dir, file), MAX_SCAN_BYTES, () => new Error(unreadable));
+    if (!bytes) continue;
+    if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32) || byte === 127)) {
+      throw new Error(`${file} is not a text file.`);
+    }
+    await writeFile(path.join(tempDir, file), bytes).catch(() => { throw new Error(unreadable); });
+  }
+
+  // Only the manifest and source license files count here, before we write the generated README.
+  // Any finding refuses: a file that the scan skipped was not checked.
+  const findings = await scanPackageSiblingFilesForLiteralSecrets(tempDir);
+  const finding = findings.find((f) => f.severity === "blocker") ?? findings[0];
+  if (finding) {
+    const where = finding.location ?? "package.json";
+    throw new Error(
+      finding.severity === "blocker" ? `${where} contains a possible credential.` : `${where} could not be scanned for credentials.`,
+    );
+  }
+  // The folder has an entry, so no header is read. A missing text is told in own words: the detection names the file of the entry.
+  const verdict = await detectSpdxLicense(tempDir);
+  if (verdict.tier === "reject") {
+    throw new Error(verdict.reason === "no-text" ? "The license text required by package.json is missing or empty."
+      : verdict.reason === "unreadable" ? unreadable : verdict.message);
+  }
+  if (verdict.tier === "copyleft") throw new Error("The copyleft license in package.json requires acknowledgement, which template publishing cannot accept.");
+  return built;
+}
+
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -451,7 +550,7 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles({ ...input, license: undefined }, resolvedConfig);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -466,6 +565,7 @@ export async function publishAgentPackage(
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
+    packageFiles = (await stageTemplateLicense(input, resolvedConfig, tempDir, packageFiles.manifest.name)) ?? packageFiles;
     await Promise.all(
       Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
         const dest = path.join(tempDir, fileName);
