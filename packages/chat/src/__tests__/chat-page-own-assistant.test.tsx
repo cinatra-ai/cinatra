@@ -93,7 +93,7 @@ vi.mock("../inline-hitl-classify", async (importOriginal) => {
   };
 });
 
-type Drive = { ui: { updateMessages: (next: (prev: unknown[]) => unknown[]) => void }; boundCard?: unknown; assistant?: string; shownAssistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
+type Drive = { slack?: boolean; ui: { updateMessages: (next: (prev: unknown[]) => unknown[]) => void }; boundCard?: unknown; assistant?: string; shownAssistant?: string; authorUserId?: string; chatContainer?: unknown; threadId: string };
 const drives: Drive[] = [];
 /** What a turn answers, when it does. */
 let answer = "";
@@ -236,6 +236,17 @@ afterEach(() => {
 });
 
 describe("the page in the chat of another assistant", () => {
+  it("says whom it is going to show also where others take part", async () => {
+    // red-first-expect: to match object
+    tagged = ["id-other"];
+    together = true;
+    const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before", mentions: [mention("other")] }]);
+    await send(view, "what is new?");
+    await waitFor(() => expect(drives).toHaveLength(1));
+    expect(drives[0]).toMatchObject({ slack: true, authorUserId: "id-acme", shownAssistant: "acme" });
+    expect(drives[0].assistant).toBeUndefined();
+  });
+
   it("asks with the assistant of the chat", async () => {
     // red-first-expect: expected undefined to deeply equal
     const view = await mount();
@@ -384,8 +395,7 @@ it.each([
   ["a card", () => { waiting = { eligible: ["ref-1"], focused: null, released: false }; }, { refs: ["ref-1"] }],
   ["a screen", () => { waitingRun = "run-1"; }, { refs: [], screenRunIds: ["run-1"] }],
 ])("a message that is sent while %s waits goes to Cinatra with it, also in the chat of another assistant", async (_what, waits, boundCard) => {
-  // red-first-pin: a message that is sent while a card waits goes to Cinatra
-  // red-first-pin: a message that is sent while a screen waits goes to Cinatra
+  // red-first-expect: to match object
   waits();
   realDecision(ACME);
   const view = await mount(THREAD, [{ id: "u1", role: "user", content: "before" }]);
