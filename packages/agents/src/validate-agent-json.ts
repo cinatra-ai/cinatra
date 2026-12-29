@@ -157,27 +157,29 @@ const KNOWN_PREFIX_PATTERNS: Array<{ name: string; re: RegExp }> = [
 // OAS/JSON string values (see scanOasForLiteralSecrets -> walkOasForScannableStrings),
 // that quadratic blowup is a reachable ReDoS (js/polynomial-redos).
 //
-// This scanner is behaviorally identical to the old regex (verified against the
-// original via a 500k-case fuzz, including the exact matched substring) but
-// runs in O(n): it splits on "." once and checks consecutive segment triples.
+// This scanner reads the matches of the old regex but runs in O(n): it splits on
+// "." once and checks consecutive segment triples.
 const JWT_FULL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/; // anchored => linear
 const JWT_LEADING_SEGMENT_RE = /^[A-Za-z0-9_-]+/; // leading base64url run
+const NOT_JWT_SEGMENT_RE = /[^A-Za-z0-9_-]/; // one character => linear
 
 /**
- * Returns `[matchedToken]` when `value` contains a JWT-shaped substring
- * (`eyJ<b64url>.eyJ<b64url>.<b64url>`), else `null`. The single-element tuple
- * mirrors the `RegExpMatchArray` shape the caller relies on (`jwtMatch[0]`).
+ * Every JWT-shaped substring of `value` (`eyJ<b64url>.eyJ<b64url>.<b64url>`),
+ * in order.
  */
-function matchJwtShape(value: string): [string] | null {
-  if (value.indexOf("eyJ") === -1) return null;
+function matchJwtShapes(value: string): string[] {
+  if (value.indexOf("eyJ") === -1) return [];
   const parts = value.split(".");
+  const found: string[] = [];
   for (let i = 0; i + 2 < parts.length; i++) {
-    // First segment: take the leftmost `eyJ` header start, then require the
-    // rest of that inter-dot segment to be base64url with >=1 char after `eyJ`.
-    const headerIdx = parts[i].indexOf("eyJ");
+    // First segment: the leftmost `eyJ` of the base64url run that ends at the
+    // dot, so words before it that start the same way hide nothing.
+    const pieces = parts[i].split(NOT_JWT_SEGMENT_RE);
+    const run = pieces[pieces.length - 1];
+    const headerIdx = run.indexOf("eyJ");
     if (headerIdx === -1) continue;
-    const seg0 = parts[i].slice(headerIdx);
-    if (seg0.length < 4 || !JWT_FULL_SEGMENT_RE.test(seg0)) continue;
+    const seg0 = run.slice(headerIdx);
+    if (seg0.length < 4) continue;
     // Second segment must also start `eyJ` and be entirely base64url.
     const seg1 = parts[i + 1];
     if (seg1.length < 4 || !seg1.startsWith("eyJ") || !JWT_FULL_SEGMENT_RE.test(seg1)) {
@@ -187,9 +189,14 @@ function matchJwtShape(value: string): [string] | null {
     // non-base64url char, matching the old `[A-Za-z0-9_-]+`).
     const tail = parts[i + 2].match(JWT_LEADING_SEGMENT_RE);
     if (tail === null) continue;
-    return [`${seg0}.${seg1}.${tail[0]}`];
+    found.push(`${seg0}.${seg1}.${tail[0]}`);
   }
-  return null;
+  return found;
+}
+
+// Each match is judged by itself: a sample excuses only itself.
+function holdsJwt(value: string): boolean {
+  return matchJwtShapes(value).some((token) => !isPlaceholderToken(token));
 }
 
 // Placeholder patterns that short-circuit a scanned value to "no finding".
@@ -266,10 +273,24 @@ function withoutPlaceholders(value: string): string {
 }
 
 // A known shape as a whole key: a name or a date that only starts like one is
-// none.
+// none. An AWS key id has 20 characters and a Slack token starts with numbered
+// groups. Any other key has, after its prefix, 8 or more characters in pieces
+// that read as no word and no number.
+// A word in camel case has any number of parts without digits and at most
+// three with them. A number may be a date with a time or a size (`1920x1080`).
+const WORD_OR_NUMBER_RE =
+  /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+)*|(?:[A-Z]?[a-z]+(?:[A-Z][a-z]+){0,2}|[A-Z]+)(?:\d{1,5}|\d{8})?|\d+(?:[Tx]\d+)*Z?)$/;
+const KEY_PREFIX_RE = /^[A-Za-z0-9]+[-_.]/;
+const KEY_PIECE_SPLIT_RE = /[-_.]/;
+
 function isWholeKeyShape(name: string, part: string): boolean {
   if (name === "aws-access-key") return part.length === 20;
-  return (part.match(/[A-Za-z0-9]{12,}/g) ?? []).some((run) => /\d/.test(run) && /[A-Za-z]/.test(run));
+  if (name === "slack-token" && /^[a-z]+-\d+-/.test(part)) return true;
+  const random = part
+    .replace(KEY_PREFIX_RE, "")
+    .split(KEY_PIECE_SPLIT_RE)
+    .filter((piece) => !WORD_OR_NUMBER_RE.test(piece));
+  return random.join("").length >= 8;
 }
 
 // A part without the end of a sentence or Markdown bold around it. Written as
@@ -286,8 +307,7 @@ function bareWord(part: string): string {
 }
 
 function findWholeKey(text: string): string | null {
-  const jwtMatch = matchJwtShape(text);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) return "jwt";
+  if (holdsJwt(text)) return "jwt";
   for (const part of text.split(PART_SPLIT_RE)) {
     const key = bareWord(part);
     if (isPlaceholderToken(key)) continue;
@@ -314,10 +334,7 @@ export function detectCredentialPattern(value: string): string | null {
 
   // JWT scan operates on the whole value (its body fragments are not always
   // word-split friendly).
-  const jwtMatch = matchJwtShape(value);
-  if (jwtMatch && !isPlaceholderToken(jwtMatch[0])) {
-    return "jwt";
-  }
+  if (holdsJwt(value)) return "jwt";
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
   // suffix and re-evaluate against the same skip list / pattern set.
@@ -330,7 +347,6 @@ export function detectCredentialPattern(value: string): string | null {
 
   // Tokenize, then score each candidate token independently.
   const tokens = value.split(TOKEN_SPLIT_RE).filter((t) => t.length > 0);
-  const outside = new Set(rest.split(TOKEN_SPLIT_RE));
   for (const token of tokens) {
     // Known prefix match — flag immediately regardless of entropy. The
     // KNOWN_PREFIX_PATTERNS regexes already require sufficient length, so
@@ -339,9 +355,9 @@ export function detectCredentialPattern(value: string): string | null {
     // — they are intentionally flagged as positive fixtures even though
     // they contain the substring "EXAMPLE", because the AKIA prefix +
     // length is high-signal enough on its own.
-    // A name inside `{{...}}` that only starts like a key is a placeholder.
+    // A name or a date that only starts like a key is none.
     for (const { name, re } of KNOWN_PREFIX_PATTERNS) {
-      if (re.test(token) && (outside.has(token) || isWholeKeyShape(name, token))) return name;
+      if (re.test(token) && isWholeKeyShape(name, token)) return name;
     }
 
     if (isPlaceholderToken(token)) continue;

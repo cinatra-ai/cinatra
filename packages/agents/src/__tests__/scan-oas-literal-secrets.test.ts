@@ -328,6 +328,7 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
   ];
 
   const beside: Array<[string, (key: string) => string]> = [
+    ["a text of its own", (key) => key],
     ["a command line", (key) => `curl -H "Authorization: Bearer ${key}" \${BASE_URL}/v1`],
     ["a JSON file of one line", (key) => `{"url":"\${BASE_URL}","auth":{"token":"${key}"}}`],
     ["a system prompt", (key) => `Call <API_URL> with the key ${key}. Never print {{secret}}.`],
@@ -347,6 +348,54 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     }
   });
 
+  // A sample of the same shape before the key: every match is judged by itself,
+  // and a sample excuses only itself.
+  const samples: Record<string, string> = {
+    "openai-sk": ["s", "k-"].join("") + "redacted" + tail,
+    "github-pat": ["gh", "p_"].join("") + "redacted" + tail,
+    "google-oauth": ["ya", "29."].join("") + "redacted" + tail,
+    "slack-token": ["xo", "xb-"].join("") + "redacted-" + tail,
+    "aws-access-key": ["AK", "IA"].join("") + "IOSFODNN7EXAMPLE",
+    jwt: ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiJ4In0", "redacted"].join("."),
+  };
+
+  it.each([
+    ["beside it", (sample: string, key: string) => `${sample} ${key}`],
+    ["in a text", (sample: string, key: string) => `Replace ${sample} with ${key} today.`],
+    ["in a text with a placeholder", (sample: string, key: string) => `Set \${HOST}, not ${sample} but ${key}.`],
+  ])("is found after a sample of its shape %s", (_where, write) => {
+    for (const [pattern, key] of keys) {
+      expect([pattern, detectCredentialPattern(write(samples[pattern], key))]).toEqual([pattern, pattern]);
+    }
+  });
+
+  it.each([
+    (jwt: string) => `the ${"ey" + "J"} prefix marks a token: ${jwt}`,
+    (jwt: string) => `\${HOST} takes ${"ey" + "J"}-tokens such as ${jwt}`,
+    (jwt: string) => `session=${"ey" + "J"}old,${jwt}`,
+  ])("finds a JSON web token after other words that start like one (%#)", (write) => {
+    expect(detectCredentialPattern(write(keys[5][1]))).toBe("jwt");
+  });
+
+  // Its numbered groups make a Slack token whole, also with letters alone.
+  it("finds a Slack token by its numbered groups", () => {
+    const token = ["xo", "xb-"].join("") + "1234-5678-abcdefghijklmnopqrstuvwxyz";
+    expect(detectCredentialPattern(token)).toBe("slack-token");
+    expect(detectCredentialPattern(`\${HOST} ${token}`)).toBe("slack-token");
+  });
+
+  // A short key whose random part is cut into small pieces by "-" and "_".
+  it.each([
+    ["cut into pieces", "Qz7Lm2X-c9Rv4Tn_8Bw3Ks"],
+    ["in the form of a UUID", "3f9a1c2e-7b4d-4e8a-9c1f-5a6b7c8d9e0f"],
+    ["of twenty characters", "Qz7Lm2Xc_9Rv4Tn8Bw3K"],
+  ])("finds a short key %s", (_how, rest) => {
+    const key = ["s", "k-"].join("") + rest;
+    for (const value of [key, `"api_key": "${key}",`, `\${HOST} ${key}`]) {
+      expect([value, detectCredentialPattern(value)]).toEqual([value, "openai-sk"]);
+    }
+  });
+
   it("is found in a field of the definition file", () => {
     const oas = buildOasWithApiNodeBody({ note: `\${BASE_URL} ${keys[1][1]}` });
     const findings = scanOasForLiteralSecrets(oas);
@@ -362,6 +411,21 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     "Use ${OPENAI_API_KEY}, for example " + ["s", "k-"].join("") + "example1234567890abcdef",
     "See https://docs.acme.io/blog/" + ["s", "k-"].join("") + "learn-guide-20240101120000",
     "See ${BASE_URL}/blog/" + ["s", "k-"].join("") + "learn-guide-20240101120000",
+    "Read " + ["s", "k-"].join("") + "learn-guide-20240101120000 first.",
+    ["s", "k-"].join("") + "learn-guide-20240101120000",
+    "See https://docs.acme.io/blog/" + ["s", "k-"].join("") + "learn-guide-20240101T120000Z",
+    "https://acme.io/" + ["s", "k-"].join("") + "wirtschaftsforum2025-bratislava",
+    "/docs/" + ["s", "k-"].join("") + ["SK", "jahreskonferenz2026"].join("-"),
+    ...[
+      "backup-2024-01-01T12-00-00Z",
+      "backup20240101-notes",
+      "release-v20240101",
+      ["SK", "1920x1080-banner-image"].join("-"),
+      "installGuideForNewBeginners",
+      "ticket12345-notes-for-team",
+    ].map((name) => "https://acme.io/" + ["s", "k-"].join("") + name),
+    "Use \${GITHUB_TOKEN}, e.g. " + ["gh", "p_"].join("") + "yourPersonalAccessTokenHere",
+    "Use \${T} like " + ["xo", "xb-"].join("") + "yourSlackBotTokenGoesHere",
   ])("takes no sample or date for a key in %s", (value) => {
     expect(detectCredentialPattern(value)).toBeNull();
   });
@@ -394,6 +458,13 @@ describe("a key of a known shape beside a placeholder (cinatra#8339)", () => {
     "Bearer ${TOKEN}",
     "Bearer <API_KEY>",
     "Bearer sk-EXAMPLE",
+    // Names and samples that stand alone.
+    "sk-SK-installation-guide-for-beginners",
+    "Open the page sk-SK-installation-guide-for-beginners next.",
+    "Use sk-your-own-key-goes-here",
+    "Set the region to ASIAPACIFICREGION.",
+    ["xo", "xb-"].join("") + "your-bot-token-here",
+    ["gh", "p_"].join("") + "x".repeat(24),
   ])("is not seen in %s", (value) => {
     expect(detectCredentialPattern(value)).toBeNull();
   });
