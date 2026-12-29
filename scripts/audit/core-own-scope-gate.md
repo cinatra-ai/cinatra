@@ -79,7 +79,9 @@ hand, the source is read. An import inside core that a use
 depends on and that leads to no source ends the run red (exit 2); it is never
 taken as clean; a `#name` of a package's own `imports` counts as inside core. An
 outside package, an extension and a file that is no code (a style sheet, JSON, a
-picture, a font, a text) are not followed.
+picture, a font, a text; `NO_CODE` in the script lists the endings) are not
+followed. A package that exports such a file under a name without its ending ends
+the run red when a member of it is used.
 
 A template or a `+` is read as one text with the constants filled in. With
 `const SCOPE = "@cinatra-ai"`:

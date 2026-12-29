@@ -264,6 +264,20 @@ describe("the uses of a constant that holds the scope", () => {
       expect(await usesOf(files)).toEqual(["src/lib/a.ts: SCOPE"]);
     });
 
+    it("reads the source beside types that the project's settings name, and ends red without one", async () => {
+      const m = await gate();
+      const own = {
+        "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: true, module: "esnext", moduleResolution: "bundler", paths: { "@example-org/mapped/own": ["./packages/mapped/src/own.d.ts"] } } }),
+        "packages/mapped/package.json": JSON.stringify({ name: "@example-org/mapped", main: "./src/index.ts" }),
+        "packages/mapped/src/index.ts": "export {};\n",
+        "packages/mapped/src/own.d.ts": "export declare const SCOPE: string;\n",
+        "src/lib/a.ts": 'import { SCOPE } from "@example-org/mapped/own";\nuse(SCOPE); // cinatra-ai\n',
+      };
+      expect(await usesOf({ ...own, "packages/mapped/src/own.js": SCOPE })).toEqual(["src/lib/a.ts: SCOPE"]);
+      const got = run(m, project({ ...own, [LIST]: listOf() }));
+      expect(got.code, got.text).toBe(2);
+    });
+
     it("reads a source whose name ends like a style sheet", async () => {
       expect(await usesOf({ "src/lib/theme.css.ts": SCOPE, "src/lib/a.ts": 'import { SCOPE } from "./theme.css";\nuse(SCOPE);\n' })).toEqual(["src/lib/a.ts: SCOPE"]);
     });

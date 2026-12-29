@@ -166,8 +166,8 @@ export function scanSource(rel, text) {
 /** A text that a constant can bring in: it ends in core's scope, so what stands behind the constant decides. */
 const ENDS_IN_SCOPE = /cinatra-ai\/?$/;
 
-/** The endings of an import that brings no code: a style sheet, data, a picture, a font, a text. */
-const NO_CODE = /\.(?:css|scss|sass|less|json|ya?ml|sql|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|txt|mdx?|html|wasm)(?:\?.*)?$/;
+/** The endings of an import that brings no code: a style sheet, data, a picture, a sound, a film, a font, a text. */
+const NO_CODE = /\.(?:css|scss|sass|less|json|ya?ml|sql|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|txt|mdx?|html|wasm|xml|csv|pdf|graphql|gql|mp3|mp4|ogg|wav|webm|eot)(?:\?.*)?$/;
 /** The ending of a file of types. */
 const TYPES = /\.d\.(?:[^./]+\.)?[cm]?ts$/;
 
@@ -252,7 +252,10 @@ function constantReader(repoRoot) {
     if (!found || TYPES.test(found)) {
       // Types written by hand: the value stands in a source, there or elsewhere. This setting makes TypeScript leave out types.
       resolveSource ??= makeTsResolver(repoRoot, { noDtsResolution: true });
-      found = resolveSource(specifier, join(repoRoot, from));
+      const sourceOf = (path) => resolveSource(path, join(repoRoot, from));
+      found = sourceOf(specifier);
+      // The settings can name the types themselves: then the source stands beside them.
+      if (found && TYPES.test(found)) found = sourceOf(join(repoRoot, found.replace(TYPES, (types) => (/[cm]ts$/.test(types) ? `.${types.at(-3)}js` : ".js"))));
     }
     if (NO_CODE.test(found ?? specifier)) return null;
     if (found) return found.startsWith("extensions/") ? null : found;
