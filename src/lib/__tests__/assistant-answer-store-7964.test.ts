@@ -14,13 +14,16 @@ const none = { rows: [], rowCount: 0 };
 /** What the database says to one claim: nothing inserted, and who holds the slot. */
 const held = (runId: string, lease: string, over: Record<string, unknown> = {}) => [
   none, none,
-  { rows: [{ id: `turn-${runId}`, run_id: runId, running: true, stopping: false, lease, same_message: false, ...over }], rowCount: 1 },
+  { rows: [{ turn_id: `turn-${runId}`, run_id: runId, running: true, stopping: false, lease, same_message: false, ...over }], rowCount: 1 },
 ];
+const nobody = [none, none, { rows: [{ turn_id: null, run_id: null }], rowCount: 1 }];
 const inserted = [none, { rows: [{ id: "x" }], rowCount: 1 }, none];
 
 const claim = () => {
   expect(claimAnswer, "the claim exists").toBeTypeOf("function");
-  return claimAnswer({ threadId: "t-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", slot: "conversation" });
+  return claimAnswer({
+    threadId: "t-1", checked: { ownerUserId: "u-1", teamId: null, orgId: null, assistantUserId: null }, askedBy: "u-1", assistantUserId: null, messageId: "m-2", promptMessageId: "m-1", slot: "conversation",
+  });
 };
 
 describe("the claim of an answer", () => {
@@ -38,7 +41,7 @@ describe("the claim of an answer", () => {
   it("starts when the other answer ends while the claim waits", async () => {
     runPostgresQueriesAsync
       .mockResolvedValueOnce(held("r-1", "10:00:20"))
-      .mockResolvedValueOnce([none, none, none])
+      .mockResolvedValueOnce(nobody)
       .mockResolvedValueOnce(inserted);
     expect(await claim()).toMatchObject({ kind: "started" });
   });
@@ -61,7 +64,14 @@ describe("the claim of an answer", () => {
     expect(runPostgresQueriesAsync.mock.calls[0]![0]).not.toHaveProperty("transaction");
   });
 
-  it("hands on a failure of the database that does not come from a deleted conversation", async () => {
+  it("ends when the conversation is not the checked one any more", async () => {
+    runPostgresQueriesAsync
+      .mockResolvedValueOnce(held("r-1", "10:00:20"))
+      .mockResolvedValueOnce([none, none, none]);
+    expect(await claim()).toEqual({ kind: "gone" });
+  });
+
+  it("hands on a failure of the database", async () => {
     runPostgresQueriesAsync.mockRejectedValueOnce(Object.assign(new Error("away"), { code: "57P01" }));
     await expect(claim()).rejects.toThrow("away");
   });
