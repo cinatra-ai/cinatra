@@ -2242,6 +2242,29 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
         for (const line of [`${OLD} -> ${NEXT}`, `${MORE} -> ${LESS}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
       });
 
+      it("finds both new folders when the files of one old folder are split over them, in every order", async () => {
+        await load();
+        const [SPLIT, WHOLE, X, Y] = ["packages/split", "packages/whole", "packages/x", "packages/y"];
+        const words = ["wa", "wb"];
+        const files = {
+          [`${SPLIT}/package.json`]: PKG, [`${WHOLE}/package.json`]: PKG, [`${WHOLE}/src/c.test.ts`]: cases("wc"),
+          ...Object.fromEntries(words.map((w) => [`${SPLIT}/src/${w}.test.ts`, cases(w)])),
+        };
+        const change = (root) => {
+          for (const dir of [SPLIT, WHOLE]) rmSync(join(root, dir, "package.json"));
+          for (const dir of [X, Y]) write(root, `${dir}/package.json`, PKG);
+          moveAll([[`${SPLIT}/src/wa.test.ts`, `${X}/src/wa.test.ts`, cases("wa")], [`${SPLIT}/src/wb.test.ts`, `${Y}/src/wb.test.ts`, cases("wb")],
+            [`${WHOLE}/src/c.test.ts`, `${X}/src/c.test.ts`, cases("wc")]])(root);
+        };
+        for (const olds of [[SPLIT, WHOLE], [WHOLE, SPLIT]]) {
+          for (const news of [[X, Y], [Y, X]]) {
+            const r = after("packages", demo(bare(...olds), files), change, bare(...news));
+            expect(r.ok, r.text).toBe(true);
+            for (const line of [`${SPLIT} -> ${Y}`, `${WHOLE} -> ${X}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
+          }
+        }
+      });
+
       it("fails when the base cannot be read at the new folder", async () => {
         await load();
         const manifest = `${NEXT}/package.json`;
@@ -2262,7 +2285,10 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
           move(`${second}/src/more.test.ts`, `${NEXT}/src/more.test.ts`, cases("more"))(root);
         }, bare(NEXT));
         expect(r.ok, r.text).toBe(false);
-        expect(r.grown).toEqual([`${second} (the package left the run)`]);
+        // Either could be the new one, so neither is taken, and the message names them.
+        expect(r.grown).toEqual([LEFT, `${second} (the package left the run)`]);
+        expect(r.text).toContain(`cannot tell which of ${OLD}, ${second} is ${NEXT} now`);
+        expect(r.text).not.toContain("renamed with its entry");
       });
 
       it("fails a package that is dropped, and a file added to another one, beside a true rename", async () => {
@@ -2372,7 +2398,43 @@ describe("a listed test file that is renamed (cinatra#8167)", () => {
         const twin = { note: "t", scripts: { [OLD]: {}, "test:twin": {}, "test:stays": {} } };
         const merged = after("root-integration", demo(twin, { "test:twin": COMMAND }), rename(), { note: "t", scripts: { [NEXT]: {}, "test:stays": {} } });
         expect(merged.ok, merged.text).toBe(false);
-        expect(merged.grown).toHaveLength(1);
+        expect(merged.grown).toEqual([LEFT, "test:twin (the tier left the run)"]);
+        expect(merged.text).toContain(`cannot tell which of ${OLD}, test:twin is ${NEXT} now`);
+        expect(merged.text).not.toContain("renamed with its entry");
+      });
+
+      it("tells two scripts with one command apart by their entries, in every order", async () => {
+        await load();
+        const [TWIN, OTHER] = ["test:twin", "test:other"];
+        const lists = (rows) => ({ note: "t", scripts: Object.fromEntries([...rows, ["test:stays", {}]]) });
+        const both = rename({ [NEXT]: COMMAND, [OTHER]: COMMAND });
+        const [first, second] = [{ [ONE]: ISSUE }, { [TWO]: ISSUE }];
+        const olds = [[OLD, first], [TWIN, second]];
+        const news = [[NEXT, first], [OTHER, second]];
+        for (const before of [olds, [...olds].reverse()]) {
+          for (const now of [news, [...news].reverse()]) {
+            const r = after("root-integration", demo(lists(before), { [TWIN]: COMMAND }), both, lists(now));
+            expect(r.ok, r.text).toBe(true);
+            for (const line of [`${OLD} -> ${NEXT}`, `${TWIN} -> ${OTHER}`]) expect(r.text).toContain(`renamed with its entry: ${line}`);
+          }
+        }
+        // With the same entries either new name is right for either old one.
+        const alike = after("root-integration", demo(lists([[OLD, {}], [TWIN, {}]]), { [TWIN]: COMMAND }), both, lists([[OTHER, {}], [NEXT, {}]]));
+        expect(alike.ok, alike.text).toBe(true);
+        // Two that compete for one new name leave the clear rename of a third one alone.
+        const third = "vitest run --config vitest/integration/3.config.ts";
+        const beside = after("root-integration", demo(lists([[OLD, {}], [TWIN, {}], ["test:third", second]]), { [TWIN]: COMMAND, "test:third": third }),
+          rename({ [NEXT]: COMMAND, "test:clear": third }), lists([[NEXT, {}], ["test:clear", second]]));
+        expect(beside.ok, beside.text).toBe(false);
+        expect(beside.grown).toEqual([LEFT, `${TWIN} (the tier left the run)`]);
+        expect(beside.text).toContain("renamed with its entry: test:third -> test:clear");
+        expect(beside.text).toContain(`cannot tell which of ${OLD}, ${TWIN} is ${NEXT} now`);
+        // One new name whose entries are those of one old script: only the other one left.
+        const one = after("root-integration", demo(lists(olds), { [TWIN]: COMMAND }), rename(), lists([[NEXT, second]]));
+        expect(one.ok, one.text).toBe(false);
+        expect(one.grown).toEqual([LEFT]);
+        expect(one.text).toContain(`renamed with its entry: ${TWIN} -> ${NEXT}`);
+        expect(one.text).not.toContain("cannot tell which");
       });
 
       it("fails when the scripts of the base cannot be read", async () => {

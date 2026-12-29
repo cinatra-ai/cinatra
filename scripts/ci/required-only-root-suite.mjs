@@ -94,11 +94,14 @@
 //     in the new folder. Manifests are not evidence: they are alike.
 //   - a script: the old name left package.json, the new one is new there, and
 //     the command is the same text.
-// Otherwise the member left the run. Limits, stated: a rename that also drops
-// or changes an entry, or a script renamed together with its command (its
-// config file, say), fails and goes in two changes; test files that the list
-// does not name may be cut with the rename, up to half of them, and nothing
-// here names them, as without a rename.
+// When several members are renamed, the entries decide which new name fits which
+// old one, and all are assigned together, so no order in a list matters. When
+// more old names fit than there are new ones, none of them is taken and the
+// refusal names them. Otherwise the member left the run. Limits, stated: a
+// rename that also drops or changes an entry, or a script renamed together with
+// its command (its config file, say), fails and goes in two changes; test files
+// that the list does not name may be cut with the rename, up to half of them,
+// and nothing here names them, as without a rename.
 //
 // A FULLY SKIPPED FILE DID NOT PASS (FULLY_SKIPPED_DID_NOT_PASS). The runner
 // reads vitest's JSON report per file: `testResults[].status` ("passed" or
@@ -905,22 +908,52 @@ function scriptRenamed({ root, ref }, from, to) {
   return Object.hasOwn(before, from) && !Object.hasOwn(before, to) && !Object.hasOwn(now, from) && before[from] === now[to];
 }
 
-/** The members that left the list and stand renamed among those that joined it, one new name for one old, as `[old, new]`. */
+/**
+ * One new name for one old, over all of them at once: `fits` holds, for each old
+ * name, the new names it can stand under. A choice made for one old name is
+ * changed when another one needs it. `pairs`: the assignment as `[old, new]`;
+ * `unclear`: when more old names compete than there are new names for them,
+ * those old and new names (none of them is in `pairs`), else null.
+ */
+function assignNames(fits) {
+  const holder = new Map(); // new name -> old name
+  const contested = new Set();
+  const left = [];
+  const place = (from, tried) => fits.get(from).some((to) => {
+    if (tried.has(to)) return false;
+    tried.add(to);
+    if (holder.has(to) && !place(holder.get(to), tried)) return false;
+    holder.set(to, from);
+    return true;
+  });
+  for (const from of fits.keys()) {
+    const tried = new Set();
+    if (place(from, tried) || !tried.size) continue;
+    left.push(from);
+    for (const to of tried) contested.add(to);
+  }
+  const unclear = left.length ? { olds: [...left, ...[...contested].map((to) => holder.get(to))].sort(), news: [...contested].sort() } : null;
+  return { pairs: [...holder].filter(([to]) => !contested.has(to)).map(([to, from]) => [from, to]), unclear };
+}
+
+/**
+ * The members that left the list and stand renamed among those that joined it
+ * (assignNames). A new name fits an old one when the package or script is the
+ * same and the head says of the new name what the base says of the old one.
+ */
 function memberRenames(about, key, base, head) {
   const isRename = { packages: folderMoved, scripts: scriptRenamed }[key];
-  if (!isRename) return []; // no group, or members that are files: git pairs those
-  const joined = new Set(Object.keys(head[key]).filter((m) => !Object.hasOwn(base[key], m)));
-  const out = [];
-  for (const from of Object.keys(base[key]).filter((m) => !Object.hasOwn(head[key], m))) {
-    const to = [...joined].find((m) => isRename(about, from, m));
-    if (to && joined.delete(to)) out.push([from, to]);
-  }
-  return out;
+  if (!isRename) return { pairs: [], unclear: null }; // no group, or members that are files: git pairs those
+  const sameEntries = (from, to) => saidAbout(withNames(base, key, new Map([...about.pairs, [from, to]])), key, to) === saidAbout(head, key, to);
+  const joined = Object.keys(head[key]).filter((m) => !Object.hasOwn(base[key], m));
+  const gone = Object.keys(base[key]).filter((m) => !Object.hasOwn(head[key], m));
+  return assignNames(new Map(gone.map((from) => [from, joined.filter((to) => sameEntries(from, to) && isRename(about, from, to))])));
 }
 
 /**
  * The text of the base's list with each file and member that this change
- * renames under its new name, and those renames as `[old, new]`. All possible
+ * renames under its new name, those renames as `[old, new]`, and the members
+ * whose new name is not clear (assignNames). All possible
  * renames are written at once; each one about which the head says something
  * else is taken back, until the rest stands (a member with a file that fails
  * fails with it).
@@ -931,11 +964,12 @@ function withRenames(text, { root, ref, suite }) {
   const head = JSON.parse(readFileSync(join(root, list), "utf8"));
   const pairs = gitRenames(root, ref);
   const named = new Set(placesOf(base, key).map((p) => p.name));
-  let renamed = [...pairs.filter(([from]) => named.has(from)), ...memberRenames({ root, ref, pairs, named }, key, base, head)];
+  const members = memberRenames({ root, ref, pairs, named }, key, base, head);
+  let renamed = [...pairs.filter(([from]) => named.has(from)), ...members.pairs];
   for (;;) {
     const doc = withNames(base, key, new Map(renamed));
     const stands = renamed.filter(([, to]) => saidAbout(doc, key, to) === saidAbout(head, key, to));
-    if (stands.length === renamed.length) return { renamed, text: JSON.stringify(doc) };
+    if (stands.length === renamed.length) return { renamed, unclear: members.unclear, text: JSON.stringify(doc) };
     renamed = stands;
   }
 }
@@ -946,9 +980,10 @@ const MEMBER_RULES = {
   scripts: "a renamed script passes only when the old name left package.json, the new one is new there, its command is the same text and all its entries stand unchanged under the new name.",
 };
 
-/** The lines on renames below a comparison: each one that passed, and the rule when the list grew. */
-const renameLines = (suite, renamed, grew) => [
+/** The lines on renames below a comparison: each one that passed, the members whose new name is not clear, and the rule when the list grew. */
+const renameLines = (suite, renamed, grew, unclear = null) => [
   ...renamed.map(([from, to]) => `${suite.tag} renamed with its entry: ${from} -> ${to}`),
+  ...(unclear ? [`${suite.tag} cannot tell which of ${unclear.olds.join(", ")} is ${unclear.news.join(", ")} now: each fits by its entries, and one new name stands for one old name only.`] : []),
   ...(grew ? [`${suite.tag} a renamed test file passes only when git pairs the old and the new file as a rename and its entry stands unchanged under the new name.`, ...(MEMBER_RULES[suite.key] ? [`${suite.tag} ${MEMBER_RULES[suite.key]}`] : [])] : []),
 ];
 
@@ -965,12 +1000,14 @@ export const packagesGrowth = (base, head) => groupGrowth(base, head, "package")
 export function checkBase({ root, env, files, suite = suiteOf(), proven = new Set() }) {
   const parse = suite.group ? (text) => parseGroupList(text, suite.key) : parseList;
   let renamed = [];
+  let unclear = null;
   /** The base's list, with each entry that this change renames under its new name. */
   const parseBase = (text, { ref }) => {
     const floor = parse(text); // a base that is no list fails here
     const entries = suite.group ? Object.entries(floor).flatMap(([member, rows]) => [member, ...Object.keys(rows)]) : Object.keys(floor);
     const carried = withRenames(text, { root, ref, suite });
     renamed = carried.renamed.filter(([from]) => entries.includes(from));
+    unclear = carried.unclear;
     return parse(carried.text);
   };
   const compared = compareFloorWithBase({
@@ -985,7 +1022,7 @@ export function checkBase({ root, env, files, suite = suiteOf(), proven = new Se
   });
   const result = {
     ...compared,
-    lines: [...compared.lines, ...renameLines(suite, renamed, compared.status === "grew")],
+    lines: [...compared.lines, ...renameLines(suite, renamed, compared.status === "grew", unclear)],
   };
   if (result.status === "unreadable" && result.ref && introducesList(root, result.ref, { list: suite.list, script: SCRIPT_REL, unnamed: true })) {
     return { ok: true, introducing: true, lines: [`${suite.tag} the base "${result.ref}" holds neither the list ${suite.list} nor a script that names it: the introducing change; nothing to compare.`] };
